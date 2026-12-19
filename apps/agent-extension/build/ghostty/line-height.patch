@@ -1,0 +1,102 @@
+--- a/lib/interfaces.ts
++++ b/lib/interfaces.ts
+@@ -13,6 +13,7 @@
+   scrollback?: number; // Default: 1000
+   fontSize?: number; // Default: 15
+   fontFamily?: string; // Default: 'monospace'
++  lineHeight?: number; // Cell height as a multiple of the font's own (default: 1)
+   allowTransparency?: boolean;
+   colorScheme?: 'dark' | 'light';
+ 
+--- a/lib/renderer.ts
++++ b/lib/renderer.ts
+@@ -45,6 +45,7 @@
+ export interface RendererOptions {
+   fontSize?: number; // Default: 15
+   fontFamily?: string; // Default: 'monospace'
++  lineHeight?: number; // Cell height as a multiple of the font's own (default: 1)
+   cursorStyle?: 'block' | 'underline' | 'bar'; // Default: 'block'
+   cursorBlink?: boolean; // Default: false
+   theme?: ITheme;
+@@ -104,11 +105,16 @@
+ // CanvasRenderer Class
+ // ============================================================================
+ 
++/** A line height the grid can use: at least the face's own, and finite. */
++const validLineHeight = (value: number | undefined): number =>
++  value !== undefined && Number.isFinite(value) && value >= 1 ? value : 1;
++
+ export class CanvasRenderer {
+   private canvas: HTMLCanvasElement;
+   private ctx: CanvasRenderingContext2D;
+   private fontSize: number;
+   private fontFamily: string;
++  private lineHeight: number;
+   private cursorStyle: 'block' | 'underline' | 'bar';
+   private cursorBlink: boolean;
+   private theme: Required<ITheme>;
+@@ -171,6 +177,7 @@
+     // Apply options
+     this.fontSize = options.fontSize ?? 15;
+     this.fontFamily = options.fontFamily ?? 'monospace';
++    this.lineHeight = validLineHeight(options.lineHeight);
+     this.cursorStyle = options.cursorStyle ?? 'block';
+     this.cursorBlink = options.cursorBlink ?? false;
+     this.theme = { ...DEFAULT_THEME, ...options.theme };
+@@ -237,7 +244,8 @@
+       widthMetrics.actualBoundingBoxDescent ||
+       this.fontSize * devicePixelRatio * 0.2;
+     const faceHeight = ascent + descent;
+-    const height = Math.max(1, Math.round(faceHeight));
++    // Extra line height is shared above and below the face, so text stays centred in its cell.
++    const height = Math.max(1, Math.round(faceHeight * this.lineHeight));
+     const baseline = Math.round(ascent + (height - faceHeight) / 2);
+ 
+     return { width, height, baseline, ascent };
+@@ -985,6 +993,14 @@
+    */
+   public setFontFamily(family: string): void {
+     this.fontFamily = family;
++    this.updateFontMetrics(this.getDevicePixelRatio());
++  }
++
++  /**
++   * Update line height (a multiple of the font's own)
++   */
++  public setLineHeight(lineHeight: number | undefined): void {
++    this.lineHeight = validLineHeight(lineHeight);
+     this.updateFontMetrics(this.getDevicePixelRatio());
+   }
+ 
+--- a/lib/terminal.ts
++++ b/lib/terminal.ts
+@@ -150,6 +150,7 @@
+       scrollback: options.scrollback ?? 10000,
+       fontSize: options.fontSize ?? 15,
+       fontFamily: options.fontFamily ?? 'monospace',
++      lineHeight: options.lineHeight ?? 1,
+       allowTransparency: options.allowTransparency ?? false,
+       colorScheme: options.colorScheme ?? 'dark',
+       convertEol: options.convertEol ?? false,
+@@ -240,6 +241,13 @@
+         }
+         break;
+ 
++      case 'lineHeight':
++        if (this.renderer) {
++          this.renderer.setLineHeight(this.options.lineHeight);
++          this.handleFontChange();
++        }
++        break;
++
+       case 'cols':
+       case 'rows':
+         // Redirect to resize method
+@@ -474,6 +482,7 @@
+       this.renderer = new CanvasRenderer(this.canvas, {
+         fontSize: this.options.fontSize,
+         fontFamily: this.options.fontFamily,
++        lineHeight: this.options.lineHeight,
+         cursorStyle: this.options.cursorStyle,
+         cursorBlink: false,
+         theme: this.options.theme,

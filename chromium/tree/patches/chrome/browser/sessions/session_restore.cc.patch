@@ -1,0 +1,967 @@
+diff --git a/chrome/browser/sessions/session_restore.cc b/chrome/browser/sessions/session_restore.cc
+index 88f54cfd369176835ea10296e6dc25e1e02436d7..cf4e07b1fd936926f33bdab4d028aa5e51fd7305 100644
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -3,10 +3,15 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/sessions/session_restore.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#endif
+ 
+ #include <stddef.h>
+ 
+ #include <algorithm>
++#include <deque>
+ #include <iterator>
+ #include <list>
+ #include <map>
+@@ -25,6 +30,7 @@
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
++#include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/field_trial.h"
+@@ -44,6 +50,7 @@
+ #include "chrome/browser/buildflags.h"
+ #include "chrome/browser/page_content_annotations/page_content_extraction_service_factory.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
++#include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+ #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -58,10 +65,17 @@
+ #include "chrome/browser/sessions/session_service.h"
+ #include "chrome/browser/sessions/session_service_factory.h"
+ #include "chrome/browser/sessions/session_service_log.h"
++#include "chrome/browser/web_applications/web_app_filter.h"
++#include "chrome/browser/web_applications/web_app_helpers.h"
++#include "chrome/browser/web_applications/web_app_registrar.h"
++#include "extensions/common/extension.h"
++#include "extensions/buildflags/buildflags.h"
+ #include "chrome/browser/sessions/session_service_lookup.h"
+ #include "chrome/browser/sessions/session_service_utils.h"
+ #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
+ #include "chrome/browser/ui/browser_init_state.h"
++#include "chrome/browser/ui/unload_controller.h"
++#include "chrome/browser/profiles/profiles_state.h"
+ #include "chrome/browser/ui/browser_tabrestore.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window.h"
+@@ -372,6 +386,14 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+         profile, ProfileKeepAliveOrigin::kBrowserWindow);
+   }
+ 
++  void SetAuxWorkspaceCompletion(
++      base::OnceCallback<bool()> admission,
++      base::OnceCallback<void(SessionRestore::AuxWorkspaceResult)> completion) {
++    aux_workspace_restore_ = true;
++    aux_workspace_admission_ = std::move(admission);
++    aux_workspace_completion_ = std::move(completion);
++  }
++
+   bool synchronous() const { return synchronous_; }
+ 
+   BrowserWindowInterface* Restore() {
+@@ -380,18 +402,30 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       SessionServiceBase* service =
+           SessionServiceFactory::GetForProfileForSessionRestore(profile_);
+       CHECK(service);
+-      service->GetLastSession(base::BindOnce(&SessionRestoreImpl::OnGotSession,
+-                                             weak_factory_.GetWeakPtr(),
+-                                             /* for_apps */ false));
++      auto callback = base::BindOnce(&SessionRestoreImpl::OnGotSession,
++                                     weak_factory_.GetWeakPtr(),
++                                     /*for_apps=*/false);
++      if (aux_workspace_restore_) {
++        service->GetLastSessionPreservingFiles(std::move(callback));
++      } else {
++        service->GetLastSession(std::move(callback));
++      }
+     }
+ 
+     if (restore_apps_) {
+       SessionServiceBase* app_service =
+           AppSessionServiceFactory::GetForProfileForSessionRestore(profile_);
+       CHECK(app_service);
+-      app_service->GetLastSession(base::BindOnce(
++      auto app_callback = base::BindOnce(
+           &SessionRestoreImpl::OnGotSession, weak_factory_.GetWeakPtr(),
+-          /* for_apps */ true));
++          /* for_apps */ true);
++      if (aux_workspace_restore_) {
++        // Admission must not prune app-session candidates while the browser
++        // read or registry readiness is still unresolved.
++        app_service->GetLastSessionPreservingFiles(std::move(app_callback));
++      } else {
++        app_service->GetLastSession(std::move(app_callback));
++      }
+ 
+       // Ensure the registry is ready so that when we reopen apps they work
+       // properly. If we don't wait, it's possible that apps are restored in
+@@ -414,7 +448,9 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       }
+       BrowserWindowInterface* browser =
+           ProcessSessionWindowsAndNotify(&windows_, active_window_id_);
+-      delete this;
++      if (!HasPendingChunks()) {
++        delete this;
++      }
+       return browser;
+     }
+ 
+@@ -540,6 +576,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     // IsAnySessionCurrentlyRestoring() from OnProfileSessionRestored() to
+     // decide whether the last in-flight restore has completed.
+     GetActiveSessionRestorers().erase(this);
++    CompleteAuxWorkspace(SessionRestore::AuxWorkspaceResult::kFailed);
+ 
+     // Restores of a session from another device are not restores of this
+     // profile's own session, and are not reported to observers.
+@@ -559,6 +596,38 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+ 
+   // BrowserCollectionObserver:
+   void OnBrowserClosed(BrowserWindowInterface* browser) override {
++    if (HasPendingChunks()) {
++      for (auto& chunk : pending_chunks_) {
++        if (chunk.browser == browser) {
++          chunk.browser = nullptr;
++        }
++      }
++      if (browser == browser_) {
++        browser_ = nullptr;
++      }
++      const bool any_open = std::ranges::any_of(
++          pending_chunks_, [](const auto& chunk) { return chunk.browser != nullptr; });
++      if (!any_open) {
++        pending_chunks_.clear();
++        const bool any_surviving_tabs = std::ranges::any_of(
++            chunked_surviving_tabs_,
++            [](const base::WeakPtr<content::WebContents>& tab) {
++              return tab != nullptr;
++            });
++        if (any_surviving_tabs) {
++          FinishChunkedRestore();
++          return;
++        }
++        if (log_event_) {
++          LogSessionServiceRestoreCanceledEvent(profile_);
++        }
++        weak_factory_.InvalidateWeakPtrs();
++        browser_collection_observation_.Reset();
++        base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
++            FROM_HERE, this);
++      }
++      return;
++    }
+     if (browser == browser_) {
+       if (log_event_) {
+         LogSessionServiceRestoreCanceledEvent(profile_);
+@@ -570,6 +639,14 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+   Profile* profile() { return profile_; }
+ 
+  private:
++  void CompleteAuxWorkspace(SessionRestore::AuxWorkspaceResult result) {
++    if (aux_workspace_completion_) {
++      // Finish/delete the restore owner before re-entering profile admission.
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(std::move(aux_workspace_completion_), result));
++    }
++  }
++
+   // Invoked when done with creating all the tabs/browsers.
+   //
+   // |created_tabbed_browser| indicates whether a tabbed browser was created,
+@@ -666,6 +743,21 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       read_error_ = sessions::IsCommandStorageReadError(status);
+     }
+ 
++    if (aux_workspace_restore_) {
++      // Preserve the original service provenance before merging vectors. App
++      // creation is trusted only for actual AppSessionService records, never
++      // an app enum appearing in the browser-session stream.
++      aux_workspace_session_types_valid_ &= std::ranges::all_of(
++          windows, [for_apps](const auto& window) {
++            if (for_apps) {
++              return (window->type == sessions::SessionWindow::TYPE_APP ||
++                      window->type == sessions::SessionWindow::TYPE_APP_POPUP) &&
++                     !window->app_name.empty();
++            }
++            return SessionService::IsRelevantWindowType(window->type);
++          });
++    }
++
+     // Copy windows into windows_ so that we can combine both app and browser
+     // windows together before doing a one-pass restore.
+     std::ranges::move(windows, std::back_inserter(windows_));
+@@ -748,9 +840,77 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+             web_app_registry_ready_);
+   }
+ 
++  bool HasAuxRestorableAppOwner(const sessions::SessionWindow& window) const {
++    const auto app_id = web_app::GetAppIdFromApplicationName(window.app_name);
++    if (app_id.empty()) {
++      return false;
++    }
++    // Match MaybeCreateAppBrowserController after its real registry barrier.
++    // A stale serialized app name alone must not become an ownerless app window.
++    auto* provider = web_app::WebAppProvider::GetForLocalAppsUnchecked(profile_);
++    if (provider && provider->registrar_unsafe().AppMatches(
++                        app_id, web_app::WebAppFilter::IsAppSurfaceableToUser())) {
++      return true;
++    }
++#if BUILDFLAG(ENABLE_HOSTED_APPS)
++    auto* registry = extensions::ExtensionRegistry::Get(profile_);
++    const auto* extension = registry ? registry->GetExtensionById(
++        app_id, extensions::ExtensionRegistry::EVERYTHING) : nullptr;
++    return extension && extension->is_hosted_app();
++#else
++    return false;
++#endif
++  }
++
+   BrowserWindowInterface* ProcessSessionWindowsAndNotify(
+       std::vector<std::unique_ptr<sessions::SessionWindow>>* windows,
+       SessionID active_window_id) {
++    if (aux_workspace_restore_) {
++      const auto* unload = browser_ ? UnloadController::From(browser_) : nullptr;
++      const bool valid = browser_ && unload &&
++          !unload->is_attempting_to_close_browser() && !unload->is_delete_scheduled() &&
++          browser_->GetProfile() == profile_ &&
++          browser_->GetTabStripModel()->empty();
++      auto result = SessionRestore::AuxWorkspaceResult::kRestored;
++      if (!aux_workspace_admission_ || !std::move(aux_workspace_admission_).Run()) {
++        result = SessionRestore::AuxWorkspaceResult::kCancelled;
++      } else if (!valid || read_error_) {
++        result = SessionRestore::AuxWorkspaceResult::kFailed;
++      } else if (!aux_workspace_session_types_valid_) {
++        result = SessionRestore::AuxWorkspaceResult::kAmbiguous;
++      } else if (windows->empty()) {
++        result = SessionRestore::AuxWorkspaceResult::kEmpty;
++      } else if (windows->size() == 1 &&
++                 windows->front()->type == sessions::SessionWindow::TYPE_NORMAL &&
++                 windows->front()->tabs.empty()) {
++        result = SessionRestore::AuxWorkspaceResult::kEmpty;
++      } else if (!std::ranges::all_of(*windows, [this](const auto& window) {
++                   const bool browser_window =
++                       SessionService::IsRelevantWindowType(window->type);
++                   const bool app_window = restore_apps_ &&
++                       web_app_registry_ready_ &&
++                       (window->type == sessions::SessionWindow::TYPE_APP ||
++                        window->type == sessions::SessionWindow::TYPE_APP_POPUP) &&
++                       HasAuxRestorableAppOwner(*window);
++                   return (browser_window || app_window) && !window->tabs.empty();
++                 })) {
++        result = SessionRestore::AuxWorkspaceResult::kAmbiguous;
++      } else {
++        // Only a single normal browser may adopt the normal hidden cache.
++        // Popups, apps and mixed sessions retain their actual window types
++        // through the native restorer, never becoming a tabbed source window.
++        aux_restore_separate_windows_ = windows->size() > 1 ||
++            windows->front()->type != sessions::SessionWindow::TYPE_NORMAL;
++      }
++      if (result != SessionRestore::AuxWorkspaceResult::kRestored) {
++        // Do not prune, merge, create windows or delete stale session data when
++        // the saved workspace cannot be adopted unambiguously.
++        std::vector<RestoredTab> no_tabs;
++        FinishedTabCreation(false, false, no_tabs);
++        CompleteAuxWorkspace(result);
++        return nullptr;
++      }
++    }
+     int window_count = 0;
+     int tab_count = 0;
+     SessionRestore::StateCounts counts;
+@@ -758,6 +918,12 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     BrowserWindowInterface* result =
+         ProcessSessionWindows(windows, active_window_id, restored_tabs,
+                               &window_count, &tab_count, &counts);
++    if (HasPendingChunks()) {
++      pending_window_count_ = window_count;
++      pending_tab_count_ = tab_count;
++      pending_counts_ = counts;
++      return result;
++    }
+     counts_.normal_windows += counts.normal_windows;
+     counts_.app_windows += counts.app_windows;
+     if (log_event_) {
+@@ -767,6 +933,12 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     RecordTabWindowDiff(profile_, counts);
+     SessionRestore::on_session_restored_callbacks()->Notify(
+         profile_, static_cast<int>(restored_tabs.size()));
++    if (aux_workspace_restore_) {
++      profile_->set_restored_last_session(true);
++      CompleteAuxWorkspace(aux_restore_separate_windows_
++          ? SessionRestore::AuxWorkspaceResult::kRestoredSeparately
++          : SessionRestore::AuxWorkspaceResult::kRestored);
++    }
+     return result;
+   }
+ 
+@@ -856,7 +1028,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     }
+ #endif  //  BUILDFLAG(IS_CHROMEOS)
+ 
+-    for (const std::unique_ptr<sessions::SessionWindow>& window : *windows) {
++    for (std::unique_ptr<sessions::SessionWindow>& window : *windows) {
+       ++(*window_count);
+       // 1. Choose between restoring tabs in an existing browser or in a newly
+       //    created browser.
+@@ -955,6 +1127,29 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+           new_group_ids;
+ 
+       bool did_show_browser = false;
++      const int clamped_selected =
++          window->tabs.empty()
++              ? 0
++              : std::clamp(window->selected_tab_index, 0,
++                           static_cast<int>(window->tabs.size() - 1));
++      const bool should_chunk_window =
++          !is_foreign_session_restore_ && !aux_workspace_restore_ &&
++          !close_active_tab && startup_tabs_.empty() &&
++          initial_tab_count == 0 && is_normal_window &&
++          window->tabs.size() > kChunkedRestoreThreshold &&
++          !window->tabs[clamped_selected]->navigations.empty();
++
++      if (should_chunk_window) {
++        StartChunkedWindowRestore(std::move(window), browser,
++                                  browser == browser_to_activate, restored_tabs,
++                                  did_show_browser);
++        if (browser != browser_) {
++          CHECK(did_show_browser, base::NotFatalUntil::M163);
++        }
++        CHECK(browser->GetTabStripModel()->GetActiveWebContents());
++        continue;
++      }
++
+       RestoreTabsToBrowser(*window, browser, initial_tab_count,
+                            browser == browser_to_activate, restored_tabs,
+                            &new_group_ids, did_show_browser);
+@@ -1018,10 +1213,27 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     ash::BootTimesRecorder::Get()->AddLoginTimeMarker(
+         "SessionRestore-CreatingTabs-End", false);
+ #endif
+-    if (browser_to_activate) {
++    if (browser_to_activate &&
++        (!aux_workspace_restore_ || aux_restore_separate_windows_)) {
+       browser_to_activate->GetWindow()->Activate();
+     }
+ 
++    if (HasPendingChunks()) {
++      pending_has_normal_browser_ = has_normal_browser;
++      // Schedule each batch synchronously in the task that created its tabs so
++      // eager restored tabs are handed to BackgroundTabLoadingPolicy before any
++      // navigation can commit across chunk yields.
++      ScheduleRestoredTabsBatch(std::move(restored_tabs));
++      if (!browser_collection_observation_.IsObserving()) {
++        browser_collection_observation_.Observe(
++            ProfileBrowserCollection::GetForProfile(profile_));
++      }
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&SessionRestoreImpl::RestoreNextChunk,
++                                    weak_factory_.GetWeakPtr()));
++      return last_normal_browser ? last_normal_browser : last_app_browser;
++    }
++
+     // If last_normal_browser is NULL and startup_tabs_ is non-empty,
+     // FinishedTabCreation will create a new TabbedBrowser and add the urls to
+     // it.
+@@ -1081,7 +1293,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     // possible yet due the ordering of TabStripModelObserver notifications in
+     // an edge case.
+ 
+-    const int selected_tab_index = std::clamp(
++    int selected_tab_index = std::clamp(
+         window.selected_tab_index, 0, static_cast<int>(window.tabs.size() - 1));
+ 
+ #if defined(USE_AURA)
+@@ -1104,6 +1316,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     // base::Time) can be mapped onto the TimeTicks timeline WebContents wants.
+     const base::Time now = base::Time::Now();
+     const base::TimeTicks now_ticks = base::TimeTicks::Now();
++    int restored_index = 0;
+     for (int i = 0; i < static_cast<int>(window.tabs.size()); ++i) {
+       const sessions::SessionTab& tab = *(window.tabs[i]);
+ 
+@@ -1119,7 +1332,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       // If the browser already has tabs, we want to restore the new ones after
+       // the existing ones. E.g. this happens in Win8 Metro where we merge
+       // windows or when launching a hosted app from the app launcher.
+-      int tab_index = i + initial_tab_count;
++      int tab_index = restored_index++ + initial_tab_count;
+       RestoreTab(tab, browser, is_active_browser, restored_tabs, new_group_ids,
+                  &tabs_by_split_id, tab_index, is_selected_tab,
+                  last_active_time_ticks, tab.last_active_time,
+@@ -1135,12 +1348,381 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+             browser->GetTabStripModel()->GetIndexOfTab(tab));
+       }
+ 
+-      // The number of supported split tabs is 2. Do not attempt to restore
+-      // more than this to future proof it.
+-      if (tab_contents_list.size() == 2) {
+-        browser->GetTabStripModel()->RestoreSplit(
+-            split_id, tab_index_list, split_tabs::SplitTabVisualData());
++      split_tabs::SplitTabVisualData visual;
++      for (const auto& saved : window.split_tabs)
++        if (saved->id_ == split_id) visual = saved->split_visual_data_;
++      const size_t pane_count = tab_contents_list.size();
++      const bool mapped = visual.pane_tree() && visual.pane_tree()->IsValid() &&
++          visual.pane_tree()->pane_slots().size() == pane_count;
++      // Restore complete topology before notifying Views of an N-pane split.
++      // Missing/unknown topology leaves ordinary tabs recoverable individually.
++      if (pane_count >= 2 && pane_count <= split_tabs::SplitPaneTree::kMaxPanes &&
++          (mapped || (pane_count == 2 && !visual.pane_tree()))) {
++        browser->GetTabStripModel()->RestoreSplit(split_id, tab_index_list, visual);
++      }
++    }
++  }
++
++  // Windows with more than kChunkedRestoreThreshold tabs restore their active
++  // tab (and any contiguous active split siblings) synchronously so the window
++  // shows and paints immediately, then hydrate background tabs in batches.
++  static constexpr size_t kChunkedRestoreThreshold = 32;
++  static constexpr size_t kChunkedRestoreBatchSize = 32;
++
++  struct PendingWindowChunk {
++    PendingWindowChunk();
++    PendingWindowChunk(PendingWindowChunk&&);
++    PendingWindowChunk& operator=(PendingWindowChunk&&);
++    ~PendingWindowChunk();
++
++    std::unique_ptr<sessions::SessionWindow> window;
++    raw_ptr<BrowserWindowInterface, DanglingUntriaged> browser = nullptr;
++    bool is_active_browser = false;
++    base::flat_map<tab_groups::TabGroupId, tab_groups::TabGroupId>
++        new_group_ids;
++    std::map<split_tabs::SplitTabId, std::vector<tabs::TabHandle>>
++        tabs_by_split_id;
++    std::optional<split_tabs::SplitTabId> initial_split_id;
++    int first_initial_index = 0;
++    int last_initial_index = 0;
++    int initial_restored_count = 0;
++    tabs::TabHandle first_initial_handle;
++    tabs::TabHandle last_initial_handle;
++    tabs::TabHandle last_inserted_before_handle;
++    tabs::TabHandle last_inserted_after_handle;
++    int next_tab_index = 0;
++    int inserted_before = 0;
++    int inserted_after = 0;
++    base::Time now;
++    base::TimeTicks now_ticks;
++  };
++
++  bool HasPendingChunks() const { return !pending_chunks_.empty(); }
++
++  void RestoreSplitIfValid(
++      BrowserWindowInterface* browser,
++      const sessions::SessionWindow& window,
++      split_tabs::SplitTabId split_id,
++      const std::vector<tabs::TabHandle>& handles) {
++    std::vector<int> tab_index_list;
++    tab_index_list.reserve(handles.size());
++    for (tabs::TabHandle handle : handles) {
++      tabs::TabInterface* tab = handle.Get();
++      if (!tab) {
++        return;
++      }
++      int idx = browser->GetTabStripModel()->GetIndexOfTab(tab);
++      if (idx == TabStripModel::kNoTab) {
++        return;
+       }
++      tab_index_list.push_back(idx);
++    }
++    split_tabs::SplitTabVisualData visual;
++    for (const auto& saved : window.split_tabs) {
++      if (saved->id_ == split_id) {
++        visual = saved->split_visual_data_;
++      }
++    }
++    const size_t pane_count = tab_index_list.size();
++    const bool mapped = visual.pane_tree() && visual.pane_tree()->IsValid() &&
++                        visual.pane_tree()->pane_slots().size() == pane_count;
++    if (pane_count >= 2 && pane_count <= split_tabs::SplitPaneTree::kMaxPanes &&
++        (mapped || (pane_count == 2 && !visual.pane_tree()))) {
++      browser->GetTabStripModel()->RestoreSplit(split_id, tab_index_list,
++                                                visual);
++    }
++  }
++
++  void StartChunkedWindowRestore(
++      std::unique_ptr<sessions::SessionWindow> window,
++      BrowserWindowInterface* browser,
++      bool is_active_browser,
++      std::vector<RestoredTab>& restored_tabs,
++      bool& did_show_browser) {
++    PendingWindowChunk chunk;
++    chunk.window = std::move(window);
++    chunk.browser = browser;
++    chunk.is_active_browser = is_active_browser;
++    chunk.now = base::Time::Now();
++    chunk.now_ticks = base::TimeTicks::Now();
++
++    const int tab_count = static_cast<int>(chunk.window->tabs.size());
++    const int selected_tab_index =
++        std::clamp(chunk.window->selected_tab_index, 0, tab_count - 1);
++    chunk.first_initial_index = selected_tab_index;
++    chunk.last_initial_index = selected_tab_index;
++
++    // If the active tab belongs to a contiguous split view, restore all of its
++    // split siblings up front so the initial visible layout is complete.
++    if (const auto active_split = chunk.window->tabs[selected_tab_index]->split_id) {
++      int first = selected_tab_index;
++      while (first > 0 && chunk.window->tabs[first - 1]->split_id == active_split) {
++        --first;
++      }
++      int last = selected_tab_index;
++      while (last + 1 < tab_count &&
++             chunk.window->tabs[last + 1]->split_id == active_split) {
++        ++last;
++      }
++      bool contiguous = true;
++      for (int i = 0; i < tab_count; ++i) {
++        if ((i < first || i > last) &&
++            chunk.window->tabs[i]->split_id == active_split) {
++          contiguous = false;
++          break;
++        }
++      }
++      if (contiguous) {
++        chunk.first_initial_index = first;
++        chunk.last_initial_index = last;
++        chunk.initial_split_id = active_split;
++      }
++    }
++
++    std::map<split_tabs::SplitTabId, std::vector<tabs::TabInterface*>>
++        initial_splits;
++    int restored_initial = 0;
++    for (int i = chunk.first_initial_index; i <= chunk.last_initial_index; ++i) {
++      const sessions::SessionTab& tab = *chunk.window->tabs[i];
++      const bool is_selected = (i == selected_tab_index);
++      const base::TimeTicks last_active_ticks =
++          chunk.now_ticks - (chunk.now - tab.last_active_time);
++      const int before = browser->GetTabStripModel()->count();
++      RestoreTab(tab, browser, is_active_browser, restored_tabs,
++                 &chunk.new_group_ids, &initial_splits, restored_initial,
++                 is_selected, last_active_ticks, tab.last_active_time,
++                 did_show_browser);
++      if (browser->GetTabStripModel()->count() > before) {
++        if (auto* added_tab =
++                browser->GetTabStripModel()->GetTabAtIndex(restored_initial)) {
++          if (!chunk.first_initial_handle.Get()) {
++            chunk.first_initial_handle = added_tab->GetHandle();
++          }
++          chunk.last_initial_handle = added_tab->GetHandle();
++        }
++        ++restored_initial;
++      }
++    }
++    chunk.initial_restored_count = restored_initial;
++    for (const auto& [split_id, split_tabs_vec] : initial_splits) {
++      auto& handles = chunk.tabs_by_split_id[split_id];
++      for (tabs::TabInterface* tab_if : split_tabs_vec) {
++        if (tab_if) {
++          handles.push_back(tab_if->GetHandle());
++        }
++      }
++    }
++    if (chunk.initial_split_id) {
++      if (auto it = chunk.tabs_by_split_id.find(*chunk.initial_split_id);
++          it != chunk.tabs_by_split_id.end()) {
++        RestoreSplitIfValid(browser, *chunk.window, *chunk.initial_split_id,
++                            it->second);
++        RestoreSplitTabVisualData(browser, chunk.window->split_tabs);
++      }
++    }
++    pending_chunks_.push_back(std::move(chunk));
++  }
++
++  int ComputeAnchoredInsertIndex(const PendingWindowChunk& chunk,
++                                 TabStripModel* strip,
++                                 int saved_idx) const {
++    auto index_of = [strip](tabs::TabHandle handle) -> int {
++      tabs::TabInterface* tab = handle.Get();
++      return tab ? strip->GetIndexOfTab(tab) : TabStripModel::kNoTab;
++    };
++    if (saved_idx < chunk.first_initial_index) {
++      if (int pos = index_of(chunk.last_inserted_before_handle);
++          pos != TabStripModel::kNoTab) {
++        return std::min(pos + 1, strip->count());
++      }
++      if (int pos = index_of(chunk.first_initial_handle);
++          pos != TabStripModel::kNoTab) {
++        return pos;
++      }
++      return std::min(chunk.inserted_before, strip->count());
++    }
++    if (int pos = index_of(chunk.last_inserted_after_handle);
++        pos != TabStripModel::kNoTab) {
++      return std::min(pos + 1, strip->count());
++    }
++    if (int pos = index_of(chunk.last_initial_handle);
++        pos != TabStripModel::kNoTab) {
++      return std::min(pos + 1, strip->count());
++    }
++    if (int pos = index_of(chunk.last_inserted_before_handle);
++        pos != TabStripModel::kNoTab) {
++      return std::min(pos + 1, strip->count());
++    }
++    return strip->count();
++  }
++
++  void FinalizeWindowChunk(PendingWindowChunk& chunk) {
++    BrowserWindowInterface* browser = chunk.browser;
++    if (!browser) {
++      return;
++    }
++    for (const auto& [split_id, handles] : chunk.tabs_by_split_id) {
++      if (chunk.initial_split_id && split_id == *chunk.initial_split_id) {
++        continue;
++      }
++      RestoreSplitIfValid(browser, *chunk.window, split_id, handles);
++    }
++    RestoreSplitTabVisualData(browser, chunk.window->split_tabs);
++    RestoreTabGroupMetadata(browser, chunk.new_group_ids,
++                            chunk.window->tab_groups);
++    RestoreFocusedTabGroup(browser, chunk.new_group_ids);
++    NotifySessionServiceOfRestoredTabs(browser, /*initial_count=*/0);
++    const int restored_for_window =
++        chunk.inserted_before + chunk.initial_restored_count +
++        chunk.inserted_after;
++    pending_tab_count_ += restored_for_window;
++    pending_counts_.normal_tabs += restored_for_window;
++  }
++
++  void ScheduleRestoredTabsBatch(std::vector<RestoredTab> batch) {
++    std::erase_if(batch,
++                  [](RestoredTab& tab) { return tab.contents() == nullptr; });
++    if (batch.empty()) {
++      return;
++    }
++    pending_total_restored_tabs_ += batch.size();
++    chunked_surviving_tabs_.reserve(chunked_surviving_tabs_.size() +
++                                    batch.size());
++    for (const RestoredTab& tab : batch) {
++      chunked_surviving_tabs_.push_back(tab.contents()->GetWeakPtr());
++    }
++    if (browser_shutdown::IsTryingToQuit() ||
++        browser_shutdown::HasShutdownStarted()) {
++      return;
++    }
++    std::stable_sort(batch.begin(), batch.end());
++    SessionRestoreDelegate::RestoreTabs(batch, restore_started_);
++  }
++
++  void ProcessChunkBatch(PendingWindowChunk& chunk, size_t max_tabs) {
++    BrowserWindowInterface* browser = chunk.browser;
++    TabStripModel* strip = browser->GetTabStripModel();
++    const int total_saved = static_cast<int>(chunk.window->tabs.size());
++
++    std::vector<RestoredTab> batch_restored_tabs;
++    batch_restored_tabs.reserve(max_tabs);
++    std::map<split_tabs::SplitTabId, std::vector<tabs::TabInterface*>>
++        batch_splits;
++    size_t restored_in_batch = 0;
++    bool unused_did_show = false;
++    while (chunk.next_tab_index < total_saved && restored_in_batch < max_tabs) {
++      const int idx = chunk.next_tab_index++;
++      if (idx >= chunk.first_initial_index && idx <= chunk.last_initial_index) {
++        continue;
++      }
++      const sessions::SessionTab& tab = *chunk.window->tabs[idx];
++      const base::TimeTicks last_active_ticks =
++          chunk.now_ticks - (chunk.now - tab.last_active_time);
++      const int insert_index = ComputeAnchoredInsertIndex(chunk, strip, idx);
++      const size_t before_restored = batch_restored_tabs.size();
++      RestoreTab(tab, browser, chunk.is_active_browser, batch_restored_tabs,
++                 &chunk.new_group_ids, &batch_splits, insert_index,
++                 /*is_selected_tab=*/false, last_active_ticks,
++                 tab.last_active_time, unused_did_show);
++      if (batch_restored_tabs.size() > before_restored) {
++        tabs::TabInterface* added_tab =
++            strip->GetTabForWebContents(batch_restored_tabs.back().contents());
++        if (idx < chunk.first_initial_index) {
++          ++chunk.inserted_before;
++          if (added_tab) {
++            chunk.last_inserted_before_handle = added_tab->GetHandle();
++          }
++        } else {
++          ++chunk.inserted_after;
++          if (added_tab) {
++            chunk.last_inserted_after_handle = added_tab->GetHandle();
++          }
++        }
++      }
++      ++restored_in_batch;
++    }
++
++    for (const auto& [split_id, split_tabs_vec] : batch_splits) {
++      auto& handles = chunk.tabs_by_split_id[split_id];
++      for (tabs::TabInterface* tab_if : split_tabs_vec) {
++        if (tab_if) {
++          handles.push_back(tab_if->GetHandle());
++        }
++      }
++    }
++
++    ScheduleRestoredTabsBatch(std::move(batch_restored_tabs));
++  }
++
++  void RestoreNextChunk() {
++    if (browser_shutdown::HasShutdownStarted()) {
++      pending_chunks_.clear();
++      weak_factory_.InvalidateWeakPtrs();
++      browser_collection_observation_.Reset();
++      base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
++                                                                    this);
++      return;
++    }
++
++    // If the user triggered Quit (e.g. Cmd+Q or update relaunch) while chunks
++    // are still pending, drain all remaining tabs synchronously into still-open
++    // windows so SessionService preserves every tab across the quit.
++    if (browser_shutdown::IsTryingToQuit()) {
++      while (!pending_chunks_.empty()) {
++        PendingWindowChunk& chunk = pending_chunks_.front();
++        if (chunk.browser) {
++          ProcessChunkBatch(chunk, chunk.window->tabs.size());
++          FinalizeWindowChunk(chunk);
++        }
++        pending_chunks_.pop_front();
++      }
++      FinishChunkedRestore();
++      return;
++    }
++
++    while (!pending_chunks_.empty() && !pending_chunks_.front().browser) {
++      pending_chunks_.pop_front();
++    }
++    if (pending_chunks_.empty()) {
++      FinishChunkedRestore();
++      return;
++    }
++
++    PendingWindowChunk& chunk = pending_chunks_.front();
++    ProcessChunkBatch(chunk, kChunkedRestoreBatchSize);
++    if (chunk.next_tab_index >= static_cast<int>(chunk.window->tabs.size())) {
++      FinalizeWindowChunk(chunk);
++      pending_chunks_.pop_front();
++    }
++
++    if (!pending_chunks_.empty()) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&SessionRestoreImpl::RestoreNextChunk,
++                                    weak_factory_.GetWeakPtr()));
++      return;
++    }
++
++    FinishChunkedRestore();
++  }
++
++  void FinishChunkedRestore() {
++    weak_factory_.InvalidateWeakPtrs();
++    std::vector<RestoredTab> no_more_tabs;
++    FinishedTabCreation(true, pending_has_normal_browser_, no_more_tabs);
++    profile_->GetDefaultStoragePartition()->DeleteStaleSessionData();
++    counts_.normal_windows += pending_counts_.normal_windows;
++    counts_.app_windows += pending_counts_.app_windows;
++    if (log_event_) {
++      LogSessionServiceRestoreEvent(profile_, pending_window_count_,
++                                    pending_tab_count_, read_error_);
++    }
++    RecordTabWindowDiff(profile_, pending_counts_);
++    SessionRestore::on_session_restored_callbacks()->Notify(
++        profile_, static_cast<int>(pending_total_restored_tabs_));
++    if (synchronous_) {
++      browser_collection_observation_.Reset();
++      base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
++                                                                    this);
+     }
+   }
+ 
+@@ -1168,7 +1750,9 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       return;
+     }
+ 
+-    SessionRestore::NotifySessionRestoreStartedLoadingTabs();
++    if (is_selected_tab || tab.pinned || !tab.extension_app_id.empty()) {
++      SessionRestore::NotifySessionRestoreStartedLoadingTabs();
++    }
+     int selected_index = GetNavigationIndexToSelect(tab);
+ 
+     RecordAppLaunchForTab(browser, tab, selected_index);
+@@ -1225,7 +1809,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     }
+ 
+     RestoredTab restored_tab(web_contents, is_selected_tab,
+-                             tab.extension_app_id.empty(), tab.pinned,
++                             !tab.extension_app_id.empty(), tab.pinned,
+                              new_group, tab.split_id);
+     restored_tabs.push_back(restored_tab);
+ 
+@@ -1263,9 +1847,13 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       browser->GetTabStripModel()->UpdateSplitLayout(
+           session_split_tab->id_,
+           session_split_tab->split_visual_data_.split_layout());
+-      browser->GetTabStripModel()->UpdateSplitRatio(
+-          session_split_tab->id_,
+-          session_split_tab->split_visual_data_.split_ratio());
++      if (session_split_tab->split_visual_data_.pane_tree()) {
++        browser->GetTabStripModel()->UpdateSplitPaneTree(
++            session_split_tab->id_, *session_split_tab->split_visual_data_.pane_tree());
++      } else {
++        browser->GetTabStripModel()->UpdateSplitRatio(
++            session_split_tab->id_, session_split_tab->split_visual_data_.split_ratio());
++      }
+     }
+   }
+ 
+@@ -1311,8 +1899,19 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+ 
+     for (const std::unique_ptr<sessions::SessionTabGroup>& session_tab_group :
+          tab_groups) {
+-      const tab_groups::TabGroupId& new_tab_group_id =
+-          new_group_ids.at(session_tab_group->id);
++      const auto group_it = new_group_ids.find(session_tab_group->id);
++      if (group_it == new_group_ids.end()) {
++        continue;
++      }
++      const tab_groups::TabGroupId& new_tab_group_id = group_it->second;
++      TabGroup* model_tab_group =
++          browser->GetTabStripModel()->group_model()->GetTabGroup(
++              new_tab_group_id);
++      if (!model_tab_group) {
++        // A user may have closed all tabs of a restored group between async
++        // restore chunks; skip cleanly rather than crashing.
++        continue;
++      }
+       if (session_tab_group->saved_guid) {
+         // We add this mapping to ensure the call to
+         // TabStripModel::ChangeTabGroupVisuals results in writing the saved
+@@ -1321,11 +1920,6 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+         session_service->AddSavedTabGroupsMapping(
+             new_tab_group_id, session_tab_group->saved_guid.value());
+       }
+-
+-      TabGroup* model_tab_group =
+-          browser->GetTabStripModel()->group_model()->GetTabGroup(
+-              new_tab_group_id);
+-      CHECK(model_tab_group);
+       browser->GetTabStripModel()->ChangeTabGroupVisuals(
+           new_tab_group_id, session_tab_group->visual_data);
+ 
+@@ -1425,6 +2019,16 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     BrowserWindowInterface* browser_window =
+         waap::CreateBrowserWindowAndRecordCreationSource(
+             std::move(params), waap::NewWindowCreationSource::kSessionRestore);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (auto id = extra_data.find("aux_organization_space_id");
++        id != extra_data.end()) {
++      if (auto* controller =
++              aux::AuxOrganizationWindowController::FromBrowser(
++                  browser_window)) {
++        controller->RestoreActiveSpace(id->second);
++      }
++    }
++#endif
+     g_is_any_session_restored = true;
+     return browser_window;
+   }
+@@ -1530,15 +2134,22 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     // Assume that if the window is not-visible the browser is about to
+     // be deleted. This is necessitated by browser destruction first hiding
+     // the window, and then asynchronously deleting it.
+-    return browser_ &&
++    return browser_ && !aux_restore_separate_windows_ &&
+            browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
+            !browser_->GetProfile()->IsOffTheRecord() &&
+-           browser_->GetWindow()->IsVisible();
++           (aux_workspace_restore_ || browser_->GetWindow()->IsVisible());
+   }
+ 
+   // The profile to create the sessions for.
+   raw_ptr<Profile> profile_;
+ 
++  bool aux_workspace_restore_ = false;
++  bool aux_restore_separate_windows_ = false;
++  bool aux_workspace_session_types_valid_ = true;
++  base::OnceCallback<bool()> aux_workspace_admission_;
++  base::OnceCallback<void(SessionRestore::AuxWorkspaceResult)>
++      aux_workspace_completion_;
++
+   // The first browser to restore to, may be null.
+   raw_ptr<BrowserWindowInterface, DanglingUntriaged> browser_;
+ 
+@@ -1615,11 +2226,68 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+   // Set to true if reading the last commands encountered an error.
+   bool read_error_ = false;
+ 
++  // State for active-tab-first chunked restore of large normal windows.
++  std::deque<PendingWindowChunk> pending_chunks_;
++  int pending_window_count_ = 0;
++  int pending_tab_count_ = 0;
++  SessionRestore::StateCounts pending_counts_;
++  bool pending_has_normal_browser_ = false;
++  size_t pending_total_restored_tabs_ = 0;
++  std::vector<base::WeakPtr<content::WebContents>> chunked_surviving_tabs_;
++
+   base::WeakPtrFactory<SessionRestoreImpl> weak_factory_{this};
+ };
+ 
++SessionRestoreImpl::PendingWindowChunk::PendingWindowChunk() = default;
++SessionRestoreImpl::PendingWindowChunk::PendingWindowChunk(
++    PendingWindowChunk&&) = default;
++SessionRestoreImpl::PendingWindowChunk&
++SessionRestoreImpl::PendingWindowChunk::operator=(PendingWindowChunk&&) =
++    default;
++SessionRestoreImpl::PendingWindowChunk::~PendingWindowChunk() = default;
++
+ // SessionRestore -------------------------------------------------------------
+ 
++void SessionRestore::RestoreAuxProfileWorkspace(
++    BrowserWindowInterface* cache,
++    base::OnceCallback<bool()> admission,
++    base::OnceCallback<void(AuxWorkspaceResult)> completion) {
++  CHECK(completion);
++  CHECK(admission);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  const auto* state = cache ? BrowserInitState::From(cache) : nullptr;
++  const auto* unload = cache ? UnloadController::From(cache) : nullptr;
++  if (state && state->is_aux_profile_switch_cache() && unload &&
++      !unload->is_attempting_to_close_browser() && !unload->is_delete_scheduled() &&
++      cache->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      cache->GetProfile()->IsRegularProfile() &&
++      !profiles::IsProfileLocked(cache->GetProfile()->GetPath()) &&
++      cache->GetTabStripModel()->empty() &&
++      !browser_shutdown::HasShutdownStarted() && !browser_shutdown::IsTryingToQuit() &&
++      !IsRestoring(cache->GetProfile())) {
++    // Use the same app-session owner and registry barrier as ordinary desktop
++    // recovery. Do not silently ignore saved apps or fabricate an app host.
++    if (!web_app::WebAppProvider::GetForLocalAppsUnchecked(cache->GetProfile()) ||
++        !AppSessionServiceFactory::GetForProfileForSessionRestore(cache->GetProfile())) {
++      LOG(ERROR) << "Aux profile workspace rejected: app-restore-owner-unavailable";
++      std::move(completion).Run(AuxWorkspaceResult::kFailed);
++      return;
++    }
++    auto* restorer = new SessionRestoreImpl(
++        cache->GetProfile(), cache, /*synchronous=*/false,
++        /*clobber_existing_tab=*/false, /*always_create_tabbed_browser=*/false,
++        /*restore_apps=*/true, /*restore_browser=*/true, /*log_event=*/true,
++        /*is_foreign_session_restore=*/false, StartupTabs());
++    restorer->SetAuxWorkspaceCompletion(std::move(admission),
++                                        std::move(completion));
++    restorer->Restore();
++    return;
++  }
++#endif
++  std::move(completion).Run(AuxWorkspaceResult::kFailed);
++}
++
++
+ // static
+ BrowserWindowInterface* SessionRestore::RestoreSession(
+     Profile* profile,

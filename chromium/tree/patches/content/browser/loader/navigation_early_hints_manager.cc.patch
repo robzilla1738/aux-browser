@@ -1,0 +1,56 @@
+diff --git a/content/browser/loader/navigation_early_hints_manager.cc b/content/browser/loader/navigation_early_hints_manager.cc
+index 19090727833886cb3f585a9bf8640f99965aca30..ea644fca837789ca175fd7ba8ca987fd38e912b2 100644
+--- a/content/browser/loader/navigation_early_hints_manager.cc
++++ b/content/browser/loader/navigation_early_hints_manager.cc
+@@ -9,6 +9,8 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "content/browser/connection_allowlist_utils.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/content_browser_client.h"
++#include "content/public/common/content_client.h"
+ #include "content/public/browser/global_request_id.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/url_loader_throttles.h"
+@@ -512,6 +514,9 @@ NavigationEarlyHintsManager::GetNetworkContext() {
+ 
+ void NavigationEarlyHintsManager::MaybePreconnect(
+     const network::mojom::LinkHeaderPtr& link) {
++  auto* page = WebContents::FromFrameTreeNodeId(frame_tree_node_id_);
++  if (!GetContentClient()->browser()->AllowUninspectableNetworkTransport(
++          &browser_context_.get(), page ? page->GetPrimaryMainFrame() : nullptr, "speculation")) return;
+   PreconnectEntry entry(url::Origin::Create(link->href), link->cross_origin);
+   if (preconnect_entries_.contains(entry)) {
+     return;
+@@ -606,18 +611,25 @@ void NavigationEarlyHintsManager::MaybePreloadHintedResource(
+           /*navigation_ui_data=*/nullptr, frame_tree_node_id_,
+           /*navigation_id=*/std::nullopt);
+ 
++  // Record the preload before starting it: a throttle may complete the load
++  // inside Start(), and OnPreloadComplete() then needs the entry (it erases
++  // it, which also releases the loader and client).
+   auto loader_client = std::make_unique<PreloadURLLoaderClient>(*this, request);
+-  auto loader = blink::ThrottlingURLLoader::CreateLoaderAndStart(
+-      shared_loader_factory_, std::move(throttles),
+-      content::GlobalRequestID::MakeBrowserInitiated().request_id,
+-      network::mojom::kURLLoadOptionNone, &request, loader_client.get(),
++  auto loader = blink::ThrottlingURLLoader::CreateLoader(
++      std::move(throttles), loader_client.get(),
+       kEarlyHintsPreloadTrafficAnnotation,
+-      base::SingleThreadTaskRunner::GetCurrentDefault());
+-
++      /*client_receiver_delegate=*/nullptr);
++  blink::ThrottlingURLLoader* raw_loader = loader.get();
+   inflight_preloads_[request.url] = std::make_unique<InflightPreload>(
+       std::move(loader), std::move(loader_client));
+-
+   preloaded_infos_.push_back(link->Clone());
++
++  // `raw_loader` may be destroyed before this returns; don't touch it after.
++  raw_loader->Start(shared_loader_factory_,
++                    content::GlobalRequestID::MakeBrowserInitiated().request_id,
++                    network::mojom::kURLLoadOptionNone, &request,
++                    base::SingleThreadTaskRunner::GetCurrentDefault(),
++                    /*cors_exempt_header_list=*/std::nullopt);
+ }
+ 
+ bool NavigationEarlyHintsManager::ShouldHandleResourceHints(

@@ -1,0 +1,50 @@
+diff --git a/chrome/browser/ui/webui/extensions/BUILD.gn b/chrome/browser/ui/webui/extensions/BUILD.gn
+index e10ccc0f296ab8887b1512cc27ebb97af3de6cd0..565ba0070ddd14828771af85ec37b506d997e547 100644
+--- a/chrome/browser/ui/webui/extensions/BUILD.gn
++++ b/chrome/browser/ui/webui/extensions/BUILD.gn
+@@ -4,7 +4,14 @@
+ 
+ import("//extensions/buildflags/buildflags.gni")
+ 
++import("//mojo/public/tools/bindings/mojom.gni")
++
+ if (enable_extensions_core) {
++  mojom("import_bindings") {
++    sources = [ "aux_extension_import.mojom" ]
++    webui_module_path = "/"
++  }
++
+   # Thin target for headers that chrome/browser/extensions needs to include
+   # without creating a circular dependency on the full :extensions target.
+   source_set("headers") {
+@@ -34,7 +41,10 @@ if (enable_extensions_core) {
+       "sidebar_promos.h",
+     ]
+ 
+-    public_deps = [ ":headers" ]
++    public_deps = [
++      ":headers",
++      ":import_bindings",
++    ]
+ 
+     deps = [
+       "//base",
+@@ -74,6 +84,18 @@ if (enable_extensions_core) {
+       "//ui/webui",
+       "//ui/webui/tracked_element",
+     ]
++    if (is_mac) {
++      sources += [
++        "aux_extension_import.h",
++        "aux_extension_import.mm",
++      ]
++      deps += [
++        "//chrome/browser/ui/select_file_policy",
++        "//components/crx_file",
++        "//crypto",
++        "//ui/shell_dialogs",
++      ]
++    }
+     if (!is_android) {
+       deps += [
+         "//chrome/browser/ui/user_education",

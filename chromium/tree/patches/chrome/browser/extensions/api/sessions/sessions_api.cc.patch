@@ -1,0 +1,26 @@
+diff --git a/chrome/browser/extensions/api/sessions/sessions_api.cc b/chrome/browser/extensions/api/sessions/sessions_api.cc
+index daab83ffc4ff2b6f92d6b95f03fb3067bc1e7e14..442623beebdc927f2a2917836dab3478ac488054 100644
+--- a/chrome/browser/extensions/api/sessions/sessions_api.cc
++++ b/chrome/browser/extensions/api/sessions/sessions_api.cc
+@@ -370,9 +370,18 @@ ExtensionFunction::ResponseAction SessionsGetRecentlyClosedFunction::Run() {
+   for (const auto& entry : tab_restore_service->entries()) {
+     // TODO(crbug.com/40757179): Support group entries in the Sessions API,
+     // rather than sharding the group out into individual tabs.
+-    if (entry->type == sessions::tab_restore::Type::GROUP) {
+-      auto& group = static_cast<const sessions::tab_restore::Group&>(*entry);
+-      for (const auto& tab : group.tabs) {
++    // Aux: a closed split view is sharded into its tabs too, as a group is. A
++    // split entry has no session model of its own (crbug.com/508688799), and
++    // passing it on reached CreateSessionModelHelper's NOTREACHED and crashed
++    // the browser for any page that listed recently closed tabs.
++    const std::vector<std::unique_ptr<sessions::tab_restore::Tab>>* sharded =
++        entry->type == sessions::tab_restore::Type::GROUP
++            ? &static_cast<const sessions::tab_restore::Group&>(*entry).tabs
++        : entry->type == sessions::tab_restore::Type::SPLIT
++            ? &static_cast<const sessions::tab_restore::Split&>(*entry).tabs
++            : nullptr;
++    if (sharded) {
++      for (const auto& tab : *sharded) {
+         if (result_.size() < max_results_) {
+           result_.push_back(CreateSessionModel(*tab));
+         } else {

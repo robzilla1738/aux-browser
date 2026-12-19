@@ -1,0 +1,52 @@
+diff --git a/chrome/browser/site_token_provider/site_token_header_client_unittest.cc b/chrome/browser/site_token_provider/site_token_header_client_unittest.cc
+index 66545e03553d740ac228ed957b9a36a41826a356..32c5e6a9337111d099b2a3897bf7409055f49a01 100644
+--- a/chrome/browser/site_token_provider/site_token_header_client_unittest.cc
++++ b/chrome/browser/site_token_provider/site_token_header_client_unittest.cc
+@@ -61,6 +61,11 @@ class MockTrustedHeaderClient : public network::mojom::TrustedHeaderClient {
+     return receiver_.BindNewPipeAndPassRemote();
+   }
+ 
++  void OnConnected(const GURL&,
++                   network::mojom::TrustedConnectionInfoPtr,
++                   OnConnectedCallback callback) override {
++    std::move(callback).Run(net::OK, std::nullopt);
++  }
+   MOCK_METHOD(void,
+               OnBeforeSendHeaders,
+               (const GURL& request_url,
+@@ -121,12 +126,13 @@ class SiteTokenHeaderClientTest : public testing::Test {
+       network::mojom::TrustedHeaderClient* client,
+       const GURL& url,
+       const net::HttpRequestHeaders& initial_headers) {
+-    base::test::TestFuture<int32_t,
+-                           const std::optional<net::HttpRequestHeaders>&,
+-                           std::optional<base::DictValue>>
++    base::test::TestFuture<
++        int32_t, const std::optional<net::HttpRequestHeaders>&,
++        std::optional<base::DictValue>, const std::optional<GURL>&>
+         future;
+     client->OnBeforeSendHeaders(url, initial_headers, future.GetCallback());
+-    auto [net_error, headers, log_events] = future.Take();
++    auto [net_error, headers, log_events, redirect] = future.Take();
++    EXPECT_FALSE(redirect.has_value());
+     return BeforeSendHeadersResult{net_error, headers, std::move(log_events)};
+   }
+ 
+@@ -225,7 +231,7 @@ TEST_F(SiteTokenHeaderClientTest, ChainsWithTargetClientAndMergesHeaders) {
+             base::DictValue log_events;
+             log_events.Set("log_key", "log_val");
+             std::move(callback).Run(net::OK, modified_headers,
+-                                    std::move(log_events));
++                                    std::move(log_events), std::nullopt);
+           });
+ 
+   mojo::Remote<network::mojom::TrustedHeaderClient> remote;
+@@ -264,7 +270,7 @@ TEST_F(SiteTokenHeaderClientTest, PropagatesTargetClientError) {
+              network::mojom::TrustedHeaderClient::OnBeforeSendHeadersCallback
+                  callback) {
+             std::move(callback).Run(net::ERR_ACCESS_DENIED, std::nullopt,
+-                                    std::nullopt);
++                                    std::nullopt, std::nullopt);
+           });
+ 
+   mojo::Remote<network::mojom::TrustedHeaderClient> remote;

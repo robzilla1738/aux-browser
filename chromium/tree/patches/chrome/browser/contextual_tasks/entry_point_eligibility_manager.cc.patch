@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/contextual_tasks/entry_point_eligibility_manager.cc b/chrome/browser/contextual_tasks/entry_point_eligibility_manager.cc
+index d0177b3797b9fbe3d43b5fe323d50158bae54829..525e42df4efee845da785b4213c31aa149ec607c 100644
+--- a/chrome/browser/contextual_tasks/entry_point_eligibility_manager.cc
++++ b/chrome/browser/contextual_tasks/entry_point_eligibility_manager.cc
+@@ -36,6 +36,12 @@ EntryPointEligibilityManager::EntryPointEligibilityManager(
+       scoped_unowned_user_data_(
+           browser_window_interface->GetUnownedUserDataHost(),
+           *this) {
++  ObserveProfileServices();
++  entry_points_are_eligible_ = AreEntryPointsEligible();
++  is_pinning_eligible_ = IsPinningEligible(profile_);
++}
++
++void EntryPointEligibilityManager::ObserveProfileServices() {
+   ContextualTasksUiService* const contextual_tasks_ui_service =
+       ContextualTasksUiServiceFactory::GetForBrowserContext(profile_);
+   if (contextual_tasks_ui_service) {
+@@ -66,8 +72,21 @@ EntryPointEligibilityManager::EntryPointEligibilityManager(
+                                 MaybeNotifyEntryPointEligibilityChanged,
+                             base::Unretained(this)));
+   }
+-  entry_points_are_eligible_ = AreEntryPointsEligible();
+-  is_pinning_eligible_ = IsPinningEligible(profile_);
++}
++
++void EntryPointEligibilityManager::PauseForAuxProfileSwitch() {
++  eligibility_subscription_ = {};
++  aim_eligibility_subscription_ = {};
++  pref_change_registrar_.Reset();
++}
++
++void EntryPointEligibilityManager::RebindForAuxProfileSwitch(Profile* profile) {
++  profile_ = profile;
++  ObserveProfileServices();
++}
++
++void EntryPointEligibilityManager::FinishForAuxProfileSwitch() {
++  MaybeNotifyEntryPointEligibilityChanged();
+ }
+ 
+ EntryPointEligibilityManager::~EntryPointEligibilityManager() = default;

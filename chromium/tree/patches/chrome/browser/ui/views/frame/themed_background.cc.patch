@@ -1,0 +1,444 @@
+diff --git a/chrome/browser/ui/views/frame/themed_background.cc b/chrome/browser/ui/views/frame/themed_background.cc
+index 169aee34fb3855b3e85fc99725013a2259290e08..e67450cc480180236f55dbbbfc0d1f834c3ed672 100644
+--- a/chrome/browser/ui/views/frame/themed_background.cc
++++ b/chrome/browser/ui/views/frame/themed_background.cc
+@@ -4,9 +4,17 @@
+ 
+ #include "chrome/browser/ui/views/frame/themed_background.h"
+ 
++#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
++
+ #include <optional>
+ 
++#include <algorithm>
++
++#include "base/no_destructor.h"
++#include "base/numerics/safe_conversions.h"
++
+ #include "chrome/browser/themes/theme_properties.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+@@ -15,7 +23,49 @@
+ #include "ui/base/theme_provider.h"
+ #include "ui/color/color_id.h"
+ #include "ui/color/color_provider.h"
++#include "ui/gfx/aux_continuous_corners.h"
++#include "ui/gfx/geometry/rrect_f.h"
+ #include "ui/gfx/canvas.h"
++#include "ui/gfx/color_utils.h"
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
++#include "chrome/browser/ui/side_panel/side_panel_ui.h"
++#include "chrome/browser/ui/views/frame/multi_contents_background_view.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "third_party/skia/include/core/SkMatrix.h"
++#include "third_party/skia/include/core/SkRRect.h"
++#include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/gfx/scoped_canvas.h"
++#include "ui/views/widget/widget.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/frame/main_background_region_view.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#include "cc/paint/paint_flags.h"
++#include "cc/paint/paint_shader.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/color/color_provider_key.h"
++#include "ui/gfx/image/image_skia.h"
++#include "ui/gfx/image/image_skia_rep.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/render_frame_host.h"
++#include "extensions/common/constants.h"
++#include "ui/native_theme/native_theme.h"
++#include "ui/views/view_utils.h"
++#include "ui/base/class_property.h"
++#include "ui/views/view_class_properties.h"
++#include "ui/gfx/geometry/rect.h"
++#endif
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// The window-sized surface a view last painted the backdrop over, in the
++// view's coordinates (PaintAuxBackdrop).
++DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(gfx::Rect, kAuxBackdropSurfaceKey)
++#endif
+ 
+ namespace {
+ 
+@@ -45,8 +95,179 @@ std::pair<int, ui::ColorId> GetThemeChoiceInfo(
+   }
+ }
+ 
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++std::string ActiveSpace(const BrowserView* browser_view) {
++  return aux::AuxOrganizationWindowController::ThemeSpaceIdFor(
++      const_cast<BrowserView*>(browser_view)->browser());
++}
++
++// A fixed 96 DIP tile of fine monochrome grain, one speck per device pixel on
++// both 1x and 2x displays. Its alpha is scaled per theme.
++SkBitmap GrainBitmap(int size, uint32_t seed) {
++  SkBitmap bitmap;
++  bitmap.allocN32Pixels(size, size);
++  for (int y = 0; y < size; ++y) {
++    for (int x = 0; x < size; ++x) {
++      seed = seed * 1664525u + 1013904223u;
++      const uint8_t alpha = (seed >> 24) & 0x7f;
++      const uint8_t value = (seed >> 16) & 1 ? 0xff : 0x00;
++      *bitmap.getAddr32(x, y) = SkPreMultiplyARGB(alpha, value, value, value);
++    }
++  }
++  bitmap.setImmutable();
++  return bitmap;
++}
++const gfx::ImageSkia& GrainTile() {
++  static const base::NoDestructor<gfx::ImageSkia> tile([] {
++    constexpr int kSize = 96;
++    gfx::ImageSkia image(gfx::ImageSkiaRep(GrainBitmap(kSize, 0x41555821), 1.f));
++    image.AddRepresentation(gfx::ImageSkiaRep(GrainBitmap(kSize * 2, 0x41555822), 2.f));
++    image.MakeThreadSafe();
++    return image;
++  }());
++  return *tile;
++}
++
++std::optional<aux_theme::Backdrop> AuxBackdrop(const views::View* view,
++                                               const BrowserView* browser_view) {
++  const bool dark = view->GetWidget() &&
++      view->GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++  if (view->GetNativeTheme()->preferred_contrast() ==
++      ui::NativeTheme::PreferredContrast::kMore)
++    return std::nullopt;
++  return aux_theme::GetBackdrop(browser_view->GetProfile(), ActiveSpace(browser_view), dark);
++}
++
++// The whole window in `view`'s coordinates: where the backdrop is laid out.
++gfx::Rect AuxBackdropSurface(const views::View& view, const BrowserView& browser_view) {
++  gfx::Point origin;
++  views::View::ConvertPointToTarget(&view, &browser_view, &origin);
++  return gfx::Rect(-origin.x(), -origin.y(), browser_view.width(), browser_view.height());
++}
++
++// A Space's backdrop: an Aura theme's light across the whole window, then
++// grain. Both are laid out in BrowserView coordinates so the
++// sidebar, corners and toolbar read as one surface.
++bool PaintAuxBackdrop(gfx::Canvas* canvas, const views::View* view,
++                      const BrowserView* browser_view, SkColor flat,
++                      const std::optional<aux_theme::Backdrop>& backdrop) {
++  const bool dark = view->GetWidget() &&
++      view->GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++  if (!backdrop)
++    return false;
++  const gfx::Rect surface = AuxBackdropSurface(*view, *browser_view);
++  // Kept, so the view is repainted once it moves (RepaintMovedAuxBackdrops).
++  const_cast<views::View*>(view)->SetProperty(kAuxBackdropSurfaceKey, surface);
++  const gfx::Point origin(-surface.x(), -surface.y());
++  const gfx::Rect bounds = view->GetLocalBounds();
++  // A see-through surface is the opaque backdrop, grain and all, shown at the
++  // surface's opacity in one layer, as the sidebar's is (custom_corners.cc).
++  // Drawn straight at that opacity the grain stayed at full strength, so the
++  // gutter around the page card read grainier than the sidebar beside it.
++  const SkAlpha opacity = SkColorGetA(flat);
++  flat = SkColorSetA(flat, SK_AlphaOPAQUE);
++  if (opacity != SK_AlphaOPAQUE)
++    canvas->SaveLayerAlpha(opacity, bounds);
++  if (backdrop->colors.size() >= 2) {
++    ThemedBackground::PaintAura(canvas, gfx::RectF(surface), backdrop->colors, backdrop->aura,
++                                dark, browser_view->GetMirrored());
++  } else {
++    canvas->DrawColor(flat);
++  }
++  if (backdrop->grain > 0) {
++    cc::PaintFlags grain;
++    grain.setAlphaf(std::min(1.0f, backdrop->grain * 0.4f));
++    canvas->SaveLayerWithFlags(grain);
++    const auto& tile = GrainTile();
++    canvas->TileImageInt(tile, origin.x(), origin.y(), bounds.x(), bounds.y(),
++                         bounds.width(), bounds.height());
++    canvas->Restore();
++  }
++  if (opacity != SK_AlphaOPAQUE)
++    canvas->Restore();
++  return true;
++}
++#endif
++
+ }  // namespace
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// static
++void ThemedBackground::PaintAura(gfx::Canvas* canvas, const gfx::RectF& surface,
++                                 const std::vector<SkColor>& shades,
++                                 const aux_theme::Aura& aura, bool dark, bool mirrored,
++                                 AuraLayout layout) {
++  canvas->DrawColor(shades.front());
++  if (shades.size() < 2)
++    return;
++  const SkColor core = shades.back();
++  const SkColor halo = shades.size() > 2 ? shades[1] : core;
++  const float strength = static_cast<float>(aura.glow);
++  const auto with = [](SkColor color, float alpha) {
++    SkColor4f c = SkColor4f::FromColor(color);
++    c.fA = alpha;
++    return c;
++  };
++  // One soft ellipse of light: centered at (x, y) as fractions of the surface
++  // from its leading edge, with radii as fractions of its size, each stop's
++  // alpha scaled by `scale`.
++  const auto glow = [&](float x, float y, float rx, float ry, float scale,
++                        std::vector<SkColor4f> colors, std::vector<float> stops) {
++    if (scale <= 0)
++      return;
++    for (auto& color : colors) color.fA *= scale;
++    const float cx = surface.x() + surface.width() * (mirrored ? 1 - x : x);
++    const float cy = surface.y() + surface.height() * y;
++    SkMatrix matrix = SkMatrix::Translate(cx, cy);
++    matrix.preScale(std::clamp(surface.width() * rx, 1.f, 1600.f),
++                    std::max(surface.height() * ry, 1.f));
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    // Soft light over a wide area bands without it; the grain hides the rest.
++    flags.setDither(true);
++    flags.setShader(cc::PaintShader::MakeRadialGradient(
++        SkPoint::Make(0, 0), 1, colors.data(), stops.data(),
++        static_cast<int>(colors.size()), SkTileMode::kClamp,
++        SkGradient::Interpolation(), 0, &matrix));
++    canvas->DrawRect(surface, flags);
++  };
++  const float origin = aura.origin == aux_theme::Aura::Origin::kCenter     ? 0.5f
++                       : aura.origin == aux_theme::Aura::Origin::kTrailing ? 0.94f
++                                                                           : 0.06f;
++  const SkColor between = color_utils::AlphaBlend(core, halo, SkAlpha{0x80});
++  const SkColor rim = dark ? halo : SK_ColorWHITE;
++  if (layout == AuraLayout::kTile) {
++    // The whole tile is the light: the core low on the chosen side, the halo
++    // filling the rest, as the theme's own window glows.
++    glow(0.32f + (origin - 0.06f) * (0.36f / 0.88f), 0.86f, 0.95f, 1.05f, strength,
++         {with(core, 1), with(between, 0.85f), with(halo, 0.55f), with(halo, 0.15f)},
++         {0, 0.30f, 0.62f, 1});
++    if (aura.rim)
++      glow(0.5f, -0.1f, 1.1f, 0.5f, 1, {with(rim, dark ? 0.18f : 0.5f), with(halo, 0)}, {0, 1});
++    return;
++  }
++  // The core and its halo rising from the bottom edge at the chosen corner.
++  // The light fades out `height` of the way up the window and reaches
++  // `spread` of its width to each side.
++  constexpr float kCenterY = 1.06f;
++  constexpr float kFadeStop = 0.92f;
++  const float ry = (kCenterY - 1 + static_cast<float>(aura.height)) / kFadeStop;
++  glow(origin, kCenterY, static_cast<float>(aura.spread), ry, strength,
++       {with(core, 1), with(between, 0.82f), with(halo, 0.52f), with(halo, 0.2f),
++        with(halo, 0)},
++       {0, 0.24f, 0.48f, 0.70f, kFadeStop});
++  // A second, fainter pool of the halo along the bottom edge, across from it.
++  glow(origin < 0.5f ? 0.72f : origin > 0.5f ? 0.28f : 0.5f, 1.14f, 0.6f, 0.5f, strength,
++       {with(halo, 0.55f), with(halo, 0)}, {0, 0.78f});
++  // A rim of light along the top, as on lit glass: the halo in the dark,
++  // daylight in the light.
++  if (aura.rim)
++    glow(0.5f, -0.08f, 1.2f, 0.26f, 1, {with(rim, dark ? 0.10f : 0.45f), with(halo, 0)},
++         {0, 0.70f});
++}
++#endif
++
+ ThemedBackground::ThemedBackground(BrowserView* browser_view,
+                                    ThemeChoice theme_choice)
+     : browser_view_(browser_view), theme_choice_(theme_choice) {}
+@@ -110,10 +331,189 @@ void ThemedBackground::PaintBackground(gfx::Canvas* canvas,
+   bool painted =
+       PaintThemeCustomImage(canvas, view, browser_view, theme_choice);
+   if (!painted) {
+-    canvas->DrawColor(view->GetColorProvider()->GetColor(
+-        GetThemeChoiceInfo(theme_choice, view).second));
++    SkColor color = view->GetColorProvider()->GetColor(
++        GetThemeChoiceInfo(theme_choice, view).second);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#if BUILDFLAG(IS_MAC)
++    // The visible bookmarks row is part of the same top-container surface.
++    // Its parent already paints the continuous window surface (including in
++    // themed regular windows and Incognito); another bookmark-row fill would
++    // create a separate strip/double tint.
++    if (theme_choice == ThemeChoice::kToolbarTheme &&
++        views::IsViewClass<BookmarkBarView>(view) && view->parent() &&
++        views::IsViewClass<TopContainerView>(view->parent()) &&
++        browser_view->ShouldDrawVerticalTabStrip() &&
++        view->GetNativeTheme()->preferred_contrast() !=
++            ui::NativeTheme::PreferredContrast::kMore) {
++      return;
++    }
++#endif
++    // With navigation in the sidebar, the toolbar is part of the sidebar and
++    // shows its surface rather than painting a second one.
++    if (theme_choice == ThemeChoice::kToolbarTheme && view == browser_view->toolbar() &&
++        browser_view->toolbar()->IsAuxSidebarNavigationLayout()) {
++      return;
++    }
++    // With tabs across the top, the top container (the toolbar and the rows
++    // under it) is the top of the page card. It paints the card's surface once,
++    // rounded at its upper corners where the strip the frame paints shows; the
++    // toolbar and the bookmarks row in it paint nothing, so a see-through card
++    // is one even surface with no second layer of the shade.
++    const bool aux_top_card =
++        theme_choice == ThemeChoice::kToolbarTheme && !browser_view->ShouldDrawVerticalTabStrip();
++    const bool aux_card_top = aux_top_card && views::IsViewClass<TopContainerView>(view);
++    if (aux_top_card && view->parent() && views::IsViewClass<TopContainerView>(view->parent()) &&
++        (view == browser_view->toolbar() || views::IsViewClass<BookmarkBarView>(view))) {
++      return;
++    }
++    // The frame paints the window surface behind the toolbar (browser_frame_view_mac.mm);
++    // painted again here, its grain doubled and the toolbar read as a band. Only a top
++    // container lifted into its own window (full screen) paints its surface itself.
++    if (aux_card_top && view->GetWidget() == browser_view->GetWidget()) {
++      return;
++    }
++    gfx::ScopedCanvas aux_card_corners(canvas);
++    if (aux_card_top && browser_view->GetTabStripVisible() && !browser_view->IsFullscreen()) {
++      const SkRRect card = AuxToolbarShape(browser_view, view, view->GetLocalBounds());
++      canvas->sk_canvas()->clipPath(gfx::ContinuousRoundRectPath(gfx::RRectF(card)), SkClipOp::kIntersect, true);
++    }
++    // The Agent panel has its own single native tint. Do not put Chromium's
++    // opaque main-region matte behind it, including beside ordinary web pages.
++    const auto* panel_ui = SidePanelUI::From(browser_view->browser());
++    if (views::IsViewClass<MainBackgroundRegionView>(view) && panel_ui &&
++        panel_ui->IsSidePanelEntryShowing(SidePanelEntryKey(
++            SidePanelEntryId::kExtension, aux::kAgentExtensionId)) &&
++        !view->GetWidget()->GetCustomTheme() &&
++        view->GetNativeTheme()->preferred_contrast() !=
++            ui::NativeTheme::PreferredContrast::kMore) {
++      return;
++    }
++    // Every window surface is the one shade, the same on Aux's pages and on
++    // the web, and the shade tints the glass when windows show it. The sidebar
++    // takes its opacity from the layout, which fades it during expand-on-hover.
++    // Frosted is one material from edge to edge, so with tabs across the top
++    // the toolbar and its row are the bare glass too, as the sidebar is; in
++    // the other styles the toolbar stays the opaque surface over the page.
++    // The card's top is the same see-through surface as the edge around the
++    // page, backdrop and all, so the two read as one.
++    // In full screen nothing is behind the window, so it is all at full
++    // strength (aux_theme::GlassWindow(window)).
++    const views::Widget* const window = browser_view->GetWidget();
++    if ((theme_choice == ThemeChoice::kFrameTheme || aux_theme::FrostedWindow(window) ||
++         aux_card_top) &&
++        aux_theme::GlassWindow(window) && view != browser_view->vertical_tab_strip_region_view())
++      // With tabs in the sidebar the surface is the sidebar's own, at the
++      // opacity the layout gives the sidebar, so the frame matches it all the
++      // way round.
++      color = SkColorSetA(
++          color, static_cast<SkAlpha>(
++                     (browser_view->ShouldDrawVerticalTabStrip()
++                          ? aux_theme::GlassSidebarSurfaceOpacity()
++                          : aux_theme::GlassSurfaceOpacity()) *
++                     255));
++    if ((theme_choice == ThemeChoice::kFrameTheme || aux_card_top) &&
++        PaintAuxBackdrop(canvas, view, browser_view, color, AuxBackdrop(view, browser_view))) {
++      return;
++    }
++#endif
++    canvas->DrawColor(color);
++  }
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// static
++SkRRect ThemedBackground::AuxToolbarShape(const BrowserView* browser_view,
++                                          const views::View* target,
++                                          const gfx::Rect& toolbar_bounds) {
++  // Through the screen: on macOS the top container can be in its own widget
++  // (full screen and the way out of it), which a view-to-view conversion
++  // across widgets does not allow.
++  const gfx::Rect window = views::View::ConvertRectFromScreen(
++      target, browser_view->GetBoundsInScreen());
++  const SkScalar radius = browser_view->IsFullscreen() ? 0 : aux::frame_metrics::CardRadius();
++  const SkScalar left = toolbar_bounds.x() == window.x() ? radius : 0;
++  const SkScalar right = toolbar_bounds.right() == window.right() ? radius : 0;
++  const SkVector radii[4] = {{left, left}, {right, right}, {0, 0}, {0, 0}};
++  SkRRect shape;
++  shape.setRectRadii(gfx::RectToSkRect(toolbar_bounds), radii);
++  return shape;
++}
++
++// static
++void ThemedBackground::PaintAuxWindowSurface(gfx::Canvas* canvas, const views::View* view,
++                                             const BrowserView* browser_view) {
++  PaintBackground(canvas, view, browser_view, ThemeChoice::kFrameTheme);
++}
++// static
++bool ThemedBackground::HasAuxBackdrop(const views::View* view,
++                                      const BrowserView* browser_view) {
++  return AuxBackdrop(view, browser_view).has_value();
++}
++
++// static
++void ThemedBackground::PaintAuxPageCard(gfx::Canvas* canvas, const views::View* view,
++                                        const BrowserView* browser_view) {
++  const SkColor shade = view->GetColorProvider()->GetColor(kColorToolbar);
++  if (!PaintAuxBackdrop(canvas, view, browser_view, shade, AuxBackdrop(view, browser_view)))
++    canvas->DrawColor(shade);
++}
++
++// static
++void ThemedBackground::PaintAuxSpacePreview(gfx::Canvas* canvas, const views::View* view,
++                                             const BrowserView* browser_view, Profile* profile,
++                                             std::string_view space_id, SkAlpha opacity) {
++  if (!opacity || view->GetNativeTheme()->preferred_contrast() ==
++                      ui::NativeTheme::PreferredContrast::kMore) {
++    return;
+   }
++  const bool dark = view->GetWidget() &&
++      view->GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++  const auto backdrop = aux_theme::GetBackdrop(profile, space_id, dark);
++  const SkColor shade = SkColorSetA(aux_theme::FrameShade(profile, space_id, dark), opacity);
++  if (!PaintAuxBackdrop(canvas, view, browser_view, shade, backdrop))
++    canvas->DrawColor(shade);
++}
++
++void ThemedBackground::RepaintMovedAuxBackdrops(BrowserView& browser_view) {
++  const auto repaint = [&browser_view](const auto& self, views::View* view) -> void {
++    if (const gfx::Rect* painted = view->GetProperty(kAuxBackdropSurfaceKey);
++        painted && *painted != AuxBackdropSurface(*view, browser_view)) {
++      view->SchedulePaint();
++    }
++    for (views::View* child : view->children())
++      self(self, child);
++  };
++  views::Widget* const widgets[] = {
++    browser_view.GetWidget(),
++#if BUILDFLAG(IS_MAC)
++    browser_view.overlay_widget(),
++    browser_view.tab_overlay_widget(),
++#endif
++  };
++  for (views::Widget* widget : widgets) {
++    if (widget && widget->GetRootView())
++      repaint(repaint, widget->GetRootView());
++  }
++}
++
++void ThemedBackground::RepaintAuxWindowSurface(views::Widget& widget) {
++  views::View* root = widget.GetRootView();
++  if (!root) return;
++  root->SchedulePaint();
++  const auto repaint = [](const auto& self, views::View* view) -> void {
++    for (views::View* child : view->children()) {
++      // Every layer, not only the ones with a background: the tabs across the
++      // top paint the card's surface themselves (the selected tab) inside a
++      // layer that has none, so a change of theme or material left them drawn
++      // in the old one beside a toolbar already in the new.
++      if (child->layer())
++        child->SchedulePaint();
++      self(self, child);
++    }
++  };
++  repaint(repaint, root);
+ }
++#endif
+ 
+ std::optional<SkColor> ThemedBackground::GetBackgroundColor(
+     const views::View* view,

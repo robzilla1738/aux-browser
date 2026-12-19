@@ -1,0 +1,1173 @@
+
+/* ---- The omnibox's list (7.2): Spotlight's results, a pane of its own 8 under the capsule, as wide as it. It rises
+   into place as it appears. */
+
+.nt-list {
+  /* The room under the capsule, measured as the pane appears and when the window resizes (Results.tsx). */
+  --aux-nt-room: 400px;
+  position: absolute;
+  top: 8px;
+  right: 0;
+  left: 0;
+  z-index: 100;
+  /* A pane (tokens.css), as the browser's own address dropdown is, with the field's corner, as the command bar's panel.
+     Its hairline and padding set the rows 6 in, so they are the corner less 6, and each icon's centre is 26 in, under
+     the capsule's magnifier. */
+  padding: calc(var(--aux-field-inset) - 1px);
+  overflow: hidden;
+  border-radius: calc(var(--aux-field-corner) * var(--aux-corner-extent));
+  transition:
+    opacity 160ms var(--aux-ease-settle),
+    translate 160ms var(--aux-ease-settle),
+    scale 160ms var(--aux-ease-settle);
+  transform-origin: top center;
+}
+
+@starting-style {
+  .nt-list {
+    opacity: 0;
+    translate: 0 -4px;
+    scale: 0.985;
+  }
+}
+
+.nt-list__rows {
+  /* Room for the most rows shown since typing began (Results.tsx, useTypingFloor), given back smoothly once it settles. */
+  --aux-nt-floor-rows: 0;
+  min-height: min(calc(var(--aux-nt-floor-rows) * 36px), 400px, var(--aux-nt-room));
+  max-height: min(400px, var(--aux-nt-room));
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.nt-list__rows[data-giving-back] {
+  transition: min-height 180ms var(--aux-ease-settle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-list__rows[data-giving-back] {
+    transition: none;
+  }
+}
+
+.nt-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding-block: 0;
+  padding-inline: 8px 14px;
+  box-sizing: border-box;
+  border-radius: calc(calc(var(--aux-field-corner) - var(--aux-field-inset)) * var(--aux-corner-extent));
+  font: var(--aux-weight-medium) 15px / 20px var(--aux-font);
+  cursor: pointer;
+}
+
+.nt-row[aria-selected='true'] {
+  background: var(--aux-pane-row);
+}
+
+.nt-row:active {
+  background: var(--aux-pane-row-pressed);
+}
+
+.nt-row__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--aux-muted-text);
+}
+
+.nt-row__favicon {
+  border-radius: calc(var(--aux-radius-xs) * var(--aux-corner-extent));
+}
+
+.nt-row__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nt-row__first {
+  color: var(--aux-primary);
+}
+
+/* What the browser says of the row (a page's address, the search engine) follows its name, quieter. */
+.nt-row__second {
+  margin-inline-start: 4px;
+  color: var(--aux-muted-text);
+  font-weight: var(--aux-weight-regular);
+}
+
+/* A bookmark's mark, at the row's end. */
+.nt-row__kind {
+  flex: none;
+  color: var(--aux-muted-text);
+}
+
+.nt-row__text b {
+  color: var(--aux-text);
+  font-weight: 600;
+  /* Each emphasized letter gives back what its weight adds to its width (measured on Geist: 0.21 px a letter at 15 from
+     500 to 600, 0.42 from 400 in the second run), so a letter turning bold as it is typed leaves the words after it where
+     they were, within a few hundredths of a pixel, and every row keeps its own natural spacing at rest. */
+  letter-spacing: -0.014em;
+}
+
+.nt-row__second b {
+  letter-spacing: -0.028em;
+}
+
+/* What Return does on the selected row, quiet at its right as Spotlight's shortcut hints, where no button is there. */
+.nt-row[aria-selected='true']:not(:has(button))::after {
+  flex: none;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-regular) 15px / 1 var(--aux-font);
+  content: '↩' / '';
+}
+
+.nt-row__delete {
+  flex: none;
+  margin-inline-end: -6px;
+}
+
+/* ---- The scope chip (7.4) and the overlay (7.3) */
+
+.nt-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  margin: 4px 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in oklab, var(--aux-brand) 20%, transparent);
+  color: var(--aux-brand-content);
+  font: var(--aux-weight-medium) 14px / 20px var(--aux-font);
+}
+
+.nt-scope-chip svg:last-child {
+  opacity: 0.6;
+}
+
+.nt-scope-chip:hover svg:last-child {
+  opacity: 1;
+}
+
+/* Over the field with its metrics (first-frame.css): 17/26, 5 by 4 in. */
+.nt-overlay__text {
+  padding: 5px 4px;
+  font: 400 17px / 26px var(--aux-font);
+  white-space: pre;
+}
+
+.nt-overlay__typed {
+  visibility: hidden;
+}
+
+.nt-overlay__rest {
+  color: var(--aux-muted-text);
+}
+
+/* A row chosen from the keyboard shows its text over the typed text, which stays underneath. */
+.nt-field[data-covered] {
+  color: transparent;
+}
+
+.nt-overlay__text--row {
+  color: var(--aux-text);
+}
+
+.nt-omnibox[data-busy] {
+  opacity: 0.7;
+}
+
+/* The recording takes the field's line in the card, over the field and the switch; Aux's row stays under it. */
+.nt-card:has(> .composer-dictation) > :not(.composer-dictation, .nt-panel) {
+  display: none;
+}
+
+.nt-card > .composer-dictation {
+  grid-area: 1 / 1 / 5 / -1;
+  position: static;
+  order: -1;
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+}
+
+/* ---- What Aux's card says under its line (8): it opens with the mode, its height and opacity over one short eased
+   time, and the card grows with it only while it holds something. Closed it is inert (Around.tsx).
+   Reduced motion makes every transition instant (tokens.css). */
+.nt-ask {
+  display: grid;
+  grid-template-rows: 0fr;
+  container: nt-ask / inline-size;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--aux-nt-time) var(--aux-ease-settle),
+    opacity var(--aux-nt-time) var(--aux-ease-settle);
+}
+
+.nt-ask[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.nt-ask__inside {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nt-ask__attachments {
+  padding: 8px 0 4px;
+}
+
+.nt-ask__attachments .chip {
+  --aux-chip-width: min(180px, 100cqi);
+}
+
+/* The microphone and Send on the card's line, 2 apart, before the mode switch. */
+.nt-line-part {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nt-end .nt-line-part {
+  margin-inline: 2px;
+}
+
+/* With a Project chosen, or a folder to work in, the + carries its name (and the folder), so it takes the lead's place on
+   the line and the field starts after it rather than under it. */
+:root[data-new-tab-mode='ask'] .nt-card:has(.nt-plus .composer-trigger--plus) .nt-lead {
+  display: none;
+}
+
+:root[data-new-tab-mode='ask'] .nt-card:has(.nt-plus .composer-trigger--plus) .nt-plus {
+  position: static;
+  flex: none;
+  width: auto;
+  min-width: 28px;
+  /* The field, dictation and switch share this line until the split puts them below. */
+  max-width: min(50%, 100% - 300px);
+}
+
+.nt-plus .nt-line-part,
+.nt-plus .composer-trigger--plus {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.nt-plus .composer-trigger--plus > svg {
+  flex: none;
+}
+
+/* A project belongs to Aux. Its name must not protrude into Search's other controls. */
+:root[data-new-tab-mode='search'] .nt-plus .composer-trigger--plus {
+  padding-inline: 0;
+  justify-content: center;
+}
+
+:root[data-new-tab-mode='search'] .nt-plus .composer-trigger--plus :is(.composer-trigger__detail, .composer-trigger__chevron) {
+  display: none;
+}
+
+:root[data-new-tab-mode='search'] .nt-plus .composer-trigger__label {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+}
+
+/* A narrow page keeps only the Project's name on the +, so the field keeps room to type (the trigger's title has the
+   folder whole). */
+@media (max-width: 639.98px) {
+  :root[data-new-tab-mode='ask'] .nt-plus .composer-trigger--plus .composer-trigger__detail {
+    display: none;
+  }
+}
+
+@media (max-width: 479.98px) {
+  :root[data-new-tab-mode='ask'] .nt-card:has(.nt-plus .composer-trigger--plus) .nt-plus {
+    max-width: 100%;
+  }
+  .nt-plus .composer-trigger__chevron { display: none; }
+}
+
+/* Under the card in Aux mode, the access at the start and the model at the end as plain text (ControlsBelow): a 28 row
+   4 under the card, the first glyph centred under the card's + (26 in) and the last under Send. It opens and closes
+   with the card's row. */
+.nt-below {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-inline: 16px;
+  container: nt-below / inline-size;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--aux-nt-time) var(--aux-ease-settle),
+    opacity var(--aux-nt-time) var(--aux-ease-settle);
+}
+
+.nt-below[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.nt-below__inside {
+  min-height: 0;
+  overflow: clip;
+  overflow-clip-margin: 3px;
+}
+
+.nt-below .composer-below {
+  padding-inline: 11px;
+}
+
+/* Files dragged over the card in Aux mode (8): what the card holds fades out, the card keeps its size, and one centred
+   line says where the drop goes, led by its glyph, on a faint wash of the accent inside a 1 px accent edge on the card's
+   curve. The row under the card stays. */
+.nt-card:has(> .nt-drop) > :not(.nt-drop) {
+  opacity: 0;
+  transition: opacity 120ms var(--aux-ease);
+}
+
+.nt-drop {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-inline: 16px;
+  border-radius: inherit;
+  background: color-mix(in oklab, var(--aux-brand) 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--aux-brand) 55%, transparent);
+  color: var(--aux-text);
+  /* The composer's drop target's weight (composer.css .composer-drop), so the two read as one. */
+  font: var(--aux-weight-medium) var(--aux-text-small);
+  text-align: center;
+  pointer-events: none;
+  transition: opacity 120ms var(--aux-ease);
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.nt-drop > svg {
+  flex: none;
+}
+
+.nt-below .composer-trigger {
+  height: 28px;
+  padding-inline: 8px;
+  font-size: 13px;
+}
+
+.nt-below .composer-trigger > svg:not(.composer-trigger__chevron, .composer-trigger__mark) {
+  width: 16px;
+  height: 16px;
+}
+
+/* A narrow row keeps its controls on the one line by dropping words, not controls: under 500 the Project and the
+   access are their icons (their names stay for a screen reader), under 380 the model is its provider's mark. Narrower
+   still, the row wraps, so nothing is ever cut. */
+@container nt-below (width < 500px) {
+  .nt-below .composer-trigger:not(.composer-trigger--model, .composer-trigger--thinking) .composer-trigger__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@container nt-below (width < 380px) {
+  .nt-below .composer-trigger--model:has(.composer-trigger__mark, .provider-logo, svg:not(.composer-trigger__chevron)) .composer-trigger__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* Keep Send's shadow and keyboard outline intact as its slot grows.
+   When empty, the slot takes no space and the control is inert. */
+.nt-send {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  width: 32px;
+  transition:
+    width var(--aux-nt-time) var(--aux-ease-settle),
+    opacity var(--aux-nt-time) var(--aux-ease-settle),
+    scale var(--aux-nt-time) var(--aux-ease-settle);
+}
+
+.nt-send > .kit-button {
+  width: 32px;
+  height: 32px;
+}
+
+.nt-send[data-shown='false'] {
+  width: 0;
+  opacity: 0;
+  scale: 0.6;
+}
+
+.nt-ask__status {
+  margin: 0;
+  padding: 6px 6px 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+@media (min-width: 640px) {
+  .nt-notice { margin-inline: 32px; }
+}
+
+/* ---- The chips and the agent line (10) */
+
+/* The chips sit 24 under the capsule, over the room the omnibox keeps for Aux mode (first-frame.css). In Aux mode they
+   step down by that room to sit 24 under the grown card, as a move and not a margin: the column's height is then the
+   same in both modes, so the mark and the field stay exactly where they are when the mode changes. A card grown past
+   its room, by attachments or lines, still pushes them. That room is the omnibox's own box, and a positioned one, so the
+   chips are positioned too: later in the page, they are then the ones a press over it reaches (unpositioned they were
+   under it, and only their last 2 took a click). */
+.nt-chips {
+  position: relative;
+  max-width: 800px;
+  margin: calc(-24px - var(--aux-nt-ask-grow)) auto 24px;
+  padding-inline: 32px;
+  /* With the step out while the command bar is open (first-frame.css). */
+  transition:
+    translate var(--aux-nt-time) var(--aux-ease-settle),
+    opacity 120ms var(--aux-ease-settle),
+    visibility 120ms;
+}
+
+:root[data-new-tab-mode='ask'] .nt-chips {
+  translate: 0 var(--aux-nt-ask-grow);
+}
+
+/* Narrow, the chips take the column's width, as the capsule does (first-frame.css). */
+@media (max-width: 639.98px) {
+  .nt-chips {
+    padding-inline: 0;
+  }
+}
+
+.nt-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.nt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  white-space: nowrap;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--aux-secondary);
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 14px / 20px var(--aux-font);
+}
+
+.nt-chip-row[aria-hidden] {
+  pointer-events: none;
+}
+.nt-chip.kit-skeleton {
+  color: transparent;
+  user-select: none;
+  background: var(--aux-muted);
+}
+
+.nt-chip:hover {
+  background: var(--aux-accent);
+  color: var(--aux-text);
+}
+
+.nt-chip:focus-visible {
+  outline: var(--aux-focus-outline);
+}
+
+.nt-chip--hide {
+  justify-content: center;
+  width: 32px;
+  padding: 0;
+  background: none;
+}
+
+.nt-status {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--aux-muted-text);
+}
+
+.nt-status button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aux-text);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ---- The nudges (11) */
+
+.nt-nudges {
+  width: 100%;
+  max-width: 672px;
+  margin-inline: auto;
+  padding-inline: 16px;
+  box-sizing: border-box;
+  container: nt-nudges / inline-size;
+}
+
+.nt-nudge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 48px;
+  margin-bottom: 4px;
+  padding-inline: 10px;
+  border-radius: calc(var(--aux-radius-xl) * var(--aux-corner-extent));
+}
+
+.nt-nudge--card {
+  gap: 12px;
+  height: auto;
+  min-height: 60px;
+  margin-bottom: 40px;
+  padding-inline: 12px;
+  background: var(--aux-surface-1);
+  box-shadow: 0 0 0 0.5px var(--aux-border-strong), var(--aux-shadow-lg);
+}
+
+.nt-nudge__tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: calc(8px * var(--aux-corner-extent));
+  background: var(--aux-muted);
+  color: var(--aux-muted-text);
+  box-shadow: inset 0 0 0 0.5px var(--aux-border-strong);
+}
+
+.nt-nudge__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nt-nudge__text span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nt-nudge__text span:first-child {
+  color: var(--aux-text);
+  font-weight: var(--aux-weight-medium);
+}
+
+.nt-nudge__text span:last-child {
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 13px / 18px var(--aux-font);
+}
+
+/* Narrow, a card stacks: the tile with Dismiss at its end, then the words at the card's width, then the action, so the
+   words are never squeezed to nothing and Dismiss never leaves the card. */
+@container nt-nudges (width < 400px) {
+  .nt-nudge--card {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding-block: 12px;
+  }
+
+  .nt-nudge--card .nt-nudge__text {
+    flex-basis: 100%;
+    order: 1;
+  }
+
+  .nt-nudge--card .nt-nudge__text span {
+    white-space: normal;
+  }
+
+  .nt-nudge--card > .kit-button--outline {
+    order: 2;
+  }
+
+  .nt-nudge--card > .kit-button--icon {
+    margin-inline-start: auto;
+  }
+}
+
+/* ---- The update banner (12) */
+
+.nt-banner {
+  position: fixed;
+  inset-inline-end: 16px;
+  bottom: 16px;
+  z-index: 50;
+  width: 300px;
+  overflow: hidden;
+  border: 1px solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-xl) * var(--aux-corner-extent));
+  background: var(--aux-popover);
+  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 25%);
+}
+
+.nt-banner__cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 5 / 3;
+  object-fit: cover;
+}
+
+.nt-banner__dismiss {
+  position: absolute;
+  top: 10px;
+  inset-inline-end: 10px;
+  backdrop-filter: blur(4px);
+}
+
+.nt-banner__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 16px 16px;
+}
+
+.nt-banner__body h2 {
+  margin: 0;
+  color: var(--aux-primary);
+  font: var(--aux-weight-medium) 18px / 24px var(--aux-font-display);
+}
+
+.nt-banner__body p {
+  margin: 0;
+}
+
+.nt-banner__action {
+  padding: 10px;
+}
+
+.nt-banner__action .kit-button {
+  width: 100%;
+  height: 36px;
+}
+
+/* ---- Incognito (6) */
+
+.nt-incognito {
+  max-width: 768px;
+  margin: 0 auto;
+  padding: 12px 16px;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 12px / 20px var(--aux-font);
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-ask,
+  .nt-below,
+  .nt-chips {
+    transition: none;
+  }
+}
+
+/* Aux mode's field once the composer's editor has taken it over (editor.ts attachRich): it stands where the plain field does,
+   with the plain field's exact type, line and inset so nothing shifts on handover. */
+:root[data-new-tab-mode='ask'][data-new-tab-rich] .nt-field,
+:root:not([data-new-tab-rich]) .nt-rich,
+:root:not([data-new-tab-mode='ask']) .nt-rich {
+  display: none;
+}
+
+.nt-rich .composer-field {
+  min-height: 36px;
+  max-height: 130px;
+  padding: 5px 4px;
+  box-sizing: border-box;
+  font: 400 17px / 26px var(--aux-font);
+}
+
+.nt-rich .aux-pill {
+  height: 22px;
+  margin-block: 2px;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+:root {
+  --aux-nt-reveal: 0;
+  --aux-nt-foot-line: 18px;
+}
+
+/* New chat: the app's new chat (new-chat.tsx), a screen over Home. It comes down as Home goes, a screen apart, so the two
+   are under the fingers together, and goes back up the same way; at rest elsewhere it is out of sight and out of reach,
+   and stays live. Its page leaves the window's ground clear, as Home does, so one ground runs under both. */
+.nt-new {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  translate: 0 calc((-1 - var(--aux-nt-reveal)) * 100%);
+  visibility: hidden;
+}
+
+:root[data-nt-new] .nt-new {
+  visibility: visible;
+}
+
+.nt-new > .app-chat-page > .chat-frame {
+  background: none;
+}
+
+/* Home's head: the hint that New chat is over it ("New chat" over a chevron down), at the top centre, taking no room. */
+.nt-head {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  translate: -50% 0;
+}
+
+.nt-chats {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  translate: 0 calc((1 - var(--aux-nt-reveal)) * 100%);
+  visibility: hidden;
+  scrollbar-width: thin;
+}
+
+:root[data-nt-chats] .nt-chats {
+  visibility: visible;
+}
+
+.nt-sections-hint {
+  --aux-nt-hint-lean: 2px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  padding: 2px 12px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  background: none;
+  color: color-mix(in oklab, var(--aux-muted-text) 50%, transparent);
+  font: var(--aux-weight-medium) 13px / 16px var(--aux-font);
+  transition: color var(--aux-duration) var(--aux-ease);
+}
+
+.nt-sections-hint > svg {
+  transition: translate var(--aux-duration) var(--aux-ease);
+}
+
+.nt-sections-hint:is(:hover, :focus-visible) {
+  color: var(--aux-text);
+}
+
+@media (prefers-contrast: more) {
+  .nt-sections-hint {
+    color: var(--aux-muted-text);
+  }
+}
+
+.nt-sections-hint:is(:hover, :focus-visible) > .lucide-chevron-down {
+  translate: 0 var(--aux-nt-hint-lean);
+}
+
+.nt-sections-hint:is(:hover, :focus-visible) > .lucide-chevron-up {
+  translate: 0 calc(-1 * var(--aux-nt-hint-lean));
+}
+
+.nt-sections-hint:focus-visible {
+  outline: var(--aux-focus-outline);
+}
+
+/* Centred on the foot's line. */
+.nt-foot > .nt-sections-hint {
+  position: absolute;
+  bottom: var(--aux-nt-foot-line);
+  translate: 0 50%;
+}
+
+/* Chats' head, as Home's is: it scrolls away with the list rather than staying over the rows, bare ink having no
+   surface to part them (Escape, a swipe and a scroll go back from anywhere in the list). */
+.nt-sections-hint--back {
+  display: flex;
+  margin: 0 auto;
+  padding-block: 10px 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-sections-hint {
+    --aux-nt-hint-lean: 0px;
+  }
+}
+
+/* ---- Chats: a 720 column, its search and filters, then the chats under day headings. A row is its title, its last line
+   and when; rows are parted by space, and a row lifts on hover. */
+.nt-chats__column {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 720px;
+  margin-inline: auto;
+  padding: 8px 24px 72px;
+}
+
+/* Without the chevron back (New Tab hints off), the column starts where it would under the chevron's 32. */
+.nt-chats > .nt-chats__column:first-child {
+  padding-top: 40px;
+}
+
+.nt-chats__tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.nt-chats__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding-inline: 14px;
+  border-radius: calc(var(--aux-field-radius-compact) * var(--aux-corner-extent));
+  background: linear-gradient(var(--aux-card-wash), var(--aux-card-wash)), var(--aux-field-ground);
+  box-shadow: var(--aux-field-shadow);
+  backdrop-filter: var(--aux-field-blur);
+  color: var(--aux-muted-text);
+}
+
+.nt-chats__search:focus-within {
+  box-shadow: var(--aux-field-shadow-focus);
+}
+
+.nt-chats__search input {
+  flex: 1;
+  min-width: 0;
+  /* The field's own inset as the browser draws it, stated, so a sheet that resets fields (New chat's, which carries the
+     chat's Tailwind base) leaves the words where they are. */
+  padding: 1px 2px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--aux-text);
+  font: 400 15px / 22px var(--aux-font);
+}
+
+.nt-chats__search input::placeholder {
+  color: var(--aux-muted-text);
+}
+
+.nt-chats__projects {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 3px;
+  scrollbar-width: thin;
+}
+
+.nt-chats__projects a {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 85%;
+  text-decoration: none;
+}
+
+.nt-chats__projects span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.nt-chats__day h2 button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.nt-chats__day h2 button:hover { color: var(--aux-text); }
+.nt-chats__day [aria-expanded='false'] svg { rotate: -90deg; }
+.nt-chats__items { display: grid; grid-template-rows: 1fr; }
+.nt-chats__items[inert] { grid-template-rows: 0fr; }
+.nt-chats__items ul { min-height: 0; overflow: clip; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .nt-chats__items { transition: grid-template-rows 180ms var(--aux-ease-settle); }
+  .nt-chats__day h2 svg { transition: rotate 180ms var(--aux-ease-settle); }
+}
+
+.nt-chats__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nt-chats__filters .nt-chip[aria-pressed='true'] {
+  background: var(--aux-accent);
+  color: var(--aux-text);
+}
+
+.nt-chats__day {
+  display: grid;
+  gap: 2px;
+}
+
+.nt-chats__day h2 {
+  margin: 0 0 4px;
+  padding-inline: 12px;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+}
+
+.nt-chats__day ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nt-chats__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 16px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-text);
+  text-align: start;
+  font: inherit;
+}
+
+.nt-chats__row:hover {
+  background: var(--aux-muted);
+}
+
+.nt-chats__row:focus-visible {
+  outline: var(--aux-focus-outline);
+}
+
+.nt-chats__title,
+.nt-chats__preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nt-chats__title {
+  font: var(--aux-weight-medium) 14px / 20px var(--aux-font);
+}
+
+.nt-chats__preview {
+  grid-row: 2;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.nt-chats__when {
+  grid-row: 1;
+  grid-column: 2;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+}
+
+.nt-chats__row:is([data-status='running'], [data-status='suspended']) .nt-chats__when {
+  color: var(--aux-text);
+}
+
+/* While the list loads: a day and its rows as drawn, each line keeping its own height around a bar where its words come. */
+.nt-chats__loading :is(.nt-chats__title, .nt-chats__preview, .nt-chats__when) {
+  display: flex;
+  align-items: center;
+}
+
+.nt-chats__loading :is(.nt-chats__title, .nt-chats__when) {
+  height: 20px;
+}
+
+.nt-chats__loading .nt-chats__preview {
+  height: 16px;
+}
+
+.nt-chats__loading h2 {
+  display: flex;
+  align-items: center;
+  height: 16px;
+}
+
+.nt-chats__loading .nt-chats__row:hover {
+  background: none;
+}
+
+.nt-chats__empty {
+  margin: 24px 0 0;
+  color: var(--aux-muted-text);
+  text-align: center;
+}
+
+.nt-chats__empty button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aux-text);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Home's foot stands over the nudges above it, for Aux 101's card. */
+.nt-foot {
+  z-index: 3;
+}
+
+/* One thing at a time over Home's foot: while Aux 101 or the badge card stands there, the nudges it would cover wait,
+   and come back when it is put away. */
+.nt-content:has(.nt-foot .nt-welcome) .nt-nudges {
+  visibility: hidden;
+}
+
+/* ---- Aux 101 (Welcome.tsx): a card over Home's foot, a pane like the page's popups. Its picture is a halftone of Aux's
+   own art in the theme's colour on a quiet tile, then the title, a line, the step dots and Back and Next. */
+.nt-welcome {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  z-index: 4;
+  width: min(440px, calc(100vw - 32px));
+  padding: 8px 8px 12px;
+  box-sizing: border-box;
+  translate: -50% 0;
+  border: 1px solid var(--aux-pane-edge);
+  border-radius: calc(22px * var(--aux-corner-extent));
+  /* Solid: it stands over the page's foot (the nudges), which would read through a see-through pane. */
+  background: var(--aux-pane-background-solid);
+  color: var(--aux-pane-ink);
+  box-shadow: var(--aux-pane-shadow);
+  animation: nt-welcome-in 240ms var(--aux-ease-settle);
+}
+
+@keyframes nt-welcome-in {
+  from {
+    opacity: 0;
+    translate: -50% 8px;
+  }
+}
+
+/* The step's picture: onboarding's glow tile (kit/art-tile.css), set into the card at the card's own inner corner. It
+   gives way in a shorter window, so the card stays clear of the chips under the field: the card's top rises with the
+   window's foot while the chips, in the centred column, rise half as fast. 50vh - 265px keeps a one-line card 48px
+   under the chips and Aux 101's two lines 28px; 168px from a window 866px tall, 56px at the least. */
+.nt-welcome .nt-welcome__art {
+  height: clamp(56px, calc(50vh - 265px), 168px);
+  border-radius: calc(14px * var(--aux-corner-extent));
+  box-shadow: none;
+}
+
+/* In Aux mode the chips step down by the field's room for Aux (--aux-nt-ask-grow), and the picture gives way by as much. */
+:root[data-new-tab-mode='ask'] .nt-welcome .nt-welcome__art {
+  height: clamp(56px, calc(50vh - 265px - var(--aux-nt-ask-grow)), 168px);
+}
+
+.nt-welcome .nt-welcome__close {
+  position: absolute;
+  top: 14px;
+  inset-inline-end: 14px;
+  /* Over the picture's light in either scheme, white as onboarding's dots over its tile. */
+  color: rgb(255 255 255 / 88%);
+}
+
+.nt-welcome .nt-welcome__close:hover {
+  background: rgb(255 255 255 / 18%);
+  color: #fff;
+}
+
+.nt-welcome h2 {
+  margin: 14px 12px 4px;
+  font: 600 17px / 24px var(--aux-font-display);
+  letter-spacing: -0.01em;
+}
+
+.nt-welcome p {
+  margin: 0 12px;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-text-small);
+  text-wrap: pretty;
+}
+
+.nt-welcome__foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-block: 16px 0;
+  margin-inline: 12px 4px;
+}
+
+.nt-welcome__dots {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+}
+
+.nt-welcome__dots > span {
+  width: 14px;
+  height: 3px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in oklab, currentColor 18%, transparent);
+  transition: background-color var(--aux-duration) var(--aux-ease);
+}
+
+.nt-welcome__dots > [data-current] {
+  background: currentColor;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-welcome {
+    animation: none;
+  }
+}
+
+/* Suggestions stay put while search takes over. Keep their layout so the field never jumps. */
+.nt-chips:has(.widget-shelf) {width:100%;box-sizing:border-box}
+.nt-main:has(.nt-field[aria-expanded=true]) .widget-shelf {visibility:hidden;pointer-events:none}
+.nt-chips:has(.widget-shelf:empty):not(:has(.nt-chip-row,.nt-status)){display:none}

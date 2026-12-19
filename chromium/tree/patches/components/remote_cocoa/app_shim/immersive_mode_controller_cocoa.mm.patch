@@ -1,0 +1,174 @@
+diff --git a/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm b/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm
+index acd4fe47bf708c5eecae370db838e224867a5ac8..c5df2d20622ab03b7698808bc933668c5f3f5a32 100644
+--- a/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm
++++ b/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm
+@@ -98,11 +98,12 @@ void CloseNSPopovers(NSWindow* parent_window) {
+   _immersive_mode_controller->OnToolbarRevealMaybeChanged();
+ }
+ 
+-- (void)setVisibility:(remote_cocoa::mojom::ToolbarVisibilityStyle)style {
++- (void)setVisibility:(remote_cocoa::mojom::ToolbarVisibilityStyle)style
++        requestedHeight:(CGFloat)height {
+   switch (style) {
+     case remote_cocoa::mojom::ToolbarVisibilityStyle::kAlways:
+       self.hidden = NO;
+-      self.fullScreenMinHeight = self.view.frame.size.height;
++      self.fullScreenMinHeight = height;
+       break;
+     case remote_cocoa::mojom::ToolbarVisibilityStyle::kAutohide:
+       self.hidden = NO;
+@@ -352,6 +353,11 @@ void ImmersiveModeControllerCocoa::OnTopViewBoundsChanged(
+   // Set the height of the AppKit fullscreen view. The width will be
+   // automatically handled by AppKit.
+   NSRect frame = bounds.ToCGRect();
++#if defined(ENABLE_AUX_BROWSER)
++  const bool was_empty = HasEmptyTopOverlay();
++  top_view_height_ = bounds.height();
++  const bool empty_changed = was_empty != HasEmptyTopOverlay();
++#endif
+   NSView* overlay_view = immersive_mode_titlebar_view_controller_.view;
+   NSSize size = overlay_view.window.frame.size;
+   if (frame.size.height != size.height) {
+@@ -366,10 +372,17 @@ void ImmersiveModeControllerCocoa::OnTopViewBoundsChanged(
+       (last_used_style_ == mojom::ToolbarVisibilityStyle::kAlways ||
+        (last_used_style_ == mojom::ToolbarVisibilityStyle::kAutohide &&
+         reveal_lock_count_ > 0))) {
+-    [immersive_mode_titlebar_view_controller_
+-        setVisibility:mojom::ToolbarVisibilityStyle::kAlways];
++    SetOverlayVisibility(mojom::ToolbarVisibilityStyle::kAlways);
+   }
+ 
++#if defined(ENABLE_AUX_BROWSER)
++  else if (empty_changed && last_used_style_ && !IsContentFullscreen()) {
++    SetOverlayVisibility(reveal_lock_count_ > 0
++                             ? mojom::ToolbarVisibilityStyle::kAlways
++                             : *last_used_style_);
++  }
++  UpdateContentFramingForAlwaysVisibleToolbar();
++#endif
+   // This is needed when entering split-view fullscreen. The other re-anchor
+   // signals (toolbar visibility change, reveal amount change) won't fire in
+   // this case.
+@@ -393,8 +406,7 @@ void ImmersiveModeControllerCocoa::UpdateToolbarVisibility(
+   switch (style.value()) {
+     case mojom::ToolbarVisibilityStyle::kAlways:
+       SetIgnoreRevealLocks(false);
+-      [immersive_mode_titlebar_view_controller_
+-          setVisibility:mojom::ToolbarVisibilityStyle::kAlways];
++      SetOverlayVisibility(mojom::ToolbarVisibilityStyle::kAlways);
+ 
+       // Top chrome is removed from the content view when the browser window
+       // starts the fullscreen transition, however the request is asynchronous
+@@ -412,27 +424,66 @@ void ImmersiveModeControllerCocoa::UpdateToolbarVisibility(
+         break;
+       }
+ 
+-      // Only force a visibility refresh if necessary.
+-      if (browser_window_.styleMask & NSWindowStyleMaskFullSizeContentView) {
+-        browser_window_.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
+-        [immersive_mode_titlebar_view_controller_ forceVisibilityRefresh];
+-      }
++      UpdateContentFramingForAlwaysVisibleToolbar();
+       break;
+     case mojom::ToolbarVisibilityStyle::kAutohide:
+       SetIgnoreRevealLocks(false);
+-      [immersive_mode_titlebar_view_controller_
+-          setVisibility:mojom::ToolbarVisibilityStyle::kAutohide];
++      SetOverlayVisibility(mojom::ToolbarVisibilityStyle::kAutohide);
+       browser_window_.styleMask |= NSWindowStyleMaskFullSizeContentView;
+       break;
+     case mojom::ToolbarVisibilityStyle::kNone:
+       SetIgnoreRevealLocks(true);
+-      [immersive_mode_titlebar_view_controller_
+-          setVisibility:mojom::ToolbarVisibilityStyle::kNone];
++      SetOverlayVisibility(mojom::ToolbarVisibilityStyle::kNone);
+       UpdateThinControllerVisibility();
+       break;
+   }
+ }
+ 
++void ImmersiveModeControllerCocoa::UpdateContentFramingForAlwaysVisibleToolbar() {
++  if (!fullscreen_transition_complete_ ||
++      last_used_style_ != mojom::ToolbarVisibilityStyle::kAlways) {
++    return;
++  }
++  // A toolbar hosted in the sidebar has no titlebar overlay. Keep the window
++  // content at a fixed size while AppKit reveals its menu and traffic lights.
++  const bool use_full_size_content = HasEmptyTopOverlay();
++  const bool currently_full_size =
++      browser_window_.styleMask & NSWindowStyleMaskFullSizeContentView;
++  if (currently_full_size == use_full_size_content) {
++    return;
++  }
++  if (use_full_size_content) {
++    browser_window_.styleMask |= NSWindowStyleMaskFullSizeContentView;
++  } else {
++    browser_window_.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
++    [immersive_mode_titlebar_view_controller_ forceVisibilityRefresh];
++  }
++}
++
++bool ImmersiveModeControllerCocoa::HasEmptyTopOverlay() {
++#if defined(ENABLE_AUX_BROWSER)
++  return !IsTabbed() && top_view_height_ == 0;
++#else
++  return false;
++#endif
++}
++
++void ImmersiveModeControllerCocoa::SetOverlayVisibility(
++    mojom::ToolbarVisibilityStyle style) {
++  auto* controller = immersive_mode_titlebar_view_controller_;
++  if (HasEmptyTopOverlay() && !IsContentFullscreen()) {
++    // Keep the empty accessory attached at zero height. AppKit can reserve
++    // its standard titlebar when an always-shown accessory is hidden.
++    [controller setVisibility:mojom::ToolbarVisibilityStyle::kAutohide
++              requestedHeight:0];
++    browser_window_.styleMask |= NSWindowStyleMaskFullSizeContentView;
++    return;
++  }
++  const CGFloat height = top_view_height_ ? *top_view_height_
++                                          : controller.view.frame.size.height;
++  [controller setVisibility:style requestedHeight:height];
++}
++
+ void ImmersiveModeControllerCocoa::ForceToolbarVisibilityUpdate() {
+   // If a style has not been set, there is nothing else to do.
+   if (!last_used_style_.has_value()) {
+@@ -593,8 +644,7 @@ void ImmersiveModeControllerCocoa::SetIgnoreRevealLocks(bool ignore) {
+ }
+ 
+ void ImmersiveModeControllerCocoa::RevealLocked() {
+-  [immersive_mode_titlebar_view_controller_
+-      setVisibility:mojom::ToolbarVisibilityStyle::kAlways];
++  SetOverlayVisibility(mojom::ToolbarVisibilityStyle::kAlways);
+ }
+ 
+ void ImmersiveModeControllerCocoa::RevealUnlocked() {
+@@ -602,6 +652,9 @@ void ImmersiveModeControllerCocoa::RevealUnlocked() {
+ }
+ 
+ bool ImmersiveModeControllerCocoa::IsToolbarRevealed() {
++  if (HasEmptyTopOverlay() && !IsContentFullscreen()) {
++    return false;
++  }
+   // If `fullScreenMinHeight` is greater than 0, "Always Show Toolbar in Full
+   // Screen" is enabled or there is an active reveal lock. If `revealAmount` >
+   // 0, the toolbar is revealed because of mouse hovering. In each case, the
+@@ -685,6 +738,16 @@ void ImmersiveModeControllerCocoa::
+ void ImmersiveModeControllerCocoa::UpdateThinControllerVisibility() {
+   NSTitlebarAccessoryViewController* thin_controller =
+       browser_window_.thinTitlebarViewController;
++#if defined(ENABLE_AUX_BROWSER)
++  // When the toolbar lives in Aux's sidebar, the top overlay can be empty.
++  // The thin accessory still makes AppKit draw a titlebar over the page
++  // when its menu is hidden. Let the system reveal its menu and traffic
++  // lights without a persistent accessory covering the content.
++  if (HasEmptyTopOverlay() && last_used_style_ && !IsContentFullscreen()) {
++    thin_controller.hidden = YES;
++    return;
++  }
++#endif
+   if (last_used_style_ == mojom::ToolbarVisibilityStyle::kNone &&
+       immersive_mode_titlebar_view_controller_.revealAmount == 0) {
+     // Needed when eventually exiting from content fullscreen and returning

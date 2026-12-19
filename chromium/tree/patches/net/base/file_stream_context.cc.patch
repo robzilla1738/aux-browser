@@ -1,0 +1,26 @@
+diff --git a/net/base/file_stream_context.cc b/net/base/file_stream_context.cc
+index e3e90c4b2bc5b1235482a30a0e2f6a537efbae4d..c8db2c7fa76b6a078e0e11ebb131718ae8664360 100644
+--- a/net/base/file_stream_context.cc
++++ b/net/base/file_stream_context.cc
+@@ -94,6 +94,13 @@ void FileStream::Context::Open(const base::FilePath& path,
+   async_in_progress_ = true;
+ }
+ 
++void FileStream::Context::SetCloseObserver(base::OnceClosure observer) {
++  CHECK(file_.IsValid());
++  CHECK(!async_in_progress_);
++  CHECK(!close_observer_);
++  close_observer_=std::move(observer);
++}
++
+ void FileStream::Context::Close(CompletionOnceCallback callback) {
+   DCHECK(!async_in_progress_);
+ 
+@@ -206,6 +213,7 @@ FileStream::Context::IOResult FileStream::Context::CloseFileImpl() {
+   }
+ #endif
+   file_.Close();
++  if(close_observer_)std::move(close_observer_).Run();
+   return IOResult(OK, 0);
+ }
+ 

@@ -1,0 +1,109 @@
+diff --git a/chrome/browser/ui/views/infobars/infobar_view.cc b/chrome/browser/ui/views/infobars/infobar_view.cc
+index fcf47c9fcfcb2661e91d93f8f5760a7807b9436d..d7a5a40651e23b2feaa49e09d02748158dae3d3c 100644
+--- a/chrome/browser/ui/views/infobars/infobar_view.cc
++++ b/chrome/browser/ui/views/infobars/infobar_view.cc
+@@ -63,6 +63,23 @@ template void InfoBarView::AssignLabelDetails(views::Link*) const;
+ namespace {
+ const int kInfobarIconSize = 24;
+ 
++// The restore notice has one inline Settings link. Size it like an Aux
++// toolbar row, leaving a six-point gutter above and below the controls.
++// Both the tab delegate and the browser-wide registry use this identifier.
++constexpr int kRestoreBannerHeight = 32 + 2 * 6;
++constexpr int kRestoreIconSize = 20;
++constexpr int kRestoreIconGap = 8;
++
++bool IsRestoreBanner(const InfoBarView& bar) {
++  return bar.GetIdentifier() ==
++         infobars::InfoBarDelegate::SESSION_RESTORE_INFOBAR_DELEGATE;
++}
++
++int MessageTextContext(const InfoBarView& bar) {
++  return IsRestoreBanner(bar) ? views::style::CONTEXT_LABEL
++                              : views::style::CONTEXT_DIALOG_BODY_TEXT;
++}
++
+ // Pill padding; the horizontal inset keeps the "+N" text clear of the
+ // capsule's rounded ends.
+ constexpr gfx::Insets kQueuedCountPillPadding = gfx::Insets::VH(2, 8);
+@@ -110,6 +127,7 @@ InfoBarView::InfoBarView(std::unique_ptr<infobars::InfoBarDelegate> delegate)
+ 
+   SetBackground(views::CreateSolidBackground(kColorInfoBarBackground));
+ 
++  const bool restore_banner = IsRestoreBanner(*this);
+   const int kRefreshMargin = ChromeLayoutProvider::Get()->GetDistanceMetric(
+       views::DISTANCE_UNRELATED_CONTROL_HORIZONTAL);
+ 
+@@ -147,23 +165,16 @@ InfoBarView::InfoBarView(std::unique_ptr<infobars::InfoBarDelegate> delegate)
+   if (!image.IsEmpty()) {
+     icon_ = new views::ImageView;
+     icon_->SetImage(image);
+-    icon_->SetImageSize(gfx::Size(kInfobarIconSize, kInfobarIconSize));
++    const int icon_size = restore_banner ? kRestoreIconSize : kInfobarIconSize;
++    icon_->SetImageSize(gfx::Size(icon_size, icon_size));
+     icon_->SizeToPreferredSize();
+-    icon_->SetProperty(
+-        views::kMarginsKey,
+-        gfx::Insets::VH(ChromeLayoutProvider::Get()->GetDistanceMetric(
+-                            DISTANCE_TOAST_LABEL_VERTICAL),
+-                        0));
+     AddChildViewRaw(icon_.get());
+ 
+-    // Set the flex property for icon.
+-    // Add margin between icon and content for flex layout.
+-    icon_->SetProperty(
+-        views::kMarginsKey,
+-        std::make_unique<gfx::Insets>(gfx::Insets::TLBR(
+-            0, 0, 0,
+-            ChromeLayoutProvider::Get()->GetDistanceMetric(
+-                DISTANCE_INFOBAR_HORIZONTAL_ICON_LABEL_PADDING))));
++    const int icon_gap =
++        restore_banner ? kRestoreIconGap
++                       : ChromeLayoutProvider::Get()->GetDistanceMetric(
++                             DISTANCE_INFOBAR_HORIZONTAL_ICON_LABEL_PADDING);
++    icon_->SetProperty(views::kMarginsKey, gfx::Insets::TLBR(0, 0, 0, icon_gap));
+   }
+ 
+   // Create the content container for flex layout.
+@@ -214,8 +225,10 @@ InfoBarView::InfoBarView(std::unique_ptr<infobars::InfoBarDelegate> delegate)
+     }
+     InstallCircleHighlightPathGenerator(close_button_);
+   }
+-  SetTargetHeight(
+-      ChromeLayoutProvider::Get()->GetDistanceMetric(DISTANCE_INFOBAR_HEIGHT));
++  SetTargetHeight(restore_banner
++                      ? kRestoreBannerHeight
++                      : ChromeLayoutProvider::Get()->GetDistanceMetric(
++                            DISTANCE_INFOBAR_HEIGHT));
+ 
+   GetViewAccessibility().SetRole(ax::mojom::Role::kAlertDialog);
+   GetViewAccessibility().SetName(l10n_util::GetStringUTF8(IDS_ACCNAME_INFOBAR));
+@@ -307,8 +320,7 @@ void InfoBarView::OnWillChangeFocus(View* focused_before, View* focused_now) {
+ 
+ std::unique_ptr<views::Label> InfoBarView::CreateLabel(
+     const std::u16string& text) const {
+-  auto label = std::make_unique<views::Label>(
+-      text, views::style::CONTEXT_DIALOG_BODY_TEXT);
++  auto label = std::make_unique<views::Label>(text, MessageTextContext(*this));
+   label->SetBackgroundColor(kColorInfoBarBackground);
+   label->SetEnabledColor(kColorInfoBarForeground);
+   label->SetAutoColorReadabilityEnabled(false);
+@@ -320,7 +332,7 @@ std::unique_ptr<views::StyledLabel> InfoBarView::CreateStyledLabel(
+     const std::u16string& text) const {
+   auto label = std::make_unique<views::StyledLabel>();
+   label->SetText(text);
+-  label->SetTextContext(views::style::CONTEXT_DIALOG_BODY_TEXT);
++  label->SetTextContext(MessageTextContext(*this));
+   label->SetDisplayedOnBackgroundColor(kColorInfoBarBackground);
+   AssignLabelDetails(label.get());
+   return label;
+@@ -329,8 +341,7 @@ std::unique_ptr<views::StyledLabel> InfoBarView::CreateStyledLabel(
+ std::unique_ptr<views::Link> InfoBarView::CreateLink(
+     const std::u16string& text,
+     const std::optional<std::u16string>& accessible_text) {
+-  auto link = std::make_unique<views::Link>(
+-      text, views::style::CONTEXT_DIALOG_BODY_TEXT);
++  auto link = std::make_unique<views::Link>(text, MessageTextContext(*this));
+   link->SetBackgroundColor(kColorInfoBarBackground);
+   AssignLabelDetails(link.get());
+   link->SetCallback(

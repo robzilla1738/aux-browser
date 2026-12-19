@@ -1,0 +1,53 @@
+diff --git a/content/browser/preloading/prerender/prerender_navigation_throttle.cc b/content/browser/preloading/prerender/prerender_navigation_throttle.cc
+index f6120c69f5ae93ad962eef82356b7f0d08a026eb..d5d8049d49ce702fee9495ed45f400d8280eaec9 100644
+--- a/content/browser/preloading/prerender/prerender_navigation_throttle.cc
++++ b/content/browser/preloading/prerender/prerender_navigation_throttle.cc
+@@ -18,7 +18,10 @@
+ #include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/renderer_host/navigation_request.h"
+ #include "content/browser/renderer_host/render_frame_host_delegate.h"
++#include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/preloading_trigger_type.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/common/content_client.h"
+ #include "services/network/public/mojom/parsed_headers.mojom.h"
+ #include "url/origin.h"
+ #include "url/url_constants.h"
+@@ -125,13 +128,26 @@ PrerenderNavigationThrottle::WillStartOrRedirectRequest(bool is_redirection) {
+   url::Origin initial_prerendering_origin =
+       url::Origin::Create(prerender_host_->GetInitialUrl());
+ 
++  const bool is_aux_ntp_prerender = prerender_host_->is_aux_ntp_prerender();
++  if (is_aux_ntp_prerender &&
++      (prerender_host_->trigger_type() != PreloadingTriggerType::kEmbedder ||
++       navigation_url != prerender_host_->GetInitialUrl() ||
++       !GetContentClient()->browser()->IsAuxNewTabPagePrerenderingAllowed(
++           navigation_handle()->GetWebContents()->GetBrowserContext(),
++           navigation_url))) {
++    // This exception cannot follow a redirect or navigate away from the exact
++    // current profile's eligible NTP, even to an otherwise allowed HTTP(S) URL.
++    CancelPrerendering(PrerenderFinalStatus::kInvalidSchemeNavigation);
++    return CANCEL;
++  }
++
+   // Reset the flags that should be calculated every time redirction happens.
+   is_same_site_cross_origin_prerender_ = false;
+   same_site_cross_origin_prerender_did_redirect_ = false;
+ 
+   // Allow only HTTP(S) schemes.
+   // https://wicg.github.io/nav-speculation/prerendering.html#no-bad-navs
+-  if (!navigation_url.SchemeIsHTTPOrHTTPS()) {
++  if (!navigation_url.SchemeIsHTTPOrHTTPS() && !is_aux_ntp_prerender) {
+     if (is_redirection) {
+       CancelPrerendering(PrerenderFinalStatus::kInvalidSchemeRedirect);
+     } else {
+@@ -146,7 +162,8 @@ PrerenderNavigationThrottle::WillStartOrRedirectRequest(bool is_redirection) {
+   // Disallow all pages that have an effective URL like hosted apps and NTP.
+   auto* browser_context =
+       navigation_handle()->GetStartingSiteInstance()->GetBrowserContext();
+-  if (SiteInstanceImpl::HasEffectiveURL(browser_context, navigation_url)) {
++  if (!is_aux_ntp_prerender &&
++      SiteInstanceImpl::HasEffectiveURL(browser_context, navigation_url)) {
+     CancelPrerendering(
+         is_redirection
+             ? PrerenderFinalStatus::kRedirectedPrerenderingUrlHasEffectiveUrl

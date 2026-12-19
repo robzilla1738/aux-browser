@@ -1,0 +1,125 @@
+diff --git a/chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.cc b/chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.cc
+index 7c2888d98d1c270efe450a1521f2bb7f0df6cdbe..dbb29ab173cb7722171bad877c6aced2b2dd0815 100644
+--- a/chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.cc
++++ b/chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.cc
+@@ -11,6 +11,7 @@
+ #include "base/time/time.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_actions.h"
+@@ -54,7 +55,8 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(TabStripComboButton,
+                                       kEverythingMenuUnpinMenuItem);
+ 
+ TabStripComboButton::TabStripComboButton(BrowserWindowInterface* browser,
+-                                         Context context)
++                                         Context context,
++                                         Buttons buttons)
+     : browser_(browser),
+       context_(context),
+       action_view_controller_(std::make_unique<views::ActionViewController>()) {
+@@ -70,7 +72,8 @@ TabStripComboButton::TabStripComboButton(BrowserWindowInterface* browser,
+           LayoutConstant::kVerticalTabStripFlatEdgeButtonPadding)));
+ 
+   std::unique_ptr<TabStripFlatEdgeButton> start_button;
+-  if (context_ == Context::kVerticalTabStrip) {
++  if (context_ == Context::kVerticalTabStrip &&
++      (buttons == Buttons::kBoth || buttons == Buttons::kTabGroups)) {
+     if (tab_groups::SavedTabGroupUtils::IsEnabledForProfile(
+             browser_->GetProfile()) &&
+         !organizer_panel::IsOrganizerPanelFeatureEnabled()) {
+@@ -91,8 +94,10 @@ TabStripComboButton::TabStripComboButton(BrowserWindowInterface* browser,
+   if (start_button) {
+     start_button_ = AddChildView(std::move(start_button));
+   }
+-  end_button_ = AddChildView(CreateFlatEdgeButtonFor(
+-      GetEndButtonActionId(), kTabSearchButtonElementId));
++  if (buttons == Buttons::kBoth || buttons == Buttons::kTabSearch) {
++    end_button_ = AddChildView(CreateFlatEdgeButtonFor(
++        GetEndButtonActionId(), kTabSearchButtonElementId));
++  }
+ 
+   PrefService* prefs = browser_->GetProfile()->GetPrefs();
+   pref_registrar_.Init(prefs);
+@@ -156,10 +161,13 @@ void TabStripComboButton::UpdateButtonsVisibility() {
+         prefs->GetBoolean(prefs::kEverythingMenuPinnedToTabstrip));
+   }
+ 
+-  const bool is_tab_search_visible =
+-      IsTabSearchPinned() || show_tab_search_ephemerally_;
+-  update_button_visibility(GetEndButtonActionItem(), end_button_animation_,
+-                           is_tab_search_visible);
++  if (end_button_) {
++    const bool is_tab_search_visible =
++        IsTabSearchPinned() || show_tab_search_ephemerally_;
++    update_button_visibility(GetEndButtonActionItem(), end_button_animation_,
++                             is_tab_search_visible);
++  }
++  UpdateContainerVisibility();
+ }
+ 
+ void TabStripComboButton::SetOrientation(views::LayoutOrientation orientation) {
+@@ -185,6 +193,16 @@ void TabStripComboButton::SetOrientation(views::LayoutOrientation orientation) {
+ 
+ void TabStripComboButton::ChildVisibilityChanged(views::View* child) {
+   UpdateStyles();
++  UpdateContainerVisibility();
++}
++
++void TabStripComboButton::UpdateContainerVisibility() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A container with no visible control takes no space, even when
++  // the corresponding action remains pinned in preferences.
++  SetVisible((start_button_ && start_button_->GetVisible()) ||
++             (end_button_ && end_button_->GetVisible()));
++#endif
+ }
+ 
+ void TabStripComboButton::ShowEverythingMenu() {
+@@ -293,14 +311,14 @@ void TabStripComboButton::ShowContextMenuForViewImpl(
+ 
+   PrefService* prefs = browser_->GetProfile()->GetPrefs();
+ 
+-  if (source == start_button_) {
++  if (start_button_ && source == start_button_) {
+     command_id = IDC_EVERYTHING_MENU_TOGGLE_PIN;
+     pref_name = prefs::kEverythingMenuPinnedToTabstrip;
+     string_id = prefs->GetBoolean(pref_name)
+                     ? IDS_EVERYTHING_MENU_BUTTON_CXMENU_UNPIN
+                     : IDS_EVERYTHING_MENU_BUTTON_CXMENU_PIN;
+     element_id = kEverythingMenuUnpinMenuItem;
+-  } else if (source == end_button_) {
++  } else if (end_button_ && source == end_button_) {
+     command_id = IDC_TAB_SEARCH_TOGGLE_PIN;
+     pref_name = prefs::kTabSearchPinnedToTabstrip;
+     string_id = prefs->GetBoolean(pref_name)
+@@ -373,6 +391,9 @@ void TabStripComboButton::ExecuteCommand(int command_id, int event_flags) {
+ }
+ 
+ void TabStripComboButton::OnBubbleInitializing() {
++  if (!end_button_) {
++    return;
++  }
+   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
+   CHECK(browser_view);
+   CHECK(browser_view->tab_strip_view());
+@@ -413,7 +434,7 @@ void TabStripComboButton::SetTabSearchBubbleHost(TabSearchBubbleHost* host) {
+   CHECK_EQ(action_id, kActionTabSearch);
+ 
+   tab_search_bubble_host_observation_.Reset();
+-  if (host) {
++  if (host && end_button_) {
+     tab_search_bubble_host_observation_.Observe(host);
+     const bool use_vertical_strip_icon = context_ == Context::kVerticalTabStrip;
+ 
+@@ -525,7 +546,7 @@ void TabStripComboButton::AnimationEnded(const gfx::Animation* animation) {
+   if (animation->GetCurrentValue() == 0.0) {
+     if (start_button_ && animation == &start_button_animation_) {
+       GetStartButtonActionItem()->SetVisible(false);
+-    } else if (animation == &end_button_animation_) {
++    } else if (end_button_ && animation == &end_button_animation_) {
+       GetEndButtonActionItem()->SetVisible(false);
+     }
+   }

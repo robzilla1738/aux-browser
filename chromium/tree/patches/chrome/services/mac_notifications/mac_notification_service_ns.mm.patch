@@ -1,0 +1,78 @@
+diff --git a/chrome/services/mac_notifications/mac_notification_service_ns.mm b/chrome/services/mac_notifications/mac_notification_service_ns.mm
+index 6efc734a482310a4918ab1bd27601d80de07670e..6885a50008c2068b887470b2073d9ee8ca42c13c 100644
+--- a/chrome/services/mac_notifications/mac_notification_service_ns.mm
++++ b/chrome/services/mac_notifications/mac_notification_service_ns.mm
+@@ -6,12 +6,16 @@
+ 
+ #import <Foundation/Foundation.h>
+ #import <Foundation/NSUserNotification.h>
++#import <UserNotifications/UserNotifications.h>
+ 
+ #include <utility>
+ #include <vector>
+ 
++#include "base/apple/bundle_locations.h"
++#include "base/functional/bind.h"
+ #include "base/mac/mac_util.h"
+ #include "base/strings/sys_string_conversions.h"
++#include "base/task/bind_post_task.h"
+ #include "chrome/common/notifications/notification_constants.h"
+ #include "chrome/common/notifications/notification_operation.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -174,6 +178,56 @@ MacNotificationServiceNS::~MacNotificationServiceNS() {
+   notification_center_.delegate = nil;
+ }
+ 
++void MacNotificationServiceNS::GetPermissionStatus(
++    GetPermissionStatusCallback callback) {
++  GetMacNotificationPermission(
++      UNUserNotificationCenter.currentNotificationCenter, std::move(callback));
++}
++
++void MacNotificationServiceNS::RequestPermission(
++    RequestPermissionCallback callback) {
++  UNUserNotificationCenter* center =
++      UNUserNotificationCenter.currentNotificationCenter;
++  __block auto reply = base::BindPostTaskToCurrentDefault(std::move(callback));
++  __block auto open_settings =
++      base::BindPostTaskToCurrentDefault(base::BindOnce([] {
++        base::mac::OpenSystemSettingsPane(
++            base::mac::SystemSettingsPane::kNotifications,
++            base::apple::MainBundleIdentifier());
++      }));
++  [center getNotificationSettingsWithCompletionHandler:^(
++              UNNotificationSettings* settings) {
++    if (settings.authorizationStatus == UNAuthorizationStatusDenied) {
++      std::move(open_settings).Run();
++      std::move(reply).Run(
++          mojom::RequestPermissionResult::kPermissionPreviouslyDenied);
++      return;
++    }
++    if (settings.authorizationStatus == UNAuthorizationStatusAuthorized ||
++        settings.authorizationStatus == UNAuthorizationStatusProvisional) {
++      std::move(reply).Run(
++          mojom::RequestPermissionResult::kPermissionPreviouslyGranted);
++      return;
++    }
++    [center
++        requestAuthorizationWithOptions:UNAuthorizationOptionAlert |
++                                        UNAuthorizationOptionSound |
++                                        UNAuthorizationOptionBadge
++                      completionHandler:^(BOOL granted, NSError* error) {
++                        if (error) {
++                          std::move(reply).Run(
++                              mojom::RequestPermissionResult::kRequestFailed);
++                          return;
++                        }
++                        std::move(reply).Run(
++                            granted ? mojom::RequestPermissionResult::
++                                          kPermissionGranted
++                                    : mojom::RequestPermissionResult::
++                                          kPermissionDenied);
++                      }];
++  }];
++}
++
+ void MacNotificationServiceNS::DisplayNotification(
+     mojom::NotificationPtr notification,
+     DisplayNotificationCallback callback) {

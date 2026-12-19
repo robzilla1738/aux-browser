@@ -1,0 +1,35 @@
+diff --git a/chrome/services/mac_notifications/mac_notification_service_un_unittest.mm b/chrome/services/mac_notifications/mac_notification_service_un_unittest.mm
+index d589476a67baa4c905378dfd1db381c6291644c1..041afac3db2782300faf2cca0cab04c49fc529db 100644
+--- a/chrome/services/mac_notifications/mac_notification_service_un_unittest.mm
++++ b/chrome/services/mac_notifications/mac_notification_service_un_unittest.mm
+@@ -985,6 +985,7 @@ TEST_F(MacNotificationServiceUNTest, DisplayNotificationWithIcon) {
+   bitmap.allocN32Pixels(64, 64);
+   bitmap.eraseARGB(255, 100, 150, 200);
+   notification->icon = gfx::ImageSkia::CreateFrom1xBitmap(bitmap);
++  auto identifier = notification->meta->id.Clone();
+   service_remote_->DisplayNotification(std::move(notification),
+                                        base::DoNothing());
+ 
+@@ -1001,12 +1002,21 @@ TEST_F(MacNotificationServiceUNTest, DisplayNotificationWithIcon) {
+   task_environment_.FastForwardBy(base::Seconds(30));
+   EXPECT_TRUE(base::PathExists(icon_path));
+ 
+-  // Once the completion handler is invoked, the temporary file is deleted.
++  // An accepted request may not have rendered yet; keep its icon until it
++  // closes.
+   ASSERT_TRUE(saved_completion_handler);
+   saved_completion_handler(nil);
+   saved_completion_handler = nil;
+   task_environment_.RunUntilIdle();
++  EXPECT_TRUE(base::PathExists(icon_path));
++  OCMExpect(
++      [mock_notification_center_ removeDeliveredNotificationsWithIdentifiers:@[
++        @"i|profileId|notificationId"
++      ]]);
++  service_remote_->CloseNotification(std::move(identifier));
++  service_remote_.FlushForTesting();
+   EXPECT_FALSE(base::PathExists(icon_path));
++  EXPECT_OCMOCK_VERIFY(mock_notification_center_);
+ }
+ 
+ TEST_F(MacNotificationServiceUNTest,

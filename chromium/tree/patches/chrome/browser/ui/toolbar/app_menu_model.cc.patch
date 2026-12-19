@@ -1,0 +1,42 @@
+diff --git a/chrome/browser/ui/toolbar/app_menu_model.cc b/chrome/browser/ui/toolbar/app_menu_model.cc
+index 8a1d52f8b1db10677a500dc81ab1b0317630986f..45e9da805a9aff097cd6afd1d51abbb0ccf7b463 100644
+--- a/chrome/browser/ui/toolbar/app_menu_model.cc
++++ b/chrome/browser/ui/toolbar/app_menu_model.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+ #include "chrome/browser/defaults.h"
+ #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
+@@ -748,6 +749,7 @@ class PasswordsAndAutofillSubMenuModel : public ui::SimpleMenuModel {
+ PasswordsAndAutofillSubMenuModel::PasswordsAndAutofillSubMenuModel(
+     ui::SimpleMenuModel::Delegate* delegate)
+     : SimpleMenuModel(delegate) {
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
+   AddItemWithStringIdAndVectorIcon(this, IDC_SHOW_PASSWORD_MANAGER,
+                                    IDS_VIEW_PASSWORDS,
+                                    features::IsRoundedIconsEnabled()
+@@ -755,6 +757,7 @@ PasswordsAndAutofillSubMenuModel::PasswordsAndAutofillSubMenuModel(
+                                        : vector_icons::kPasswordManagerOldIcon);
+   SetElementIdentifierAt(GetIndexOfCommandId(IDC_SHOW_PASSWORD_MANAGER).value(),
+                          AppMenuModel::kPasswordManagerMenuItem);
++#endif
+ 
+   AddItemWithStringIdAndVectorIcon(this, IDC_SHOW_PAYMENT_METHODS,
+                                    IDS_YOUR_SAVED_INFO_PAYMENTS_SUBMENU_OPTION,
+@@ -2223,7 +2226,12 @@ void AppMenuModel::Build() {
+         std::make_unique<PasswordsAndAutofillSubMenuModel>(this));
+     AddSubMenuWithStringIdAndVectorIcon(
+         this, kPasswordsAndAutofillMenuPlaceholder,
+-        IDS_PASSWORDS_AND_AUTOFILL_MENU, sub_menus_.back().get(),
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++        IDS_AUTOFILL_POPUP_ACCESSIBLE_NODE_DATA,
++#else
++        IDS_PASSWORDS_AND_AUTOFILL_MENU,
++#endif
++        sub_menus_.back().get(),
+         features::IsRoundedIconsEnabled()
+             ? vector_icons::kPasswordManagerIcon
+             : vector_icons::kPasswordManagerOldIcon);

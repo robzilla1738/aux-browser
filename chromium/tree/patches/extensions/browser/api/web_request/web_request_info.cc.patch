@@ -1,0 +1,38 @@
+diff --git a/extensions/browser/api/web_request/web_request_info.cc b/extensions/browser/api/web_request/web_request_info.cc
+index fa2ae305641d65ed5fedf0c2b6b9887aa7c4e34e..32b9849c159b8d010f02d2299fa800cbb929ab59 100644
+--- a/extensions/browser/api/web_request/web_request_info.cc
++++ b/extensions/browser/api/web_request/web_request_info.cc
+@@ -19,8 +19,10 @@
+ #include "base/notreached.h"
+ #include "base/values.h"
+ #include "components/guest_view/buildflags/buildflags.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/browser/websocket_handshake_request_info.h"
+ #include "extensions/browser/api/web_request/upload_data_presenter.h"
+ #include "extensions/browser/api/web_request/web_request_api_constants.h"
+@@ -283,9 +285,12 @@ WebRequestInfoInitParams::WebRequestInfoInitParams(
+   // and is consulted directly.
+   if (navigation_ui_data) {
+     is_privileged = navigation_ui_data->is_privileged();
++    is_ghost = aux::ghost::IsGhost(content::WebContents::FromFrameTreeNodeId(
++        navigation_ui_data->frame_tree_node_id()));
+   } else if (content::RenderProcessHost* process =
+                  content::RenderProcessHost::FromID(global_id.child_id)) {
+     is_privileged = process->IsPrivileged();
++    is_ghost = aux::ghost::IsGhost(process);
+   }
+ 
+   std::vector<std::unique_ptr<UploadDataSource>> data_sources;
+@@ -372,7 +377,8 @@ WebRequestInfo::WebRequestInfo(WebRequestInfoInitParams params)
+       is_service_worker_script(params.is_service_worker_script),
+       navigation_id(std::move(params.navigation_id)),
+       parent_routing_id(params.parent_routing_id),
+-      is_privileged(params.is_privileged) {}
++      is_privileged(params.is_privileged),
++      is_ghost(params.is_ghost) {}
+ 
+ WebRequestInfo::~WebRequestInfo() = default;
+ 

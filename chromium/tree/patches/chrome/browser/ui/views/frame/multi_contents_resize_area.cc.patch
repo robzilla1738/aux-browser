@@ -1,0 +1,64 @@
+diff --git a/chrome/browser/ui/views/frame/multi_contents_resize_area.cc b/chrome/browser/ui/views/frame/multi_contents_resize_area.cc
+index 37a68df743470656997d8fc707ffa5b9055e2a1d..adccbb42523f05659bd5c58b4f6bceede80e1827 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_resize_area.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_resize_area.cc
+@@ -75,9 +75,9 @@ BEGIN_METADATA(MultiContentsResizeHandle)
+ END_METADATA
+ 
+ MultiContentsResizeArea::MultiContentsResizeArea(
+-    MultiContentsView* multi_contents_view)
+-    : ResizeArea(multi_contents_view),
+-      multi_contents_view_(multi_contents_view) {
++    MultiContentsView* multi_contents_view, uint32_t branch_node)
++    : ResizeArea(this),
++      multi_contents_view_(multi_contents_view), branch_node_(branch_node) {
+   flex_layout_manager_ =
+       SetLayoutManager(std::make_unique<views::FlexLayout>());
+   flex_layout_manager_->SetMainAxisAlignment(views::LayoutAlignment::kCenter)
+@@ -89,6 +89,11 @@ MultiContentsResizeArea::MultiContentsResizeArea(
+   OnLayoutUpdated();
+ }
+ 
++void MultiContentsResizeArea::OnResize(int amount, bool done) {
++  if (branch_node_) multi_contents_view_->OnResizeBranch(branch_node_, amount, done);
++  else multi_contents_view_->OnResize(amount, done);
++}
++
+ void MultiContentsResizeArea::SetLayout(split_tabs::SplitTabLayout layout) {
+   Axis old_axis = axis();
+   set_axis(layout == split_tabs::SplitTabLayout::kSideBySide ? Axis::kHorizontal
+@@ -103,7 +108,8 @@ void MultiContentsResizeArea::OnGestureEvent(ui::GestureEvent* event) {
+   // swap the contents views.
+   if (!is_resizing() && event->type() == ui::EventType::kGestureTap &&
+       event->details().tap_count() == 2) {
+-    multi_contents_view_->OnSwap();
++    if (branch_node_) multi_contents_view_->OnSwapBranch(branch_node_);
++    else multi_contents_view_->OnSwap();
+   }
+   ResizeArea::OnGestureEvent(event);
+ }
+@@ -113,7 +119,8 @@ void MultiContentsResizeArea::OnMouseReleased(const ui::MouseEvent& event) {
+   // event, swap the contents views.
+   if (!is_resizing() && event.IsOnlyLeftMouseButton() &&
+       event.GetClickCount() == 2) {
+-    multi_contents_view_->OnSwap();
++    if (branch_node_) multi_contents_view_->OnSwapBranch(branch_node_);
++    else multi_contents_view_->OnSwap();
+   }
+   ResizeArea::OnMouseReleased(event);
+ }
+@@ -130,12 +137,12 @@ bool MultiContentsResizeArea::OnKeyPressed(const ui::KeyEvent& event) {
+     return false;
+   }
+ 
+-  multi_contents_view_->OnResize(resize_amount, true);
++  OnResize(resize_amount, true);
+ 
+   if ((axis() == Axis::kHorizontal ? multi_contents_view_->width()
+                                    : multi_contents_view_->height()) > 0) {
+     const int start_percent =
+-        base::ClampRound(multi_contents_view_->GetSplitRatio() * 100);
++        base::ClampRound(multi_contents_view_->GetBranchRatio(branch_node_) * 100);
+     const int end_percent = 100 - start_percent;
+ 
+     auto [start_label_id, end_label_id] = GetAccessibleAlertStringIds();

@@ -1,0 +1,200 @@
+diff --git a/chrome/utility/importer/firefox_importer.cc b/chrome/utility/importer/firefox_importer.cc
+index 3bfda2481a079a630239a5f8be9d3e36f759b4dc..8325fc0ef77dddcc881adb1055345e66eb0001c6 100644
+--- a/chrome/utility/importer/firefox_importer.cc
++++ b/chrome/utility/importer/firefox_importer.cc
+@@ -3,10 +3,12 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/utility/importer/firefox_importer.h"
++#include "base/auto_reset.h"
+ 
+ #include <memory>
+ #include <set>
+ #include <string_view>
++#include <utility>
+ 
+ #include "base/files/file_enumerator.h"
+ #include "base/files/file_util.h"
+@@ -32,6 +34,7 @@
+ #include "sql/statement.h"
+ #include "url/gurl.h"
+ 
++#include "base/numerics/safe_conversions.h"
+ #if !BUILDFLAG(IS_MAC)
+ #include "chrome/utility/importer/nss_decryptor.h"
+ #endif  // !BUILDFLAG(IS_MAC)
+@@ -110,10 +113,17 @@ FirefoxImporter::FirefoxImporter() = default;
+ 
+ FirefoxImporter::~FirefoxImporter() = default;
+ 
++void FirefoxImporter::SetAuxSnapshot(const base::FilePath& database, std::string vfs_name) {
++  CHECK(!database.empty() && !vfs_name.empty() && aux_database_.empty());
++  aux_database_ = database;
++  aux_vfs_name_ = std::move(vfs_name);
++}
++
+ void FirefoxImporter::StartImport(
+     const user_data_importer::SourceProfile& source_profile,
+     uint16_t items,
+     ImporterBridge* bridge) {
++  if (!aux_database_.empty()) CHECK(!(items & ~(user_data_importer::HISTORY | user_data_importer::FAVORITES)));
+   bridge_ = bridge;
+   source_path_ = source_profile.source_path;
+   app_path_ = source_profile.app_path;
+@@ -125,7 +135,7 @@ void FirefoxImporter::StartImport(
+ 
+   // The order here is important!
+   bridge_->NotifyStarted();
+-  if (!source_path_copy_.CreateUniqueTempDir()) {
++  if (aux_database_.empty() && !source_path_copy_.CreateUniqueTempDir()) {
+     bridge->NotifyEnded();
+     return;
+   }
+@@ -172,12 +182,18 @@ void FirefoxImporter::ImportRemainingItems() {
+ 
+ void FirefoxImporter::ImportHistory() {
+   base::FilePath file = GetCopiedSourcePath("places.sqlite");
+-  if (!base::PathExists(file))
++  if (file.empty() || (aux_database_.empty() && !base::PathExists(file)))
+     return;
+ 
+-  sql::Database db(kDatabaseTag);
+-  if (!db.Open(file))
++  sql::Database db(aux_database_.empty() ? sql::DatabaseOptions() :
++      sql::DatabaseOptions().set_exclusive_locking(true).set_vfs_name_discouraged(aux_vfs_name_.c_str()).set_mmap_enabled(false), kDatabaseTag);
++  if (!aux_database_.empty())
++    db.set_error_callback(base::BindRepeating([](bool* failed, int, sql::Statement*) { *failed = true; }, &aux_failed_));
++  if (!db.Open(file)) {
++    if (!aux_database_.empty()) aux_failed_ = true;
+     return;
++  }
++  if (!aux_database_.empty() && !db.Execute("PRAGMA temp_store=MEMORY")) return;
+ 
+   // |visit_type| represent the transition type of URLs (typed, click,
+   // redirect, bookmark, etc.) We eliminate some URLs like sub-frames and
+@@ -198,6 +214,12 @@ void FirefoxImporter::ImportHistory() {
+ 
+   std::vector<user_data_importer::ImporterURLRow> rows;
+   while (s.Step() && !cancelled()) {
++    if (!aux_database_.empty()) {
++      const size_t bytes = s.ColumnStringView(0).size() + s.ColumnStringView(1).size();
++      if (s.ColumnStringView(0).size() > 8192 || s.ColumnStringView(1).size() > 16384 ||
++          bytes > 64 * 1024 * 1024 - aux_decoded_bytes_) { aux_failed_ = true; return; }
++      aux_decoded_bytes_ += bytes;
++    }
+     GURL url(s.ColumnStringView(0));
+ 
+     // Filter out unwanted URLs.
+@@ -212,6 +234,7 @@ void FirefoxImporter::ImportHistory() {
+     row.typed_count = s.ColumnInt(4);
+     row.last_visit = base::Time::FromTimeT(s.ColumnInt64(5)/1000000);
+ 
++    if (!aux_database_.empty() && rows.size() >= 200000) { aux_failed_ = true; return; }
+     rows.push_back(row);
+   }
+ 
+@@ -227,14 +250,24 @@ void FirefoxImporter::SetBookmarkHtmlParser(
+ 
+ void FirefoxImporter::ImportBookmarks() {
+   base::FilePath sqlite_file = GetCopiedSourcePath("places.sqlite");
+-  if (!base::PathExists(sqlite_file)) {
++  if (sqlite_file.empty() || (aux_database_.empty() && !base::PathExists(sqlite_file))) {
+     bridge_->NotifyItemEnded(user_data_importer::FAVORITES);
+     ImportRemainingItems();
+     return;
+   }
+ 
+-  auto db = std::make_unique<sql::Database>(kDatabaseTag);
++  auto db = std::make_unique<sql::Database>(aux_database_.empty() ? sql::DatabaseOptions() :
++      sql::DatabaseOptions().set_exclusive_locking(true).set_vfs_name_discouraged(aux_vfs_name_.c_str()).set_mmap_enabled(false), kDatabaseTag);
++  if (!aux_database_.empty())
++    db->set_error_callback(base::BindRepeating([](bool* failed, int, sql::Statement*) { *failed = true; }, &aux_failed_));
+   if (!db->Open(sqlite_file)) {
++    if (!aux_database_.empty()) aux_failed_ = true;
++    bridge_->NotifyItemEnded(user_data_importer::FAVORITES);
++    ImportRemainingItems();
++    return;
++  }
++
++  if (!aux_database_.empty() && !db->Execute("PRAGMA temp_store=MEMORY")) {
+     bridge_->NotifyItemEnded(user_data_importer::FAVORITES);
+     ImportRemainingItems();
+     return;
+@@ -243,7 +276,7 @@ void FirefoxImporter::ImportBookmarks() {
+   // |moz_favicons| table has been introduced in Firefox 55 and is not available
+   // in older Firefox profiles.
+   FaviconsLocation favicons_location =
+-      db->IsSQLValid("SELECT count(*) FROM moz_favicons")
++      db->DoesTableExist("moz_favicons")
+           ? FaviconsLocation::kPlacesDatabase
+           : FaviconsLocation::kFaviconsDatabase;
+ 
+@@ -256,6 +289,14 @@ void FirefoxImporter::ImportBookmarks() {
+   auto livemark_id = std::make_unique<std::set<int>>();
+   LoadLivemarkIDs(db.get(), livemark_id.get());
+ 
++  if (!aux_database_.empty()) {
++    // This route admits only the saved places database, not a Firefox install
++    // directory/default HTML/favicons. Reuse the maintained Places decoder.
++    OnDefaultBookmarksParsed(std::move(db), toolbar_folder_id, menu_folder_id,
++        unsorted_folder_id, std::move(livemark_id), favicons_location, nullptr, {});
++    return;
++  }
++
+   // Load the default bookmarks.
+   base::FilePath bookmarks_file = app_path_.AppendASCII("defaults")
+                                       .AppendASCII("profile")
+@@ -367,6 +408,11 @@ void FirefoxImporter::OnDefaultBookmarksParsed(
+         if (parent->id != menu_folder_id) {
+           // To avoid excessive nesting, omit the name for the bookmarks menu
+           // folder.
++          if (!aux_database_.empty()) {
++            const size_t bytes = parent->title.size() * sizeof(char16_t);
++            if (path.size() >= 128 || bytes > 64 * 1024 * 1024 - aux_decoded_bytes_) { aux_failed_ = true; return; }
++            aux_decoded_bytes_ += bytes;
++          }
+           path.insert(path.begin(), parent->title);
+         }
+ 
+@@ -598,6 +644,11 @@ void FirefoxImporter::GetWholeBookmarkFolder(sql::Database* db,
+                                              size_t position,
+                                              FaviconsLocation favicons_location,
+                                              bool* empty_folder) {
++  if (!aux_database_.empty()) {
++    if (aux_failed_ || position >= list->size() || aux_folder_depth_ >= 128 ||
++        !aux_visited_folders_.insert((*list)[position]->id).second) { aux_failed_ = true; return; }
++  }
++  base::AutoReset<size_t> depth(&aux_folder_depth_, aux_folder_depth_ + 1);
+   if (position >= list->size()) {
+     NOTREACHED();
+   }
+@@ -622,6 +673,12 @@ void FirefoxImporter::GetWholeBookmarkFolder(sql::Database* db,
+ 
+   BookmarkList temp_list;
+   while (s.Step()) {
++    if (!aux_database_.empty()) {
++      const size_t bytes = s.ColumnStringView(1).size() + s.ColumnStringView(2).size() + s.ColumnStringView(4).size();
++      if (s.ColumnStringView(1).size() > 8192 || s.ColumnStringView(2).size() > 16384 ||
++          s.ColumnStringView(4).size() > 16384 || bytes > 64 * 1024 * 1024 - aux_decoded_bytes_) { aux_failed_ = true; return; }
++      aux_decoded_bytes_ += bytes;
++    }
+     std::unique_ptr<BookmarkItem> item = std::make_unique<BookmarkItem>();
+     item->parent = static_cast<int>(position);
+     item->id = s.ColumnInt(0);
+@@ -635,6 +692,7 @@ void FirefoxImporter::GetWholeBookmarkFolder(sql::Database* db,
+                         : 0;
+     item->empty_folder = true;
+ 
++    if (!aux_database_.empty() && list->size() + temp_list.size() >= 200000) { aux_failed_ = true; return; }
+     temp_list.push_back(std::move(item));
+     if (empty_folder)
+       *empty_folder = false;
+@@ -733,6 +791,8 @@ void FirefoxImporter::LoadFavicons(
+ 
+ base::FilePath FirefoxImporter::GetCopiedSourcePath(
+     std::string_view base_file_name) {
++  if (!aux_database_.empty())
++    return base_file_name == "places.sqlite" ? aux_database_ : base::FilePath();
+   const base::FilePath file = source_path_.AppendASCII(base_file_name);
+   if (!base::PathExists(file))
+     return {};

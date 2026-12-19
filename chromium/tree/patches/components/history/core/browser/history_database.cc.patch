@@ -1,0 +1,101 @@
+diff --git a/components/history/core/browser/history_database.cc b/components/history/core/browser/history_database.cc
+index e689fbac9bd6d8b6bf27fdd9880a4f599eeceace..fcb098dc5aed46566df5fba569176c6c55b5bfe3 100644
+--- a/components/history/core/browser/history_database.cc
++++ b/components/history/core/browser/history_database.cc
+@@ -49,6 +49,27 @@ const char kMayContainForeignVisits[] = "may_contain_foreign_visits";
+ const char kDeleteForeignVisitsUntilId[] = "delete_foreign_visits_until_id";
+ const char kKnownToSyncVisitsExist[] = "known_to_sync_visits_exist";
+ 
++constexpr char kVisibleVisitIdentities[] =
++    " FROM visits v JOIN urls u ON u.id=v.url LEFT JOIN visit_source source ON "
++    "source.id=v.id "
++    "WHERE v.visit_time>=? AND v.visit_time<? "
++    "AND (v.transition & ?) != 0 AND (v.transition & ?) NOT IN (?,?,?) "
++    "AND length(u.url)>0 AND length(u.url)<=8192 "
++    "AND (source.source IS NULL OR source.source!=?) ";
++
++void BindVisibleVisitRange(sql::Statement& statement,
++                           base::Time begin,
++                           base::Time end) {
++  statement.BindTime(0, std::max(begin, base::Time::UnixEpoch()));
++  statement.BindTime(1, end.is_null() ? base::Time::Max() : end);
++  statement.BindInt(2, ui::PAGE_TRANSITION_CHAIN_END);
++  statement.BindInt(3, ui::PAGE_TRANSITION_CORE_MASK);
++  statement.BindInt(4, ui::PAGE_TRANSITION_AUTO_SUBFRAME);
++  statement.BindInt(5, ui::PAGE_TRANSITION_MANUAL_SUBFRAME);
++  statement.BindInt(6, ui::PAGE_TRANSITION_KEYWORD_GENERATED);
++  statement.BindInt(7, SOURCE_ACTOR);
++}
++
+ // Logs a migration failure to UMA and logging. The return value will be
+ // what to return from ::Init (to simplify the call sites). Migration failures
+ // are almost always fatal since the database can be in an inconsistent state.
+@@ -67,6 +88,68 @@ sql::InitStatus LogInitFailure(HistoryDatabase::InitStep what) {
+ 
+ }  // namespace
+ 
++bool HistoryDatabase::GetVisibleVisitPage(
++    base::Time begin,
++    base::Time end,
++    const std::optional<std::pair<base::Time, std::string>>& before,
++    int limit,
++    QueryResults* result) {
++  std::string query = "SELECT u.url,u.title,(v.visit_time/1000)*1000";
++  query += kVisibleVisitIdentities;
++  if (before) {
++    query += "AND (v.visit_time/1000<? OR (v.visit_time/1000=? AND u.url<?)) ";
++    const base::Time cursor_end = before->first + base::Milliseconds(1);
++    if (end.is_null() || end > cursor_end) {
++      end = cursor_end;
++    }
++  }
++  query +=
++      "GROUP BY v.visit_time/1000,u.url ORDER BY v.visit_time/1000 DESC,u.url "
++      "DESC LIMIT ?";
++  sql::Statement statement(db_.GetUniqueStatement(base::cstring_view(query)));
++  BindVisibleVisitRange(statement, begin, end);
++  int index = 8;
++  if (before) {
++    const int64_t milliseconds =
++        before->first.ToDeltaSinceWindowsEpoch().InMilliseconds();
++    statement.BindInt64(index++, milliseconds);
++    statement.BindInt64(index++, milliseconds);
++    statement.BindString(index++, before->second);
++  }
++  statement.BindInt(index, limit);
++  std::vector<URLResult> rows;
++  while (statement.Step()) {
++    URLResult row(GURL(statement.ColumnString(0)),
++                  base::Time::FromDeltaSinceWindowsEpoch(
++                      base::Microseconds(statement.ColumnInt64(2))));
++    if (!row.url().is_valid()) {
++      continue;
++    }
++    row.set_title(statement.ColumnString16(1));
++    rows.push_back(std::move(row));
++  }
++  if (!statement.Succeeded()) {
++    return false;
++  }
++  result->SetURLResults(std::move(rows));
++  return true;
++}
++
++bool HistoryDatabase::CountVisibleVisitIdentities(base::Time begin,
++                                                  base::Time end,
++                                                  int64_t* count) {
++  const std::string query = std::string("SELECT count(*) FROM (SELECT 1") +
++                            kVisibleVisitIdentities +
++                            "GROUP BY v.visit_time/1000,u.url)";
++  sql::Statement statement(db_.GetUniqueStatement(base::cstring_view(query)));
++  BindVisibleVisitRange(statement, begin, end);
++  if (!statement.Step()) {
++    return false;
++  }
++  *count = statement.ColumnInt64(0);
++  return statement.Succeeded();
++}
++
+ HistoryDatabase::HistoryDatabase(
+     DownloadInterruptReason download_interrupt_reason_none,
+     DownloadInterruptReason download_interrupt_reason_crash)

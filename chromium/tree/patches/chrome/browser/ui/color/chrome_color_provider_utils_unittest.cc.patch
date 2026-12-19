@@ -1,0 +1,48 @@
+diff --git a/chrome/browser/ui/color/chrome_color_provider_utils_unittest.cc b/chrome/browser/ui/color/chrome_color_provider_utils_unittest.cc
+index 4ac539089317a39e26bcdf66a52a36dfd0ce4d61..21dfe95624931cf987ffe3e2e63ae7f3f4b1b20d 100644
+--- a/chrome/browser/ui/color/chrome_color_provider_utils_unittest.cc
++++ b/chrome/browser/ui/color/chrome_color_provider_utils_unittest.cc
+@@ -5,6 +5,7 @@
+ #include "chrome_color_provider_utils.h"
+ 
+ #include "base/test/gtest_util.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/color/chrome_color_mixers.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -36,3 +37,35 @@ TEST_F(ChromeColorProviderUtilsTest, ChromeColorIdToCSSColorIdTest) {
+   EXPECT_TRUE(ChromeColorIdToCSSColorId(kChromeColorsStart - 1).empty());
+   EXPECT_TRUE(ChromeColorIdToCSSColorId(kChromeColorsEnd).empty());
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++TEST_F(ChromeColorProviderUtilsTest, AuxWebuiColorMixerTokens) {
++  auto populate = [](ui::ColorProvider& provider,
++                     ui::ColorProviderKey::ColorMode mode) {
++    ui::ColorProviderKey key;
++    key.color_mode = mode;
++    AddChromeColorMixers(&provider, key);
++    provider.GenerateColorMapForTesting();
++  };
++
++  ui::ColorProvider light;
++  populate(light, ui::ColorProviderKey::ColorMode::kLight);
++  EXPECT_EQ(0xfff4f4f5u, light.GetColor(kColorWebuiPageBackground));
++  EXPECT_EQ(0xffffffffu, light.GetColor(kColorWebuiCardBackground));
++  EXPECT_EQ(0xffffffffu, light.GetColor(kColorWebuiDialogBackground));
++  EXPECT_EQ(0xfff4f4f5u, light.GetColor(kColorSettingsWebuiPageBackground));
++  EXPECT_EQ(0xff171719u, light.GetColor(kColorNavMenuItemSelected));
++  EXPECT_EQ(0xff0071e8u, light.GetColor(kColorTabNavItemSelected));
++  EXPECT_EQ(0xff0071e8u, light.GetColor(kColorExtensionManagerHighlightText));
++
++  ui::ColorProvider dark;
++  populate(dark, ui::ColorProviderKey::ColorMode::kDark);
++  EXPECT_EQ(0xff19191bu, dark.GetColor(kColorWebuiPageBackground));
++  EXPECT_EQ(0xff232326u, dark.GetColor(kColorWebuiCardBackground));
++  EXPECT_EQ(0xff262629u, dark.GetColor(kColorWebuiDialogBackground));
++  EXPECT_EQ(0xff19191bu, dark.GetColor(kColorSettingsWebuiPageBackground));
++  EXPECT_EQ(0xfff2f2f4u, dark.GetColor(kColorNavMenuItemSelected));
++  EXPECT_EQ(0xff00b6ffu, dark.GetColor(kColorTabNavItemSelected));
++  EXPECT_EQ(0xff00b6ffu, dark.GetColor(kColorExtensionManagerHighlightText));
++}
++#endif

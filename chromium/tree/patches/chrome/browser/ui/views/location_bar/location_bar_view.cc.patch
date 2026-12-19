@@ -1,0 +1,1441 @@
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.cc b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+index a6921243f52866a61e1a2a66009f26ecb7bb8a95..48e1b57ff573dc745eba41ac890eb6632a70d1a2 100644
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -11,8 +11,10 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/logging.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/task/sequenced_task_runner.h"
+@@ -23,6 +25,23 @@
+ #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
+ #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/ui/aux_ntp_url.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_controls.h"
++#include "chrome/browser/ui/browser_init_state.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_developer_bar.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "components/tabs/public/tab_interface.h"
++#endif
++#include "chrome/browser/ui/views/frame/aux_shortcut_tip.h"
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
++#include "chrome/browser/ui/views/frame/aux_capsule.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/aux/component_bootstrap.h"
+ #include "chrome/browser/command_updater.h"
+ #include "chrome/browser/page_info/merchant_trust_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -37,6 +56,7 @@
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/contextual_search/searchbox_context_data.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
+ #include "chrome/browser/ui/layout_constants.h"
+@@ -83,12 +103,19 @@
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_webui_content.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+ #include "chrome/browser/ui/views/page_action/page_action_container_view.h"
++#include "chrome/browser/ui/views/page_action/page_action_view.h"
+ #include "chrome/browser/ui/views/page_action/page_action_view_params.h"
+ #include "chrome/browser/ui/views/page_info/page_info_bubble_specification.h"
+ #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/permission_chip_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_view.h"
+ #include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
++#include "chrome/browser/ui/views/frame/aux_favicon_contrast.h"
++#include "chrome/browser/ui/views/frame/aux_sidebar_ink.h"
++#include "chrome/browser/ui/views/frame/aux_audio_brain_pill.h"
++#include "chrome/browser/ui/views/frame/aux_since_visit_pill.h"
++#include "chrome/browser/ui/views/frame/aux_site_panel.h"
++#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/ui/views/user_education/browser_help_bubble.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+@@ -96,6 +123,8 @@
+ #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
+ #include "chrome/browser/web_applications/link_capturing_features.h"
+ #include "chrome/common/chrome_features.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/commerce/core/commerce_feature_list.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+@@ -111,6 +140,7 @@
+ #include "components/omnibox/browser/page_classification_functions.h"
+ #include "components/omnibox/browser/vector_icons.h"
+ #include "components/omnibox/common/composebox_features.h"
++#include "components/vector_icons/vector_icons.h"
+ #include "components/omnibox/common/input_state.h"
+ #include "components/omnibox/common/omnibox_features.h"
+ #include "components/permissions/permission_request_manager.h"
+@@ -142,21 +172,30 @@
+ #include "ui/compositor/layer.h"
+ #include "ui/compositor/paint_recorder.h"
+ #include "ui/events/event.h"
++#include "third_party/skia/include/core/SkPath.h"
+ #include "ui/gfx/animation/slide_animation.h"
++#include "ui/gfx/animation/tween.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/gfx/image/image.h"
+ #include "ui/gfx/paint_vector_icon.h"
++#include "extensions/common/constants.h"
+ #include "ui/gfx/text_utils.h"
+ #include "ui/gfx/vector_icon_types.h"
+ #include "ui/menus/simple_menu_model.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/ink_drop.h"
+ #include "ui/views/background.h"
++#include "ui/views/controls/button/label_button.h"
++#include "components/url_formatter/elide_url.h"
+ #include "ui/views/border.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/button_drag_utils.h"
+ #include "ui/views/controls/button/image_button.h"
+ #include "ui/views/controls/button/image_button_factory.h"
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_action_view.h"
+ #include "ui/views/controls/focus_ring.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/controls/label.h"
+@@ -165,6 +204,7 @@
+ #include "ui/views/property_effects.h"
+ #include "ui/views/style/typography.h"
+ #include "ui/views/style/typography_provider.h"
++#include "ui/views/controls/image_view.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
+ #include "ui/views/view_utils.h"
+@@ -177,12 +217,40 @@
+ 
+ namespace {
+ 
++#include "chrome/browser/ui/tabs/aux_new_tab_mark.inc"
++#include "chrome/browser/ui/aux_preview/aux_preview_icons.inc"
++// The page glyph a sidebar row shows for a page with no favicon.
++#include "chrome/browser/ui/views/frame/aux_vertical_bookmark_row_icons.inc"
++
++// The field's highlight: its own corners, which stay one line's as it grows.
++class AuxFieldHighlightPath : public views::HighlightPathGenerator {
++ public:
++  SkPath GetHighlightPath(const views::View* view) override {
++    const float radius = static_cast<const LocationBarView*>(view)->GetBorderRadius();
++    return SkPath::RRect(gfx::RectFToSkRect(gfx::RectF(view->GetLocalBounds())), radius, radius);
++  }
++};
++
++// Little Aux centers the site between search and the trailing controls.
++bool IsAuxQuick(BrowserWindowInterface* browser) {
++  return browser && aux::preview::GetKind(browser) == aux::preview::Kind::kQuick;
++}
++// Match the search inset to the outer 24px button's 16px glyph.
++constexpr int kAuxQuickGlyphInset = 10;
++constexpr int kAuxQuickButtonInset = 6;
++
+ int IncrementalMinimumWidth(const views::View* view) {
+   return (view && view->GetVisible()) ? view->GetMinimumSize().width() : 0;
+ }
+ 
+ // The padding between the content setting icons and other trailing decorations.
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++// Aux's trailing icons are uniform 24×24 boxes (16 DIP icon + 4 DIP inset),
++// matching aux_copy_link_button_ and aux_site_button_ at 0 inter-box padding.
++constexpr int kContentSettingIntraItemPadding = 0;
++#else
+ constexpr int kContentSettingIntraItemPadding = 8;
++#endif
+ 
+ // Capsule dimensions and padding for the elevated page action toolbar.
+ constexpr int kPageActionCapsuleEdgePadding = 2;
+@@ -195,6 +263,14 @@ constexpr int kPageActionDefaultIconEdgePadding = 4;
+ // Returns whether a location bar hosted by `browser` can show WebUI Omnibox
+ // popups.
+ bool CanHostWebUIOmnibox(BrowserWindowInterface* browser, bool is_popup_mode) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Little Aux and Peek are popup windows, but their address field is a real
++  // one: it takes the main window's suggestion popup, not the legacy one.
++  if (is_popup_mode && browser && BrowserInitState::From(browser) &&
++      BrowserInitState::From(browser)->create_params().app_name == "aux-preview-popup") {
++    return true;
++  }
++#endif
+   if (is_popup_mode) {
+     return false;
+   }
+@@ -267,12 +343,14 @@ LocationBarView::LocationBarView(BrowserWindowInterface* browser,
+               v->omnibox_popup_view_ && v->omnibox_popup_view_->popup_host() &&
+               v->omnibox_popup_view_->popup_host()
+                   ->CompletedFirstVisuallyNonEmptyPaint();
+-          return v->GetOmniboxController()->edit_model()->is_caret_visible() &&
++          return !v->IsAuxWindowField() &&
++                 v->GetOmniboxController()->edit_model()->is_caret_visible() &&
+                  !v->ShouldUsePopupOpenAppearance() &&
+                  !full_popup_completed_first_paint;
+         }));
+     views::FocusRing::Get(this)->SetOutsetFocusRingDisabled(true);
+-    views::InstallPillHighlightPathGenerator(this);
++    // Highlights follow the field's own small radius, not a pill.
++    views::HighlightPathGenerator::Install(this, std::make_unique<AuxFieldHighlightPath>());
+ 
+ #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+     if (features::IsOsLevelGeolocationPermissionSupportEnabled()) {
+@@ -303,6 +381,9 @@ LocationBarView::~LocationBarView() {
+   // holds a raw_ptr to the omnibox controller.
+   popup_state_changed_subscription_ = base::CallbackListSubscription();
+   omnibox_popup_presenter_ = nullptr;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_classic_webui_popup_ = nullptr;
++#endif
+   omnibox_popup_view_.reset();
+   RemoveChildViewT(omnibox_view_.ExtractAsDangling());
+ }
+@@ -395,6 +476,9 @@ void LocationBarView::Init() {
+           /*omnibox_view=*/omnibox_view_,
+           /*controller=*/omnibox_controller_.get(), /*location_bar=*/this,
+           std::move(presenter));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      aux_classic_webui_popup_ = popup_view.get();
++#endif
+       omnibox_popup_view_ = std::move(popup_view);
+     } else if (omnibox::IsWebUIOmniboxInBrowserViewEnabled()) {
+       omnibox_popup_view_ =
+@@ -482,8 +566,6 @@ void LocationBarView::Init() {
+         label->SetHorizontalAlignment(horizontal_alignment);
+         label->SetElideBehavior(gfx::NO_ELIDE);
+         label->SetAutoColorReadabilityEnabled(false);
+-        label->SetBackground(views::CreateSolidBackground(
+-            color_provider->GetColor(kColorLocationBarBackground)));
+         label->SetEnabledColor(color_provider->GetColor(kColorOmniboxText));
+         label->SetVisible(false);
+         return label;
+@@ -501,6 +583,80 @@ void LocationBarView::Init() {
+       AddChildView(std::move(omnibox_additional_text_view));
+   omnibox_additional_text_view_->SetEnabledColor(kColorOmniboxResultsUrl);
+ 
++  aux_resting_origin_view_ = AddChildView(std::make_unique<views::LabelButton>(
++      base::BindRepeating([](LocationBarView* owner) {
++        // In both browser sizes the address edits the URL. Site Controls
++        // has its own button.
++        if (owner->IsAuxWindowField() || IsAuxQuick(owner->browser_)) {
++          owner->FocusLocation(/*is_user_initiated=*/true,
++                               /*clear_focus_if_failed=*/false);
++        } else {
++          owner->ShowPageInfoDialog();
++        }
++      }, base::Unretained(this)), std::u16string(), CONTEXT_OMNIBOX_PRIMARY));
++  aux_resting_origin_view_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  aux_resting_origin_view_->SetBorder(views::CreateEmptyBorder(gfx::Insets()));
++  aux_resting_origin_view_->SetEnabledTextColors(kColorOmniboxText);
++  aux_resting_origin_view_->SetFocusBehavior(
++      views::View::FocusBehavior::ACCESSIBLE_ONLY);
++  aux_resting_origin_view_->SetVisible(false);
++  auto add_sidebar_button = [&](views::Button::PressedCallback pressed, int name,
++                                std::optional<int> command) {
++    auto button = views::CreateVectorImageButton(std::move(pressed));
++    button->GetViewAccessibility().SetName(l10n_util::GetStringUTF16(name));
++    aux::ShortcutTip::Install(*button, l10n_util::GetStringUTF16(name), command);
++    button->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
++    button->SetPreferredSize(gfx::Size(24, 24));
++    views::InstallRoundRectHighlightPathGenerator(button.get(), gfx::Insets(), 6);
++    views::FocusRing::Install(button.get());
++    views::InkDrop::Get(button.get())->SetBaseColor(kColorToolbarInkDrop);
++    button->SetVisible(false);
++    return AddChildView(std::move(button));
++  };
++  aux_copy_link_button_ = add_sidebar_button(
++      base::BindRepeating(
++          [](LocationBarView* owner) {
++            if (!aux::preview::CopyQuickLink(owner->browser_,
++                                             owner->aux_copy_link_button_))
++              chrome::ExecuteCommand(owner->browser_, IDC_COPY_URL);
++          }, base::Unretained(this)),
++      IDS_AUX_SITE_COPY_LINK, IDC_COPY_URL);
++  aux_site_button_ = add_sidebar_button(
++      base::BindRepeating(&LocationBarView::ShowAuxSitePanel, base::Unretained(this)),
++      IDS_AUX_SITE_CONTROLS, std::nullopt);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux_developer_bar_ = AddChildView(std::make_unique<aux::DeveloperBar>());
++#endif
++  aux_since_visit_pill_ = AddChildView(std::make_unique<aux::AuxSinceVisitPill>());
++  aux_audio_brain_pill_ = AddChildView(std::make_unique<aux::AuxAudioBrainPill>());
++  aux_quick_search_icon_ = AddChildView(std::make_unique<views::ImageView>());
++  aux_quick_search_icon_->SetCanProcessEventsWithinSubtree(false);
++  aux_quick_search_icon_->SetVisible(false);
++  // The page's favicon, leading the resting field. It takes the location
++  // icon's size and padding, so it stands exactly where the Aux mark does on a
++  // new tab and the address starts at the same place after either. A press on
++  // it reaches the field, as a press on the address does.
++  aux_resting_favicon_ = AddChildView(std::make_unique<views::ImageView>());
++  aux_resting_favicon_->SetCanProcessEventsWithinSubtree(false);
++  aux_resting_favicon_->SetImageSize(
++      gfx::Size(GetLayoutConstant(LayoutConstant::kLocationBarIconSize),
++                GetLayoutConstant(LayoutConstant::kLocationBarIconSize)));
++  aux_resting_favicon_->SetBorder(views::CreateEmptyBorder(
++      GetLayoutInsets(LOCATION_BAR_PAGE_INFO_ICON_PADDING)));
++  aux_resting_favicon_->SetVisible(false);
++
++  // Read-only resting page context. The real omnibox remains the URL editor
++  // and retains its existing mouse/context-menu, focus and security behavior.
++  aux_page_title_view_ = AddChildView(std::make_unique<views::Label>(
++      std::u16string(), CONTEXT_OMNIBOX_PRIMARY, views::style::STYLE_PRIMARY));
++  aux_page_title_view_->SetFontList(font_list);
++  aux_page_title_view_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  aux_page_title_view_->SetElideBehavior(gfx::ELIDE_TAIL);
++  aux_page_title_view_->SetAutoColorReadabilityEnabled(false);
++  aux_page_title_view_->SetEnabledColor(kColorOmniboxTextDimmed);
++  aux_page_title_view_->SetCanProcessEventsWithinSubtree(false);
++  aux_page_title_view_->SetVisible(false);
++
+   selected_keyword_view_ = AddChildView(std::make_unique<SelectedKeywordView>(
+       this, profile_, omnibox_controller_.get(), font_list));
+ 
+@@ -519,7 +675,11 @@ void LocationBarView::Init() {
+     page_action_items = page_actions::GetActivePageActionItems(*browser_);
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  static constexpr int kBetweenIconSpacing = 0;
++#else
+   static constexpr int kBetweenIconSpacing = 8;
++#endif
+   const page_actions::PageActionViewParams page_action_params{
+       .icon_size =
+           GetLayoutConstant(LayoutConstant::kLocationBarTrailingIconSize),
+@@ -547,6 +707,11 @@ void LocationBarView::Init() {
+       base::Unretained(omnibox_view_), std::u16string()));
+   clear_all_button->SetTooltipText(
+       l10n_util::GetStringUTF16(IDS_OMNIBOX_CLEAR_ALL));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  clear_all_button->SetPreferredSize(gfx::Size(24, 24));
++  views::InstallRoundRectHighlightPathGenerator(clear_all_button.get(),
++                                                gfx::Insets(), 6);
++#endif
+   clear_all_button_ = AddChildView(std::move(clear_all_button));
+   RefreshClearAllButtonIcon();
+ 
+@@ -561,6 +726,8 @@ void LocationBarView::Init() {
+   Update(nullptr);
+ 
+   hover_animation_.SetSlideDuration(base::Milliseconds(200));
++  aux_expand_.SetTweenType(gfx::Tween::FAST_OUT_SLOW_IN);
++  aux_expand_.Reset(1);
+ 
+   is_initialized_ = true;
+ }
+@@ -570,13 +737,20 @@ bool LocationBarView::IsInitialized() const {
+ }
+ 
+ int LocationBarView::GetBorderRadius() const {
+-  return ComputeBorderRadius(size());
++  // A field grown to show a long address keeps its one-line corners.
++  return ComputeBorderRadius(gfx::Size(width(), height() - AuxExtraHeight()));
+ }
+ 
+ // static
+ int LocationBarView::ComputeBorderRadius(gfx::Size size) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The address field uses a small rounded rectangle, including its
++  // focused outline, rather than Chromium's maximum-radius pill.
++  return std::min(aux::frame_metrics::ControlRadius(), size.height() / 2);
++#else
+   return ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
+       views::Emphasis::kMaximum, size);
++#endif
+ }
+ 
+ // static
+@@ -824,7 +998,7 @@ gfx::Size LocationBarView::CalculatePreferredSize(
+     preferred_width = std::max(preferred_width, min_width + omnibox_min_width);
+   }
+ 
+-  return gfx::Size(preferred_width, height);
++  return gfx::Size(preferred_width, height + AuxExtraHeight());
+ }
+ 
+ void LocationBarView::Layout(PassKey) {
+@@ -832,6 +1006,100 @@ void LocationBarView::Layout(PassKey) {
+     return;
+   }
+ 
++  auto* contents = GetWebContents();
++  const auto* edit_model = GetOmniboxController()->edit_model();
++  // Every Aux page but New Tab reads as Aux at rest; none shows its address.
++  const bool aux_internal_main_page =
++      contents && aux::IsAgentExtensionUrl(contents->GetLastCommittedURL()) &&
++      !IsAuxNtpUrl(contents->GetLastCommittedURL());
++  const bool can_show_page_title =
++      browser_ && browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      !is_popup_mode_ && contents &&
++      (contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
++       aux_internal_main_page) &&
++      !omnibox_view_->HasFocus() &&
++      !edit_model->is_caret_visible() &&
++      !edit_model->user_input_in_progress() &&
++      !GetOmniboxController()->IsPopupOpen() &&
++      !ime_inline_autocomplete_view_->GetVisible() &&
++      !omnibox_additional_text_view_->GetVisible();
++  // At rest, Little Aux centers the site name.
++  const bool quick = IsAuxQuick(browser_);
++  const bool quick_resting =
++      quick && contents && contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
++      !omnibox_view_->HasFocus() && !edit_model->is_caret_visible() &&
++      !edit_model->user_input_in_progress() &&
++      !GetOmniboxController()->IsPopupOpen() &&
++      !ime_inline_autocomplete_view_->GetVisible() &&
++      !omnibox_additional_text_view_->GetVisible();
++  // The narrow sidebar address field shows the site alone.
++  bool show_developer_url = false;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
++  auto* owner = browser_ ? BrowserView::GetBrowserViewForBrowser(browser_) : nullptr;
++  const bool inline_tools = IsAuxWindowField() && !IsAuxSidebarNavigation() &&
++      tab && !tab->GetSplit() && owner && !owner->IsAuxMinimalUiEnabled();
++  show_developer_url = aux_developer_bar_->UpdateOmnibox(
++      inline_tools ? contents : nullptr,
++      can_show_page_title ? std::max(26, width() - 270) : 0);
++#endif
++  const bool show_page_title =
++      can_show_page_title && (show_developer_url || !contents->GetTitle().empty());
++  const bool show_resting_origin = show_page_title || quick_resting;
++  const bool show_title_suffix = show_page_title && !IsAuxSidebarNavigation() &&
++                                 !show_developer_url;
++  aux_page_title_view_->SetText(show_title_suffix
++                                    ? u"  |  " + contents->GetTitle()
++                                    : std::u16string());
++  aux_page_title_view_->SetVisible(show_title_suffix);
++  aux_resting_origin_view_->SetText(
++      show_resting_origin
++          ? (aux_internal_main_page
++                 ? std::u16string(u"Aux")
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++                 : show_developer_url ? aux_developer_bar_->FullAddress()
++#endif
++                 : GetLocationBarModel()->ShouldPreventElision()
++                       ? GetLocationBarModel()->GetURLForDisplay()
++                       : url_formatter::FormatUrlForSecurityDisplay(
++                             contents->GetLastCommittedURL(),
++                             url_formatter::SchemeDisplay::OMIT_HTTP_AND_HTTPS))
++          : std::u16string());
++  // An Aux page at rest leads with the plain mark in the slot a site's favicon
++  // and a new tab's mark have, so none of the three shifts against the others
++  // from tab to tab. (Where a security state or a chip keeps the location
++  // icon in that slot, the mark stays beside the name.)
++  const bool aux_resting_mark =
++      show_page_title && aux_internal_main_page && !quick &&
++      !ShouldShowKeywordBubble() &&
++      GetOmniboxController()->client()->GetSecurityLevel() ==
++          security_state::NONE &&
++      !ShouldChipOverrideLocationIcon();
++  aux_resting_origin_view_->SetImageModel(
++      views::Button::STATE_NORMAL,
++      show_page_title && aux_internal_main_page && !aux_resting_mark
++          ? ui::ImageModel::FromVectorIcon(kAuxNewTabMarkIcon,
++                                           kColorOmniboxText, 16)
++          : ui::ImageModel());
++  aux_resting_origin_view_->SetVisible(show_resting_origin);
++  omnibox_view_->SetAuxRestingPresentation(show_resting_origin);
++  if (auto* bookmark =
++          page_action_container_->GetPageActionView(kActionBookmarkThisTab)) {
++    // Logical eligibility is owned by the model, independent of SetVisible.
++    // Only the resting presentation suppresses this decoration; Cmd+D and
++    // bookmark model state remain unchanged.
++    bookmark->SetVisible(bookmark->GetDeclaredVisible() && !show_page_title &&
++                         !(IsAuxWindowField() && !omnibox_view_->HasFocus()));
++  }
++  if (auto* install =
++          page_action_container_->GetPageActionView(kActionInstallPwa)) {
++    // Keep the sidebar field clear. Installing a site as an app
++    // remains in the menu, not as a chip beside the address.
++    // Little Aux and Peek hold one page for a moment; installing it doesn't apply.
++    install->SetVisible(install->GetDeclaredVisible() && !IsAuxWindowField() &&
++                        !(browser_ && aux::preview::GetKind(browser_)));
++  }
++
+   selected_keyword_view_->SetVisible(false);
+ 
+   // The padding between the left edges of the location bar and the LHS icon,
+@@ -858,6 +1126,12 @@ void LocationBarView::Layout(PassKey) {
+   if (should_indent) {
+     icon_left += GetLayoutConstant(LayoutConstant::kLocationBarInputIconIndent);
+     text_left += GetLayoutConstant(LayoutConstant::kLocationBarInputTextIndent);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  } else if (ShouldShowKeywordBubble() && IsAuxSidebarNavigation()) {
++    // Aux's site chip keeps the field's own edge inset, and "Search…" sits a
++    // clear step after it.
++    text_left = 8;
++#endif
+   } else if (ShouldShowKeywordBubble()) {
+     // Otherwise, if in keyword mode, adjust indentation to align the icon and
+     // the text with the suggestion icons & texts.
+@@ -884,7 +1158,10 @@ void LocationBarView::Layout(PassKey) {
+   const int trailing_decorations_edge_padding = GetLayoutConstant(
+       LayoutConstant::kLocationBarTrailingDecorationEdgePadding);
+ 
+-  const int location_height = std::max(height() - (vertical_padding * 2), 0);
++  // A field grown to show a long address keeps its icons and buttons in its
++  // one-line band at the top (UpdateAuxExpansion).
++  const int location_height =
++      std::max(height() - AuxExtraHeight() - (vertical_padding * 2), 0);
+   // The largest fraction of the omnibox that can be taken by the EV or search
+   // label/chip.
+   const double kLeadingDecorationMaxFraction = 0.5;
+@@ -897,6 +1174,76 @@ void LocationBarView::Layout(PassKey) {
+                                       permission_dashboard_view_);
+   }
+ 
++  const bool aux_secure_page_controls =
++      browser_ && browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      !is_popup_mode_ && contents &&
++      contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
++      GetOmniboxController()->client()->GetSecurityLevel() ==
++          security_state::SECURE &&
++      !ShouldShowKeywordBubble() && !location_icon_view_->GetShowText() &&
++      !ShouldChipOverrideLocationIcon();
++  const bool aux_trailing_site_info =
++      aux_secure_page_controls && !show_page_title && !IsAuxWindowField();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  const bool quick_search_icon = quick && !ShouldShowKeywordBubble() &&
++                                 !location_icon_view_->GetShowText() &&
++                                 !ShouldChipOverrideLocationIcon();
++  aux_quick_search_icon_->SetVisible(quick_search_icon);
++  // A secure page at rest shows no location icon; its favicon leads the field
++  // instead, as the Aux mark leads a new tab's. It goes while the address is
++  // edited, as that mark does. A page that isn't secure keeps its warning.
++  const bool resting_favicon =
++      show_page_title && aux_secure_page_controls && !quick_search_icon;
++  if (resting_favicon) {
++    UpdateAuxRestingFavicon(contents);
++  } else if (aux_resting_mark) {
++    // The mark a new tab's location icon draws, in the same ink.
++    const ui::ImageModel mark = ui::ImageModel::FromVectorIcon(
++        kAuxNewTabMarkIcon, location_icon_view_->GetForegroundColor(),
++        GetLayoutConstant(LayoutConstant::kLocationBarIconSize));
++    if (aux_resting_favicon_->GetImageModel() != mark) {
++      aux_resting_favicon_->SetImage(mark);
++    }
++    // Not a favicon: the next site's page must not keep it as one.
++    aux_favicon_contents_.reset();
++  }
++  aux_resting_favicon_->SetVisible(resting_favicon || aux_resting_mark);
++  if (quick_search_icon) {
++    // Security labels and permission chips keep the page icon's place.
++    location_icon_view_->SetVisible(false);
++    leading_decorations.AddDecoration(vertical_padding, location_height, false,
++                                      0, /*intra_item_padding=*/0,
++                                      std::max(icon_left, kAuxQuickGlyphInset),
++                                      aux_quick_search_icon_);
++  } else if (show_page_title && aux_internal_main_page &&
++      !ShouldShowKeywordBubble() &&
++      GetOmniboxController()->client()->GetSecurityLevel() ==
++          security_state::NONE &&
++      !ShouldChipOverrideLocationIcon()) {
++    // This exact trusted Agent document already exposes its branded PageInfo
++    // button. The upstream extension-name label duplicates that identity.
++    location_icon_view_->SetVisible(false);
++    if (aux_resting_mark) {
++      leading_decorations.AddDecoration(vertical_padding, location_height,
++                                        false, 0, /*intra_item_padding=*/0,
++                                        icon_left, aux_resting_favicon_);
++    }
++  } else if (aux_secure_page_controls) {
++    // Resting origin is the PageInfo button. Editing keeps the genuine site
++    // control on the trailing side.
++    location_icon_view_->SetVisible(aux_trailing_site_info);
++    if (resting_favicon) {
++      leading_decorations.AddDecoration(vertical_padding, location_height,
++                                        false, 0, /*intra_item_padding=*/0,
++                                        icon_left, aux_resting_favicon_);
++    }
++  } else if (GetOmniboxController()->edit_model()->is_caret_visible() &&
++      !ShouldShowKeywordBubble() && !location_icon_view_->GetShowText()) {
++    // The focused address field omits the resting search glyph.
++    // Security labels and active keyword/permission chips retain their owners.
++    location_icon_view_->SetVisible(false);
++  } else
++#endif
+   if (ShouldShowKeywordBubble()) {
+     location_icon_view_->SetVisible(false);
+     leading_decorations.AddDecoration(
+@@ -927,6 +1274,35 @@ void LocationBarView::Layout(PassKey) {
+     }
+   };
+ 
++  // Outermost, so they hold their place as page actions come and go.
++  // Little Aux uses the same extension tiles and popup anchor as the main
++  // window. Keep the larger contextual pills out of its compact address bar.
++  const bool show_controls = (IsAuxWindowField() || quick) && contents &&
++                             !edit_model->is_caret_visible();
++  const bool aux_site_controls = show_controls && !quick;
++  aux_site_button_->SetVisible(show_controls);
++  aux_copy_link_button_->SetVisible(
++      show_controls && contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS());
++  add_trailing_decoration(aux_site_button_, /*intra_item_padding=*/0,
++                          quick ? kAuxQuickButtonInset
++                                : trailing_decorations_edge_padding);
++  add_trailing_decoration(aux_copy_link_button_, /*intra_item_padding=*/0,
++                          /*edge_padding=*/trailing_decorations_edge_padding);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  add_trailing_decoration(aux_developer_bar_, /*intra_item_padding=*/0,
++                          /*edge_padding=*/trailing_decorations_edge_padding);
++#endif
++  const bool aux_since_visit_visible =
++      aux_site_controls && aux_since_visit_pill_->ShouldShow();
++  aux_since_visit_pill_->SetVisible(aux_since_visit_visible);
++  add_trailing_decoration(aux_since_visit_pill_, /*intra_item_padding=*/0,
++                          /*edge_padding=*/trailing_decorations_edge_padding);
++  aux_audio_brain_pill_->SetVisible(
++      aux_site_controls &&
++      aux_audio_brain_pill_->ShouldShow(aux_since_visit_visible));
++  add_trailing_decoration(aux_audio_brain_pill_, /*intra_item_padding=*/0,
++                          /*edge_padding=*/trailing_decorations_edge_padding);
++
+   if (features::IsPageActionsElevatedToolbarEnabled()) {
+     if (page_action_container_ && page_action_container_->GetVisible()) {
+       const bool is_capsule_active = page_action_container_->IsCapsuleActive();
+@@ -957,6 +1333,10 @@ void LocationBarView::Layout(PassKey) {
+                   LayoutConstant::kLocationBarTrailingDecorationAimEdgePadding)
+             : trailing_decorations_edge_padding);
+   }
++  if (aux_trailing_site_info) {
++    add_trailing_decoration(location_icon_view_, /*intra_item_padding=*/0,
++                            /*edge_padding=*/trailing_decorations_edge_padding);
++  }
+   add_trailing_decoration(ai_mode_hint_label_, /*intra_item_padding=*/0,
+                           /*edge_padding=*/trailing_decorations_edge_padding);
+   for (ContentSettingImageView* view :
+@@ -988,7 +1368,9 @@ void LocationBarView::Layout(PassKey) {
+   trailing_decorations.LayoutPass2(&entry_width);
+ 
+   // Compute widths needed for location bar.
+-  int location_needed_width = omnibox_view_->GetUnelidedTextWidth();
++  int location_needed_width = aux_resting_origin_view_->GetVisible()
++      ? aux_resting_origin_view_->GetPreferredSize().width()
++      : omnibox_view_->GetUnelidedTextWidth();
+ 
+   int available_width = entry_width - location_needed_width;
+   // The bounds must be wide enough for all the decorations to fit, so if
+@@ -1002,9 +1384,24 @@ void LocationBarView::Layout(PassKey) {
+   // |omnibox_view_| has an opaque background, so ensure it doesn't paint atop
+   // the rounded ends.
+   location_bounds.Intersect(GetLocalBoundsWithoutEndcaps());
++  // Only the domain opens PageInfo; title and remaining URL area retain the
++  // underlying genuine editor's click/focus behavior.
++  if (aux_resting_origin_view_->GetVisible()) {
++    gfx::Rect origin_bounds = location_bounds;
++    origin_bounds.set_width(
++        std::min(location_bounds.width(), location_needed_width));
++    if (quick_resting) {
++      // Centered on the whole field, not on the space between its icons.
++      origin_bounds.set_x(std::clamp((width() - origin_bounds.width()) / 2,
++                                     location_bounds.x(),
++                                     location_bounds.right() - origin_bounds.width()));
++    }
++    aux_resting_origin_view_->SetBoundsRect(origin_bounds);
++  }
+ 
+   if (!ime_inline_autocomplete_view_->GetVisible() &&
+-      !omnibox_additional_text_view_->GetVisible()) {
++      !omnibox_additional_text_view_->GetVisible() &&
++      !aux_page_title_view_->GetVisible()) {
+     // Short circuit the below logic when the additional views aren't visible.
+     // This is necessary as resizing the omnibox can throw off it's scroll,
+     // i.e., which chars are visible when its text overflows its width.
+@@ -1045,6 +1442,7 @@ void LocationBarView::Layout(PassKey) {
+         reserve_label_width(ime_inline_autocomplete_view_);
+     int omnibox_additional_text_width =
+         reserve_label_width(omnibox_additional_text_view_);
++    const int page_title_width = reserve_label_width(aux_page_title_view_);
+ 
+     // A helper to position `view` to the right of the previous positioned
+     // `view`.
+@@ -1062,8 +1460,41 @@ void LocationBarView::Layout(PassKey) {
+     position_view(omnibox_view_, omnibox_width);
+     position_view(ime_inline_autocomplete_view_, ime_inline_autocomplete_width);
+     position_view(omnibox_additional_text_view_, omnibox_additional_text_width);
++    position_view(aux_page_title_view_, page_title_width);
++  }
++
++  // Wrapped while edited, the text starts where its one line sat and runs on
++  // below the band; the field, growing, uncovers it.
++  if (omnibox_view_->aux_wrapped()) {
++    const gfx::Insets insets = omnibox_view_->GetInsets();
++    gfx::Rect text = omnibox_view_->bounds();
++    text.set_y(location_bounds.y() + omnibox_view_->aux_wrap_top() - insets.top());
++    text.set_height(aux_text_height_ + insets.height());
++    omnibox_view_->SetBoundsRect(text);
++  }
++  // The text's width decides how many lines it takes: fit it again once the
++  // focused layout has settled it. Only the sidebar's field grows.
++  if (IsAuxSidebarNavigation() && omnibox_view_->width() != aux_fitted_width_) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&LocationBarView::UpdateAuxExpansion,
++                                  weak_factory_.GetWeakPtr()));
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Use the same radius for the site identity, keyword and permission chips.
++  const auto fit_chip = [](IconLabelBubbleView* chip) {
++    if (!chip->GetVisible())
++      return;
++    const gfx::RoundedCornersF corners(
++        std::min(chip->height() / 2,
++                 GetLayoutConstant(LayoutConstant::kLocationBarChildCornerRadius)));
++    if (chip->GetCornerRadii() != corners)
++      chip->SetCornerRadii(corners);
++  };
++  fit_chip(location_icon_view_);
++  fit_chip(selected_keyword_view_);
++#endif
++
+   LayoutSuperclass<View>(this);
+ }
+ 
+@@ -1075,6 +1506,29 @@ void LocationBarView::OnThemeChanged() {
+     return;
+   }
+ 
++  const SkColor ink = aux::SidebarInk(*this, GetColorProvider()->GetColor(kColorOmniboxText));
++  const bool quick = IsAuxQuick(browser_);
++  if (quick) {
++    aux::preview::StyleQuickLinkButton(aux_copy_link_button_);
++  } else {
++    aux_copy_link_button_->SetImageModel(
++        views::Button::STATE_NORMAL,
++        ui::ImageModel::FromVectorIcon(vector_icons::kLinkIcon, ink, 16));
++  }
++  aux_quick_search_icon_->SetImage(
++      ui::ImageModel::FromVectorIcon(kQuickSearchIcon, SkColorSetA(ink, 0xa6), 16));
++  aux_site_button_->SetImageModel(
++      views::Button::STATE_NORMAL, ui::ImageModel::FromVectorIcon(vector_icons::kTuneIcon, ink, 16));
++  for (ContentSettingImageView* view : content_setting_views_) {
++    view->SetIconColor(IsAuxWindowField()
++                           ? ui::ColorVariant(ink)
++                           : ui::ColorVariant(kColorOmniboxActionIcon));
++  }
++  // A one-tone favicon, the page glyph and the mark take the field's ink:
++  // the next layout draws the leading icon again.
++  aux_favicon_contents_.reset();
++  InvalidateLayout();
++
+   RefreshBackground();
+   RefreshClearAllButtonIcon();
+ }
+@@ -1124,6 +1578,11 @@ void LocationBarView::Update(WebContents* contents) {
+   RefreshPageActionContainerViewAndIconsVisibility(
+       /*should_hide_page_actions=*/ShouldHidePageActionIcons());
+ 
++  // `contents` is null on in-tab updates (reloads, navigations); keep the pill
++  // bound to the active tab rather than detaching it.
++  content::WebContents* active_contents = contents ? contents : GetWebContents();
++  aux_since_visit_pill_->SetWebContents(active_contents);
++  aux_audio_brain_pill_->SetWebContents(active_contents);
+   OnChangedImpl(/*suppress_animations=*/skip_redundant_updates &&
+                 contents != nullptr);  // NOTE: Triggers layout.
+ 
+@@ -1242,10 +1701,15 @@ SkColor LocationBarView::GetIconLabelBubbleSurroundingForegroundColor() const {
+   // fall back to the usual omnibox text color to ensure UI consistency.
+   // In either case, all IconLabelBubbleViews situated within the location bar
+   // will inherit the selected "surrounding foreground color".
+-  const auto color_id = ShouldShowKeywordBubble()
+-                            ? kColorOmniboxKeywordSeparator
+-                            : kColorOmniboxActionIcon;
+-  return GetColorProvider()->GetColor(color_id);
++  if (ShouldShowKeywordBubble()) {
++    return GetColorProvider()->GetColor(kColorOmniboxKeywordSeparator);
++  }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (IsAuxWindowField()) {
++    return aux::SidebarInk(*this, GetColorProvider()->GetColor(kColorOmniboxText));
++  }
++#endif
++  return GetColorProvider()->GetColor(kColorOmniboxActionIcon);
+ }
+ 
+ SkAlpha LocationBarView::GetIconLabelBubbleSeparatorAlpha() const {
+@@ -1504,7 +1968,7 @@ int LocationBarView::GetMinimumTrailingWidth() const {
+ }
+ 
+ gfx::Rect LocationBarView::GetLocalBoundsWithoutEndcaps() const {
+-  const int border_radius = height() / 2;
++  const int border_radius = GetBorderRadius();
+   gfx::Rect bounds_without_endcaps(GetLocalBounds());
+   bounds_without_endcaps.Inset(gfx::Insets::VH(0, border_radius));
+   return bounds_without_endcaps;
+@@ -1516,45 +1980,59 @@ void LocationBarView::RefreshBackground() {
+       GetOmniboxController()->edit_model()->is_caret_visible();
+   const bool input_in_progress =
+       GetOmniboxController()->edit_model()->user_input_in_progress();
+-  const bool high_contrast = GetNativeTheme()->preferred_contrast() ==
+-                             ui::NativeTheme::PreferredContrast::kMore;
++  const bool aux_field = IsAuxField();
+ 
+   const auto* const color_provider = GetColorProvider();
+-  SkColor normal = color_provider->GetColor(kColorLocationBarBackground);
+-  SkColor hovered =
+-      color_provider->GetColor(kColorLocationBarBackgroundHovered);
+-
+-  background_color_ = gfx::Tween::ColorValueBetween(opacity, normal, hovered);
+-  if (is_caret_visible) {
+-    // Match the background color to the popup if the Omnibox is visibly
+-    // focused.
+-    background_color_ =
+-        color_provider->GetColor(kColorOmniboxResultsBackground);
+-  } else if (input_in_progress && !high_contrast) {
+-    // Under CR23 guidelines, if the Omnibox is unfocused, but still contains
+-    // in-progress user input, the background color matches the popup (unless
+-    // high-contrast mode is enabled).
+-    normal = color_provider->GetColor(kColorOmniboxResultsBackground);
+-    hovered = color_provider->GetColor(kColorOmniboxResultsBackgroundHovered);
+-    background_color_ = gfx::Tween::ColorValueBetween(opacity, normal, hovered);
++  const SkColor aux_surface = color_provider->GetColor(ui::kColorFrameActive);
++  if (aux_field) {
++    using aux_theme::ChromeControlState;
++    const SkColor text = color_provider->GetColor(kColorOmniboxText);
++    const SkColor sidebar_ink = aux::SidebarInk(*this, text);
++    const SkColor ink =
++        sidebar_ink == text ? aux_theme::TintedInk(aux_surface) : sidebar_ink;
++    const SkColor normal =
++        IsAuxSoftField()
++            ? aux_theme::ChromeControlFill(ink, ChromeControlState::kQuiet)
++            : SK_ColorTRANSPARENT;
++    const SkColor hovered =
++        aux_theme::ChromeControlFill(ink, ChromeControlState::kEmphasized);
++    if (is_caret_visible) {
++      background_color_ =
++          aux_theme::ChromeControlFill(ink, ChromeControlState::kActive);
++    } else if (input_in_progress) {
++      background_color_ = hovered;
++    } else {
++      background_color_ = gfx::Tween::ColorValueBetween(opacity, normal, hovered);
++    }
++  } else {
++    background_color_ = is_caret_visible
++        ? color_provider->GetColor(kColorOmniboxResultsBackground)
++        : gfx::Tween::ColorValueBetween(
++              opacity, color_provider->GetColor(kColorLocationBarBackground),
++              color_provider->GetColor(kColorLocationBarBackgroundHovered));
+   }
+ 
+   SkColor border_color = SK_ColorTRANSPARENT;
+-  if (high_contrast) {
++  if (!aux_field) {
+     // High contrast schemes get a border stroke even on a rounded omnibox.
+     border_color =
+         is_caret_visible
+             ? color_provider->GetColor(kColorOmniboxResultsBackground)
+             : color_provider->GetColor(kColorLocationBarBorder);
+-  } else if (!is_caret_visible && input_in_progress) {
+-    // Under CR23 guidelines, if the (regular contrast) Omnibox is unfocused,
+-    // but still contains in-progress user input, a unique border color will be
+-    // applied.
+-    border_color = color_provider->GetColor(kColorLocationBarBorderOnMismatch);
+   }
+ 
+-  if (is_popup_mode_) {
++  // Little Aux and Peek are popups too, but their address is a field like the
++  // sidebar's, with the same rounded fill.
++  if (is_popup_mode_ && !aux_field) {
+     SetBackground(views::CreateSolidBackground(background_color_));
++  } else if (aux_field && IsAuxSidebarNavigation() && IsInitialized() &&
++             GetOmniboxController()->popup_state_manager()->popup_state() ==
++                 OmniboxPopupState::kClassic) {
++    // The live field is painted inside the suggestion pane while editing.
++    SetBackground(nullptr);
++  } else if (aux_field) {
++    SetBackground(aux::CreateSidebarFieldBackground(
++        background_color_, aux_surface, GetBorderRadius(), is_caret_visible));
+   } else {
+     SetBackground(CreateRoundRectBackground(
+         background_color_, border_color, size(),
+@@ -1564,7 +2042,10 @@ void LocationBarView::RefreshBackground() {
+ 
+   // Keep the views::Textfield in sync. It needs an opaque background to
+   // correctly enable subpixel AA.
+-  omnibox_view_->SetBackgroundColor(background_color_);
++  // The field's fill is translucent; a second fill behind the text would show
++  // as a darker box.
++  omnibox_view_->SetBackgroundColor(aux_field ? SK_ColorTRANSPARENT
++                                              : background_color_);
+ 
+   // The divider between indicators and request chips should have the same color
+   // as the omnibox.
+@@ -1678,8 +2159,13 @@ void LocationBarView::RefreshClearAllButtonIcon() {
+       clear_all_button_, icon,
+       {kColorLocationBarClearAllButtonIcon,
+        kColorLocationBarClearAllButtonIconDisabled});
+-  clear_all_button_->SetBorder(views::CreateEmptyBorder(
+-      GetLayoutInsets(LOCATION_BAR_ICON_INTERIOR_PADDING)));
++  clear_all_button_->SetBorder(views::CreateEmptyBorder(GetLayoutInsets(
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      LOCATION_BAR_PAGE_ACTION_ICON_PADDING
++#else
++      LOCATION_BAR_ICON_INTERIOR_PADDING
++#endif
++      )));
+ }
+ 
+ bool LocationBarView::ShouldShowKeywordBubble() const {
+@@ -1753,6 +2239,12 @@ void LocationBarView::SaveStateToContents(WebContents* contents) {
+   } else {
+     omnibox_view_->SaveStateToTab(contents);
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_paused_ &&
++      aux_profile_switch_contents_.get() == contents) {
++    aux_profile_switch_saved_contents_ = true;
++  }
++#endif
+ }
+ 
+ LocationBarTesting* LocationBarView::GetLocationBarForTesting() {
+@@ -1796,6 +2288,10 @@ bool LocationBarView::IsContentSettingImageVisible(size_t index) {
+ void LocationBarView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+   RefreshBackground();
+   NotifyBoundsChanged();
++  if (size() != previous_bounds.size() && omnibox_popup_presenter_ &&
++      omnibox_popup_presenter_->IsShown()) {
++    omnibox_popup_presenter_->SynchronizePopupBounds();
++  }
+ }
+ 
+ bool LocationBarView::GetNeedsNotificationWhenVisibleBoundsChange() const {
+@@ -1919,8 +2415,15 @@ void LocationBarView::ForwardFocusToWebUI(bool query_zps,
+   }
+ }
+ 
++bool LocationBarView::IsAuxField() const {
++  return GetNativeTheme()->preferred_contrast() !=
++         ui::NativeTheme::PreferredContrast::kMore;
++}
++
+ void LocationBarView::OnPaintBorder(gfx::Canvas* canvas) {
+-  if (!is_popup_mode_) {
++  // The rules frame only the flat popup field. Little Aux and Peek's rounded
++  // field is whole on its own; full-width rules ran past its corners.
++  if (!is_popup_mode_ || IsAuxField()) {
+     return;  // The border is painted by our Background.
+   }
+ 
+@@ -2237,20 +2740,60 @@ void LocationBarView::ClearInPopupStateTransition() {
+ }
+ 
+ void LocationBarView::AnimationProgressed(const gfx::Animation* animation) {
++  if (animation == &aux_expand_) {
++    // The row hosting the field, and what follows it, move with it.
++    PreferredSizeChanged();
++    return;
++  }
+   DCHECK_EQ(animation, &hover_animation_);
+   RefreshBackground();
+ }
+ 
+ void LocationBarView::AnimationEnded(const gfx::Animation* animation) {
+-  DCHECK_EQ(animation, &hover_animation_);
++  DCHECK(animation == &hover_animation_ || animation == &aux_expand_);
+   AnimationProgressed(animation);
+ }
+ 
+ void LocationBarView::AnimationCanceled(const gfx::Animation* animation) {
+-  DCHECK_EQ(animation, &hover_animation_);
++  DCHECK(animation == &hover_animation_ || animation == &aux_expand_);
+   AnimationProgressed(animation);
+ }
+ 
++int LocationBarView::AuxExtraHeight() const {
++  return gfx::Tween::IntValueBetween(aux_expand_.GetCurrentValue(), aux_extra_from_,
++                                     aux_extra_to_);
++}
++
++void LocationBarView::UpdateAuxExpansion() {
++  if (!IsInitialized() || !IsAuxSidebarNavigation())
++    return;
++  // Grown while edited, only when one line can't hold the text: up to six
++  // lines, beyond which the text scrolls to the caret.
++  constexpr int kMaxLines = 6;
++  const int line = omnibox_view_->GetAuxLineHeight();
++  const int wrapped = omnibox_view_->FitAuxText(omnibox_view_->HasFocus());
++  aux_fitted_width_ = omnibox_view_->width();
++  const int text_height = wrapped ? std::min(wrapped, kMaxLines * line) : 0;
++  const int extra = wrapped ? std::max(0, text_height - line) : 0;
++  if (text_height != aux_text_height_) {
++    aux_text_height_ = text_height;
++    InvalidateLayout();
++  }
++  if (extra == aux_extra_to_)
++    return;
++  aux_extra_from_ = AuxExtraHeight();
++  aux_extra_to_ = extra;
++  if (gfx::Animation::PrefersReducedMotion()) {
++    aux_expand_.Reset(1);
++    PreferredSizeChanged();
++    return;
++  }
++  // Opens a touch slower than it closes, as the sidebar's other drawers do.
++  aux_expand_.SetSlideDuration(base::Milliseconds(extra > aux_extra_from_ ? 220 : 180));
++  aux_expand_.Reset(0);
++  aux_expand_.Show();
++}
++
+ void LocationBarView::OnChildViewRemoved(View* observed_view, View* child) {
+   views::AnimationDelegateViews::OnChildViewRemoved(observed_view, child);
+   PreferredSizeChanged();
+@@ -2264,9 +2807,15 @@ void LocationBarView::OnChanged() {
+ }
+ 
+ void LocationBarView::OnChangedImpl(bool suppress_animations) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_paused_) {
++    return;
++  }
++#endif
+   TRACE_EVENT("omnibox", "LocationBarView::OnChanged");
+   // Ensure that background colors get updated on tab-switch.
+   RefreshBackground();
++  UpdateAuxExpansion();
+ 
+   location_icon_view_->Update(suppress_animations,
+                               ShouldUsePopupOpenAppearance());
+@@ -2298,6 +2847,12 @@ const LocationBarModel* LocationBarView::GetLocationBarModel() const {
+ }
+ 
+ void LocationBarView::OnOmniboxFocused() {
++  if (aux_resting_origin_view_) {
++    aux_resting_origin_view_->SetVisible(false);
++    aux_page_title_view_->SetVisible(false);
++    omnibox_view_->SetAuxRestingPresentation(false);
++    InvalidateLayout();
++  }
+   if (views::FocusRing::Get(this)) {
+     views::FocusRing::Get(this)->Refresh();
+   }
+@@ -2306,6 +2861,7 @@ void LocationBarView::OnOmniboxFocused() {
+   // the omnibox is intentional, snapping is better than transitioning here.
+   hover_animation_.Reset();
+   RefreshBackground();
++  UpdateAuxExpansion();
+ 
+   // The AI mode page action should only be visible when the omnibox
+   // is focused, so if there is a change in focus, refresh the icon.
+@@ -2333,6 +2889,10 @@ void LocationBarView::OpenOmniboxPopup(bool query_zps) {
+ }
+ 
+ void LocationBarView::OnOmniboxBlurred() {
++  // Back at rest: the resting name ("Aux", the site) is laid out again, and
++  // Little Aux centers its site again.
++  InvalidateLayout();
++  UpdateAuxExpansion();
+   if (views::FocusRing::Get(this)) {
+     views::FocusRing::Get(this)->Refresh();
+   }
+@@ -2368,7 +2928,16 @@ void LocationBarView::OnTouchUiChanged() {
+   omnibox_view_->SetFontList(font_list);
+   ime_inline_autocomplete_view_->SetFontList(font_list);
+   omnibox_additional_text_view_->SetFontList(font_list);
++  aux_page_title_view_->SetFontList(font_list);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The chip's name is a label, not typed text: a step bolder than the field's.
++  selected_keyword_view_->SetFontList(
++      IsAuxSidebarNavigation()
++          ? font_list.DeriveWithWeight(gfx::Font::Weight::MEDIUM)
++          : font_list);
++#else
+   selected_keyword_view_->SetFontList(font_list);
++#endif
+   for (ContentSettingImageView* view : content_setting_views_) {
+     view->SetFontList(font_list);
+   }
+@@ -2528,6 +3097,89 @@ SkColor LocationBarView::GetSecurityChipColor(
+   return GetColorProvider()->GetColor(id);
+ }
+ 
++bool LocationBarView::IsAuxSidebarNavigation() const {
++  return aux_sidebar_navigation_;
++}
++
++void LocationBarView::UpdateAuxRestingFavicon(content::WebContents* contents) {
++  if (!contents || !GetWidget()) {
++    return;
++  }
++  const SkColor ink = aux::SidebarInk(
++      *this, View::GetColorProvider()->GetColor(kColorOmniboxText));
++  const std::string host = contents->GetLastCommittedURL().GetHost();
++  const auto* driver = favicon::ContentFaviconDriver::FromWebContents(contents);
++  ui::ImageModel image;
++  if (driver && driver->FaviconIsValid() && !driver->GetFavicon().IsEmpty()) {
++    // The page's own icon; a one-tone glyph (GitHub's mark) is drawn in the
++    // field's ink so it reads on any Space color.
++    image = aux::ReadableFavicon(
++        ui::ImageModel::FromImage(driver->GetFavicon()), ink);
++  } else if (aux_favicon_contents_.get() == contents &&
++             aux_favicon_host_ == host && contents->IsLoading()) {
++    // Another page of the same site, still fetching its icon: the one showing
++    // stays, so going from page to page within a site never blinks.
++    return;
++  } else {
++    // No icon of its own: the page glyph its sidebar row shows.
++    image = ui::ImageModel::FromVectorIcon(
++        kPageIcon, SkColorSetA(ink, 0x8c),
++        GetLayoutConstant(LayoutConstant::kLocationBarIconSize));
++  }
++  aux_favicon_contents_ = contents->GetWeakPtr();
++  aux_favicon_host_ = host;
++  if (aux_resting_favicon_->GetImageModel() != image) {
++    aux_resting_favicon_->SetImage(image);
++  }
++}
++
++bool LocationBarView::IsAuxWindowField() const {
++  return aux_sidebar_navigation_ ||
++         (browser_ &&
++          browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++          !is_popup_mode_ && !aux::preview::GetKind(browser_));
++}
++
++bool LocationBarView::IsAuxSoftField() const {
++  return IsAuxWindowField() ||
++         (browser_ &&
++          (aux::preview::GetKind(browser_) ||
++           browser_->GetType() == BrowserWindowInterface::TYPE_POPUP));
++}
++
++void LocationBarView::ShowAuxSitePanel() {
++  WebContents* contents = GetWebContents();
++  if (!contents)
++    return;
++  // A press while the panel is up, or still waiting to show, closes it: never
++  // a second panel (a keyboard press reaches here, not the mouse toggle).
++  if (aux_site_panel_ && !aux_site_panel_->IsClosed()) {
++    aux_site_panel_->Close();
++    return;
++  }
++  // A popped-out sidebar stays while its panel is open.
++  auto* region = BrowserView::GetBrowserViewForBrowser(browser_)->vertical_tab_strip_region_view();
++  if (region)
++    aux_site_panel_lock_ = region->GetExpandOnHoverLock(ExpandOnHoverLockType::kKeepCurrentState);
++  auto* widget = aux::ShowAuxSitePanel(
++      *browser_, *contents, *aux_site_button_,
++      base::BindRepeating(base::IgnoreResult(&LocationBarView::ShowPageInfoDialog),
++                          weak_factory_.GetWeakPtr()), aux_sidebar_navigation_);
++  aux_site_panel_ = widget->GetWeakPtr();
++  widget->widget_delegate()->RegisterWindowClosingCallback(base::BindOnce(
++      [](base::WeakPtr<LocationBarView> owner) {
++        if (owner)
++          owner->aux_site_panel_lock_.reset();
++      },
++      weak_factory_.GetWeakPtr()));
++  // A second press on the button closes the panel.
++  aux::SetPopupToggle(*aux_site_button_, *widget);
++}
++
++views::View* LocationBarView::GetAuxExtensionAnchor() {
++  return aux_site_button_->GetVisible() ? static_cast<views::View*>(aux_site_button_) : this;
++}
++
+ bool LocationBarView::ShowPageInfoDialog() {
+   WebContents* contents = GetWebContents();
+   if (!contents) {
+@@ -2555,7 +3207,33 @@ bool LocationBarView::ShowPageInfoDialog() {
+           .Build();
+   views::BubbleDialogDelegateView* const bubble =
+       PageInfoBubbleView::CreatePageInfoBubble(std::move(specification));
+-  bubble->SetHighlightedElement(kLocationIconElementId);
++  // The page's icon shows pressed while it is the control that opens this. On
++  // a page with no address to show (New Tab, Aux's own pages) it is only the
++  // field's decoration, and the bubble comes from the site panel instead.
++  if (!IsEditingOrEmpty()) {
++    bubble->SetHighlightedElement(kLocationIconElementId);
++  }
++  if (aux_sidebar_navigation_) {
++    // The sidebar's field is narrower than the bubble, with the pinned tabs
++    // right under it: the bubble opens beside the sidebar, level with the
++    // field, as the sidebar's hover cards and menus do, and a popped-out
++    // sidebar stays while it is open.
++    bubble->SetArrow(views::BubbleBorder::LEFT_TOP);
++    auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
++    if (auto* region =
++            browser_view ? browser_view->vertical_tab_strip_region_view()
++                         : nullptr) {
++      aux_page_info_lock_ = region->GetExpandOnHoverLock(
++          ExpandOnHoverLockType::kKeepCurrentState);
++    }
++    bubble->RegisterWindowClosingCallback(base::BindOnce(
++        [](base::WeakPtr<LocationBarView> owner) {
++          if (owner) {
++            owner->aux_page_info_lock_.reset();
++          }
++        },
++        weak_factory_.GetWeakPtr()));
++  }
+   bubble->GetWidget()->Show();
+   return true;
+ }
+@@ -2577,6 +3255,42 @@ ui::ImageModel LocationBarView::GetLocationIcon(
+     return GetOmniboxController()->edit_model()->GetAddContextIcon(dip_size);
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (browser_ && browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      !is_popup_mode_ && GetWebContents() &&
++      GetWebContents()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
++      GetOmniboxController()->client()->GetSecurityLevel() ==
++          security_state::SECURE &&
++      !ShouldShowKeywordBubble() &&
++      GetOmniboxController()->edit_model()->is_caret_visible()) {
++    // This trailing button describes the committed page, not a search query.
++    return ui::ImageModel::FromVectorIcon(
++        GetLocationBarModel()->GetVectorIcon(),
++        location_icon_view_->GetForegroundColor(), dip_size);
++  }
++  // Aux's own pages show the plain mark, never the extension's boxed icon.
++  if (GetWebContents() &&
++      GetWebContents()->GetLastCommittedURL().SchemeIs(
++          extensions::kExtensionScheme) &&
++      GetWebContents()->GetLastCommittedURL().host() == aux::kAgentExtensionId &&
++      !GetOmniboxController()->edit_model()->user_input_in_progress()) {
++    return ui::ImageModel::FromVectorIcon(
++        kAuxNewTabMarkIcon, location_icon_view_->GetForegroundColor(), dip_size);
++  }
++  if (!GetLocationBarModel()->ShouldDisplayURL() &&
++      !GetOmniboxController()->edit_model()->is_caret_visible() &&
++      !GetOmniboxController()->edit_model()->user_input_in_progress() &&
++      !ShouldShowKeywordBubble()) {
++    // The resting address bar uses the ordinary search glyph rather
++    // than the default provider's branded favicon.
++    return ui::ImageModel::FromVectorIcon(
++        features::IsRoundedIconsEnabled()
++            ? vector_icons::kSearchIcon
++            : vector_icons::kSearchChromeRefreshOldIcon,
++        location_icon_view_->GetForegroundColor(), dip_size);
++  }
++#endif
++
+   return omnibox_view_
+              ? omnibox_view_->GetIcon(
+                    dip_size, location_icon_view_->GetForegroundColor(),
+@@ -2685,3 +3399,211 @@ ADD_READONLY_PROPERTY_METADATA(int, MinimumTrailingWidth)
+ ADD_READONLY_PROPERTY_METADATA(gfx::Rect, LocalBoundsWithoutEndcaps)
+ ADD_READONLY_PROPERTY_METADATA(bool, PopupMode)
+ END_METADATA
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool LocationBarView::CanPrepareForAuxProfileSwitch(Profile* target) const {
++  if (!(target)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.01";
++    return false;
++  }
++  if (!(target->IsRegularProfile())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.02";
++    return false;
++  }
++  if (!(browser_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.03";
++    return false;
++  }
++  if (!(browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.04";
++    return false;
++  }
++  if (!(profile_ == browser_->GetProfile())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.05";
++    return false;
++  }
++  if (!(is_initialized_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.06";
++    return false;
++  }
++  if (!(!aux_profile_switch_paused_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.07";
++    return false;
++  }
++  if (!(!in_popup_state_transition_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.08";
++    return false;
++  }
++  if (!(!is_popup_mode_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.09";
++    return false;
++  }
++  if (!(omnibox_controller_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.10";
++    return false;
++  }
++  if (!(omnibox_view_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.11";
++    return false;
++  }
++  if (!(selected_keyword_view_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.12";
++    return false;
++  }
++  if (!(pref_registrar_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.13";
++    return false;
++  }
++  if (omnibox_popup_aim_presenter_ &&
++      !omnibox_popup_aim_presenter_->CanRetireUnusedForAuxProfileSwitch()) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.14";
++    return false;
++  }
++  if (omnibox::IsWebUIOmniboxPopupEnabled() &&
++      (!aux_classic_webui_popup_ ||
++       !aux_classic_webui_popup_->CanPrepareForAuxProfileSwitch())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.16";
++    return false;
++  }
++  if (!(!omnibox::IsWebUIOmniboxInBrowserViewEnabled())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.17";
++    return false;
++  }
++  if (!(!base::FeatureList::IsEnabled(omnibox::internal::kWebUIOmniboxFullPopup))) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.18";
++    return false;
++  }
++  if (!(!omnibox_controller_->IsPopupOpen())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.19";
++    return false;
++  }
++  if (!(omnibox_view_->CanPrepareForAuxProfileSwitch())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.20";
++    return false;
++  }
++  // These checks come AFTER the original AIM renderer-reset acknowledgment,
++  // live context/session ownership, classic popup and native input guards.
++  // The intermediate window-owned handoff must also be genuinely empty.
++  const auto* context = browser_ ? SearchboxContextData::From(browser_) : nullptr;
++  if (context && context->HasPendingContextForAuxProfileSwitch()) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.pending-context";
++    return false;
++  }
++  if (omnibox_popup_file_selector_ &&
++      !omnibox_popup_file_selector_->CanRetireUnusedForAuxProfileSwitch(
++          /*context_owners_settled=*/context != nullptr)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.location.15";
++    return false;
++  }
++  return true;
++}
++
++uint64_t LocationBarView::BeginAuxProfileSwitch(Profile* target) {
++  CHECK(CanPrepareForAuxProfileSwitch(target));
++  aux_profile_switch_paused_ = true;
++  aux_profile_switch_source_ = profile_->GetWeakPtr();
++  content::WebContents* source_contents = GetWebContents();
++  aux_profile_switch_contents_ =
++      source_contents ? source_contents->GetWeakPtr()
++                      : base::WeakPtr<content::WebContents>();
++  aux_profile_switch_had_contents_ = source_contents != nullptr;
++  aux_profile_switch_saved_contents_ = false;
++  const uint64_t generation = ++aux_profile_switch_generation_;
++  weak_factory_.InvalidateWeakPtrs();
++  if (aux_classic_webui_popup_) {
++    omnibox_popup_presenter_ = nullptr;
++    aux_classic_webui_popup_->PrepareForAuxProfileSwitch();
++  }
++  // Admission proved neither owner was invoked or retains pending work.
++  // Retire their source-profile WebContents only after the transaction begins.
++  aux_profile_switch_had_aim_presenter_ = !!omnibox_popup_aim_presenter_;
++  aux_profile_switch_had_file_selector_ = !!omnibox_popup_file_selector_;
++  omnibox_popup_file_selector_.reset();
++  omnibox_popup_aim_presenter_.reset();
++  aim_eligibility_subscription_ = {};
++  pref_registrar_->Reset();
++  omnibox_view_->PrepareForAuxProfileSwitch();
++  omnibox_controller_->StopAutocomplete(/*clear_result=*/true);
++  return generation;
++}
++
++void LocationBarView::BindPrefsForAuxProfileSwitch() {
++  pref_registrar_->Reset();
++  pref_registrar_->Init(profile_->GetPrefs());
++  pref_registrar_->Add(omnibox::kShowAiModeOmniboxButton,
++                       base::BindRepeating(&LocationBarView::OnChanged,
++                                           base::Unretained(this)));
++}
++
++void LocationBarView::RebindAuxProfileSwitch(uint64_t generation) {
++  CHECK(aux_profile_switch_paused_);
++  CHECK_EQ(generation, aux_profile_switch_generation_);
++  CHECK(browser_->GetProfile()->IsRegularProfile());
++  CHECK(browser_->GetTabStripModel()->empty());
++  // Only the genuine Browser detach/deactivate path marks this after the
++  // real view saved draft/selection/IME state into this exact source tab.
++  CHECK(!aux_profile_switch_had_contents_ ||
++        (aux_profile_switch_contents_ && aux_profile_switch_saved_contents_));
++  profile_ = browser_->GetProfile();
++  omnibox_controller_->RebindClientForAuxProfileSwitch(
++      std::make_unique<ChromeOmniboxClient>(this, browser_, profile_));
++  selected_keyword_view_->RebindForAuxProfileSwitch(*profile_);
++  omnibox_view_->RebindForAuxProfileSwitch();
++  BindPrefsForAuxProfileSwitch();
++}
++
++void LocationBarView::EndAuxProfileSwitch(uint64_t generation) {
++  if (generation != aux_profile_switch_generation_ ||
++      !aux_profile_switch_paused_) {
++    return;
++  }
++  CHECK_EQ(profile_, browser_->GetProfile());
++  // End follows either committed client rebinding or Abort's source restore.
++  // Use the exact original constructors, now against that coherent profile.
++  CHECK(!omnibox_popup_aim_presenter_);
++  CHECK(!omnibox_popup_file_selector_);
++  if (aux_classic_webui_popup_) {
++    aux_classic_webui_popup_->ResumeAfterAuxProfileSwitch();
++    omnibox_popup_presenter_ = static_cast<OmniboxPopupPresenterBase*>(
++        aux_classic_webui_popup_->popup_host());
++  }
++  if ((aux_profile_switch_had_aim_presenter_ ||
++       (CanHostWebUIOmnibox(browser_, is_popup_mode_) &&
++        omnibox::IsAimPopupFeatureEnabled())) &&
++      !CreateOmniboxPopupAimPresenterIfEligible() && profile_) {
++    if (auto* service =
++            AimEligibilityServiceFactory::GetForProfile(profile_)) {
++      aim_eligibility_subscription_ =
++          service->RegisterEligibilityChangedCallback(
++              base::BindRepeating(&LocationBarView::OnAimEligibilityChanged,
++                                  base::Unretained(this)));
++    }
++  }
++  if (aux_profile_switch_had_file_selector_) {
++    omnibox_popup_file_selector_ = std::make_unique<OmniboxPopupFileSelector>(
++        GetWidget()->GetNativeWindow());
++  }
++  aux_profile_switch_had_aim_presenter_ = false;
++  aux_profile_switch_had_file_selector_ = false;
++  aux_profile_switch_paused_ = false;
++  aux_profile_switch_source_.reset();
++  aux_profile_switch_contents_.reset();
++  aux_profile_switch_had_contents_ = false;
++  aux_profile_switch_saved_contents_ = false;
++  OnChanged();
++}
++
++void LocationBarView::AbortAuxProfileSwitch(uint64_t generation) {
++  if (generation != aux_profile_switch_generation_ ||
++      !aux_profile_switch_paused_) {
++    return;
++  }
++  CHECK_EQ(aux_profile_switch_source_.get(), browser_->GetProfile());
++  CHECK_EQ(profile_, browser_->GetProfile());
++  // The original client/providers were never replaced before identity.
++  // Restore real source observations after its actual tabs are restored.
++  omnibox_view_->RebindForAuxProfileSwitch();
++  BindPrefsForAuxProfileSwitch();
++  EndAuxProfileSwitch(generation);
++}
++#endif

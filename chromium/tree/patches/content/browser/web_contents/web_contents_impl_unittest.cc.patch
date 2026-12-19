@@ -1,0 +1,45 @@
+diff --git a/content/browser/web_contents/web_contents_impl_unittest.cc b/content/browser/web_contents/web_contents_impl_unittest.cc
+index 94e162f7397e6824dd37f14a3db97bd55ef50962..9baf20c96870988ef4bf3277f26c91bb370e390d 100644
+--- a/content/browser/web_contents/web_contents_impl_unittest.cc
++++ b/content/browser/web_contents/web_contents_impl_unittest.cc
+@@ -110,6 +110,8 @@
+ #include "url/url_constants.h"
+ #include "url/url_util.h"
+ 
++#include "ui/color/color_provider_utils.h"
++
+ namespace content {
+ namespace {
+ 
+@@ -4099,6 +4101,31 @@ TEST_F(WebContentsImplTest, OnColorProviderChangedTriggersPageBroadcast) {
+   EXPECT_EQ(run_future.Take(), expected_color_maps);
+ }
+ 
++TEST_F(WebContentsImplTest, SelectionColorsBelongToOneWebContents) {
++  constexpr auto color_id =
++      color::mojom::RendererColorId::kColorPageSelectionBackgroundOverride;
++  auto other_contents = CreateTestWebContents();
++  auto& other = static_cast<WebContentsImpl&>(*other_contents);
++  auto defaults = other.GetColorProviderColorMaps();
++
++  contents()->SetSelectionBackgroundColors(SK_ColorRED, SK_ColorBLUE);
++  auto maps = contents()->GetColorProviderColorMaps();
++  EXPECT_EQ(SK_ColorRED, maps.light_colors_map.at(color_id));
++  EXPECT_EQ(SK_ColorBLUE, maps.dark_colors_map.at(color_id));
++  EXPECT_EQ(SK_ColorTRANSPARENT, maps.forced_colors_map.at(color_id));
++  EXPECT_EQ(defaults, other.GetColorProviderColorMaps());
++
++  auto light = ui::CreateColorProviderFromRendererColorMap(maps.light_colors_map);
++  EXPECT_TRUE(ui::IsRendererColorMappingEquivalent(light.get(),
++                                                   maps.light_colors_map));
++  contents()->SetSelectionBackgroundColors(std::nullopt, std::nullopt);
++  maps = contents()->GetColorProviderColorMaps();
++  EXPECT_EQ(SK_ColorTRANSPARENT, maps.light_colors_map.at(color_id));
++  EXPECT_EQ(SK_ColorTRANSPARENT, maps.dark_colors_map.at(color_id));
++  EXPECT_FALSE(ui::IsRendererColorMappingEquivalent(light.get(),
++                                                    maps.light_colors_map));
++}
++
+ TEST_F(WebContentsImplTest, ColorRelatedStateChangesCoalesced) {
+   base::test::ScopedFeatureList scoped_feature_list;
+   scoped_feature_list.InitAndEnableFeature(features::kThemeChangeOptimization);

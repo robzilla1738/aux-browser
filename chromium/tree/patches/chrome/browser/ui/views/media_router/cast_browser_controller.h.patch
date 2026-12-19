@@ -1,0 +1,48 @@
+diff --git a/chrome/browser/ui/views/media_router/cast_browser_controller.h b/chrome/browser/ui/views/media_router/cast_browser_controller.h
+index 35b1a9bdc16ddacdd80d60c9a028ad4c3e4a2a67..e46e8ad7e9358df8529f50ead23f8a74c5218f8a 100644
+--- a/chrome/browser/ui/views/media_router/cast_browser_controller.h
++++ b/chrome/browser/ui/views/media_router/cast_browser_controller.h
+@@ -6,6 +6,9 @@
+ #define CHROME_BROWSER_UI_VIEWS_MEDIA_ROUTER_CAST_BROWSER_CONTROLLER_H_
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/functional/callback_helpers.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/toolbar/cast/cast_toolbar_button_controller.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
+ #include "components/media_router/browser/issues_observer.h"
+@@ -42,6 +45,10 @@ class CastBrowserController : public IssuesObserver,
+   CastBrowserController& operator=(const CastBrowserController&) = delete;
+   ~CastBrowserController() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  static bool CanReleaseForAuxProfileSwitch(BrowserWindowInterface* browser);
++#endif
++
+   // Opens/closes the cast dialog.
+   void ToggleDialog();
+   // Updates the icon.
+@@ -69,6 +76,12 @@ class CastBrowserController : public IssuesObserver,
+ 
+   void StopObservingMirroringMediaControllerHosts();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  base::ScopedClosureRunner EnterAuxProfileCallback();
++  void LeaveAuxProfileCallback();
++  unsigned aux_profile_callback_depth_ = 0;
++#endif
++
+   const raw_ptr<BrowserWindowInterface> browser_;
+ 
+   ui::ScopedUnownedUserData<CastBrowserController> scoped_unowned_user_data_;
+@@ -82,6 +95,9 @@ class CastBrowserController : public IssuesObserver,
+ 
+   // The list of routes we are observing to see if mirroring pauses.
+   std::vector<MediaRoute::Id> tracked_mirroring_routes_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  base::WeakPtrFactory<CastBrowserController> aux_weak_factory_{this};
++#endif
+ };
+ 
+ }  // namespace media_router

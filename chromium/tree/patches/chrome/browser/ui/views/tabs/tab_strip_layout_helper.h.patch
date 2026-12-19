@@ -1,0 +1,55 @@
+diff --git a/chrome/browser/ui/views/tabs/tab_strip_layout_helper.h b/chrome/browser/ui/views/tabs/tab_strip_layout_helper.h
+index 00515dfa66b5efc6a796b533f3394657d4d63820..d839e6214f5d4c88c6e16b8accaf8e2e24b79bbd 100644
+--- a/chrome/browser/ui/views/tabs/tab_strip_layout_helper.h
++++ b/chrome/browser/ui/views/tabs/tab_strip_layout_helper.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_VIEWS_TABS_TAB_STRIP_LAYOUT_HELPER_H_
+ 
+ #include <optional>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/functional/callback.h"
+@@ -103,13 +104,31 @@ class TabStripLayoutHelper {
+   // `group_headers`. Returns the total width occupied by the new ideal bounds.
+   int UpdateIdealBounds(int available_width);
+ 
++  // Aux: room in the strip for something that isn't a tab, as wide as
++  // `advance` (a slot's advance: its width less the overlap), before the tab
++  // at model index `before`; past the last tab when `before` is beyond it.
++  // Rooms are in strip order.
++  struct AuxRoom {
++    int before = 0;
++    int advance = 0;
++  };
++  void set_aux_rooms(std::vector<AuxRoom> rooms) {
++    aux_rooms_ = std::move(rooms);
++  }
++  // Where each room starts, as a slot there would, after UpdateIdealBounds.
++  const std::vector<int>& aux_room_x() const { return aux_room_x_; }
++
+  private:
+   struct TabSlot;
+ 
+   // Calculates the bounds each tab should occupy, subject to the provided
+   // width constraint.
++  // `aux_room_x` gets where each Aux room starts, and `trailing_x` the strip's
++  // trailing edge with them; either may be null.
+   std::pair<std::vector<gfx::Rect>, LayoutDomain> CalculateIdealBounds(
+-      std::optional<int> available_width);
++      std::optional<int> available_width,
++      std::vector<int>* aux_room_x = nullptr,
++      int* trailing_x = nullptr);
+ 
+   // Given `model_index` for a tab already present in `slots_`, return
+   // the corresponding index in `slots_`.
+@@ -147,6 +166,9 @@ class TabStripLayoutHelper {
+   // True iff the slot at index `i` is a tab that is in a collapsed group.
+   bool SlotIsCollapsedTab(int i) const;
+ 
++  std::vector<AuxRoom> aux_rooms_;
++  std::vector<int> aux_room_x_;
++
+   // The owning TabContainer's controller.
+   const raw_ref<const TabContainerController, DanglingUntriaged> controller_;
+ 

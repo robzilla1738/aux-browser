@@ -1,0 +1,41 @@
+diff --git a/chrome/services/mac_notifications/mac_notification_service_un.h b/chrome/services/mac_notifications/mac_notification_service_un.h
+index 13ad34c07676c89b8a28a1ebb046f80fa452816a..85ef9883cdc1fbb4eec34d9424effca55d27ef97 100644
+--- a/chrome/services/mac_notifications/mac_notification_service_un.h
++++ b/chrome/services/mac_notifications/mac_notification_service_un.h
+@@ -11,6 +11,7 @@
+ #include <vector>
+ 
+ #include "base/containers/flat_map.h"
++#include "base/files/scoped_temp_file.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/sequence_checker.h"
+@@ -53,9 +54,7 @@ class MacNotificationServiceUN : public mojom::MacNotificationService {
+   // System Settings to the app's notification settings pane if permissions are
+   // not already granted. If a permission request is already pending, the
+   // `callback` is run when that request completes.
+-  using RequestPermissionCallback =
+-      base::OnceCallback<void(mojom::RequestPermissionResult)>;
+-  void RequestPermission(RequestPermissionCallback callback);
++  void RequestPermission(RequestPermissionCallback callback) override;
+ 
+   // Overrides the default behavior of opening macOS System Settings during
+   // `RequestPermission()` in tests.
+@@ -63,6 +62,7 @@ class MacNotificationServiceUN : public mojom::MacNotificationService {
+       base::RepeatingClosure callback);
+ 
+   // mojom::MacNotificationService:
++  void GetPermissionStatus(GetPermissionStatusCallback callback) override;
+   void DisplayNotification(mojom::NotificationPtr notification,
+                            DisplayNotificationCallback callback) override;
+   void GetDisplayedNotifications(
+@@ -114,6 +114,9 @@ class MacNotificationServiceUN : public mojom::MacNotificationService {
+     // displayed and `DoSynchronizeNotifications` removes a missing previous
+     // entry without emitting a `kClose` action.
+     bool is_being_replaced = false;
++    // Notification Center can render accepted/replaced requests after the API
++    // callback.
++    std::vector<base::ScopedTempFile> icon_files;
+   };
+ 
+   void DoDisplayNotification(mojom::NotificationPtr notification,

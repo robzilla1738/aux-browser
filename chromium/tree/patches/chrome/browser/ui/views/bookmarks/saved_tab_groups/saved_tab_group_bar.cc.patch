@@ -1,0 +1,134 @@
+diff --git a/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.cc b/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.cc
+index daf3ec9364d563ce781d9627b4d12410a30007cf..7df5de464fc3835a7898d6ea04a98bd4b727d122 100644
+--- a/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.cc
++++ b/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.cc
+@@ -9,10 +9,13 @@
+ #include <optional>
+ #include <unordered_map>
+ 
++#include "base/check_op.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/uuid.h"
+ #include "chrome/browser/bookmarks/bookmark_bar_utils.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
+ #include "chrome/browser/ui/bookmarks/bookmark_utils_desktop.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+@@ -97,12 +100,54 @@ SavedTabGroupBar::SavedTabGroupBar(BrowserWindowInterface* browser,
+                        animations_enabled) {}
+ 
+ SavedTabGroupBar::~SavedTabGroupBar() {
+-  tab_group_service_->RemoveObserver(this);
++  if (tab_group_service_) {
++    tab_group_service_->RemoveObserver(this);
++  }
+   // Clear the pointer to the everything menu button to avoid dangling pointer
+   // warnings during test teardowns if the view was destroyed early.
+   everything_menu_button_ = nullptr;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void SavedTabGroupBar::PrepareForAuxProfileSwitch() {
++  if (aux_profile_switch_prepared_) {
++    return;  // A feature-disabled target can leave this SAME View prepared.
++  }
++  CHECK_EQ(browser_->GetType(), BrowserWindowInterface::TYPE_NORMAL);
++  CHECK(browser_->GetProfile()->IsRegularProfile());
++  aux_profile_switch_prepared_ = true;
++  aux_profile_switch_previous_enabled_ = GetEnabled();
++  SetEnabled(false);
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  everything_menu_.reset();
++  drag_data_.reset();
++  if (tab_group_service_) {
++    tab_group_service_->RemoveObserver(this);
++    tab_group_service_ = nullptr;
++  }
++  // Child menu runners are destroyed with their real old-profile buttons;
++  // keeping this parent View preserves its identity and outside observers.
++  everything_menu_button_ = nullptr;
++  RemoveAllButtons();
++  InvalidateLayout();
++}
++
++void SavedTabGroupBar::RebindForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(browser_->GetProfile()->IsRegularProfile());
++  tab_group_service_ =
++      TabGroupSyncServiceFactory::GetForProfile(browser_->GetProfile());
++  CHECK(tab_group_service_);
++  everything_menu_button_ = AddChildView(CreateOverflowButton());
++  aux_profile_switch_prepared_ = false;
++  // As in the real constructor, an initialized service synchronously calls
++  // OnInitialized, which loads ACTUAL target groups in their real order.
++  tab_group_service_->AddObserver(this);
++  SetEnabled(aux_profile_switch_previous_enabled_);
++  InvalidateLayout();
++}
++#endif
++
+ std::optional<size_t> SavedTabGroupBar::GetIndexOfGroup(
+     const base::Uuid& guid) const {
+   std::vector<SavedTabGroup> groups = tab_group_service_->GetAllGroups();
+@@ -199,6 +244,9 @@ bool SavedTabGroupBar::AreDropTypesRequired() {
+ }
+ 
+ bool SavedTabGroupBar::CanDrop(const OSExchangeData& data) {
++  if (aux_profile_switch_prepared_ || !tab_group_service_) {
++    return false;
++  }
+   std::optional<SavedTabGroupDragData> drag_data =
+       SavedTabGroupDragData::ReadFromOSExchangeData(&data);
+   if (!drag_data.has_value()) {
+@@ -209,6 +257,9 @@ bool SavedTabGroupBar::CanDrop(const OSExchangeData& data) {
+ }
+ 
+ void SavedTabGroupBar::OnDragEntered(const ui::DropTargetEvent& event) {
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
+   std::optional<SavedTabGroupDragData> drag_data =
+       SavedTabGroupDragData::ReadFromOSExchangeData(&(event.data()));
+   CHECK(drag_data.has_value());
+@@ -221,6 +272,9 @@ void SavedTabGroupBar::OnDragEntered(const ui::DropTargetEvent& event) {
+ }
+ 
+ int SavedTabGroupBar::OnDragUpdated(const ui::DropTargetEvent& event) {
++  if (aux_profile_switch_prepared_ || !drag_data_) {
++    return ui::DragDropTypes::DRAG_NONE;
++  }
+   // Event locations are in unmirrored coordinates (i.e. origin in the top left,
+   // even in RTL). Mirror the location so the rest of the calculations can take
+   // place in the standard mirrored coordinate space (i.e. origin in the top
+@@ -239,6 +293,9 @@ void SavedTabGroupBar::OnDragExited() {
+ 
+ views::View::DropCallback SavedTabGroupBar::GetDropCallback(
+     const ui::DropTargetEvent& event) {
++  if (aux_profile_switch_prepared_ || !drag_data_) {
++    return base::NullCallback();
++  }
+   return base::BindOnce(
+       [](base::WeakPtr<SavedTabGroupBar> bar, const ui::DropTargetEvent& event,
+          ui::mojom::DragOperation& drag,
+@@ -395,6 +452,9 @@ void SavedTabGroupBar::AddTabGroupButton(const SavedTabGroup& group,
+ }
+ 
+ void SavedTabGroupBar::ShowEverythingMenu() {
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
+   chrome::UpdateBookmarkBarVisibilityPrefOnUserAction(browser_->GetProfile());
+   base::RecordAction(base::UserMetricsAction(
+       "TabGroups_SavedTabGroups_EverythingButtonPressed"));
+@@ -518,6 +578,9 @@ views::View* SavedTabGroupBar::GetButton(const base::Uuid& guid) {
+ 
+ void SavedTabGroupBar::OnTabGroupButtonPressed(const base::Uuid& id,
+                                                const ui::Event& event) {
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
+   CHECK(tab_group_service_ && tab_group_service_->GetGroup(id).has_value(),
+         base::NotFatalUntil::M162);
+   chrome::UpdateBookmarkBarVisibilityPrefOnUserAction(browser_->GetProfile());

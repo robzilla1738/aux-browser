@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/navigation_predictor/navigation_predictor_preconnect_client.cc b/chrome/browser/navigation_predictor/navigation_predictor_preconnect_client.cc
+index 3b68a247e1e6e3686d14672f847e5907704105b2..52d3e685d61c950284c362e917ea0c54550b1423 100644
+--- a/chrome/browser/navigation_predictor/navigation_predictor_preconnect_client.cc
++++ b/chrome/browser/navigation_predictor/navigation_predictor_preconnect_client.cc
+@@ -12,6 +12,7 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/navigation_predictor/navigation_predictor_features.h"
+ #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service.h"
+ #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service_factory.h"
+@@ -30,6 +31,10 @@
+ #include "net/base/ip_address.h"
+ #include "services/network/public/cpp/constants.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ NavigationPredictorPreconnectClient::NavigationPredictorPreconnectClient(
+     content::WebContents* web_contents)
+     : content::WebContentsObserver(web_contents),
+@@ -162,6 +167,12 @@ void NavigationPredictorPreconnectClient::MaybePreconnectNow(
+ 
+   if (browser_context_->IsOffTheRecord())
+     return;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost preconnects nothing through its Space's network context.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return;
++  }
++#endif
+ 
+   // Only preconnect foreground tab.
+   if (current_visibility_ != content::Visibility::VISIBLE)

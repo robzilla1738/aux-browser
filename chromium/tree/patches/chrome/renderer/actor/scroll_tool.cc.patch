@@ -1,0 +1,190 @@
+diff --git a/chrome/renderer/actor/scroll_tool.cc b/chrome/renderer/actor/scroll_tool.cc
+index 875644911fbb20db57e79809cc73a5f87cfbc622..d3f9be87e1c74edf3ef6e80ec3f2b53f538cb1e5 100644
+--- a/chrome/renderer/actor/scroll_tool.cc
++++ b/chrome/renderer/actor/scroll_tool.cc
+@@ -19,14 +19,18 @@
+ #include "content/public/renderer/render_frame.h"
+ #include "third_party/abseil-cpp/absl/strings/str_format.h"
+ #include "third_party/blink/public/mojom/input/scroll_direction.mojom-shared.h"
++#include "third_party/blink/public/web/web_document.h"
+ #include "third_party/blink/public/web/web_element.h"
+ #include "third_party/blink/public/web/web_frame_widget.h"
++#include "third_party/blink/public/web/web_hit_test_result.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+ #include "third_party/blink/public/web/web_node.h"
+ #include "ui/display/screen_info.h"
+ #include "ui/events/base_event_utils.h"
+ #include "ui/events/types/scroll_types.h"
+ #include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/vector2d_f.h"
+ 
+ namespace actor {
+@@ -46,6 +50,85 @@ bool IsTargetUserScrollable(const blink::WebNode& node,
+          (!offset.y() || element.IsUserScrollableY());
+ }
+ 
++namespace {
++
++// What a wheel over `node` scrolls: the nearest element from `node` up through
++// the flat tree (piercing shadow roots and <slot> boundaries) that the user can
++// scroll toward `direction`, ending at the frame's root scroller. Null when
++// none can.
++WebElement NearestUserScrollable(WebNode node,
++                                 const WebElement& root_scroller,
++                                 const gfx::Vector2dF& direction) {
++  for (; !node.IsNull(); node = node.ParentInFlatTree()) {
++    if (node.IsDocumentNode()) {
++      return !root_scroller.IsNull() &&
++                     IsTargetUserScrollable(root_scroller, direction)
++                 ? root_scroller
++                 : WebElement();
++    }
++    if (IsTargetUserScrollable(node, direction)) {
++      return node.To<WebElement>();
++    }
++  }
++  return WebElement();
++}
++
++// Fallback for no-target scrolls when `document.scrollingElement` isn't
++// user-scrollable (e.g. X and SPAs with inner or shadow-DOM scroll containers):
++// probe viewport interior points via hit-test first, then pick the largest
++// visible user-scrollable container in the flat tree.
++WebElement FindFallbackScroller(WebLocalFrame& web_frame,
++                                const WebElement& root_scroller,
++                                const gfx::Vector2dF& direction) {
++  blink::WebFrameWidget* widget = web_frame.FrameWidget();
++  const gfx::Size viewport = widget->VisibleViewportSize();
++  if (!viewport.IsEmpty()) {
++    constexpr gfx::PointF kProbes[] = {
++        {0.5f, 0.5f}, {0.5f, 0.35f}, {0.5f, 0.65f},
++        {0.35f, 0.5f}, {0.65f, 0.5f},
++    };
++    for (const gfx::PointF& ratio : kProbes) {
++      const gfx::PointF point(viewport.width() * ratio.x(),
++                              viewport.height() * ratio.y());
++      const blink::WebHitTestResult hit = widget->HitTestResultAt(point);
++      WebNode node = hit.GetNodeOrPseudoNode();
++      if (node.IsNull()) {
++        node = hit.GetElement();
++      }
++      WebElement scroller =
++          NearestUserScrollable(node, root_scroller, direction);
++      if (!scroller.IsNull()) {
++        return scroller;
++      }
++    }
++  }
++
++  WebElement doc_element = web_frame.GetDocument().DocumentElement();
++  if (doc_element.IsNull()) {
++    return WebElement();
++  }
++  constexpr size_t kMaxScanNodes = 5000;
++  size_t visited = 0;
++  int64_t best_area = 0;
++  WebElement best;
++  for (WebNode node = doc_element.NextInFlatTree(doc_element);
++       !node.IsNull() && visited < kMaxScanNodes;
++       node = node.NextInFlatTree(doc_element), ++visited) {
++    if (!IsTargetUserScrollable(node, direction)) {
++      continue;
++    }
++    WebElement candidate = node.To<WebElement>();
++    const int64_t area = candidate.VisibleBoundsInWidget().size().Area64();
++    if (area > best_area) {
++      best_area = area;
++      best = candidate;
++    }
++  }
++  return best;
++}
++
++}  // namespace
++
+ ScrollTool::ScrollTool(content::RenderFrame& frame,
+                        TaskId task_id,
+                        Journal& journal,
+@@ -197,6 +280,7 @@ ValidationResult ScrollTool::Validate() {
+   }
+ 
+   WebElement scrolling_element;
++  WebElement root_scroller = web_frame->GetDocument().ScrollingElement();
+   if (target_->is_coordinate_dip()) {
+     // We don't do a TimeOfUse check for coordinate based targets,
+     // because the intended target is determined by bubbling up to
+@@ -207,40 +291,30 @@ ValidationResult ScrollTool::Validate() {
+       return ValidationResult(std::move(resolved_target.error()));
+     }
+ 
+-    blink::WebNode& node = resolved_target->node;
+-    WebElement root_scroller = web_frame->GetDocument().ScrollingElement();
+-
+-    while (!node.IsNull()) {
+-      // If we reach the root scroller, we check if it is a scrollable target.
+-      if (node.IsDocumentNode() && !root_scroller.IsNull() &&
+-          IsTargetUserScrollable(root_scroller, direction)) {
+-        node = root_scroller;
+-        break;
+-      }
+-
+-      if (IsTargetUserScrollable(node, direction)) {
+-        break;
+-      }
+-
+-      node = node.ParentOrShadowHostNode();
+-    }
+-
+-    if (node.IsNull()) {
++    scrolling_element =
++        NearestUserScrollable(resolved_target->node, root_scroller, direction);
++    if (scrolling_element.IsNull()) {
+       return ValidationResult(
+           MakeResult(mojom::ActionResultCode::kScrollTargetNotUserScrollable,
+                      /*requires_page_stabilization=*/false,
+                      "No scrollable ancestor found by coordinate"));
+     }
+ 
+-    scrolling_element = node.To<WebElement>();
+-
+     // At this point, `scrolling_element` is guaranteed to be a scrollable
+     // element. Otherwise, we would have returned the error above.
+     CHECK(IsTargetUserScrollable(scrolling_element, direction));
+   } else {
+     int32_t dom_node_id = target_->get_dom_node_id();
+     if (dom_node_id == kRootElementDomNodeId) {
+-      scrolling_element = web_frame->GetDocument().ScrollingElement();
++      scrolling_element = root_scroller;
++      if (scrolling_element.IsNull() ||
++          !IsTargetUserScrollable(scrolling_element, direction)) {
++        WebElement fallback =
++            FindFallbackScroller(*web_frame, root_scroller, direction);
++        if (!fallback.IsNull()) {
++          scrolling_element = fallback;
++        }
++      }
+       if (scrolling_element.IsNull()) {
+         return ValidationResult(
+             MakeResult(mojom::ActionResultCode::kScrollNoScrollingElement));
+@@ -250,7 +324,18 @@ ValidationResult ScrollTool::Validate() {
+       if (!resolved_target.has_value()) {
+         return ValidationResult(std::move(resolved_target.error()));
+       }
+-      scrolling_element = resolved_target->node.DynamicTo<WebElement>();
++      // A node that can't scroll this way hands the scroll on as a wheel over
++      // it would; with no scroller above it, the document's root scroller
++      // answers for it.
++      scrolling_element = NearestUserScrollable(resolved_target->node,
++                                                root_scroller, direction);
++      if (scrolling_element.IsNull()) {
++        scrolling_element = root_scroller;
++        if (scrolling_element.IsNull()) {
++          return ValidationResult(
++              MakeResult(mojom::ActionResultCode::kScrollNoScrollingElement));
++        }
++      }
+     }
+ 
+     if (!IsTargetUserScrollable(scrolling_element, direction)) {

@@ -1,0 +1,43 @@
+diff --git a/third_party/blink/renderer/modules/notifications/notification_data.cc b/third_party/blink/renderer/modules/notifications/notification_data.cc
+index d872bff6e19d97f6ade0bb833dd26861dfb28518..6ea48810fcf0656d392f9f474fc7ad70ea10cf15 100644
+--- a/third_party/blink/renderer/modules/notifications/notification_data.cc
++++ b/third_party/blink/renderer/modules/notifications/notification_data.cc
+@@ -19,12 +19,30 @@
+ #include "third_party/blink/renderer/modules/vibration/vibration_controller.h"
+ #include "third_party/blink/renderer/platform/bindings/enumeration_base.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/bindings/v8_binding.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ #include "third_party/blink/renderer/platform/wtf/text/string_view.h"
+ 
+ namespace blink {
+ namespace {
+ 
++// JSON is optional. A value accepted by structured clone can still fail
++// JSON conversion, for example a cyclic object. Limit the encoded bytes.
++String NotificationJSON(const ScriptValue& input) {
++  v8::Isolate* isolate = input.GetIsolate();
++  v8::TryCatch ignore_json_exception(isolate);
++  v8::Local<v8::String> encoded;
++  if (!v8::JSON::Stringify(isolate->GetCurrentContext(), input.V8Value())
++           .ToLocal(&encoded)) {
++    return String();
++  }
++  if (encoded->Utf8Length(isolate) >
++      mojom::blink::NotificationData::kMaximumDeveloperDataSize) {
++    return String();
++  }
++  return ToCoreString(isolate, encoded);
++}
++
+ mojom::blink::NotificationDirection ToDirectionEnumValue(
+     const V8NotificationDirection& direction) {
+   switch (direction.AsEnum()) {
+@@ -135,6 +153,7 @@ mojom::blink::NotificationDataPtr CreateNotificationData(
+     notification_data->data = Vector<uint8_t>();
+     notification_data->data->append_range(
+         serialized_script_value->GetWireData());
++    notification_data->data_json = NotificationJSON(data);
+   }
+ 
+   Vector<mojom::blink::NotificationActionPtr> actions;

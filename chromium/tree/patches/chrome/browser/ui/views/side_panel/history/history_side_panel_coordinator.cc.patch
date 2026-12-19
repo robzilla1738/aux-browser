@@ -1,0 +1,89 @@
+diff --git a/chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.cc b/chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.cc
+index a9f16c479fad5d38e1ff518819e6fd8e7807697b..150c0c3b99dfb27e60f20816a805e5e4be4fc821 100644
+--- a/chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.cc
++++ b/chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.h"
++#include "base/check_op.h"
+ 
+ #include "base/functional/callback.h"
+ #include "base/strings/escape.h"
+@@ -37,11 +38,7 @@ HistorySidePanelCoordinator::HistorySidePanelCoordinator(
+     BrowserWindowInterface* browser)
+     : browser_(browser),
+       scoped_unowned_user_data_(browser->GetUnownedUserDataHost(), *this) {
+-  SidePanelRegistry::From(browser)->Register(std::make_unique<SidePanelEntry>(
+-      SidePanelEntry::Key(SidePanelEntry::Id::kHistory),
+-      base::BindRepeating(&HistorySidePanelCoordinator::CreateHistoryWebView,
+-                          base::Unretained(this)),
+-      /*default_content_width_callback=*/base::NullCallback()));
++  CreateAndRegisterEntry(SidePanelRegistry::From(browser));
+   pref_change_registrar_.Init(browser->GetProfile()->GetPrefs());
+   base::RepeatingClosure callback(base::BindRepeating(
+       &HistorySidePanelCoordinator::OnHistoryClustersPreferenceChanged,
+@@ -62,6 +59,20 @@ bool HistorySidePanelCoordinator::IsSupported() {
+   return base::FeatureList::IsEnabled(features::kByDateHistoryInSidePanel);
+ }
+ 
++void HistorySidePanelCoordinator::CreateAndRegisterEntry(
++    SidePanelRegistry* global_registry) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_paused_) {
++    return;
++  }
++#endif
++  global_registry->Register(std::make_unique<SidePanelEntry>(
++      SidePanelEntry::Key(SidePanelEntry::Id::kHistory),
++      base::BindRepeating(&HistorySidePanelCoordinator::CreateHistoryWebView,
++                          base::Unretained(this)),
++      /*default_content_width_callback=*/base::NullCallback()));
++}
++
+ std::unique_ptr<views::View> HistorySidePanelCoordinator::CreateHistoryWebView(
+     SidePanelEntryScope& scope) {
+   // Construct our URL including our initial query. Other ways of passing the
+@@ -101,3 +112,42 @@ bool HistorySidePanelCoordinator::Show(const std::string& query) {
+ 
+   return true;
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void HistorySidePanelCoordinator::PrepareForAuxProfileSwitch() {
++  CHECK(!aux_profile_switch_paused_);
++  auto* browser = browser_.get();
++  CHECK_EQ(From(browser), this);
++  auto* registry = SidePanelRegistry::From(browser);
++  CHECK(registry);
++  aux_profile_switch_paused_ = true;
++  pref_change_registrar_.Reset();
++  const SidePanelEntry::Key key(SidePanelEntry::Id::kHistory);
++  aux_profile_switch_had_entry_ = registry->GetEntryForKey(key) != nullptr;
++  // Real deregistration retires this entry's actual active/cached WebContents
++  // and the old profile captured by its view-creation callback.
++  registry->Deregister(key);
++  initial_query_.clear();
++}
++
++void HistorySidePanelCoordinator::RebindForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_paused_);
++  auto* browser = browser_.get();
++  CHECK_EQ(From(browser), this);
++  CHECK(browser->GetProfile()->IsRegularProfile());
++  auto* registry = SidePanelRegistry::From(browser);
++  CHECK(registry);
++  pref_change_registrar_.Init(browser->GetProfile()->GetPrefs());
++  pref_change_registrar_.Add(
++      history_clusters::prefs::kVisible,
++      base::BindRepeating(&HistorySidePanelCoordinator::OnHistoryClustersPreferenceChanged,
++                          base::Unretained(this)));
++  aux_profile_switch_paused_ = false;
++  if (aux_profile_switch_had_entry_ && IsSupported()) {
++    // Register the unchanged actual lazy view callback. Never open/navigate
++    // a target panel or preserve an old-profile WebContents as its content.
++    CreateAndRegisterEntry(registry);
++  }
++  aux_profile_switch_had_entry_ = false;
++}
++#endif

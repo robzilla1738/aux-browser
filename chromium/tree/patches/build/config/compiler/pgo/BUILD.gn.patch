@@ -1,0 +1,29 @@
+diff --git a/build/config/compiler/pgo/BUILD.gn b/build/config/compiler/pgo/BUILD.gn
+index d874f9b960a89fb431293048da0a5957c13e12c8..b30dccfe956dc1c1abc8ca216848b62a91dfe928 100644
+--- a/build/config/compiler/pgo/BUILD.gn
++++ b/build/config/compiler/pgo/BUILD.gn
+@@ -197,6 +197,24 @@ config("pgo_optimization_flags") {
+   }
+ }
+ 
++# Applies LLD Balanced Partitioning startup function ordering using temporal
++# traces embedded in the Phase 2 IRPGO profile (macOS with ld64.lld).
++# Kept separate from default_pgo_flags so only large startup-critical binaries
++# (Aux Framework) deserialize the .profdata at link time.
++config("pgo_temporal_startup_sort") {
++  if (is_mac && use_lld && chrome_pgo_phase == 2 && temporal_pgo_profile &&
++      is_a_target_toolchain) {
++    assert(
++        pgo_data_path != "",
++        "temporal_pgo_profile = true in Phase 2 requires pgo_data_path to point at a temporal .profdata")
++    inputs = [ pgo_data_path ]
++    ldflags = [
++      "-Wl,--irpgo-profile=" + rebase_path(pgo_data_path, root_build_dir),
++      "-Wl,--bp-startup-sort=function",
++    ]
++  }
++}
++
+ # Applies flags necessary when profile-guided optimization is used.
+ # Flags are only added if PGO is enabled, so that this config is safe to
+ # include by default.

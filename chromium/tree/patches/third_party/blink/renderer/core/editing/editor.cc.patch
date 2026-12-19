@@ -1,0 +1,28 @@
+diff --git a/third_party/blink/renderer/core/editing/editor.cc b/third_party/blink/renderer/core/editing/editor.cc
+index 00661c9a1a56f79782273a7a514090ed0246488c..7653c384d7ddc1a99156412688e627bae128ba27 100644
+--- a/third_party/blink/renderer/core/editing/editor.cc
++++ b/third_party/blink/renderer/core/editing/editor.cc
+@@ -69,6 +69,7 @@
+ #include "third_party/blink/renderer/core/editing/visible_units.h"
+ #include "third_party/blink/renderer/core/events/keyboard_event.h"
+ #include "third_party/blink/renderer/core/events/text_event.h"
++#include "third_party/blink/renderer/core/frame/aux_context_actions.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+@@ -505,9 +506,14 @@ bool Editor::InsertTextWithoutSendingTextEvent(
+     DataTransfer* data_transfer) {
+   const VisibleSelection& selection =
+       CreateVisibleSelection(SelectionForCommand(triggering_event));
+-  if (!selection.IsContentEditable())
++  if (!selection.IsContentEditable()) {
+     return false;
++  }
+ 
++  if (!AuxContextActions::ValidateActiveTextContext(
++          *GetFrame().GetDocument())) {
++    return false;
++  }
+   EditingState editing_state;
+   // Insert the text
+   TypingCommand::InsertText(

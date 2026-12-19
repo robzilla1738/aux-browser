@@ -1,0 +1,133 @@
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 4d70dcc51931db85172aa7c2d0f196eec5c1cec1..19f6a764eb7b6837d1893c7a2a7226f5d6827aa3 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/prefs/browser_prefs.h"
++#include "chrome/browser/extensions/api/aux_mini_popup/aux_mini_popup_api.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
++#include "chrome/browser/extensions/api/aux_browser_preferences/aux_browser_preferences_api.h"
++#include "chrome/browser/ui/views/frame/aux_profile_switch_owner.h"
++#include "chrome/browser/aux/organization/space_directory.h"
+ 
+ #include <array>
+ #include <optional>
+@@ -21,6 +26,21 @@
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/about_flags.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/aux_network_warmth.h"
++#include "chrome/browser/aux/profile_gate_prefs.h"
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/aux_experiments.h"
++#include "chrome/browser/ui/tabs/aux_pinned_tab_entries.h"
++#include "chrome/browser/ui/views/frame/aux_chats_section.h"
++#include "chrome/browser/ui/views/frame/aux_library_view.h"
++#include "chrome/browser/ui/views/frame/aux_vertical_tab_bookmark_expansion.h"
++#include "chrome/browser/aux/site_engine.h"  // nogncheck
++#include "chrome/browser/aux/aux_post_update_warmup.h"
++#include "chrome/browser/ui/views/frame/aux_window_swap.h"
++#endif
+ #include "chrome/browser/accessibility/accessibility_labels_service.h"
+ #include "chrome/browser/accessibility/invert_bubble_prefs.h"
+ #include "chrome/browser/accessibility/page_colors_controller.h"
+@@ -118,6 +138,7 @@
+ #include "components/browsing_data/core/pref_names.h"
+ #include "components/certificate_transparency/pref_names.h"
+ #include "components/collaboration/public/pref_names.h"
++#include "components/commerce/core/pref_names.h"
+ #include "components/commerce/core/prefs.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/content_settings/core/common/pref_names.h"
+@@ -1781,6 +1802,24 @@ std::string GetCountry() {
+ }
+ 
+ void RegisterLocalState(PrefRegistrySimple* registry) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  extensions::RegisterAuxPopupLocalStatePrefs(registry);
++  aux_theme::RegisterLocalStatePrefs(registry);
++  extensions::RegisterAuxBrowserLocalStatePrefs(registry);
++  aux::RegisterProfileSwitchLocalStatePrefs(registry);
++  aux::RegisterProfileGateLocalStatePrefs(registry);
++  aux::organization::RegisterSpaceDirectoryPrefs(registry);
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::AuxLibraryView::RegisterLocalStatePrefs(registry);
++  aux::RegisterWindowSwapLocalStatePrefs(registry);
++  aux::RegisterPostUpdateWarmupLocalStatePrefs(registry);
++  aux::site_engine::RegisterLocalState(registry);
++#endif
++  registry->RegisterBooleanPref(prefs::kNativeBenchmarkEnabled, false);
++  registry->RegisterStringPref(prefs::kNativeBenchmarkFixtureUrl, "");
++  // Keep in sync with kAuxProfileIconsPref in views/frame/aux_icon_picker.h.
++  registry->RegisterDictionaryPref("aux.profile_icons");
+   // Call outs to individual subsystems that register Local State (browser-wide)
+   // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
+   // keep this list alphabetized.
+@@ -2111,6 +2150,10 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+                           const std::string& locale) {
+   TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux::RegisterProfileGateProfilePrefs(registry);
++  aux::RegisterNetworkWarmthProfilePrefs(registry);
++#endif
+   // User prefs. Please keep this list alphabetized.
+   AccessibilityLabelsService::RegisterProfilePrefs(registry);
+   registry->RegisterBooleanPref(prefs::kRendererAccessibilityEnabled, true);
+@@ -2375,7 +2418,25 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   media_router::RegisterProfilePrefs(registry);
+   MicrosoftFilesPageHandler::RegisterProfilePrefs(registry);
+   OutlookCalendarPageHandler::RegisterProfilePrefs(registry);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::RegisterPinnedTabEntriesPrefs(registry);
++  aux::AuxChatsSection::RegisterPrefs(registry);
++  aux::AuxLibraryView::RegisterProfilePrefs(registry);
++  aux::RegisterVerticalTabBookmarkExpansionPrefs(registry);
++  registry->RegisterDictionaryPref("aux.developer_tools.sites");
++  registry->RegisterListPref("aux.developer_tools.actions");
++  // The Bookmarks section starts visible and expanded.
++  registry->RegisterBooleanPref(
++      "aux.vertical_tabs.bookmarks_section_enabled", true);
++  registry->RegisterBooleanPref(
++      "aux.vertical_tabs.bookmarks_section_expanded", true);
++  // Spaces as a pill at the sidebar's foot instead of the top-row menu.
++  registry->RegisterBooleanPref("aux.vertical_tabs.spaces_at_bottom", false);
++  aux::experiments::RegisterProfilePrefs(registry);
++  aux::site_engine::RegisterProfile(registry);
++#else
+   PinnedTabCodec::RegisterProfilePrefs(registry);
++#endif
+   promos_utils::RegisterProfilePrefs(registry);
+   RegisterReadAnythingProfilePrefs(registry);
+   settings::SettingsUI::RegisterProfilePrefs(registry);
+@@ -2383,6 +2444,9 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+   StartupBrowserCreator::RegisterProfilePrefs(registry);
+   tab_groups::saved_tab_groups::prefs::RegisterProfilePrefs(registry);
+   tab_search_prefs::RegisterProfilePrefs(registry);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  extensions::RegisterAuxProfilePrefs(registry);
++#endif
+   toolbar::RegisterProfilePrefs(registry);
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+@@ -2650,6 +2714,14 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+   registry->RegisterBooleanPref(prefs::kStaticStorageQuotaEnabled, false);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  registry->SetDefaultPrefValue(prefs::kPrivacySandboxRelatedWebsiteSetsEnabled,
++                                base::Value(false));
++  registry->SetDefaultPrefValue(commerce::kShoppingListEnabledPrefName,
++                                base::Value(false));
++  registry->SetDefaultPrefValue(commerce::kPriceTrackingHomeModuleEnabled,
++                                base::Value(false));
++#endif
+ }
+ 
+ void RegisterUserProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {

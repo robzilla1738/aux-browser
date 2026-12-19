@@ -1,0 +1,35 @@
+diff --git a/components/input/render_input_router.cc b/components/input/render_input_router.cc
+index cc485e2116cfcbe3ba42b5437f95dcb134a2d1c9..983d355ff0ee6e8700e13303d356d3048bd8a2b7 100644
+--- a/components/input/render_input_router.cc
++++ b/components/input/render_input_router.cc
+@@ -45,12 +45,30 @@ using ::perfetto::protos::pbzero::ChromeLatencyInfo2;
+ 
+ class UnboundWidgetInputHandler : public blink::mojom::WidgetInputHandler {
+  public:
++  // An unbound widget cannot produce or apply a native context admission.
++  void PrepareAuxContextAction(
++      blink::mojom::AuxContextActionParamsPtr,
++      PrepareAuxContextActionCallback callback) override {
++    std::move(callback).Run("");
++  }
++  void ApplyAuxContextAction(const std::string&,
++                             const std::string&,
++                             float,
++                             const gfx::PointF&,
++                             ApplyAuxContextActionCallback callback) override {
++    std::move(callback).Run(blink::mojom::AuxContextActionResult::kRefused);
++  }
++  void RetireAuxContextAction(const std::string&, const std::string&) override {
++  }
+   void SetFocus(blink::mojom::FocusState focus_state) override {
+     DLOG(WARNING) << "Input request on unbound interface";
+   }
+   void MouseCaptureLost() override {
+     DLOG(WARNING) << "Input request on unbound interface";
+   }
++  void CancelMousePress() override {
++    DLOG(WARNING) << "Input request on unbound interface";
++  }
+   void SetEditCommandsForNextKeyEvent(
+       std::vector<blink::mojom::EditCommandPtr> commands) override {
+     DLOG(WARNING) << "Input request on unbound interface";

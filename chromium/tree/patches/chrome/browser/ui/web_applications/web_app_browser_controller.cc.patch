@@ -1,0 +1,58 @@
+diff --git a/chrome/browser/ui/web_applications/web_app_browser_controller.cc b/chrome/browser/ui/web_applications/web_app_browser_controller.cc
+index 5b72428468910d0fe6c74285befa99685e29de4c..6b5dcd459f9dd8929f5b004f924b7f5139fb9ff2 100644
+--- a/chrome/browser/ui/web_applications/web_app_browser_controller.cc
++++ b/chrome/browser/ui/web_applications/web_app_browser_controller.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ 
+ #include "ash/constants/web_app_id_constants.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/callback_list.h"
+ #include "base/check_is_test.h"
+ #include "base/containers/flat_set.h"
+@@ -74,6 +75,10 @@
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_app_uninstall.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "ash/constants/ash_features.h"
+ #include "chrome/browser/ash/apps/apk_web_app_service.h"
+@@ -709,12 +714,19 @@ std::u16string WebAppBrowserController::GetTitle() const {
+   }
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux: the page's own title, beside the app's icon in the title bar, as a
++  // window of a site added to the Dock shows it. The icon already says which
++  // app this is.
++  return raw_title;
++#else
+   if (!has_tab_strip() &&
+       provider_->ui_manager().GetNumWindowsForApp(app_id()) == 1) {
+     return app_name;
+   }
+ 
+   return base::StrCat({app_name, u" - ", raw_title});
++#endif
+ }
+ 
+ std::u16string WebAppBrowserController::GetAppShortName() const {
+@@ -749,9 +761,14 @@ bool WebAppBrowserController::IsPreinstalledOnly() const {
+ 
+ void WebAppBrowserController::Uninstall(
+     webapps::WebappUninstallSource webapp_uninstall_source) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Aux: its own sheet, from this window's menu button.
++  aux::UninstallApp(*browser(), app_id(), webapp_uninstall_source);
++#else
+   provider_->ui_manager().PresentUserUninstallDialog(
+       app_id(), webapp_uninstall_source, BrowserWindow::FromBrowser(browser()),
+       base::DoNothing());
++#endif
+ }
+ 
+ bool WebAppBrowserController::IsInstalled() const {

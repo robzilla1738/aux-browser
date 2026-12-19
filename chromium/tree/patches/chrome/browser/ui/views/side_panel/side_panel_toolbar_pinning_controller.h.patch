@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/ui/views/side_panel/side_panel_toolbar_pinning_controller.h b/chrome/browser/ui/views/side_panel/side_panel_toolbar_pinning_controller.h
+index aec2f1e200a35a96a286bf41a8471c66166b98f8..8399cbeafa331ee5c3bcb44dda9ad197d7f4d794 100644
+--- a/chrome/browser/ui/views/side_panel/side_panel_toolbar_pinning_controller.h
++++ b/chrome/browser/ui/views/side_panel/side_panel_toolbar_pinning_controller.h
+@@ -8,9 +8,12 @@
+ #include "base/memory/raw_ref.h"
+ #include "base/observer_list.h"
+ #include "base/observer_list_types.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
+ #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+ 
++class Profile;
+ class SidePanelEntry;
+ class SidePanelEntryKey;
+ 
+@@ -29,6 +32,13 @@ class SidePanelToolbarPinningController
+     virtual void OnPinStateChanged() = 0;
+   };
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Keep the same controller and pin-state observer list across the window's
++  // profile transaction. No model mutation or panel activation is performed.
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch(Profile* target_profile);
++#endif
++
+   // PinnedToolbarActionsModel::Observer:
+   void OnActionsChanged() override;
+ 
+@@ -70,6 +80,9 @@ class SidePanelToolbarPinningController
+       /*check_empty=*/false,
+       base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+       pin_state_change_observers_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool aux_profile_switch_prepared_ = false;
++#endif
+   const raw_ref<BrowserWindowInterface> browser_;
+ };
+ 

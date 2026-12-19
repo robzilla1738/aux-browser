@@ -1,0 +1,21 @@
+diff --git a/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc b/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
+index 4a74c97052f507e4f36e1e511ea071acc68eb10d..07dc26cf2838db9f3d648755233196f5bcac4eb3 100644
+--- a/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
++++ b/third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
+@@ -2285,7 +2285,15 @@ void FragmentPaintPropertyTreeBuilder::UpdateEffect() {
+         state.opacity = 0.f;
+       }
+       if (object_.IsBlendingAllowed()) {
+-        state.blend_mode = ToSkBlendMode(style.GetBlendMode());
++        const BlendMode blend_mode = style.GetBlendMode();
++        if (style.ForceDark() &&
++            (blend_mode == BlendMode::kMultiply ||
++             blend_mode == BlendMode::kDarken ||
++             blend_mode == BlendMode::kColorBurn)) {
++          state.blend_mode = SkBlendMode::kSrcOver;
++        } else {
++          state.blend_mode = ToSkBlendMode(blend_mode);
++        }
+       }
+ 
+       // If the parent is a view transition effect node during a capturing

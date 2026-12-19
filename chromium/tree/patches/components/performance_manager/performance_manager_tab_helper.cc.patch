@@ -1,0 +1,20 @@
+diff --git a/components/performance_manager/performance_manager_tab_helper.cc b/components/performance_manager/performance_manager_tab_helper.cc
+index 974706ccf8249a28b72631af5c68865c00e9560a..0ca023e1e4e1e09df2a39981f7906f54d12f16ed 100644
+--- a/components/performance_manager/performance_manager_tab_helper.cc
++++ b/components/performance_manager/performance_manager_tab_helper.cc
+@@ -482,7 +482,14 @@ void PerformanceManagerTabHelper::OnFrameVisibilityChanged(
+     NOTREACHED();
+   }();
+ 
+-  frame_node->SetViewportIntersection(viewport_intersection);
++  // SurfaceEmbed teardown can outlive the embedding frame's graph node.
++  // Once the embedder is removed this is an outermost main frame, whose
++  // intersection is implicit. Keep the rendered state above, but do not send
++  // a child-only intersection update after the parent relationship is gone.
++  // Renderer-originated intersection messages retain FrameNodeImpl validation.
++  if (frame_node->parent_or_outer_document_or_embedder()) {
++    frame_node->SetViewportIntersection(viewport_intersection);
++  }
+ }
+ 
+ void PerformanceManagerTabHelper::OnFrameIsCapturingMediaStreamChanged(

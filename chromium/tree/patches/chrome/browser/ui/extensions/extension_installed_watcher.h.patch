@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/ui/extensions/extension_installed_watcher.h b/chrome/browser/ui/extensions/extension_installed_watcher.h
+index 83042942187bf24aea1b7a529bf667d28bd1e2b1..cd1d1fe8563243cc4faa22df7ace98fd7c8672d9 100644
+--- a/chrome/browser/ui/extensions/extension_installed_watcher.h
++++ b/chrome/browser/ui/extensions/extension_installed_watcher.h
+@@ -11,6 +11,7 @@
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "chrome/browser/buildflags.h"
+ #include "extensions/browser/extension_registry_observer.h"
+ #include "extensions/common/extension_id.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+@@ -39,6 +40,12 @@ class ExtensionInstalledWatcher : public extensions::ExtensionRegistryObserver {
+   ExtensionInstalledWatcher& operator=(const ExtensionInstalledWatcher&) =
+       delete;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool CanPrepareForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch(BrowserWindowInterface& browser);
++#endif
++
+   void WaitForInstall(const extensions::ExtensionId& extension_id,
+                       base::OnceCallback<void(bool)> done_callback);
+ 
+@@ -53,6 +60,10 @@ class ExtensionInstalledWatcher : public extensions::ExtensionRegistryObserver {
+   void RunCallback(const extensions::ExtensionId& extension_id, bool installed);
+ 
+   raw_ptr<Profile> profile_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool aux_profile_switch_paused_ = false;
++  unsigned aux_install_callback_depth_ = 0;
++#endif
+ 
+   // Map to track multiple pending installs
+   // The bool indicates if the extension was installed or not

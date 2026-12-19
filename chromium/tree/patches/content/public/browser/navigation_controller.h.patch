@@ -1,0 +1,45 @@
+diff --git a/content/public/browser/navigation_controller.h b/content/public/browser/navigation_controller.h
+index bc43b53084590dc982390d4236e8dc68ff17db29..6da55833bb44719c131682add5df88b878ccf64c 100644
+--- a/content/public/browser/navigation_controller.h
++++ b/content/public/browser/navigation_controller.h
+@@ -12,6 +12,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/functional/callback.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+ #include "base/types/expected.h"
+@@ -218,6 +219,12 @@ class NavigationController {
+     LoadURLParams& operator=(LoadURLParams&&);
+     ~LoadURLParams();
+ 
++    // DevTools records the exact newly created request before Navigator starts
++    // it, including synchronous commits. Empty for ordinary navigations. The
++    // callback must only observe identity and must not mutate navigation state.
++    base::RepeatingCallback<void(NavigationHandle*)>
++        devtools_navigation_created_callback;
++
+     // The url to load. This field is required.
+     GURL url;
+ 
+@@ -629,13 +636,18 @@ class NavigationController {
+   // Returns the handle to the navigation for the error page, which may be null
+   // if the navigation is immediately canceled.
+   //
++  // |before_begin| runs with the navigation once it exists and before it
++  // begins, so what the caller ties to it (a blocking page) is known to every
++  // observer of the navigation, ReadyToCommitNavigation's included.
++  //
+   // TODO(crbug.com/406729265) Restrict this function to only be usable with
+   // main frame interstitial navigations. For loading an error page in any other
+   // scenario, prefer |NavigationController::NavigateFrameToErrorPage()|.
+   virtual base::WeakPtr<NavigationHandle> LoadPostCommitErrorPage(
+       RenderFrameHost* render_frame_host,
+       const GURL& url,
+-      const std::string& error_page_html) = 0;
++      const std::string& error_page_html,
++      base::OnceCallback<void(NavigationHandle*)> before_begin) = 0;
+ 
+   // Navigates directly to an error page in response to an event on the last
+   // committed page, with |error_page_html| as the contents and |url| as the

@@ -1,0 +1,24 @@
+diff --git a/third_party/blink/renderer/core/loader/frame_load_request.cc b/third_party/blink/renderer/core/loader/frame_load_request.cc
+index dbd62ee055588c868a02815480ff7cfeae974972..ae4af42d70019ac14aa40ef50be7791746e09477 100644
+--- a/third_party/blink/renderer/core/loader/frame_load_request.cc
++++ b/third_party/blink/renderer/core/loader/frame_load_request.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/core/loader/frame_load_request.h"
+ 
++#include "third_party/blink/renderer/core/frame/aux_context_actions.h"
++
+ #include "base/types/optional_util.h"
+ #include "third_party/blink/public/common/blob/blob_utils.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -83,6 +85,10 @@ FrameLoadRequest::FrameLoadRequest(LocalDOMWindow* origin_window,
+       should_send_referrer_(kMaybeSendReferrer),
+       creation_time_(base::TimeTicks::Now()) {
+   resource_request_.CopyHeadFrom(resource_request);
++  // A scheduled form already holds its original input token. Never rebind it
++  // to an unrelated nested input that happens to run when it is dispatched.
++  if (!resource_request_.AuxInputContinuation())
++    resource_request_.SetAuxInputContinuation(AuxInputNavigationScope::CurrentToken());
+   resource_request_.SetHttpBody(resource_request.HttpBody());
+   resource_request_.SetMode(network::mojom::RequestMode::kNavigate);
+   resource_request_.SetTargetAddressSpace(

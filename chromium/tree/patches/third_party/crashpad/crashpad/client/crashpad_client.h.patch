@@ -1,0 +1,44 @@
+diff --git a/third_party/crashpad/crashpad/client/crashpad_client.h b/third_party/crashpad/crashpad/client/crashpad_client.h
+index 0fc660687d29ff4767a010ab127fc9b827685208..20e109599b504f0293d865d8f74c5762f051e4ff 100644
+--- a/third_party/crashpad/crashpad/client/crashpad_client.h
++++ b/third_party/crashpad/crashpad/client/crashpad_client.h
+@@ -17,6 +17,7 @@
+ 
+ #include <functional>
+ #include <map>
++#include <memory>
+ #include <set>
+ #include <string>
+ #include <vector>
+@@ -47,6 +48,9 @@
+ #endif
+ 
+ namespace crashpad {
++#if BUILDFLAG(IS_MAC)
++struct AuxCrashpadCloseState;
++#endif
+ 
+ //! \brief The primary interface for an application to have Crashpad monitor
+ //!     it for crashes.
+@@ -685,6 +689,11 @@ class CrashpadClient {
+   //! \return `true` on success, `false` on failure with a message logged.
+   bool SetHandlerMachPort(base::apple::ScopedMachSendRight exception_port);
+ 
++  // Aux main-browser final shutdown only. 0=pending, 1=registration/thread
++  // closed, 2=unknown/refused. Handler exit is separately proven by native ES.
++  // Call on the original browser lifecycle sequence, after other children reap.
++  int CloseAuxBrowserRegistration();
++
+   //! \brief Retrieves a send right to the process’ crash handler Mach port.
+   //!
+   //! This method is only defined on macOS.
+@@ -852,6 +861,9 @@ class CrashpadClient {
+ 
+ #if BUILDFLAG(IS_APPLE)
+   base::apple::ScopedMachSendRight exception_port_;
++#if BUILDFLAG(IS_MAC)
++  std::shared_ptr<AuxCrashpadCloseState> aux_close_state_;
++#endif
+ #elif BUILDFLAG(IS_WIN)
+   std::wstring ipc_pipe_;
+   ScopedKernelHANDLE handler_start_thread_;

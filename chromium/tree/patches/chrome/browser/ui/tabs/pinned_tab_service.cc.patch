@@ -1,0 +1,787 @@
+diff --git a/chrome/browser/ui/tabs/pinned_tab_service.cc b/chrome/browser/ui/tabs/pinned_tab_service.cc
+index 49cc9101aa59daeb3127d3be63456882e193140e..3739fb6533b32ab66a9c5ed463f66303eb062094 100644
+--- a/chrome/browser/ui/tabs/pinned_tab_service.cc
++++ b/chrome/browser/ui/tabs/pinned_tab_service.cc
+@@ -13,11 +13,74 @@
+ #include "chrome/browser/ui/tabs/pinned_tab_codec.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include <algorithm>
++#include <limits>
++#include <optional>
++#include <set>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/auto_reset.h"
++#include "base/check.h"
++#include "base/location.h"
++#include "base/task/single_thread_task_runner.h"
++#include "chrome/browser/aux/organization/organization_model.h"
++#include "chrome/browser/aux/organization/organization_profile_service.h"
++#include "chrome/browser/aux/organization/organization_service.h"
++#include "chrome/browser/sessions/session_restore.h"
++#include "chrome/browser/sessions/session_service.h"
++#include "chrome/browser/sessions/session_service_factory.h"
++#include "chrome/browser/ui/tabs/aux_organization_pin_adapter.h"
++#include "chrome/browser/ui/tabs/aux_pinned_tab_entries.h"
++#include "chrome/browser/ui/tabs/aux_pinned_tab_entry_identity.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#include "components/prefs/pref_service.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/web_contents.h"
++
++namespace {
++
++bool IsOwnedBrowser(const BrowserWindowInterface* browser,
++                    const Profile* profile) {
++  return browser->GetProfile() == profile &&
++         browser->GetType() == BrowserWindowInterface::TYPE_NORMAL;
++}
++
++}  // namespace
++#endif
++
+ PinnedTabService::PinnedTabService(Profile* profile) : profile_(profile) {
+   closing_all_browsers_subscription_ = chrome::AddClosingAllBrowsersCallback(
+       base::BindRepeating(&PinnedTabService::OnClosingAllBrowsersChanged,
+                           base::Unretained(this)));
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Before the organization loads, pinned tabs follow the historical list.
++  pinned_pref_changes_.Init(profile_->GetPrefs());
++  pinned_pref_changes_.Add(
++      aux::kPinnedTabEntriesPref,
++      base::BindRepeating(&PinnedTabService::SchedulePinnedTabsReconciliation,
++                          weak_factory_.GetWeakPtr()));
++  if (auto* owner =
++          aux::organization::OrganizationProfileServiceFactory::GetForProfile(
++              profile_)) {
++    organization_ready_ = owner->ObserveReady(base::BindRepeating(
++        &PinnedTabService::BindOrganization, weak_factory_.GetWeakPtr()));
++  }
++  BindOrganization();
++  // Tabs restored at startup carry their entry ids in session data; they are
++  // matched again once the restore finishes.
++  session_restored_subscription_ =
++      SessionRestore::RegisterOnSessionRestoredCallback(base::BindRepeating(
++          &PinnedTabService::OnSessionRestored, weak_factory_.GetWeakPtr()));
++#endif
++
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+       [this](BrowserWindowInterface* browser) {
+         OnBrowserCreated(browser);
+@@ -28,9 +91,46 @@ PinnedTabService::PinnedTabService(Profile* profile) : profile_(profile) {
+       GlobalBrowserCollection::GetInstance());
+ }
+ 
+-PinnedTabService::~PinnedTabService() = default;
++PinnedTabService::~PinnedTabService() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  TabStripModelObserver::StopObservingAll(this);
++#endif
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++base::WeakPtr<PinnedTabService>
++PinnedTabService::GetWeakPtrForAuxProfileSwitch() {
++  return weak_factory_.GetWeakPtr();
++}
++
++uint64_t PinnedTabService::PauseForAuxProfileSwitch() {
++  const uint64_t token = ++next_profile_switch_pause_;
++  CHECK(token);
++  profile_switch_pauses_.insert(token);
++  // While the window's tabs are swapped for another profile's, none of the
++  // strip's pin changes belong to this profile's organization.
++  TabStripModelObserver::StopObservingAll(this);
++  return token;
++}
++
++void PinnedTabService::ResumeAfterAuxProfileSwitch(uint64_t token) {
++  if (!profile_switch_pauses_.erase(token) || !profile_switch_pauses_.empty()) {
++    return;
++  }
++  RefreshBrowserObservations();
++  // A restore that finished during the pause is matched now.
++  if (restore_reconciliation_pending_) {
++    ReconcileAfterSessionRestore();
++  }
++  SchedulePinnedTabsReconciliation();
++}
++#endif
+ 
+ void PinnedTabService::OnClosingAllBrowsersChanged(bool closing) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Tabs unpinned or closed while quitting are not the user unpinning them.
++  closing_all_browsers_ = closing;
++#else
+   // Saving of tabs happens when the user exits the application or closes the
+   // last browser window. After saving, `need_to_write_pinned_tabs_` is set to
+   // false to make sure subsequent window closures don't overwrite the pinned
+@@ -49,9 +149,13 @@ void PinnedTabService::OnClosingAllBrowsersChanged(bool closing) {
+   if (closing && TabStripModelObserver::IsObservingAny(this)) {
+     WritePinnedTabsIfNecessary();
+   }
++#endif
+ }
+ 
+ void PinnedTabService::OnBrowserCreated(BrowserWindowInterface* browser) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  ObserveBrowserIfOwned(browser);
++#else
+   if (browser->GetProfile() != profile_ ||
+       browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+     return;
+@@ -60,6 +164,7 @@ void PinnedTabService::OnBrowserCreated(BrowserWindowInterface* browser) {
+   need_to_write_pinned_tabs_ = true;
+   // TODO(crbug.com/452120900): TabStripModel auto-unregistered by dtor
+   browser->GetTabStripModel()->AddObserver(this);
++#endif
+ }
+ 
+ void PinnedTabService::OnBrowserClosed(BrowserWindowInterface* browser) {
+@@ -68,8 +173,15 @@ void PinnedTabService::OnBrowserClosed(BrowserWindowInterface* browser) {
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // A window closing mid profile switch is no longer observed.
++  if (!profile_switch_pauses_.empty()) {
++    return;
++  }
++#endif
+   browser->GetTabStripModel()->RemoveObserver(this);
+ 
++#if !(BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC))
+   // This happens when user closes each tab manually via the close button. In
+   // this case WillCloseAllTabs() with closing_all() is not called. This causes
+   // pinned tabs to reopen on the next startup. So we should call
+@@ -77,32 +189,621 @@ void PinnedTabService::OnBrowserClosed(BrowserWindowInterface* browser) {
+   if (!TabStripModelObserver::IsObservingAny(this)) {
+     WritePinnedTabsIfNecessary();
+   }
++#endif
+ }
+ 
+ void PinnedTabService::OnTabStripModelChanged(
+     TabStripModel* tab_strip_model,
+     const TabStripModelChange& change,
+     const TabStripSelectionChange& selection) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (!profile_switch_pauses_.empty()) {
++    return;
++  }
++  switch (change.type()) {
++    case TabStripModelChange::kInserted:
++      for (const auto& inserted : change.GetInsert()->contents) {
++        CachePinnedEntryIdentity(inserted.tab);
++      }
++      break;
++    case TabStripModelChange::kRemoved:
++      for (const auto& removed : change.GetRemove()->contents) {
++        if (!removed.tab) {
++          continue;
++        }
++        const tabs::TabHandle handle = removed.tab->GetHandle();
++        organization_requests_.erase(handle);
++        pinned_entry_urls_.erase(handle);
++        organization_entry_ids_.erase(handle);
++      }
++      break;
++    case TabStripModelChange::kReplaced:
++      // A discarded tab's new contents keeps the entry the tab stands for.
++      CachePinnedEntryIdentity(change.GetReplace()->tab);
++      break;
++    case TabStripModelChange::kSelectionOnly:
++    case TabStripModelChange::kMoved:
++      break;
++  }
++  // New or replaced contents may stand for a pin. Tabs restored at startup
++  // are matched once the restore finishes.
++  if ((change.type() == TabStripModelChange::kInserted ||
++       change.type() == TabStripModelChange::kReplaced) &&
++      !SessionRestore::IsRestoring(profile_)) {
++    ReconcilePinnedEntries(tab_strip_model);
++  }
++#else
+   if (change.type() == TabStripModelChange::kInserted) {
+     need_to_write_pinned_tabs_ = true;
+   }
++#endif
+ }
+ 
+ void PinnedTabService::OnTabPinnedStateChanged(tabs::TabInterface* tab,
+                                                int index) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Pin changes this service makes itself, tabs leaving during quit and tabs
++  // swapped in for another profile are not requests to change the
++  // organization. A Ghost, or a page of another profile, is never a pin.
++  if (!tab || organization_observer_change_ || closing_all_browsers_ ||
++      !profile_switch_pauses_.empty() || !tab->GetContents() ||
++      aux::ghost::IsGhost(tab->GetContents()) ||
++      tab->GetContents()->GetBrowserContext() != profile_) {
++    return;
++  }
++  if (organization_request_generation_ ==
++      std::numeric_limits<uint64_t>::max()) {
++    return;
++  }
++  // Only the newest request for a tab may land; an older reply is dropped.
++  const uint64_t generation = ++organization_request_generation_;
++  organization_requests_[tab->GetHandle()] = generation;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&PinnedTabService::ApplyOrganizationPinChange,
++                     weak_factory_.GetWeakPtr(), tab->GetHandle(), generation,
++                     tab->IsPinned()));
++#else
+   need_to_write_pinned_tabs_ = true;
++#endif
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void PinnedTabService::OnTabChangedAt(tabs::TabInterface* tab,
++                                      TabChangeType type) {
++  if (!tab || !profile_switch_pauses_.empty() ||
++      type == TabChangeType::kAttentionOnly) {
++    return;
++  }
++  CachePinnedEntryIdentity(tab);
++  if (type != TabChangeType::kAll || !tab->IsPinned()) {
++    return;
++  }
++  content::WebContents* contents = tab->GetContents();
++  if (!contents || contents->GetBrowserContext() != profile_) {
++    return;
++  }
++  // A navigation keeps the pin's own address in the session; a pinned tab
++  // with no address yet is matched to its pin.
++  if (const std::optional<GURL> url =
++          aux::GetRememberedPinnedTabEntryUrl(*contents);
++      url && url->is_valid()) {
++    UpdatePinnedEntrySessionData(tab, *url);
++  } else if (BrowserWindowInterface* browser =
++                 tab->GetBrowserWindowInterface();
++             browser && browser->GetProfile() == profile_ &&
++             !SessionRestore::IsRestoring(profile_)) {
++    ReconcilePinnedEntries(browser->GetTabStripModel());
++  }
+ }
++#endif
+ 
+ void PinnedTabService::WillCloseAllTabs(TabStripModel* tab_strip_model) {
++#if !(BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC))
+   if (tab_strip_model->closing_all() &&
+       TabStripModelObserver::CountObservedModels(this) == 1) {
+     WritePinnedTabsIfNecessary();
+   }
++#endif
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void PinnedTabService::ObserveBrowserIfOwned(BrowserWindowInterface* browser) {
++  if (!IsOwnedBrowser(browser, profile_) || !profile_switch_pauses_.empty()) {
++    return;
++  }
++  TabStripModel* model = browser->GetTabStripModel();
++  model->AddObserver(this);
++  for (tabs::TabInterface* tab : *model) {
++    CachePinnedEntryIdentity(tab);
++  }
++  // Tabs restored at startup are matched once the restore finishes.
++  if (!SessionRestore::IsRestoring(profile_)) {
++    ReconcilePinnedEntries(model);
++  }
+ }
+ 
++void PinnedTabService::RefreshBrowserObservations() {
++  TabStripModelObserver::StopObservingAll(this);
++  if (!profile_switch_pauses_.empty()) {
++    return;
++  }
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [this](BrowserWindowInterface* browser) {
++        ObserveBrowserIfOwned(browser);
++        return true;
++      });
++}
++
++void PinnedTabService::CachePinnedEntryIdentity(tabs::TabInterface* tab) {
++  if (!tab || !tab->IsPinned()) {
++    return;
++  }
++  content::WebContents* contents = tab->GetContents();
++  if (!contents || contents->GetBrowserContext() != profile_) {
++    return;
++  }
++  // The tab's contents and this service each keep the entry the tab stands
++  // for; whichever still has it restores the other, so replaced contents
++  // keep their pin.
++  if (std::optional<std::string> id =
++          aux::GetRememberedPinnedTabEntryId(*contents)) {
++    organization_entry_ids_[tab->GetHandle()] = *id;
++  } else if (const auto known = organization_entry_ids_.find(tab->GetHandle());
++             known != organization_entry_ids_.end()) {
++    aux::RememberPinnedTabEntryId(*contents, known->second);
++  }
++  std::optional<GURL> url = aux::GetRememberedPinnedTabEntryUrl(*contents);
++  if (!url || !url->is_valid()) {
++    const auto known = pinned_entry_urls_.find(tab->GetHandle());
++    if (known == pinned_entry_urls_.end()) {
++      return;
++    }
++    url = known->second;
++  }
++  if (!url->is_valid()) {
++    return;
++  }
++  aux::RememberPinnedTabEntryUrl(*contents, *url);
++  pinned_entry_urls_.insert_or_assign(tab->GetHandle(), *url);
++}
++
++void PinnedTabService::BindOrganization() {
++  auto* owner =
++      aux::organization::OrganizationProfileServiceFactory::GetForProfileIfExists(
++          profile_);
++  if (!owner || !owner->model()) {
++    organization_changes_ = {};
++    return;
++  }
++  organization_changes_ = owner->model()->Observe(base::BindRepeating(
++      [](base::WeakPtr<PinnedTabService> service,
++         const aux::organization::Delta& delta) {
++        if (service) {
++          service->SchedulePinnedTabsReconciliation();
++        }
++      },
++      weak_factory_.GetWeakPtr()));
++  ReconcileAfterSessionRestore();
++}
++
++void PinnedTabService::ApplyOrganizationPinChange(tabs::TabHandle handle,
++                                                  uint64_t generation,
++                                                  bool pinned) {
++  // Only the newest request lands, and only while the tab still shows it.
++  tabs::TabInterface* tab = handle.Get();
++  const auto request = organization_requests_.find(handle);
++  if (!tab || closing_all_browsers_ || !profile_switch_pauses_.empty() ||
++      request == organization_requests_.end() ||
++      request->second != generation || tab->IsPinned() != pinned ||
++      !tab->GetContents() ||
++      tab->GetContents()->GetBrowserContext() != profile_) {
++    return;
++  }
++  content::WebContents& contents = *tab->GetContents();
++  auto* owner =
++      aux::organization::OrganizationProfileServiceFactory::GetForProfile(
++          profile_);
++  auto* organization = owner ? owner->model() : nullptr;
++  const std::string existing =
++      aux::GetRememberedPinnedTabEntryId(contents).value_or(std::string());
++
++  // A tab whose entry already is what the strip now shows needs no commit:
++  // pinning a pin, or unpinning an entry that is not one.
++  if (organization && !existing.empty()) {
++    const auto& entries = organization->snapshot().entries;
++    if (const auto entry = entries.find(existing);
++        entry != entries.end() &&
++        aux::organization::IsPin(entry->second) == pinned) {
++      UpdatePinnedEntrySessionData(tab, GURL(entry->second.launch_url));
++      organization_requests_.erase(handle);
++      return;
++    }
++  }
++
++  // The organization replies from inside its commit; the tab strip is only
++  // touched again from a task of its own.
++  aux::PinCommitReply reply = base::BindOnce(
++      [](base::WeakPtr<PinnedTabService> service, tabs::TabHandle handle,
++         uint64_t generation, bool pinned, bool success, std::string id) {
++        if (!service) {
++          return;
++        }
++        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE,
++            base::BindOnce(
++                [](base::WeakPtr<PinnedTabService> service,
++                   tabs::TabHandle handle, uint64_t generation, bool pinned,
++                   bool success, std::string id) {
++                  tabs::TabInterface* tab = handle.Get();
++                  if (!service || !tab || !tab->GetContents() ||
++                      tab->GetContents()->GetBrowserContext() !=
++                          service->profile_) {
++                    return;
++                  }
++                  const auto request =
++                      service->organization_requests_.find(handle);
++                  if (request == service->organization_requests_.end() ||
++                      request->second != generation) {
++                    return;
++                  }
++                  service->organization_requests_.erase(request);
++                  if (success && !id.empty()) {
++                    // The tab stands for the committed entry and follows it
++                    // from its address once the organization has it.
++                    content::WebContents& contents = *tab->GetContents();
++                    aux::RememberPinnedTabEntryId(contents, id);
++                    auto* owner = aux::organization::
++                        OrganizationProfileServiceFactory::GetForProfileIfExists(
++                            service->profile_);
++                    auto* organization = owner ? owner->model() : nullptr;
++                    if (!organization) {
++                      return;
++                    }
++                    const auto& entries = organization->snapshot().entries;
++                    if (const auto entry = entries.find(id);
++                        entry != entries.end()) {
++                      const GURL url(entry->second.launch_url);
++                      aux::RememberPinnedTabEntryUrl(contents, url);
++                      service->UpdatePinnedEntrySessionData(tab, url);
++                    }
++                    return;
++                  }
++                  // The organization refused: the strip goes back to what
++                  // the organization still says, if the tab is still in this
++                  // profile's strip.
++                  if (success || tab->IsPinned() != pinned) {
++                    return;
++                  }
++                  BrowserWindowInterface* browser =
++                      tab->GetBrowserWindowInterface();
++                  if (!browser || browser->GetProfile() != service->profile_) {
++                    return;
++                  }
++                  TabStripModel* model = browser->GetTabStripModel();
++                  const int index = model->GetIndexOfTab(tab);
++                  if (index == TabStripModel::kNoTab) {
++                    return;
++                  }
++                  base::AutoReset<bool> change(
++                      &service->organization_observer_change_, true);
++                  model->SetTabPinned(index, !pinned);
++                },
++                std::move(service), handle, generation, pinned, success,
++                std::move(id)));
++      },
++      weak_factory_.GetWeakPtr(), handle, generation, pinned);
++
++  if (!organization) {
++    std::move(reply).Run(false, std::string());
++    return;
++  }
++  auto* window = aux::AuxOrganizationWindowController::FromBrowser(
++      tab->GetBrowserWindowInterface());
++  if (pinned) {
++    if (!window) {
++      std::move(reply).Run(false, std::string());
++      return;
++    }
++    // A pin made from a tab keeps following the page's title.
++    aux::CommitOrganizationPin(*profile_, window->ActiveSpaceId(),
++                               contents.GetVisibleURL(), contents.GetTitle(),
++                               std::numeric_limits<size_t>::max(), existing,
++                               std::move(reply), /*automatic_title=*/true);
++    return;
++  }
++  if (existing.empty() || !window) {
++    std::move(reply).Run(false, std::string());
++    return;
++  }
++  aux::UnpinOrganizationEntry(
++      *profile_, existing, window->ActiveSpaceId(),
++      base::BindOnce(
++          [](aux::PinCommitReply reply, std::string id, bool success) {
++            std::move(reply).Run(success, std::move(id));
++          },
++          std::move(reply), existing));
++}
++
++void PinnedTabService::OnSessionRestored(Profile* profile,
++                                         int restored_tab_count) {
++  if (profile != profile_) {
++    return;
++  }
++  // Held until a profile switch in progress ends.
++  restore_reconciliation_pending_ = true;
++  ReconcileAfterSessionRestore();
++}
++
++void PinnedTabService::ReconcileAfterSessionRestore() {
++  if (!profile_switch_pauses_.empty()) {
++    return;
++  }
++  restore_reconciliation_pending_ = false;
++  // Runs as the restore completes, while it still counts as restoring.
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [this](BrowserWindowInterface* browser) {
++        if (IsOwnedBrowser(browser, profile_)) {
++          ReconcilePinnedEntries(browser->GetTabStripModel());
++        }
++        return true;
++      });
++}
++
++void PinnedTabService::SchedulePinnedTabsReconciliation() {
++  if (reconciliation_pending_) {
++    return;
++  }
++  reconciliation_pending_ = true;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&PinnedTabService::ReconcilePinnedTabsWithOrganization,
++                     weak_factory_.GetWeakPtr()));
++}
++
++void PinnedTabService::ReconcilePinnedTabsWithOrganization() {
++  reconciliation_pending_ = false;
++  if (!profile_switch_pauses_.empty()) {
++    return;
++  }
++  // Every pin, in every Space; before the organization loads, the
++  // historical list.
++  const std::optional<std::vector<aux::PinnedTabEntry>> organization =
++      aux::ReadOrganizationPinnedEntries(*profile_, std::string_view(), true);
++  const std::vector<aux::PinnedTabEntry> entries =
++      organization ? *organization
++                   : aux::ReadPinnedTabEntries(*profile_->GetPrefs());
++  const bool organized = organization.has_value();
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [this, &entries, organized](BrowserWindowInterface* browser) {
++        if (!IsOwnedBrowser(browser, profile_)) {
++          return true;
++        }
++        TabStripModel* model = browser->GetTabStripModel();
++        // The pins of the Space this window shows. A record that becomes one
++        // (its Pin command, a drop, another Mac) pins the tab showing it.
++        std::set<std::string> window_pins;
++        auto* window =
++            organized ? aux::AuxOrganizationWindowController::FromBrowser(browser)
++                      : nullptr;
++        if (window && !window->ActiveSpaceId().empty()) {
++          if (std::optional<std::vector<aux::PinnedTabEntry>> pins =
++                  aux::ReadOrganizationPinnedEntries(
++                      *profile_, window->ActiveSpaceId(), true)) {
++            for (aux::PinnedTabEntry& pin : *pins) {
++              window_pins.insert(std::move(pin.logical_id));
++            }
++          }
++        }
++        // A pinned tab stays pinned while its entry is still a pin; a tab
++        // standing for one of this window's pins is pinned.
++        std::vector<int> unpin;
++        std::vector<tabs::TabHandle> pin;
++        for (int index = 0; index < model->count(); ++index) {
++          tabs::TabInterface* tab = model->GetTabAtIndex(index);
++          content::WebContents* contents = tab->GetContents();
++          // A tab the user just pinned or unpinned keeps that state until the
++          // organization has answered.
++          if (!contents || organization_requests_.contains(tab->GetHandle()) ||
++              contents->GetBrowserContext() != profile_) {
++            continue;
++          }
++          const std::optional<std::string> id =
++              aux::GetRememberedPinnedTabEntryId(*contents);
++          if (!tab->IsPinned()) {
++            if (id && window_pins.contains(*id)) {
++              pin.push_back(tab->GetHandle());
++            }
++            continue;
++          }
++          const std::optional<GURL> url =
++              aux::GetRememberedPinnedTabEntryUrl(*contents);
++          const bool has_url = url && url->is_valid();
++          if (!id && !has_url) {
++            continue;
++          }
++          // An entry with an id is matched by id, one without by address.
++          const bool listed = std::ranges::any_of(
++              entries, [&](const aux::PinnedTabEntry& entry) {
++                return !entry.logical_id.empty() ? id == entry.logical_id
++                                                 : url && entry.url == *url;
++              });
++          if (!listed) {
++            unpin.push_back(index);
++          }
++        }
++        if (unpin.empty() && pin.empty()) {
++          return true;
++        }
++        // No observer may change the strip while these pins move.
++        CHECK_CURRENTLY_ON(content::BrowserThread::UI);
++        CHECK(!model->reentrancy_guard_);
++        base::AutoReset<bool> reentrancy_guard(&model->reentrancy_guard_, true);
++        if (!unpin.empty()) {
++          model->SetTabsPinned(std::move(unpin), false);
++        }
++        // Unpinning moves tabs, so the ones to pin are found again, in order.
++        std::vector<int> indices;
++        for (const tabs::TabHandle& handle : pin) {
++          if (tabs::TabInterface* tab = handle.Get()) {
++            const int index = model->GetIndexOfTab(tab);
++            if (index != TabStripModel::kNoTab) {
++              indices.push_back(index);
++            }
++          }
++        }
++        std::ranges::sort(indices);
++        if (!indices.empty()) {
++          model->SetTabsPinned(std::move(indices), true);
++        }
++        return true;
++      });
++}
++
++void PinnedTabService::ReconcilePinnedEntries(TabStripModel* model) {
++  if (!model || !profile_switch_pauses_.empty()) {
++    return;
++  }
++  // The loaded organization names pins by id; before it loads, the
++  // historical list names them by address.
++  const std::optional<std::vector<aux::PinnedTabEntry>> organization =
++      aux::ReadOrganizationPinnedEntries(*profile_, std::string_view(), true);
++  const std::vector<aux::PinnedTabEntry> entries =
++      organization ? *organization
++                   : aux::ReadPinnedTabEntries(*profile_->GetPrefs());
++  if (organization) {
++    // Entries any tab already stands for are not offered again.
++    std::set<std::string> claimed;
++    for (tabs::TabInterface* tab : *model) {
++      if (!tab->GetContents()) {
++        continue;
++      }
++      if (std::optional<std::string> id =
++              aux::GetRememberedPinnedTabEntryId(*tab->GetContents())) {
++        claimed.insert(std::move(*id));
++      }
++    }
++    // A pinned tab without an entry takes the pin at exactly its address.
++    for (tabs::TabInterface* tab : *model) {
++      content::WebContents* contents = tab->GetContents();
++      if (!tab->IsPinned() || !contents ||
++          contents->GetBrowserContext() != profile_ ||
++          aux::GetRememberedPinnedTabEntryId(*contents) ||
++          organization_requests_.contains(tab->GetHandle())) {
++        continue;
++      }
++      const GURL url = aux::GetRememberedPinnedTabEntryUrl(*contents).value_or(
++          contents->GetVisibleURL());
++      for (const aux::PinnedTabEntry& entry : entries) {
++        if (entry.url == url && !claimed.contains(entry.logical_id)) {
++          aux::RememberPinnedTabEntryId(*contents, entry.logical_id);
++          claimed.insert(entry.logical_id);
++          UpdatePinnedEntrySessionData(tab, entry.url);
++          break;
++        }
++      }
++    }
++    return;
++  }
++  if (entries.empty()) {
++    return;
++  }
++
++  std::vector<GURL> remembered;
++  std::vector<tabs::TabHandle> handles;
++  std::vector<aux::PinnedTabEntryCandidate> candidates;
++  for (tabs::TabInterface* tab : *model) {
++    content::WebContents* contents = tab->GetContents();
++    if (!tab->IsPinned() || !contents ||
++        contents->GetBrowserContext() != profile_) {
++      continue;
++    }
++    if (const std::optional<GURL> url =
++            aux::GetRememberedPinnedTabEntryUrl(*contents);
++        url && url->is_valid()) {
++      remembered.push_back(*url);
++      continue;
++    }
++    // A tab matches its pin by any address in its history, as typed or as
++    // shown.
++    aux::PinnedTabEntryCandidate candidate;
++    candidate.visible_url = contents->GetVisibleURL();
++    content::NavigationController& controller = contents->GetController();
++    for (int i = 0; i < controller.GetEntryCount(); ++i) {
++      content::NavigationEntry* entry = controller.GetEntryAtIndex(i);
++      candidate.history_urls.push_back(entry->GetURL());
++      candidate.history_urls.push_back(entry->GetVirtualURL());
++    }
++    handles.push_back(tab->GetHandle());
++    candidates.push_back(std::move(candidate));
++  }
++  const std::vector<std::optional<size_t>> matches =
++      aux::MatchPinnedTabEntryCandidates(entries, remembered, candidates);
++  std::vector<tabs::TabHandle> matched;
++  for (size_t i = 0; i < matches.size(); ++i) {
++    tabs::TabInterface* tab = handles[i].Get();
++    if (!matches[i] || !tab ||
++        model->GetIndexOfTab(tab) == TabStripModel::kNoTab ||
++        !tab->IsPinned()) {
++      continue;
++    }
++    content::WebContents* contents = tab->GetContents();
++    if (!contents || contents->GetBrowserContext() != profile_) {
++      continue;
++    }
++    const GURL& url = entries[*matches[i]].url;
++    aux::RememberPinnedTabEntryUrl(*contents, url);
++    pinned_entry_urls_.insert_or_assign(tab->GetHandle(), url);
++    UpdatePinnedEntrySessionData(tab, url);
++    matched.push_back(tab->GetHandle());
++  }
++  // The strip shows a pinned tab's remembered address; let it redraw once
++  // every match is in place.
++  for (const tabs::TabHandle& handle : matched) {
++    tabs::TabInterface* tab = handle.Get();
++    if (tab && model->GetIndexOfTab(tab) != TabStripModel::kNoTab) {
++      model->NotifyTabChanged(tab, TabChangeType::kAll);
++    }
++  }
++}
++
++void PinnedTabService::UpdatePinnedEntrySessionData(tabs::TabInterface* tab,
++                                                    const GURL& url) {
++  if (!tab || !tab->GetContents() ||
++      tab->GetContents()->GetBrowserContext() != profile_) {
++    return;
++  }
++  BrowserWindowInterface* browser = tab->GetBrowserWindowInterface();
++  if (!browser || browser->GetProfile() != profile_) {
++    return;
++  }
++  const content::WebContents& contents = *tab->GetContents();
++  const SessionID tab_id = sessions::SessionTabHelper::IdForTab(&contents);
++  if (!tab_id.is_valid() || !browser->GetSessionID().is_valid()) {
++    return;
++  }
++  const std::optional<std::string> id =
++      aux::GetRememberedPinnedTabEntryId(contents);
++  if (id) {
++    organization_entry_ids_[tab->GetHandle()] = *id;
++  }
++  // The pin's address and its sidebar entry, read back by session restore
++  // (the entry under aux::kReopenedTabIdKey).
++  if (SessionService* session =
++          SessionServiceFactory::GetForProfile(profile_)) {
++    session->AddTabExtraData(browser->GetSessionID(), tab_id,
++                             "pinned_tab_entry_url",
++                             url.is_valid() ? url.spec() : std::string());
++    session->AddTabExtraData(browser->GetSessionID(), tab_id,
++                             "aux_organization_tab_id",
++                             id.value_or(std::string()));
++  }
++}
++#else
+ void PinnedTabService::WritePinnedTabsIfNecessary() {
+   if (need_to_write_pinned_tabs_) {
+     PinnedTabCodec::WritePinnedTabs(profile_);
+   }
+   need_to_write_pinned_tabs_ = false;
+ }
++#endif

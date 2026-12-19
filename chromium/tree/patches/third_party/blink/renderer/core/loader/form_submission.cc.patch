@@ -1,0 +1,30 @@
+diff --git a/third_party/blink/renderer/core/loader/form_submission.cc b/third_party/blink/renderer/core/loader/form_submission.cc
+index 9a61b8e3be422316381116e85bdfe3e554d0add3..a6851ca776c8c449145fefe40b02592381611649 100644
+--- a/third_party/blink/renderer/core/loader/form_submission.cc
++++ b/third_party/blink/renderer/core/loader/form_submission.cc
+@@ -30,6 +30,8 @@
+ 
+ #include "third_party/blink/renderer/core/loader/form_submission.h"
+ 
++#include "third_party/blink/renderer/core/frame/aux_context_actions.h"
++
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
+ #include "third_party/blink/public/common/security_context/insecure_request_policy.h"
+ #include "third_party/blink/public/mojom/frame/frame.mojom-blink.h"
+@@ -377,6 +379,7 @@ FormSubmission* FormSubmission::Create(HTMLFormElement* form,
+     triggering_event_info = mojom::blink::TriggeringEventInfo::kNotFromEvent;
+   }
+ 
++  resource_request->SetAuxInputContinuation(AuxInputNavigationScope::CurrentToken());
+   FrameLoadRequest frame_request(form->GetDocument().domWindow(),
+                                  *resource_request);
+   NavigationPolicy navigation_policy = NavigationPolicyFromEvent(event);
+@@ -477,6 +480,8 @@ void FormSubmission::Trace(Visitor* visitor) const {
+ }
+ 
+ void FormSubmission::NotifyInspector() {
++  if (resource_request_)
++    AuxInputNavigationScope::NavigationRequested(resource_request_->AuxInputContinuation());
+   LocalFrame* origin_frame = origin_window_->GetFrame();
+   if (!origin_frame || !target_frame_) {
+     return;

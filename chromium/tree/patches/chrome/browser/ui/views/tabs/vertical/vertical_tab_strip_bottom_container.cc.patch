@@ -1,0 +1,236 @@
+diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
+index 64150f80cfea3a21442eea1138e77e538dad21a9..947d4db58aec236affff6e36e6fedfab7ce6b202 100644
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
+@@ -4,16 +4,45 @@
+ 
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h"
+ 
++#include "base/check.h"
++
+ #include "base/functional/bind.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/aux/first_restore_status.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
++#include "chrome/browser/ui/views/frame/aux_sidebar_ink.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/tabs/shared/new_tab_button.h"
+ #include "chrome/browser/ui/views/tabs/shared/tab_strip_flat_edge_button.h"
++#include "chrome/grit/generated_resources.h"
+ #include "ui/actions/actions.h"
++#include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/base/models/image_model.h"
++#include "ui/color/color_provider_key.h"
++#include "ui/gfx/vector_icon_types.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/background.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/controls/throbber.h"
++#include "ui/views/style/typography.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/widget/widget.h"
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++namespace {
++// The sidebar's one error glyph (Lucide circle-alert), as a chat row shows it.
++#include "chrome/browser/ui/views/frame/aux_chat_icons.inc"
++// The sidebar's one semantic red, as on a chat row's error glyph; only the
++// glyph carries it.
++constexpr SkColor kSyncErrorInk = 0xfffb7171;
++constexpr int kSyncGlyphSize = 16;
++}  // namespace
++#endif
+ 
+ VerticalTabStripBottomContainer::VerticalTabStripBottomContainer(
+     tabs::VerticalTabStripStateController* state_controller,
+@@ -24,6 +53,11 @@ VerticalTabStripBottomContainer::VerticalTabStripBottomContainer(
+   SetProperty(views::kElementIdentifierKey,
+               kVerticalTabStripBottomContainerElementId);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  sync_compact_ = state_controller->GetCollapseState() !=
++                  tabs::VerticalTabStripCollapseState::kExpanded;
++  InitializeSyncCard();
++#else
+   auto new_tab_button = std::make_unique<shared::NewTabButton>(
+       browser_,
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripNewTabButtonSize),
+@@ -40,6 +74,7 @@ VerticalTabStripBottomContainer::VerticalTabStripBottomContainer(
+           record_new_tab_button_pressed);
+ 
+   new_tab_button_ = AddChildView(std::move(new_tab_button));
++#endif
+ 
+   OnCollapseStateChanged(state_controller->GetCollapseState());
+   collapsed_state_change_subscription_ =
+@@ -50,7 +85,6 @@ VerticalTabStripBottomContainer::VerticalTabStripBottomContainer(
+ 
+ VerticalTabStripBottomContainer::~VerticalTabStripBottomContainer() = default;
+ 
+-
+ bool VerticalTabStripBottomContainer::IsPositionInWindowCaption(
+     const gfx::Point& point) {
+   for (views::View* child : children()) {
+@@ -89,6 +123,15 @@ void VerticalTabStripBottomContainer::UpdateButtonStyles(bool collapsed) {
+   auto orientation = collapsed ? views::LayoutOrientation::kVertical
+                                : views::LayoutOrientation::kHorizontal;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  sync_compact_ = collapsed;
++  UpdateSyncLabel();
++  SetOrientation(orientation);
++  SetCrossAxisAlignment(collapsed ? views::LayoutAlignment::kStretch
++                                  : views::LayoutAlignment::kStart);
++  sync_card_->SetVisible(sync_active_);
++  SetVisible(collapsed || sync_active_);
++#else
+   // Setting button's layout based on collapsed state
+   SetOrientation(orientation);
+   SetCrossAxisAlignment(collapsed ? views::LayoutAlignment::kStretch
+@@ -105,7 +148,141 @@ void VerticalTabStripBottomContainer::UpdateButtonStyles(bool collapsed) {
+   new_tab_button_->SetInsets(GetLayoutInsets(
+       collapsed ? LayoutInset::VERTICAL_TAB_STRIP_BOTTOM_BUTTON_COLLAPSED
+                 : LayoutInset::VERTICAL_TAB_STRIP_BOTTOM_BUTTON_UNCOLLAPSED));
++#endif
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void VerticalTabStripBottomContainer::InitializeSyncCard() {
++  sync_card_ = AddChildView(std::make_unique<views::FlexLayoutView>());
++  sync_card_->SetOrientation(views::LayoutOrientation::kVertical);
++  sync_card_->SetCrossAxisAlignment(views::LayoutAlignment::kStretch);
++  sync_card_->SetInteriorMargin(gfx::Insets::TLBR(10, 12, 10, 12));
++  sync_card_->SetCollapseMargins(true);
++  sync_card_->SetProperty(views::kMarginsKey, gfx::Insets::TLBR(2, 4, 4, 4));
++  // A quiet wash of the sidebar's own ink (OnThemeChanged), with no edge or
++  // shadow of its own. It reports its state to VoiceOver as one status.
++  sync_card_->GetViewAccessibility().SetRole(ax::mojom::Role::kStatus);
++  sync_row_ =
++      sync_card_->AddChildView(std::make_unique<views::FlexLayoutView>());
++  sync_row_->SetCrossAxisAlignment(views::LayoutAlignment::kCenter);
++  sync_row_->SetCollapseMargins(true);
++  sync_throbber_ =
++      sync_row_->AddChildView(std::make_unique<views::Throbber>(18));
++  sync_throbber_->SetProperty(views::kMarginsKey,
++                              gfx::Insets::TLBR(0, 0, 0, 8));
++  sync_throbber_->Start();
++  // In the throbber's place once sync stops on an error: the same box, so the
++  // words don't move.
++  sync_error_icon_ =
++      sync_row_->AddChildView(std::make_unique<views::ImageView>());
++  sync_error_icon_->SetImageSize(gfx::Size(kSyncGlyphSize, kSyncGlyphSize));
++  sync_error_icon_->SetProperty(views::kMarginsKey,
++                                gfx::Insets::TLBR(0, 1, 0, 9));
++  sync_error_icon_->SetVisible(false);
++  sync_label_ = sync_row_->AddChildView(std::make_unique<views::Label>(
++      l10n_util::GetStringUTF16(IDS_AUX_SYNCING), views::style::CONTEXT_LABEL, views::style::STYLE_PRIMARY));
++  sync_label_->SetFontList(
++      sync_label_->font_list().DeriveWithWeight(gfx::Font::Weight::SEMIBOLD));
++  sync_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  sync_label_->SetSubpixelRenderingEnabled(false);
++  sync_label_->SetMultiLine(false);
++  sync_label_->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::LayoutOrientation::kHorizontal,
++                               views::MinimumFlexSizeRule::kScaleToZero,
++                               views::MaximumFlexSizeRule::kUnbounded, false,
++                               views::MinimumFlexSizeRule::kPreferred));
++  UpdateSyncLabel();
++  BindFirstRestoreForCurrentProfile();
++  UpdateSyncLabel();
++  sync_card_->SetVisible(sync_active_);
++}
++
++void VerticalTabStripBottomContainer::PauseForAuxProfileSwitch() {
++  CHECK(!sync_profile_switch_paused_);
++  sync_profile_switch_paused_ = true;
++  restore_subscription_ = {};
++  sync_active_ = false;
++  UpdateSyncLabel();
++  UpdateButtonStyles(sync_compact_);
++}
++
++void VerticalTabStripBottomContainer::RebindAfterAuxProfileSwitch() {
++  CHECK(sync_profile_switch_paused_);
++  sync_profile_switch_paused_ = false;
++  BindFirstRestoreForCurrentProfile();
++}
++
++void VerticalTabStripBottomContainer::BindFirstRestoreForCurrentProfile() {
++  CHECK(!sync_profile_switch_paused_);
++  restore_subscription_ = aux::ObserveFirstRestoreStatus(
++      browser_->GetProfile(), base::BindRepeating(
++          &VerticalTabStripBottomContainer::UpdateSyncState,
++          base::Unretained(this)));
++  UpdateSyncState();
++}
++
++void VerticalTabStripBottomContainer::UpdateSyncState() {
++  const auto status = aux::FirstRestoreStatus(browser_->GetProfile());
++  sync_active_ = status.FindBool("active").value_or(false);
++  UpdateButtonStyles(sync_compact_);
++}
++
++void VerticalTabStripBottomContainer::UpdateSyncLabel() {
++  const auto restore = aux::FirstRestoreStatus(browser_->GetProfile());
++  const auto* error = restore.FindString("error");
++  const auto* status = restore.FindString("status");
++  const bool failed = sync_active_ && status && *status == "error";
++  // The row says what is happening in a few words. Why, in the daemon's own
++  // sentence (sync/progress.ts cardError), stays whole on hover and to
++  // VoiceOver instead of being cut to the sidebar's width.
++  const std::u16string title = l10n_util::GetStringUTF16(
++      failed ? IDS_AUX_SYNC_ERROR : IDS_AUX_SYNCING);
++  const std::u16string detail =
++      failed && error ? base::UTF8ToUTF16(*error) : std::u16string();
++  const std::u16string tooltip =
++      detail.empty() ? (sync_compact_ ? title : std::u16string())
++                     : title + u"\n" + detail;
++  sync_row_->SetVisible(sync_active_);
++  sync_label_->SetVisible(!sync_compact_);
++  sync_label_->SetText(title);
++  sync_label_->SetCustomTooltipText(tooltip);
++  sync_card_->SetTooltipText(tooltip);
++  sync_throbber_->SetVisible(!failed);
++  sync_error_icon_->SetVisible(failed);
++  if (sync_active_ && !failed)
++    sync_throbber_->Start();
++  else
++    sync_throbber_->Stop();
++  auto& accessibility = sync_card_->GetViewAccessibility();
++  accessibility.SetName(title);
++  if (detail.empty())
++    accessibility.RemoveDescription();
++  else
++    accessibility.SetDescription(detail);
++  if (failed && !sync_failed_)
++    accessibility.AnnouncePolitely(detail.empty() ? title
++                                                  : title + u". " + detail);
++  sync_failed_ = failed;
++}
++
++void VerticalTabStripBottomContainer::OnThemeChanged() {
++  views::FlexLayoutView::OnThemeChanged();
++  if (!GetWidget() || !sync_card_) {
++    return;
++  }
++  const bool dark =
++      GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++  // The sidebar's ink and its row wash, through the Space theme like every
++  // other sidebar row, so a tinted Space shows no foreign edge around it.
++  sync_label_->SetEnabledColor(
++      aux::SidebarInk(*this, dark ? 0xd9fafafa : 0xd90a0a0a));
++  sync_card_->SetBackground(views::CreateRoundedRectBackground(
++      aux::SidebarInk(*this, dark ? 0x14fafafa : 0x140a0a0a), 12));
++  sync_error_icon_->SetImage(
++      ui::ImageModel::FromVectorIcon(kErrorIcon, kSyncErrorInk, kSyncGlyphSize));
+ }
++#endif
+ 
+ BEGIN_METADATA(VerticalTabStripBottomContainer)
+ END_METADATA

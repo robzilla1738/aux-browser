@@ -1,0 +1,34 @@
+diff --git a/third_party/blink/renderer/core/paint/svg_shape_painter.cc b/third_party/blink/renderer/core/paint/svg_shape_painter.cc
+index 3ab7c2f37af5b4460c9c1fb593981c4ce16d4690..06feb2831ae94ee07e4b8e7ee6bdc5576edb62d2 100644
+--- a/third_party/blink/renderer/core/paint/svg_shape_painter.cc
++++ b/third_party/blink/renderer/core/paint/svg_shape_painter.cc
+@@ -193,8 +193,13 @@ void SVGShapePainter::FillShape(GraphicsContext& context,
+                                 const cc::PaintFlags& flags,
+                                 WindRule wind_rule) {
+   const SkPathFillType sk_fill_type = WebCoreWindRuleToSkFillType(wind_rule);
+-  AutoDarkMode auto_dark_mode(PaintAutoDarkMode(
+-      layout_svg_shape_.Style(), DarkModeFilter::ElementRole::kSVG));
++  // currentColor is text ink shared by a control's label and glyph.
++  // Explicit SVG paint retains its own palette and image treatment.
++  const ComputedStyle& style = layout_svg_shape_.Style();
++  const AutoDarkMode auto_dark_mode = PaintAutoDarkMode(
++      style, style.IsFillColorCurrentColor()
++                 ? DarkModeFilter::ElementRole::kForeground
++                 : DarkModeFilter::ElementRole::kSVG);
+   switch (layout_svg_shape_.GetGeometryType()) {
+     case LayoutSVGShape::GeometryType::kRectangle:
+       context.DrawRect(
+@@ -220,8 +225,11 @@ void SVGShapePainter::FillShape(GraphicsContext& context,
+ 
+ void SVGShapePainter::StrokeShape(GraphicsContext& context,
+                                   const cc::PaintFlags& flags) {
+-  AutoDarkMode auto_dark_mode(PaintAutoDarkMode(
+-      layout_svg_shape_.Style(), DarkModeFilter::ElementRole::kSVG));
++  const ComputedStyle& style = layout_svg_shape_.Style();
++  const AutoDarkMode auto_dark_mode = PaintAutoDarkMode(
++      style, style.IsStrokeColorCurrentColor()
++                 ? DarkModeFilter::ElementRole::kForeground
++                 : DarkModeFilter::ElementRole::kSVG);
+ 
+   // Remap all geometry types to 'path' when non-scaling-stroke is in effect.
+   LayoutSVGShape::GeometryType geometry_type =

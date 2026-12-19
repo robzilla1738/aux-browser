@@ -1,0 +1,148 @@
+diff --git a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc b/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
+index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c6776c990 100644
+--- a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
++++ b/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
+@@ -1236,13 +1236,15 @@ void ReadAnythingAppController::OnSettingsRestoredFromPrefs(
+     base::ListValue languages_enabled_in_pref,
+     read_anything::mojom::HighlightGranularity granularity,
+     read_anything::mojom::LineFocus last_non_disabled_line_focus,
+-    bool line_focus_enabled) {
++    bool line_focus_enabled,
++    read_anything::mojom::ColumnWidth column_width) {
+   read_aloud_model_.OnSettingsRestoredFromPrefs(
+       speech_rate, &languages_enabled_in_pref, &voices, granularity);
+   bool needs_redraw_for_links = model_.links_enabled() != links_enabled;
+   model_.OnSettingsRestoredFromPrefs(
+       line_spacing, letter_spacing, font, font_size, links_enabled,
+       images_enabled, color, last_non_disabled_line_focus, line_focus_enabled);
++  model_.set_column_width(column_width);
+   ExecuteJavaScript("chrome.readingMode.restoreSettingsFromPrefs();");
+   // Only redraw if there is an active tree.
+   if (needs_redraw_for_links &&
+@@ -1295,6 +1297,13 @@ gin::ObjectTemplateBuilder ReadAnythingAppController::GetObjectTemplateBuilder(
+           "wideLetterSpacing")
+       .SetProperty<&ReadAnythingAppController::VeryWideLetterSpacing>(
+           "veryWideLetterSpacing")
++      .SetProperty<&ReadAnythingAppController::ColumnWidth>("columnWidth")
++      .SetProperty<&ReadAnythingAppController::NarrowColumnWidth>(
++          "narrowColumnWidth")
++      .SetProperty<&ReadAnythingAppController::StandardColumnWidth>(
++          "standardColumnWidth")
++      .SetProperty<&ReadAnythingAppController::WideColumnWidth>(
++          "wideColumnWidth")
+       .SetProperty<&ReadAnythingAppController::ColorTheme>("colorTheme")
+       .SetProperty<&ReadAnythingAppController::HighlightGranularity>(
+           "highlightGranularity")
+@@ -1397,6 +1406,7 @@ gin::ObjectTemplateBuilder ReadAnythingAppController::GetObjectTemplateBuilder(
+           "isPhraseHighlightingEnabled")
+       .SetProperty<&ReadAnythingAppController::GetReadabilityTitle>("htmlTitle")
+       .SetProperty<&ReadAnythingAppController::GetDocumentUrl>("documentUrl")
++      .SetProperty<&ReadAnythingAppController::GetDocumentHost>("documentHost")
+       .SetProperty<&ReadAnythingAppController::GetReadabilityContentHtml>(
+           "htmlContent")
+       .SetProperty<&ReadAnythingAppController::GetReadabilityAnchors>(
+@@ -1444,6 +1454,8 @@ gin::ObjectTemplateBuilder ReadAnythingAppController::GetObjectTemplateBuilder(
+           "onLetterSpacingChange")
+       .SetMethod<&ReadAnythingAppController::OnLineSpacingChange>(
+           "onLineSpacingChange")
++      .SetMethod<&ReadAnythingAppController::OnColumnWidthChange>(
++          "onColumnWidthChange")
+       .SetMethod<&ReadAnythingAppController::OnThemeChange>("onThemeChange")
+       .SetMethod<&ReadAnythingAppController::OnFontChange>("onFontChange")
+       .SetMethod<&ReadAnythingAppController::OnSpeechRateChange>(
+@@ -1658,6 +1670,22 @@ int ReadAnythingAppController::VeryWideLetterSpacing() const {
+   return std::to_underlying(read_anything::mojom::LetterSpacing::kVeryWide);
+ }
+ 
++int ReadAnythingAppController::ColumnWidth() const {
++  return std::to_underlying(model_.column_width());
++}
++
++int ReadAnythingAppController::NarrowColumnWidth() const {
++  return std::to_underlying(read_anything::mojom::ColumnWidth::kNarrow);
++}
++
++int ReadAnythingAppController::StandardColumnWidth() const {
++  return std::to_underlying(read_anything::mojom::ColumnWidth::kStandard);
++}
++
++int ReadAnythingAppController::WideColumnWidth() const {
++  return std::to_underlying(read_anything::mojom::ColumnWidth::kWide);
++}
++
+ int ReadAnythingAppController::DefaultTheme() const {
+   return std::to_underlying(read_anything::mojom::Colors::kDefault);
+ }
+@@ -1787,7 +1815,17 @@ int ReadAnythingAppController::LineFocusCursorLine() const {
+ }
+ 
+ int ReadAnythingAppController::MaxLineWidth() const {
+-  return a11y::kMaxLineWidth;
++  // Characters per line of the reading column. Standard keeps the long-standing
++  // measure; Narrow and Wide sit either side of it.
++  switch (model_.column_width()) {
++    case read_anything::mojom::ColumnWidth::kNarrow:
++      return 52;
++    case read_anything::mojom::ColumnWidth::kStandard:
++      return a11y::kMaxLineWidth;
++    case read_anything::mojom::ColumnWidth::kWide:
++      return 72;
++  }
++  NOTREACHED();
+ }
+ 
+ int ReadAnythingAppController::ActivePresentationState() const {
+@@ -1935,6 +1973,10 @@ std::string ReadAnythingAppController::GetDocumentUrl() const {
+   return doc_root->GetStringAttribute(ax::mojom::StringAttribute::kUrl);
+ }
+ 
++std::string ReadAnythingAppController::GetDocumentHost() const {
++  return model_.document_host();
++}
++
+ std::string ReadAnythingAppController::GetHtmlId(
+     ui::AXNodeID ax_node_id) const {
+   // During rapid navigations, the active tree ID can temporarily point to a
+@@ -2440,6 +2482,14 @@ void ReadAnythingAppController::OnLineSpacingChange(int value) {
+   }
+ }
+ 
++void ReadAnythingAppController::OnColumnWidthChange(int value) {
++  if (const auto maybe_enum =
++          ToEnum<read_anything::mojom::ColumnWidth>(value)) {
++    page_handler_->OnColumnWidthChange(maybe_enum.value());
++    model_.set_column_width(maybe_enum.value());
++  }
++}
++
+ void ReadAnythingAppController::OnThemeChange(int value) {
+   if (const auto maybe_enum = ToEnum<read_anything::mojom::Colors>(value)) {
+     page_handler_->OnColorChange(maybe_enum.value());
+@@ -2833,6 +2883,27 @@ void ReadAnythingAppController::OnTranslationFailed() {
+   SetTranslationState(ReadAnythingAppModel::TranslationState::kFailed);
+ }
+ 
++void ReadAnythingAppController::OnAuxChromeGeometryChanged(
++    const std::string& window_style,
++    int32_t panel_gutter,
++    int32_t card_radius,
++    int32_t popover_radius,
++    int32_t popover_inset,
++    int32_t popover_row_radius) {
++  std::string quoted_style;
++  base::EscapeJSONString(window_style, /*put_in_quotes=*/true, &quoted_style);
++  ExecuteJavaScript(
++      "chrome.readingMode.onAuxChromeGeometryChanged?.(" + quoted_style + "," +
++      base::ToString(panel_gutter) + "," + base::ToString(card_radius) + "," +
++      base::ToString(popover_radius) + "," + base::ToString(popover_inset) +
++      "," + base::ToString(popover_row_radius) + ");");
++}
++
++void ReadAnythingAppController::OnDocumentHostChanged(
++    const std::string& host) {
++  model_.set_document_host(host);
++}
++
+ void ReadAnythingAppController::SetTranslationState(
+     ReadAnythingAppModel::TranslationState state) {
+   if (model_.translation_state() == state) {

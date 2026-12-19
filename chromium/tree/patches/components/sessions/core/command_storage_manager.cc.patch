@@ -1,0 +1,530 @@
+diff --git a/components/sessions/core/command_storage_manager.cc b/components/sessions/core/command_storage_manager.cc
+index ecc8ce78cf7af8ac209ea3bcbb9ba9648410e70e..be4c830b6534017419b65eb1639a03f2002d4d5f 100644
+--- a/components/sessions/core/command_storage_manager.cc
++++ b/components/sessions/core/command_storage_manager.cc
+@@ -9,6 +9,8 @@
+ #include <utility>
+ 
+ #include "base/files/file_util.h"
++#include "base/barrier_callback.h"
++#include "base/task/bind_post_task.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+@@ -34,6 +36,35 @@
+ namespace sessions {
+ namespace {
+ 
++// Each posted closure retains the real backend and its own result callback.
++// Ordinary Save keeps its original error-only route and sequencing.
++void PostAppendWithObservation(
++    scoped_refptr<base::SequencedTaskRunner> runner,
++    scoped_refptr<CommandStorageBackend> backend,
++    std::vector<std::unique_ptr<SessionCommand>> commands,
++    bool reset,
++    base::OnceClosure error_callback,
++    base::RepeatingCallback<void(SessionBackendWriteOutcome)> observe) {
++  if (!observe) {
++    runner->PostNonNestableTask(
++        FROM_HERE, base::BindOnce(&CommandStorageBackend::AppendCommands,
++                                  std::move(backend), std::move(commands), reset,
++                                  std::move(error_callback)));
++    return;
++  }
++  auto completion = base::BindOnce(
++      [](base::RepeatingCallback<void(SessionBackendWriteOutcome)> callback,
++         SessionBackendWriteOutcome outcome) { callback.Run(outcome); },
++      observe);
++  if (!runner->PostNonNestableTask(
++          FROM_HERE,
++          base::BindOnce(&CommandStorageBackend::AppendCommandsWithCompletion,
++                         std::move(backend), std::move(commands), reset,
++                         std::move(error_callback), std::move(completion)))) {
++    observe.Run(SessionBackendWriteOutcome::kTaskRejected);
++  }
++}
++
+ // Delay between when a command is received, and when we save it to the
+ // backend.
+ constexpr base::TimeDelta kSaveDelay = base::Milliseconds(2500);
+@@ -127,6 +158,7 @@ void OnEncryptedBackendReadFinishedWithPreferEncrypted(
+         CommandStorageBackend::ReadCommandsResult>> cleartext_result,
+     scoped_refptr<base::SequencedTaskRunner> backend_task_runner,
+     scoped_refptr<CommandStorageBackend> backend,
++    bool preserve_files,
+     CommandStorageManager::GetCommandsCallback callback,
+     CommandStorageBackend::ReadCommandsResult result) {
+   if (cleartext_result) {
+@@ -134,7 +166,7 @@ void OnEncryptedBackendReadFinishedWithPreferEncrypted(
+   }
+   if (!IsCommandStorageReadError(result.status) && !result.commands.empty()) {
+     std::move(callback).Run(std::move(result.commands), result.status);
+-    if (GetEncryptSessionStorageStage() ==
++    if (!preserve_files && GetEncryptSessionStorageStage() ==
+         EncryptSessionStorageStage::kWriteEncryptedReadPreferEncrypted) {
+       // Make a best effort to delete the old cleartext file (leftover from
+       // previous stage) when now in stage kWriteEncryptedReadPreferEncrypted.
+@@ -161,8 +193,10 @@ void OnEncryptedBackendReadFinishedWithPreferEncrypted(
+     // Fallback to cleartext in stage kWriteEncryptedReadPreferEncrypted.
+     backend_task_runner->PostTaskAndReplyWithResult(
+         FROM_HERE,
+-        base::BindOnce(&CommandStorageBackend::ReadLastSessionCommands,
+-                       backend.get()),
++        base::BindOnce(preserve_files
++                           ? &CommandStorageBackend::ReadLastSessionCommandsPreservingFiles
++                           : &CommandStorageBackend::ReadLastSessionCommands,
++                       backend),
+         base::BindOnce(&OnBackendReadFinished, /*saved_result=*/nullptr,
+                        std::move(callback)));
+   }
+@@ -260,6 +294,7 @@ bool CommandStorageManager::ShouldWriteEncryptedFiles() const {
+ void CommandStorageManager::OnEncryptorReady(
+     base::TimeTicks start_time,
+     scoped_refptr<os_crypt_async::Encryptor> encryptor) {
++  if (!writer_admission_.Admit()) return;
+   CHECK(ShouldWriteEncryptedFiles());
+   CHECK(encrypted_backend_ == nullptr);
+   base::UmaHistogramTimes(
+@@ -270,16 +305,31 @@ void CommandStorageManager::OnEncryptorReady(
+       /*clock=*/nullptr);
+ 
+   std::vector<base::OnceClosure> ops = std::move(pending_encrypted_ops_);
+-  for (base::OnceClosure& op : ops) {
+-    std::move(op).Run();
++  active_encryption_replay_operations_ = ops.size();
++  auto weak = weak_factory_.GetWeakPtr();
++  for (size_t i = 0; i < ops.size(); ++i) {
++    std::move(ops[i]).Run();
++    if (!weak) return;
++    --active_encryption_replay_operations_;
++    if (writer_admission_.closed()) {
++      RetainUnrunSessionOperations(pending_encrypted_ops_, ops, i + 1);
++      active_encryption_replay_operations_ = 0;
++      return;
++    }
+   }
+ }
+ 
+ void CommandStorageManager::AppendCommandsToEncryptedBackend(
+     std::vector<std::unique_ptr<SessionCommand>> commands,
+     bool truncate,
+-    base::OnceClosure error_callback) {
++    base::OnceClosure error_callback,
++    base::RepeatingCallback<void(SessionBackendWriteOutcome)> observe) {
+   if (!encrypted_backend_) {
++    // Aux's write observer asks whether this write reached a backend now. The
++    // queued replay below is a later write, so it reports nothing further.
++    if (observe) {
++      observe.Run(SessionBackendWriteOutcome::kBackendUnavailable);
++    }
+     // This should be uncommon, but could occur if OnEncryptorReady is slow,
+     // which happens on platforms where obtaining the key requires talking to
+     // an OS service (e.g. the Freedesktop secret service on Linux).
+@@ -294,17 +344,19 @@ void CommandStorageManager::AppendCommandsToEncryptedBackend(
+     pending_encrypted_ops_.push_back(
+         base::BindOnce(&CommandStorageManager::AppendCommandsToEncryptedBackend,
+                        weak_factory_.GetWeakPtr(), std::move(commands),
+-                       truncate, std::move(error_callback)));
++                       truncate, std::move(error_callback),
++                       base::RepeatingCallback<void(
++                           SessionBackendWriteOutcome)>()));
+     return;
+   }
+-  backend_task_runner_->PostNonNestableTask(
+-      FROM_HERE,
+-      base::BindOnce(&CommandStorageBackend::AppendCommands, encrypted_backend_,
+-                     std::move(commands), truncate, std::move(error_callback)));
++  PostAppendWithObservation(backend_task_runner_, encrypted_backend_,
++                            std::move(commands), truncate,
++                            std::move(error_callback), observe);
+ }
+ 
+ void CommandStorageManager::ScheduleCommand(
+     std::unique_ptr<SessionCommand> command) {
++  if (!writer_admission_.Admit()) return;
+   DCHECK(command);
+   commands_since_reset_++;
+   pending_commands_.push_back(std::move(command));
+@@ -320,6 +372,7 @@ void CommandStorageManager::AppendRebuildCommand(
+ 
+ void CommandStorageManager::AppendRebuildCommands(
+     std::vector<std::unique_ptr<SessionCommand>> commands) {
++  if (!writer_admission_.Admit()) return;
+   commands_since_reset_ += commands.size();
+   pending_commands_.insert(pending_commands_.end(),
+                            std::make_move_iterator(commands.begin()),
+@@ -327,6 +380,7 @@ void CommandStorageManager::AppendRebuildCommands(
+ }
+ 
+ void CommandStorageManager::EraseCommand(SessionCommand* old_command) {
++  if (!writer_admission_.Admit()) return;
+   auto it = std::ranges::find(pending_commands_, old_command,
+                               &std::unique_ptr<SessionCommand>::get);
+   CHECK(it != pending_commands_.end());
+@@ -338,6 +392,7 @@ void CommandStorageManager::EraseCommand(SessionCommand* old_command) {
+ void CommandStorageManager::SwapCommand(
+     SessionCommand* old_command,
+     std::unique_ptr<SessionCommand> new_command) {
++  if (!writer_admission_.Admit()) return;
+   auto it = std::ranges::find(pending_commands_, old_command,
+                               &std::unique_ptr<SessionCommand>::get);
+   CHECK(it != pending_commands_.end());
+@@ -345,12 +400,14 @@ void CommandStorageManager::SwapCommand(
+ }
+ 
+ void CommandStorageManager::ClearPendingCommands() {
++  if (!writer_admission_.Admit()) return;
+   DCHECK_GE(commands_since_reset_, static_cast<int>(pending_commands_.size()));
+   commands_since_reset_ -= static_cast<int>(pending_commands_.size());
+   pending_commands_.clear();
+ }
+ 
+ void CommandStorageManager::StartSaveTimer() {
++  if (!writer_admission_.Admit()) return;
+   // Don't start a timer when testing.
+   if (delegate_->ShouldUseDelayedSave() &&
+       base::SingleThreadTaskRunner::HasCurrentDefault() && !HasPendingSave()) {
+@@ -363,13 +420,56 @@ void CommandStorageManager::StartSaveTimer() {
+ }
+ 
+ void CommandStorageManager::Save() {
++  if (!writer_admission_.Admit()) return;
++  SaveImpl({});
++}
++
++void CommandStorageManager::SaveWithCompletion(
++    base::OnceCallback<void(SessionWriteCompletion)> done) {
++  auto report = base::BindPostTaskToCurrentDefault(std::move(done));
++  if (!writer_admission_.Admit()) {
++    SessionWriteCompletion result;
++    result.backend_outcomes.push_back(SessionBackendWriteOutcome::kAdmissionClosed);
++    std::move(report).Run(std::move(result));
++    return;
++  }
++  SaveImpl(std::move(report));
++}
++
++void CommandStorageManager::SaveImpl(
++    base::OnceCallback<void(SessionWriteCompletion)> done) {
+   weak_factory_for_timer_.InvalidateWeakPtrs();
+ 
+   // Inform the delegate that we will save the commands now, giving it the
+   // opportunity to append more commands.
++  auto weak = weak_factory_.GetWeakPtr();
+   delegate_->OnWillSaveCommands();
++  if (!weak) {
++    if (done) {
++      SessionWriteCompletion result;
++      result.backend_outcomes.push_back(SessionBackendWriteOutcome::kOwnerLost);
++      std::move(done).Run(std::move(result));
++    }
++    return;
++  }
++
++  // OnWillSaveCommands may synchronously close this manager.
++  if (writer_admission_.closed()) {
++    writer_admission_.Admit();
++    if (done) {
++      SessionWriteCompletion result;
++      result.backend_outcomes.push_back(SessionBackendWriteOutcome::kAdmissionClosed);
++      std::move(done).Run(std::move(result));
++    }
++    return;
++  }
+ 
+   if (pending_commands_.empty()) {
++    if (done) {
++      SessionWriteCompletion result;
++      result.deferred_encryption_work = !pending_encrypted_ops_.empty();
++      std::move(done).Run(std::move(result));
++    }
+     return;
+   }
+ 
+@@ -386,24 +486,42 @@ void CommandStorageManager::Save() {
+   auto error_callback = base::BindOnce(
+       &CommandStorageManager::OnErrorWritingToFile, weak_factory_.GetWeakPtr());
+   EncryptSessionStorageStage encrypt_stage = GetEncryptSessionStorageStage();
++  base::RepeatingCallback<void(SessionBackendWriteOutcome)> observe;
++  if (done) {
++    const bool dual =
++        encrypt_stage == EncryptSessionStorageStage::kWriteBothReadOnlyClear ||
++        encrypt_stage == EncryptSessionStorageStage::kWriteBothReadPreferEncrypted;
++    const bool deferred = !pending_encrypted_ops_.empty();
++    observe = base::BarrierCallback<SessionBackendWriteOutcome>(
++        dual ? 2 : 1,
++        base::BindOnce(
++            [](base::OnceCallback<void(SessionWriteCompletion)> callback,
++               bool had_deferred,
++               std::vector<SessionBackendWriteOutcome> outcomes) {
++              SessionWriteCompletion result;
++              result.captured_batch_had_commands = true;
++              result.deferred_encryption_work = had_deferred;
++              result.backend_outcomes = std::move(outcomes);
++              std::move(callback).Run(std::move(result));
++            }, std::move(done), deferred));
++  }
+   switch (encrypt_stage) {
+     case EncryptSessionStorageStage::kClearOnly:
+-      backend_task_runner_->PostNonNestableTask(
+-          FROM_HERE, base::BindOnce(&CommandStorageBackend::AppendCommands,
+-                                    backend_, std::move(pending_commands_),
+-                                    pending_reset_, std::move(error_callback)));
++      PostAppendWithObservation(
++          backend_task_runner_, backend_, std::move(pending_commands_),
++          pending_reset_, std::move(error_callback), observe);
+       break;
+     case EncryptSessionStorageStage::kWriteBothReadOnlyClear: {
+       // The clear backend is the primary backend (called first, reports errors)
+       // The encrypted backend is secondary (uses a copy of the commands).
+       std::vector<std::unique_ptr<SessionCommand>> pending_commands_copy =
+           DeepCopyCommands(pending_commands_);
+-      backend_task_runner_->PostNonNestableTask(
+-          FROM_HERE, base::BindOnce(&CommandStorageBackend::AppendCommands,
+-                                    backend_, std::move(pending_commands_),
+-                                    pending_reset_, std::move(error_callback)));
++      PostAppendWithObservation(
++          backend_task_runner_, backend_, std::move(pending_commands_),
++          pending_reset_, std::move(error_callback), observe);
+       AppendCommandsToEncryptedBackend(std::move(pending_commands_copy),
+-                                       pending_reset_, base::DoNothing());
++                                       pending_reset_,
++                                       base::DoNothing(), observe);
+       break;
+     }
+     case EncryptSessionStorageStage::kWriteBothReadPreferEncrypted: {
+@@ -412,19 +530,18 @@ void CommandStorageManager::Save() {
+       // backend is primary (e.g., for reporting errors).
+       std::vector<std::unique_ptr<SessionCommand>> pending_commands_copy =
+           DeepCopyCommands(pending_commands_);
+-      backend_task_runner_->PostNonNestableTask(
+-          FROM_HERE, base::BindOnce(&CommandStorageBackend::AppendCommands,
+-                                    backend_, std::move(pending_commands_copy),
+-                                    pending_reset_, base::DoNothing()));
++      PostAppendWithObservation(
++          backend_task_runner_, backend_, std::move(pending_commands_copy),
++          pending_reset_, base::DoNothing(), observe);
+       AppendCommandsToEncryptedBackend(std::move(pending_commands_),
+                                        pending_reset_,
+-                                       std::move(error_callback));
++                                       std::move(error_callback), observe);
+       break;
+     }
+     case EncryptSessionStorageStage::kWriteEncryptedReadPreferEncrypted:
+       AppendCommandsToEncryptedBackend(std::move(pending_commands_),
+                                        pending_reset_,
+-                                       std::move(error_callback));
++                                       std::move(error_callback), observe);
+       break;
+   }
+   if (pending_reset_) {
+@@ -433,16 +550,63 @@ void CommandStorageManager::Save() {
+   }
+ }
+ 
++void CommandStorageManager::CloseWriterAdmissionAndObserve(
++    base::OnceCallback<void(SessionManagerCloseObservation)> done) {
++  writer_admission_.Close();
++  weak_factory_for_timer_.InvalidateWeakPtrs();
++  SessionManagerCloseObservation initial;
++  initial.admission_closed = writer_admission_.closed();
++  initial.admission_accounting_unknown = writer_admission_.unknown();
++  initial.unsubmitted_commands = pending_commands_.size();
++  initial.unsubmitted_reset = pending_reset_;
++  initial.deferred_encryption_operations = pending_encrypted_ops_.size();
++  initial.active_encryption_replay_operations = active_encryption_replay_operations_;
++  initial.refused_requests_at_close = writer_admission_.refused();
++  initial.required_encrypted_backend_missing =
++      ShouldWriteEncryptedFiles() && !encrypted_backend_;
++  auto report = base::BindPostTaskToCurrentDefault(std::move(done));
++  auto observe = base::BarrierCallback<SessionBackendCloseObservation>(
++      encrypted_backend_ ? 2 : 1,
++      base::BindOnce(
++          [](SessionManagerCloseObservation result,
++             base::OnceCallback<void(SessionManagerCloseObservation)> callback,
++             std::vector<SessionBackendCloseObservation> observations) {
++            result.backends = std::move(observations);
++            std::move(callback).Run(std::move(result));
++          }, std::move(initial), std::move(report)));
++  for (auto backend : {backend_, encrypted_backend_}) {
++    if (!backend) continue;
++    const auto kind = backend == encrypted_backend_ ? SessionBackendKind::kEncrypted
++                                                    : SessionBackendKind::kClear;
++    auto completion = base::BindOnce(
++        [](base::RepeatingCallback<void(SessionBackendCloseObservation)> callback,
++           SessionBackendCloseObservation result) { callback.Run(result); },
++        observe);
++    if (!backend_task_runner_->PostNonNestableTask(
++            FROM_HERE,
++            base::BindOnce(&CommandStorageBackend::CloseWriterAdmissionAndObserve,
++                           std::move(backend), std::move(completion)))) {
++      SessionBackendCloseObservation result;
++      result.kind = kind;
++      result.task_rejected = true;
++      observe.Run(result);
++    }
++  }
++}
++
+ bool CommandStorageManager::HasPendingSave() const {
+   return weak_factory_for_timer_.HasWeakPtrs();
+ }
+ 
+ void CommandStorageManager::MoveCurrentSessionToLastSession() {
++  if (!writer_admission_.Admit()) return;
++  auto weak = weak_factory_.GetWeakPtr();
+   Save();
++  if (!weak || !writer_admission_.Admit()) return;
+   backend_task_runner_->PostNonNestableTask(
+       FROM_HERE,
+       base::BindOnce(&CommandStorageBackend::MoveCurrentSessionToLastSession,
+-                     backend_.get()));
++                     backend_));
+   if (ShouldWriteEncryptedFiles()) {
+     if (!encrypted_backend_) {
+       // This should be uncommon, but could occur if OnEncryptorReady is slow.
+@@ -456,14 +620,15 @@ void CommandStorageManager::MoveCurrentSessionToLastSession() {
+     backend_task_runner_->PostNonNestableTask(
+         FROM_HERE,
+         base::BindOnce(&CommandStorageBackend::MoveCurrentSessionToLastSession,
+-                       encrypted_backend_.get()));
++                       encrypted_backend_));
+   }
+ }
+ 
+ void CommandStorageManager::DeleteLastSession() {
++  if (!writer_admission_.Admit()) return;
+   backend_task_runner_->PostNonNestableTask(
+       FROM_HERE, base::BindOnce(&CommandStorageBackend::DeleteLastSession,
+-                                backend_.get()));
++                                backend_));
+   if (ShouldWriteEncryptedFiles()) {
+     if (!encrypted_backend_) {
+       // This should be uncommon, but could occur if OnEncryptorReady is slow.
+@@ -476,19 +641,37 @@ void CommandStorageManager::DeleteLastSession() {
+     }
+     backend_task_runner_->PostNonNestableTask(
+         FROM_HERE, base::BindOnce(&CommandStorageBackend::DeleteLastSession,
+-                                  encrypted_backend_.get()));
++                                  encrypted_backend_));
+   }
+ }
+ 
+ void CommandStorageManager::GetLastSessionCommands(
+     GetCommandsCallback callback) {
++  GetLastSessionCommandsImpl(std::move(callback), false);
++}
++
++void CommandStorageManager::GetLastSessionCommandsPreservingFiles(
++    GetCommandsCallback callback) {
++  GetLastSessionCommandsImpl(std::move(callback), true);
++}
++
++void CommandStorageManager::GetLastSessionCommandsImpl(
++    GetCommandsCallback callback, bool preserve_files) {
++  if (!writer_admission_.Admit()) {
++    auto report = base::BindPostTaskToCurrentDefault(std::move(callback));
++    std::move(report).Run({}, CommandStorageReadStatus::kUnknown);
++    return;
++  }
++  const auto read_method = preserve_files
++      ? &CommandStorageBackend::ReadLastSessionCommandsPreservingFiles
++      : &CommandStorageBackend::ReadLastSessionCommands;
+   EncryptSessionStorageStage encrypt_stage = GetEncryptSessionStorageStage();
+   switch (encrypt_stage) {
+     case EncryptSessionStorageStage::kClearOnly:
+       backend_task_runner_->PostTaskAndReplyWithResult(
+           FROM_HERE,
+-          base::BindOnce(&CommandStorageBackend::ReadLastSessionCommands,
+-                         backend_.get()),
++          base::BindOnce(read_method,
++                         backend_),
+           base::BindOnce(&OnBackendReadFinished, /*saved_result=*/nullptr,
+                          std::move(callback)));
+       break;
+@@ -499,15 +682,15 @@ void CommandStorageManager::GetLastSessionCommands(
+           base::RefCountedData<CommandStorageBackend::ReadCommandsResult>>();
+       backend_task_runner_->PostTaskAndReplyWithResult(
+           FROM_HERE,
+-          base::BindOnce(&CommandStorageBackend::ReadLastSessionCommands,
+-                         backend_.get()),
++          base::BindOnce(read_method,
++                         backend_),
+           base::BindOnce(&OnBackendReadFinished, saved_cleartext_result,
+                          std::move(callback)));
+       if (encrypted_backend_) {
+         backend_task_runner_->PostTaskAndReplyWithResult(
+             FROM_HERE,
+-            base::BindOnce(&CommandStorageBackend::ReadLastSessionCommands,
+-                           encrypted_backend_.get()),
++            base::BindOnce(read_method,
++                           encrypted_backend_),
+             base::BindOnce(&CompareCleartextAndEncryptedReadResults,
+                            saved_cleartext_result));
+       } else {
+@@ -525,24 +708,25 @@ void CommandStorageManager::GetLastSessionCommands(
+             base::RefCountedData<CommandStorageBackend::ReadCommandsResult>>();
+         backend_task_runner_->PostTaskAndReplyWithResult(
+             FROM_HERE,
+-            base::BindOnce(&CommandStorageBackend::ReadLastSessionCommands,
+-                           backend_.get()),
++            base::BindOnce(read_method,
++                           backend_),
+             base::BindOnce(&OnBackendReadFinished, saved_cleartext_result,
+                            base::DoNothing()));
+         backend_task_runner_->PostTaskAndReplyWithResult(
+             FROM_HERE,
+-            base::BindOnce(&CommandStorageBackend::ReadLastSessionCommands,
+-                           encrypted_backend_.get()),
++            base::BindOnce(read_method,
++                           encrypted_backend_),
+             base::BindOnce(&OnEncryptedBackendReadFinishedWithPreferEncrypted,
+                            saved_cleartext_result, backend_task_runner_,
+-                           backend_, std::move(callback)));
++                           backend_, preserve_files, std::move(callback)));
+       } else {
+         // This should be uncommon, but could occur if OnEncryptorReady is slow.
+         LogEncryptedBackendUninitialized(
+             SessionEncryptedBackendUninitialized::kGetLastSessionCommands);
+         pending_encrypted_ops_.push_back(
+-            base::BindOnce(&CommandStorageManager::GetLastSessionCommands,
+-                           weak_factory_.GetWeakPtr(), std::move(callback)));
++            base::BindOnce(&CommandStorageManager::GetLastSessionCommandsImpl,
++                           weak_factory_.GetWeakPtr(), std::move(callback),
++                           preserve_files));
+       }
+       break;
+     }
+@@ -550,18 +734,19 @@ void CommandStorageManager::GetLastSessionCommands(
+       if (encrypted_backend_) {
+         backend_task_runner_->PostTaskAndReplyWithResult(
+             FROM_HERE,
+-            base::BindOnce(&CommandStorageBackend::ReadLastSessionCommands,
+-                           encrypted_backend_.get()),
++            base::BindOnce(read_method,
++                           encrypted_backend_),
+             base::BindOnce(&OnEncryptedBackendReadFinishedWithPreferEncrypted,
+                            /*saved_cleartext_result=*/nullptr,
+-                           backend_task_runner_, backend_,
++                           backend_task_runner_, backend_, preserve_files,
+                            std::move(callback)));
+       } else {
+         LogEncryptedBackendUninitialized(
+             SessionEncryptedBackendUninitialized::kGetLastSessionCommands);
+         pending_encrypted_ops_.push_back(
+-            base::BindOnce(&CommandStorageManager::GetLastSessionCommands,
+-                           weak_factory_.GetWeakPtr(), std::move(callback)));
++            base::BindOnce(&CommandStorageManager::GetLastSessionCommandsImpl,
++                           weak_factory_.GetWeakPtr(), std::move(callback),
++                           preserve_files));
+       }
+       break;
+     }
+@@ -592,6 +777,7 @@ base::FilePath CommandStorageManager::GetBackendDirectoryForTesting(
+ }
+ 
+ void CommandStorageManager::OnErrorWritingToFile() {
++  if (!writer_admission_.Admit()) return;
+   delegate_->OnErrorWritingSessionCommands();
+ }
+ 

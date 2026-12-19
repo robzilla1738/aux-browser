@@ -1,0 +1,57 @@
+diff --git a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+index 321aabc9b2bfdcba9410f0297084d55efa1f9f75..bf316980a8845b50c31c57b6bbbb86772225d6fa 100644
+--- a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
++++ b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/ui/aux_ntp_url.h"
+ 
+ #include "base/check.h"
+ #include "base/feature_list.h"
+@@ -121,12 +123,17 @@ bool ChromeLocationBarModelDelegate::ShouldDisplayURL() const {
+     return true;
+   }
+ 
+-  const auto is_ntp = [](const GURL& url) {
+-    return search::IsNewTabOrigin(url) || search::IsSplitViewNewTabPage(url);
++  // Aux's own pages (New Tab, chats, Settings, setup) have no address to show
++  // or edit: as on the new tab page, the field holds no text for them, so
++  // editing starts a fresh search or URL and the extension's address can never
++  // be edited into one.
++  const auto hides_url = [](const GURL& url) {
++    return aux::IsAgentExtensionUrl(url) || search::IsNewTabOrigin(url) ||
++           search::IsSplitViewNewTabPage(url);
+   };
+ 
+   GURL url = entry->GetURL();
+-  if (is_ntp(entry->GetVirtualURL()) || is_ntp(url)) {
++  if (hides_url(entry->GetVirtualURL()) || hides_url(url)) {
+     return false;
+   }
+ 
+@@ -192,6 +199,11 @@ const gfx::VectorIcon* ChromeLocationBarModelDelegate::GetVectorIconOverride()
+     return &vector_icons::kGoogleColorIcon;
+   }
+ 
++  if (IsAuxNtpUrl(url)) {
++    return &(features::IsRoundedIconsEnabled() ? vector_icons::kSearchIcon
++                                               : vector_icons::kSearchOldIcon);
++  }
++
+   if (url.SchemeIs(content::kChromeUIScheme)) {
+     return &(features::IsRoundedIconsEnabled()
+                  ? omnibox::kChromeProductIcon
+@@ -255,6 +267,10 @@ bool ChromeLocationBarModelDelegate::IsHomePage(const GURL& url) const {
+   return url.spec() == profile->GetPrefs()->GetString(prefs::kHomePage);
+ }
+ 
++std::u16string ChromeLocationBarModelDelegate::GetDisplayTitleOverride() const {
++  return std::u16string();
++}
++
+ bool ChromeLocationBarModelDelegate::IsContextualTasksPage() const {
+   content::NavigationEntry* entry = GetNavigationEntry();
+   if (!entry || entry->IsInitialEntry()) {

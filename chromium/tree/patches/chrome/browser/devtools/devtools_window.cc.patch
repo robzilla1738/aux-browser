@@ -1,0 +1,48 @@
+diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
+index 998985a64a21124ea2c54fc31266fe8a0c4eadf0..3d9eb1f6cbbc1c5dabb74af1ea116f703518f4e3 100644
+--- a/chrome/browser/devtools/devtools_window.cc
++++ b/chrome/browser/devtools/devtools_window.cc
+@@ -951,12 +951,17 @@ void DevToolsWindow::ToggleDevToolsWindow(
+       case DevToolsToggleAction::kShowElementsPanel:
+         panel = "elements";
+         break;
++      case DevToolsToggleAction::kRecordAndReload:
++      case DevToolsToggleAction::kShowNetworkPanel:
++        panel = "network";
++        break;
+       case DevToolsToggleAction::kShowConsolePanel:
+         panel = "console";
+         break;
+       case DevToolsToggleAction::kPauseInDebugger:
+         panel = "sources";
+         break;
++      case DevToolsToggleAction::kToggleDeviceMode:
+       case DevToolsToggleAction::kShow:
+         if (devtools_options.panel_id.has_value()) {
+           panel = devtools_options.panel_id.value();
+@@ -2302,9 +2307,24 @@ void DevToolsWindow::DoAction(const DevToolsToggleAction& action) {
+       bindings_->CallClientMethod("DevToolsAPI", "enterInspectElementMode");
+       break;
+ 
++    // A panel URL only applies to a new frontend. ScheduleShow also delivers
++    // the final requested panel when the window is open or still loading.
+     case DevToolsToggleAction::kShowElementsPanel:
+-    case DevToolsToggleAction::kPauseInDebugger:
++      bindings_->CallClientMethod("DevToolsAPI", "showPanel", base::Value("elements"));
++      break;
+     case DevToolsToggleAction::kShowConsolePanel:
++      bindings_->CallClientMethod("DevToolsAPI", "showPanel", base::Value("console"));
++      break;
++    case DevToolsToggleAction::kToggleDeviceMode:
++      bindings_->CallClientMethod("DevToolsAPI", "auxToggleDeviceMode");
++      break;
++    case DevToolsToggleAction::kRecordAndReload:
++      bindings_->CallClientMethod("DevToolsAPI", "auxRecordAndReload");
++      break;
++    case DevToolsToggleAction::kShowNetworkPanel:
++      bindings_->CallClientMethod("DevToolsAPI", "showPanel", base::Value("network"));
++      break;
++    case DevToolsToggleAction::kPauseInDebugger:
+     case DevToolsToggleAction::kShow:
+     case DevToolsToggleAction::kToggle:
+       // Do nothing.

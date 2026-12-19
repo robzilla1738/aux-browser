@@ -1,0 +1,27 @@
+diff --git a/chrome/browser/ui/browser_window/internal/profile_browser_collection.cc b/chrome/browser/ui/browser_window/internal/profile_browser_collection.cc
+index 1859358eac925a0fb19ae2fd1629a649864a8ae6..4b6a2da8ab0093ebe841e8300db82ebb2e88f1bc 100644
+--- a/chrome/browser/ui/browser_window/internal/profile_browser_collection.cc
++++ b/chrome/browser/ui/browser_window/internal/profile_browser_collection.cc
+@@ -7,6 +7,10 @@
+ #include "base/check_deref.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/browser_init_state.h"
++#endif
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ 
+@@ -35,6 +39,11 @@ BrowserWindowInterface* ProfileBrowserCollection::FindTabbedBrowser(
+         browser->IsDeleteScheduled()) {
+       return true;
+     }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // Internal borrowed-view workspaces are not user-visible profile windows.
++    const auto* state = BrowserInitState::From(browser);
++    if (state && state->is_aux_profile_switch_cache()) return true;
++#endif
+     if (original && browser->GetProfile()->GetOriginalProfile() != original) {
+       return true;
+     }

@@ -1,0 +1,66 @@
+diff --git a/ui/views/widget/native_widget_mac.mm b/ui/views/widget/native_widget_mac.mm
+index 368e8b837364f7b0a1f7f4a4f6f83af0b0970239..9a5149f5c8cf851f8e459ef3cddb92b58e7b29ae 100644
+--- a/ui/views/widget/native_widget_mac.mm
++++ b/ui/views/widget/native_widget_mac.mm
+@@ -51,6 +51,7 @@
+ #import "ui/views/cocoa/drag_drop_client_mac.h"
+ #import "ui/views/cocoa/native_widget_mac_ns_window_host.h"
+ #include "ui/views/cocoa/text_input_host.h"
++#include "ui/views/controls/label_layer_policy.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+ #include "ui/views/controls/textfield/textfield.h"
+ #include "ui/views/view_utils.h"
+@@ -274,6 +275,20 @@ bool NativeWidgetMac::ExecuteCommand(
+   return false;
+ }
+ 
++bool NativeWidgetMac::GetAuxMenuKeyEquivalent(
++    int32_t command,
++    remote_cocoa::mojom::AuxMenuKeyEquivalent* key_equivalent) {
++  // Only browser windows (BrowserNativeWidgetMac) have shortcut settings.
++  return false;
++}
++
++void NativeWidgetMac::ResolveAuxKeyboardShortcut(
++    const ui::Accelerator& accelerator,
++    int32_t built_in_command,
++    remote_cocoa::mojom::AuxKeyboardShortcutResolution* resolution) {
++  // Only browser windows (BrowserNativeWidgetMac) have shortcut settings.
++}
++
+ gfx::NativeViewAccessible NativeWidgetMac::GetNativeViewAccessibleForNSView()
+     const {
+   return ns_window_host_->GetNativeViewAccessibleForNSView();
+@@ -307,6 +322,12 @@ void NativeWidgetMac::InitNativeWidget(Widget::InitParams params) {
+   create_window_params->titlebar_appears_transparent = false;
+   create_window_params->window_title_hidden = false;
+   PopulateCreateWindowParams(params, create_window_params.get());
++  // Transient widgets own their layer tree. A label in a child window
++  // cannot inherit the browser window's text rendering policy.
++  if (params.opacity == Widget::InitParams::WindowOpacity::kTranslucent ||
++      create_window_params->use_permission_prompt_visual_effect) {
++    GetWidget()->SetProperty(kAdaptLabelAntialiasingToLayer, true);
++  }
+ 
+   if (application_host) {
+     ns_window_host_->CreateRemoteNSWindow(application_host,
+@@ -1190,6 +1211,19 @@ void NativeWidgetMac::PopulateCreateWindowParams(
+     params->window_class = remote_cocoa::mojom::WindowClass::kOverlay;
+   }
+   params->animation_enabled = widget_params.animation_enabled;
++  params->use_permission_prompt_visual_effect =
++      widget_params.name == "DesktopMediaPickerDialogView" ||
++      widget_params.name == "DesktopMediaPickerVisualEffect" ||
++      widget_params.name == "PermissionPromptNotificationBubble" ||
++      // Every popup is the same soft pane, over any window: a menu, and a
++      // bubble or dropdown that says its window is one rounded pane. Its fill
++      // is see-through then (the menu background color carries the alpha),
++      // over this effect and its blur. The window has to be the pane itself,
++      // which `rounded_corners` says: a menu or bubble that draws its own
++      // shadow has margins the effect would show in.
++      ((widget_params.type == Widget::InitParams::TYPE_MENU ||
++        widget_params.glass_pane) &&
++       widget_params.rounded_corners && remote_cocoa::PopupGlassEffect());
+ }
+ 
+ NativeWidgetMacNSWindow* NativeWidgetMac::CreateNSWindow(

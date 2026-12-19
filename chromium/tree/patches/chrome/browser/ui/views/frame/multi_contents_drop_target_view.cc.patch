@@ -1,0 +1,127 @@
+diff --git a/chrome/browser/ui/views/frame/multi_contents_drop_target_view.cc b/chrome/browser/ui/views/frame/multi_contents_drop_target_view.cc
+index 99703151fb8399f75e2528dc91afc01daa199cb9..eaa70a17a129c2c95455be24bcae9e49f543a255 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_drop_target_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_drop_target_view.cc
+@@ -31,6 +31,19 @@
+ #include "ui/views/view_class_properties.h"
+ #include "ui/views/view_utils.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "base/i18n/rtl.h"
++#include "cc/paint/paint_flags.h"
++#include "cc/paint/path_effect.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_haptics.h"
++#include "chrome/browser/ui/views/frame/aux_split_commands.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "ui/color/color_provider_key.h"
++#include "ui/gfx/color_utils.h"
++#include "ui/views/widget/widget.h"
++#endif
++
+ namespace {
+ 
+ constexpr float kInnerCornerRadius = 6;
+@@ -39,6 +52,43 @@ constexpr int kIconSize = 24;
+ constexpr int kAnimationDurationMs = 450;
+ constexpr gfx::Insets kInnerContainerMargins = gfx::Insets::VH(24, 10);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Outline the target pane for a tab or link dropped into a split.
++class AuxDropZoneBackground final : public views::Background {
++ public:
++  void Paint(gfx::Canvas* canvas, views::View* view) const override {
++    const bool dark = view->GetWidget() && view->GetWidget()->GetColorMode() ==
++                                               ui::ColorProviderKey::ColorMode::kDark;
++    SkColor accent = dark ? SkColorSetRGB(0x0A, 0x84, 0xFF) : SkColorSetRGB(0x00, 0x7A, 0xFF);
++    if (auto* browser_view = view->GetWidget()
++                                 ? BrowserView::GetBrowserViewForNativeWindow(
++                                       view->GetWidget()->GetNativeWindow())
++                                 : nullptr) {
++      accent = aux::SplitDropAccent(*browser_view->browser(), dark);
++    }
++    const SkColor ground =
++        dark ? SkColorSetRGB(0x1C, 0x1C, 0x1E) : SkColorSetRGB(0xF5, 0xF5, 0xF7);
++    const gfx::RectF zone(view->GetLocalBounds());
++    const float radius = std::min<float>(aux::frame_metrics::CardRadius() + 4, zone.height() / 2);
++    cc::PaintFlags fill;
++    fill.setAntiAlias(true);
++    fill.setColor(SkColorSetA(color_utils::AlphaBlend(accent, ground, static_cast<SkAlpha>(dark ? 0x47 : 0x33)),
++                              dark ? 0xD9 : 0xE6));
++    canvas->DrawRoundRect(zone, radius, fill);
++    cc::PaintFlags edge;
++    edge.setAntiAlias(true);
++    edge.setStyle(cc::PaintFlags::kStroke_Style);
++    edge.setStrokeWidth(1.5f);
++    const float dash[] = {6, 5};
++    edge.setPathEffect(cc::PathEffect::MakeDash(dash, 2, 0));
++    edge.setColor(accent);
++    gfx::RectF line = zone;
++    line.Inset(0.75f);
++    canvas->DrawRoundRect(line, radius - 0.75f, edge);
++  }
++};
++#endif
++
+ }  // namespace
+ 
+ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(MultiContentsDropTargetView,
+@@ -107,6 +157,9 @@ MultiContentsDropTargetView::MultiContentsDropTargetView()
+             return view->GetPreferredSize(bounds);
+           })));
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  inner_container->SetBackground(std::make_unique<AuxDropZoneBackground>());
++#endif
+   inner_container_ = AddChildView(std::move(inner_container));
+ 
+   animation_.SetTweenType(gfx::Tween::Type::EASE_IN_OUT_EMPHASIZED);
+@@ -215,6 +268,20 @@ void MultiContentsDropTargetView::Show(DropSide side,
+ 
+   label_->SetVisible(state != DropTargetState::kNudge);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The zone names the side it adds, as the page's own zones do; a tap on the
++  // trackpad as it opens, or moves to the other side.
++  if (side != DropSide::BOTTOM) {
++    const bool left = (side == DropSide::START) != base::i18n::IsRTL();
++    label_->SetText(l10n_util::GetStringUTF16(left ? IDS_AUX_SPLIT_ADD_LEFT
++                                                   : IDS_AUX_SPLIT_ADD_RIGHT));
++  }
++  if (state != DropTargetState::kNudge && (state_ != state || side_ != side)) {
++    aux::PerformHaptic(side_ && side_ != side && state_ == state ? aux::Haptic::kAlignment
++                                                                 : aux::Haptic::kLevelChange);
++  }
++#endif
++
+   side_ = side;
+   state_ = state;
+   drag_type_ = drag_type;
+@@ -263,6 +330,27 @@ void MultiContentsDropTargetView::UpdateVisibility(bool should_be_open) {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void MultiContentsDropTargetView::OnThemeChanged() {
++  views::View::OnThemeChanged();
++  const bool dark =
++      GetWidget() && GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++  SkColor accent = dark ? SkColorSetRGB(0x0A, 0x84, 0xFF) : SkColorSetRGB(0x00, 0x7A, 0xFF);
++  if (auto* browser_view =
++          GetWidget() ? BrowserView::GetBrowserViewForNativeWindow(GetWidget()->GetNativeWindow())
++                      : nullptr) {
++    accent = aux::SplitDropAccent(*browser_view->browser(), dark);
++  }
++  // The words and mark in the light, held readable on the zone.
++  const SkColor ink = color_utils::AlphaBlend(dark ? SK_ColorWHITE : SK_ColorBLACK, accent,
++                                              static_cast<SkAlpha>(dark ? 0x66 : 0x40));
++  label_->SetEnabledColor(ink);
++  icon_view_->SetImage(ui::ImageModel::FromVectorIcon(
++      features::IsRoundedIconsEnabled() ? kAddCircleIcon : kAddCircleOldIcon, ink, kIconSize));
++  inner_container_->SchedulePaint();
++}
++#endif
++
+ bool MultiContentsDropTargetView::ShouldShowAnimation() const {
+   return gfx::Animation::ShouldRenderRichAnimation() &&
+          !gfx::Animation::PrefersReducedMotion() && !should_suppress_animation_;

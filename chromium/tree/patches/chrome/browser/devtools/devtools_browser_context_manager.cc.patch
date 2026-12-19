@@ -1,0 +1,101 @@
+diff --git a/chrome/browser/devtools/devtools_browser_context_manager.cc b/chrome/browser/devtools/devtools_browser_context_manager.cc
+index b239a3c478edccdc35c16f4c17b7f00ab53e44a3..1e05fe8bfd90a3f448496671f9d51120b9c2bacc 100644
+--- a/chrome/browser/devtools/devtools_browser_context_manager.cc
++++ b/chrome/browser/devtools/devtools_browser_context_manager.cc
+@@ -11,6 +11,8 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/profiles/profile_destroyer.h"
+ #include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #if BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/android/tab_android.h"
+ #include "chrome/browser/ui/android/tab_model/tab_model.h"
+@@ -73,10 +75,25 @@ DevToolsBrowserContextManager& DevToolsBrowserContextManager::GetInstance() {
+ 
+ Profile* DevToolsBrowserContextManager::GetProfileById(
+     const std::string& context_id) {
++  if (aux_context_object_observers_.contains(context_id))
++    return nullptr;  // Close admission for this exact context only.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Explicit, unguessable native IDs may resolve only already-loaded regular
++  // Aux profiles. Never substitute the last-used profile or load a disk path.
++  auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
++  if (manager) {
++    for (auto* candidate : manager->GetLoadedProfiles()) {
++      if (candidate->IsRegularProfile() && !candidate->IsOffTheRecord() &&
++          candidate->UniqueId() == context_id)
++        return candidate;
++    }
++  }
++#else
+   if (Profile* default_profile = GetDefaultProfile();
+       default_profile && context_id == default_profile->UniqueId()) {
+     return default_profile;
+   }
++#endif
+   auto it = otr_profiles_.find(context_id);
+   if (it == otr_profiles_.end())
+     return nullptr;
+@@ -169,6 +186,61 @@ void DevToolsBrowserContextManager::DisposeBrowserContext(
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+ 
++void DevToolsBrowserContextManager::DisposeAuxBrowserContextAndObserve(
++    content::BrowserContext* context,
++    content::DevToolsManagerDelegate::DisposeCallback callback) {
++  const std::string id = context->UniqueId();
++  const auto found = otr_profiles_.find(id);
++  if (found == otr_profiles_.end() || found->second.get() != context ||
++      aux_context_object_observers_.contains(id)) {
++    std::move(callback).Run(false, "Aux context is unavailable or already closing");
++    return;
++  }
++  Profile* child = found->second;
++  Profile* original = child->GetOriginalProfile();
++  if (!original->ObserveAuxOTRDestruction(
++          child, base::BindOnce(
++                     &DevToolsBrowserContextManager::OnAuxContextObjectDestroyed,
++                     weak_factory_.GetWeakPtr(), id))) {
++    std::move(callback).Run(false, "Aux context destruction observation unavailable");
++    return;
++  }
++  // The parent retained the exact child observer before any disposal begins.
++  // Registration cannot invoke it synchronously, so publication cannot race it.
++  aux_context_object_observers_.emplace(id, std::move(callback));
++  DisposeBrowserContext(context, base::BindOnce(
++      [](base::WeakPtr<DevToolsBrowserContextManager> self,
++         base::WeakPtr<Profile> weak_original, base::WeakPtr<Profile> weak_child,
++         const std::string& observed_id, bool accepted, const std::string& error) {
++        if (accepted)
++          return;  // Request accepted is not destruction completion.
++        if (weak_original && weak_child)
++          weak_original->CancelAuxOTRDestruction(weak_child.get());
++        if (!self)
++          return;
++        auto pending = self->aux_context_object_observers_.find(observed_id);
++        if (pending == self->aux_context_object_observers_.end())
++          return;
++        auto done = std::move(pending->second);
++        self->aux_context_object_observers_.erase(pending);
++        std::move(done).Run(false, error);
++      }, weak_factory_.GetWeakPtr(), original->GetWeakPtr(), child->GetWeakPtr(),
++      id));
++}
++
++void DevToolsBrowserContextManager::OnAuxContextObjectDestroyed(
++    const std::string& context_id, bool storage_memory_only) {
++  auto& self = *this;
++  auto found = self.aux_context_object_observers_.find(context_id);
++  if (found == self.aux_context_object_observers_.end())
++    return;
++  auto done = std::move(found->second);
++  self.aux_context_object_observers_.erase(found);
++  // Storage and network teardown may continue after Profile destruction.
++  std::move(done).Run(true, storage_memory_only ? "memory-only-partitions"
++                                             : "unverified-partitions");
++}
++
+ void DevToolsBrowserContextManager::OnProfileWillBeDestroyed(Profile* profile) {
+ #if BUILDFLAG(IS_ANDROID)
+   CloseAndroidTabsForProfile(profile);

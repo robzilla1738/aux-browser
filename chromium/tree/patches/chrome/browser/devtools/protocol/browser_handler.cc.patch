@@ -1,0 +1,56 @@
+diff --git a/chrome/browser/devtools/protocol/browser_handler.cc b/chrome/browser/devtools/protocol/browser_handler.cc
+index 6af060d287872bf2ae881ff013c124eb7508c839..2db5c465da5d468d738b19bdd8394ae2c9f5181f 100644
+--- a/chrome/browser/devtools/protocol/browser_handler.cc
++++ b/chrome/browser/devtools/protocol/browser_handler.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/devtools/protocol/browser_handler.h"
++#include "chrome/browser/devtools/protocol/aux_profile_window.h"
+ 
+ #include <set>
+ #include <vector>
+@@ -79,8 +80,10 @@ std::unique_ptr<protocol::Browser::Bounds> GetBrowserWindowBounds(
+ }  // namespace
+ 
+ BrowserHandler::BrowserHandler(protocol::UberDispatcher* dispatcher,
+-                               const std::string& target_id)
+-    : target_id_(target_id) {
++                               const std::string& target_id,
++                               bool authenticated_remote_debugging)
++    : target_id_(target_id),
++      authenticated_remote_debugging_(authenticated_remote_debugging) {
+   // Dispatcher can be null in tests.
+   if (dispatcher) {
+     protocol::Browser::Dispatcher::wire(dispatcher, this);
+@@ -89,6 +92,30 @@ BrowserHandler::BrowserHandler(protocol::UberDispatcher* dispatcher,
+ 
+ BrowserHandler::~BrowserHandler() = default;
+ 
++void BrowserHandler::EnsureProfile(
++    int profile_index, std::optional<bool> should_focus,
++    std::optional<std::string> url,
++    std::unique_ptr<EnsureProfileCallback> callback) {
++  aux::EnsureProfileWindow(profile_index, std::move(url), should_focus,
++      authenticated_remote_debugging_,
++      base::BindRepeating([](base::WeakPtr<BrowserHandler> handler) {
++        return !!handler;
++      }, weak_factory_.GetWeakPtr()),
++      base::BindOnce([](std::unique_ptr<EnsureProfileCallback> callback,
++                        aux::ProfileWindowOutcome result) {
++        if (!result.error_code) {
++          callback->sendSuccess();
++        } else {
++          if (result.error_code == -32602)
++            callback->sendFailure(Response::InvalidParams(result.message));
++          else if (result.error_code == -32600)
++            callback->sendFailure(Response::InvalidRequest(result.message));
++          else
++            callback->sendFailure(Response::ServerError(result.message));
++        }
++      }, std::move(callback)));
++}
++
+ Response BrowserHandler::GetWindowForTarget(
+     std::optional<std::string> target_id,
+     int* out_window_id,

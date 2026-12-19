@@ -1,0 +1,39 @@
+diff --git a/chrome/browser/ui/views/extensions/extension_popup.cc b/chrome/browser/ui/views/extensions/extension_popup.cc
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..9138cfefe2b18d06a5c889a1f3d832fd65d873bc 100644
+--- a/chrome/browser/ui/views/extensions/extension_popup.cc
++++ b/chrome/browser/ui/views/extensions/extension_popup.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "chrome/browser/ui/views/extensions/extension_popup.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#endif
++
+ #include "base/check.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
+@@ -261,7 +265,7 @@ ExtensionPopup::ExtensionPopup(
+     ShowPopupCallback callback)
+     : BubbleDialogDelegateView(anchor,
+                                arrow,
+-                               views::BubbleBorder::STANDARD_SHADOW,
++                               views::BubbleBorder::DIALOG_SHADOW,
+                                /*autosize=*/true),
+       browser_(browser),
+       host_(std::move(host)),
+@@ -270,7 +274,14 @@ ExtensionPopup::ExtensionPopup(
+       deferred_close_weak_ptr_factory_(this) {
+   g_last_popup_for_testing = this;
+   SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
++#if BUILDFLAG(IS_MAC)
++  // Clip both the native window and its hosted extension surface. The
++  // extension retains its full viewport even as it changes size.
++  set_use_round_corners(true);
++  set_corner_radius(aux::frame_metrics::PopoverRadius());
++#else
+   set_use_round_corners(false);
++#endif
+ 
+   set_margins(gfx::Insets());
+   SetLayoutManager(std::make_unique<views::FillLayout>());

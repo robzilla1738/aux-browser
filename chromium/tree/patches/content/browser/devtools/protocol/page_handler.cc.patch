@@ -1,0 +1,18 @@
+diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
+index 5a2a450ea5a3f01d7bd21ef420ec0282dd7254a4..78025439e731bfc69b7f7b887aaec31184873412 100644
+--- a/content/browser/devtools/protocol/page_handler.cc
++++ b/content/browser/devtools/protocol/page_handler.cc
+@@ -1095,6 +1095,13 @@ void PageHandler::Navigate(const std::string& url,
+   }
+ 
+   NavigationController::LoadURLParams params(gurl);
++  params.devtools_navigation_created_callback = base::BindRepeating(
++      [](base::WeakPtr<PageHandler> handler, NavigationHandle* navigation) {
++        if (handler) {
++          handler->session()->GetClient()->DidStartProtocolNavigation(navigation);
++        }
++      },
++      weak_factory_.GetWeakPtr());
+   params.referrer = Referrer(GURL(referrer.value_or("")), policy);
+   params.transition_type = type;
+   params.frame_tree_node_id = frame_tree_node->frame_tree_node_id();

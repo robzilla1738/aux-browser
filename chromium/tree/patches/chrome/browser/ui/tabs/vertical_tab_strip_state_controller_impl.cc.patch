@@ -1,0 +1,293 @@
+diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
+index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bbf4132d0b 100644
+--- a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
++++ b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
+@@ -6,12 +6,14 @@
+ 
+ #include <optional>
+ 
++#include "base/check_op.h"
+ #include "base/i18n/rtl.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/to_string.h"
+ #include "base/timer/timer.h"
++#include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/session_service.h"
+@@ -22,6 +24,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/toasts/api/toast_id.h"
+ #include "chrome/browser/ui/toasts/toast_controller.h"
+@@ -39,6 +42,10 @@
+ #include "ui/base/ui_base_features.h"
+ #include "ui/views/vector_icons.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_keyboard_shortcuts.h"
++#endif
++
+ namespace tabs {
+ 
+ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
+@@ -55,7 +62,48 @@ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
+       session_service_(session_service),
+       session_id_(session_id),
+       browser_window_(browser_window) {
++  InitProfilePrefObservers();
++
++  if (restored_state_collapsed.has_value()) {
++    SetCollapsed(restored_state_collapsed.value());
++  }
++  if (restored_state_uncollapsed_width.has_value()) {
++    SetUncollapsedWidth(restored_state_uncollapsed_width.value());
++  }
++
++  UpdateCollapseActionItem();
++
++  // Observe active browser to update most recently used vertical tabs pref
++  // accordingly.
++  did_become_active_subscription_ =
++      browser_window_->RegisterDidBecomeActive(base::BindRepeating(
++          &VerticalTabStripStateControllerImpl::OnDidBecomeActive,
++          base::Unretained(this)));
++
++  ObserveSessionService();
++
++  // Wait before attempting to show the expand on hover IPH on startup. This is
++  // an anti-pattern and is generally discouraged for snooze promos.
++  if (base::SequencedTaskRunner::HasCurrentDefault()) {
++    expand_on_hover_iph_collapse_timer_.Start(
++        FROM_HERE, base::Minutes(10),
++        base::BindOnce(
++            &VerticalTabStripStateControllerImpl::MaybeShowExpandOnHoverIPH,
++            base::Unretained(this)));
++  }
++}
++
++void VerticalTabStripStateControllerImpl::InitProfilePrefObservers() {
+   pref_change_registrar_.Init(pref_service_);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (pref_service_->FindPreference("aux.browser.keyboard_shortcuts")) {
++    pref_change_registrar_.Add(
++        "aux.browser.keyboard_shortcuts",
++        base::BindRepeating(
++            &VerticalTabStripStateControllerImpl::UpdateCollapseActionItem,
++            base::Unretained(this)));
++  }
++#endif
+ 
+   is_vertical_tabs_enabled_ =
+       pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
+@@ -73,23 +121,9 @@ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
+       base::BindRepeating(
+           &VerticalTabStripStateControllerImpl::OnExpandOnHoverEnabledChanged,
+           base::Unretained(this)));
++}
+ 
+-  if (restored_state_collapsed.has_value()) {
+-    SetCollapsed(restored_state_collapsed.value());
+-  }
+-  if (restored_state_uncollapsed_width.has_value()) {
+-    SetUncollapsedWidth(restored_state_uncollapsed_width.value());
+-  }
+-
+-  UpdateCollapseActionItem();
+-
+-  // Observe active browser to update most recently used vertical tabs pref
+-  // accordingly.
+-  did_become_active_subscription_ =
+-      browser_window_->RegisterDidBecomeActive(base::BindRepeating(
+-          &VerticalTabStripStateControllerImpl::OnDidBecomeActive,
+-          base::Unretained(this)));
+-
++void VerticalTabStripStateControllerImpl::ObserveSessionService() {
+   if (session_service_) {
+     session_service_->AddObserver(this);
+ 
+@@ -107,17 +141,78 @@ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
+           GlobalBrowserCollection::GetInstance());
+     }
+   }
++}
+ 
+-  // Wait before attempting to show the expand on hover IPH on startup. This is
+-  // an anti-pattern and is generally discouraged for snooze promos.
+-  if (base::SequencedTaskRunner::HasCurrentDefault()) {
+-    expand_on_hover_iph_collapse_timer_.Start(
+-        FROM_HERE, base::Minutes(10),
+-        base::BindOnce(
+-            &VerticalTabStripStateControllerImpl::MaybeShowExpandOnHoverIPH,
+-            base::Unretained(this)));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++uint64_t VerticalTabStripStateControllerImpl::BeginAuxProfileSwitch() {
++  CHECK_EQ(browser_window_->GetType(), BrowserWindowInterface::TYPE_NORMAL);
++  CHECK(browser_window_->GetProfile()->IsRegularProfile());
++  CHECK_EQ(pref_service_, browser_window_->GetProfile()->GetPrefs());
++  CHECK_EQ(browser_window_->GetTabStripModel()->profile(),
++           browser_window_->GetProfile());
++  if (!aux_profile_switch_paused_) {
++    aux_profile_switch_previous_mode_ = is_vertical_tabs_enabled_;
++    aux_profile_switch_previous_hover_ = is_expand_on_hover_enabled_;
++  }
++  aux_profile_switch_paused_ = true;
++  return ++aux_profile_switch_generation_;
++}
++
++void VerticalTabStripStateControllerImpl::RebindAuxProfileSwitch(
++    SessionService* target_session_service) {
++  CHECK(aux_profile_switch_paused_);
++  CHECK(browser_window_->GetProfile()->IsRegularProfile());
++  CHECK(browser_window_->GetTabStripModel()->empty());
++  CHECK_EQ(browser_window_->GetTabStripModel()->profile(),
++           browser_window_->GetProfile());
++  CHECK(!target_session_service ||
++        target_session_service->profile() == browser_window_->GetProfile());
++  if (session_service_) {
++    session_service_->RemoveObserver(this);
++  }
++  browser_collection_observation_.Reset();
++  session_service_ = target_session_service;
++  pref_change_registrar_.Reset();
++  pref_service_ = browser_window_->GetProfile()->GetPrefs();
++  const bool previous_mode = is_vertical_tabs_enabled_;
++  InitProfilePrefObservers();
++  if (enable_state_lock_count_ > 0) {
++    is_vertical_tabs_enabled_ = previous_mode;
++  }
++  ObserveSessionService();
++  // Preserve state_. The original cache factory forces its own expanded
++  // preview geometry; copying that state or startup prefs into this live
++  // window would incorrectly reset its collapse/width.
++}
++
++void VerticalTabStripStateControllerImpl::EndAuxProfileSwitch(
++    uint64_t generation) {
++  if (generation != aux_profile_switch_generation_) {
++    return;
+   }
++  CHECK(aux_profile_switch_paused_);
++  CHECK_EQ(pref_service_, browser_window_->GetProfile()->GetPrefs());
++  CHECK_EQ(browser_window_->GetTabStripModel()->profile(),
++           browser_window_->GetProfile());
++  CHECK(!browser_window_->GetTabStripModel()->empty());
++  if (enable_state_lock_count_ == 0) {
++    is_vertical_tabs_enabled_ =
++        pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
++  }
++  is_expand_on_hover_enabled_ =
++      pref_service_->GetBoolean(prefs::kVerticalTabsExpandOnHoverEnabled);
++  aux_profile_switch_paused_ = false;
++  if (is_vertical_tabs_enabled_ != aux_profile_switch_previous_mode_) {
++    NotifyModeChanged();
++  }
++  if (is_expand_on_hover_enabled_ != aux_profile_switch_previous_hover_) {
++    NotifyExpandOnHoverEnabledChanged(is_expand_on_hover_enabled_);
++  }
++  UpdateCollapseActionItem();
++  UpdateSessionService();
++  UpdatePrefService();
+ }
++#endif
+ 
+ VerticalTabStripStateControllerImpl::~VerticalTabStripStateControllerImpl() {
+   if (session_service_) {
+@@ -258,6 +353,9 @@ void VerticalTabStripStateControllerImpl::NotifyCollapseChanged() {
+ }
+ 
+ void VerticalTabStripStateControllerImpl::OnModeChanged() {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   const bool new_enabled =
+       pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
+   if (new_enabled &&
+@@ -280,6 +378,9 @@ void VerticalTabStripStateControllerImpl::OnModeChanged() {
+ }
+ 
+ void VerticalTabStripStateControllerImpl::OnExpandOnHoverEnabledChanged() {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   is_expand_on_hover_enabled_ =
+       pref_service_->GetBoolean(prefs::kVerticalTabsExpandOnHoverEnabled);
+   if (is_expand_on_hover_enabled_) {
+@@ -312,6 +413,9 @@ void VerticalTabStripStateControllerImpl::OnLockCreated() {
+ void VerticalTabStripStateControllerImpl::OnLockDestroyed() {
+   CHECK_GT(enable_state_lock_count_, 0);
+   enable_state_lock_count_--;
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+ 
+   if (enable_state_lock_count_ == 0) {
+     bool new_state = pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
+@@ -324,6 +428,9 @@ void VerticalTabStripStateControllerImpl::OnLockDestroyed() {
+ }
+ 
+ void VerticalTabStripStateControllerImpl::UpdateSessionService() {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   if (session_service_ && !browser_collection_observation_.IsObserving()) {
+     session_service_->AddWindowExtraData(session_id_, kCollapsedKey,
+                                          base::ToString(state_.collapsed));
+@@ -334,6 +441,9 @@ void VerticalTabStripStateControllerImpl::UpdateSessionService() {
+ }
+ 
+ void VerticalTabStripStateControllerImpl::UpdatePrefService() {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   if (pref_service_) {
+     pref_service_->SetBoolean(prefs::kVerticalTabsCollapsedState,
+                               state_.collapsed);
+@@ -346,12 +456,6 @@ void VerticalTabStripStateControllerImpl::UpdateCollapseActionItem() {
+   const bool is_collapsed =
+       GetCollapseState() != VerticalTabStripCollapseState::kExpanded;
+ 
+-  const gfx::VectorIcon& icon = (is_collapsed == base::i18n::IsRTL())
+-                                    ? features::IsRoundedIconsEnabled()
+-                                          ? views::kMenuOpenIcon
+-                                          : views::kMenuOpenOldIcon
+-                                    : views::kMenuCloseCustomIcon;
+-
+   const auto& text =
+       is_collapsed ? IDS_EXPAND_VERTICAL_TABS : IDS_COLLAPSE_VERTICAL_TABS;
+ 
+@@ -363,11 +467,18 @@ void VerticalTabStripStateControllerImpl::UpdateCollapseActionItem() {
+                                                root_action_item_);
+   if (collapse_action) {
+     collapse_action->SetImage(
+-        ui::ImageModel::FromVectorIcon(icon, ui::kColorIcon));
++        ui::ImageModel::FromVectorIcon(kAuxSidebarToggleIcon, ui::kColorIcon));
+     collapse_action->SetText(
+         chrome::GetCleanText(l10n_util::GetStringUTF16(text)));
+ 
+     ui::Accelerator accelerator = collapse_action->GetAccelerator();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (aux::GetKeyboardShortcut(browser_window_->GetProfile(),
++                                 IDC_TOGGLE_VERTICAL_TABS_COLLAPSE,
++                                 &accelerator)) {
++      collapse_action->SetAccelerator(accelerator);
++    }
++#endif
+     const std::u16string shortcut_text = accelerator.GetShortcutText();
+     const std::u16string tooltip_text =
+         shortcut_text.empty()
+@@ -403,6 +514,9 @@ void VerticalTabStripStateControllerImpl::OnBrowserCreated(
+ }
+ 
+ void VerticalTabStripStateControllerImpl::MaybeShowExpandOnHoverIPH() {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   if (ShouldDisplayVerticalTabs() &&
+       GetCollapseState() != VerticalTabStripCollapseState::kExpanded &&
+       pref_service_->FindPreference(prefs::kVerticalTabsExpandOnHoverEnabled)

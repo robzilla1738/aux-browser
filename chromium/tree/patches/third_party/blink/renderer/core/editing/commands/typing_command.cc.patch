@@ -1,0 +1,48 @@
+diff --git a/third_party/blink/renderer/core/editing/commands/typing_command.cc b/third_party/blink/renderer/core/editing/commands/typing_command.cc
+index 3d3330fe13b955f04a72104a2fd649efb3cb2962..f81bf6d1cd83dc86f379e19a60367a6bc1e7b95d 100644
+--- a/third_party/blink/renderer/core/editing/commands/typing_command.cc
++++ b/third_party/blink/renderer/core/editing/commands/typing_command.cc
+@@ -52,6 +52,7 @@
+ #include "third_party/blink/renderer/core/editing/visible_units.h"
+ #include "third_party/blink/renderer/core/events/before_text_inserted_event.h"
+ #include "third_party/blink/renderer/core/events/text_event.h"
++#include "third_party/blink/renderer/core/frame/aux_context_actions.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/html/html_br_element.h"
+@@ -468,10 +469,16 @@ void TypingCommand::InsertText(
+   // needs to be audited. see http://crbug.com/590369 for more details.
+   document.UpdateStyleAndLayout(DocumentUpdateReason::kEditing);
+ 
++  // Use the normal editor's actual filtered/normalized payload, after all
++  // preceding text handlers and layout, before either existing insertion path.
++  ABORT_EDITING_COMMAND_IF(!AuxContextActions::ValidateActiveTextInsertion(
++      document, NormalizeTextForInsertion(new_text)));
++
+   const PlainTextRange selection_offsets = GetSelectionOffsets(
+       passed_selection_for_insertion_as_undo_step.AsSelection());
+-  if (selection_offsets.IsNull())
++  if (selection_offsets.IsNull()) {
+     return;
++  }
+   const wtf_size_t selection_start = selection_offsets.Start();
+ 
+   frame->GetEditor().NotifyAccessibilityOfDeletionOrInsertionInTextField(
+@@ -509,6 +516,9 @@ void TypingCommand::InsertText(
+     last_typing_command->InsertTextInternal(NormalizeTextForInsertion(new_text),
+                                             options & kSelectInsertedText,
+                                             editing_state);
++    if (!editing_state->IsAborted()) {
++      AuxContextActions::DidCompleteActiveTextCommand(text);
++    }
+     return;
+   }
+ 
+@@ -537,6 +547,7 @@ void TypingCommand::InsertText(
+   command->input_type_ = input_type;
+   command->password_echo_behavior_ = password_echo_behavior;
+   ABORT_EDITING_COMMAND_IF(!command->Apply());
++  AuxContextActions::DidCompleteActiveTextCommand(text);
+ 
+   if (change_selection) {
+     const SelectionInDomTree& current_selection_as_dom =

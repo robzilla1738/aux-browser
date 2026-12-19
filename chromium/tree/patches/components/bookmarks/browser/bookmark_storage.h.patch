@@ -1,0 +1,48 @@
+diff --git a/components/bookmarks/browser/bookmark_storage.h b/components/bookmarks/browser/bookmark_storage.h
+index 6e791d2ecfd1898a70c396f5eb8a72c5a1096eda..e0faa35929c8b6a092bedb4bcfcaf170137df620 100644
+--- a/components/bookmarks/browser/bookmark_storage.h
++++ b/components/bookmarks/browser/bookmark_storage.h
+@@ -6,10 +6,11 @@
+ #define COMPONENTS_BOOKMARKS_BROWSER_BOOKMARK_STORAGE_H_
+ 
+ #include <stdint.h>
++#include <vector>
+ 
+ #include "base/files/file_path.h"
+ #include "base/files/important_file_writer.h"
+-#include "base/functional/callback_forward.h"
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/ref_counted.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -93,6 +94,10 @@ class BookmarkStorage
+   // Schedules saving the bookmark bar model to disk.
+   void ScheduleSave();
+ 
++  // Complete on the calling sequence only after this snapshot is durable.
++  // Concurrent callers wait for a snapshot containing their writes.
++  void FlushForSync(base::OnceCallback<void(bool)> callback);
++
+   // ImportantFileWriter::BackgroundDataSerializer implementation.
+   base::ImportantFileWriter::BackgroundDataProducerCallback
+   GetSerializedDataProducerForBackgroundSequence() override;
+@@ -136,6 +141,9 @@ class BookmarkStorage
+ 
+   // If there is a pending write, it performs it immediately.
+   void SaveNowIfScheduled();
++  void BeginSyncFlush();
++  void SyncFlushFinished(std::vector<base::OnceCallback<void(bool)>> callbacks,
++                         bool success);
+ 
+   // If primary file is encrypted, return the clear text file path and vice
+   // versa.
+@@ -172,6 +180,9 @@ class BookmarkStorage
+   // once.
+   bool was_scheduled_save_ever_called_ = false;
+ 
++  base::OnceCallback<void(bool)> sync_flush_serialization_failure_;
++  bool sync_flush_active_ = false;
++  std::vector<base::OnceCallback<void(bool)>> sync_flush_pending_;
+   base::WeakPtrFactory<BookmarkStorage> weak_factory_{this};
+ };
+ 

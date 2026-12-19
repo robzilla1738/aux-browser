@@ -1,0 +1,101 @@
+diff --git a/content/browser/devtools/devtools_instrumentation.cc b/content/browser/devtools/devtools_instrumentation.cc
+index e098b09a70aa9fe8cb1603b6007b00724e04a049..0a282c2b15f4fef44507d122df189fc8e290f877 100644
+--- a/content/browser/devtools/devtools_instrumentation.cc
++++ b/content/browser/devtools/devtools_instrumentation.cc
+@@ -4,10 +4,13 @@
+ 
+ #include "content/browser/devtools/devtools_instrumentation.h"
+ 
++#include <iterator>
+ #include <ranges>
+ 
+ #include "base/byte_size.h"
+ #include "base/feature_list.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/notreached.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+@@ -2278,14 +2281,15 @@ void OnNavigationRequestWillBeSent(
+ // Notify the provided agent host of a certificate error. Returns true if one of
+ // the host's handlers will handle the certificate error.
+ bool NotifyCertificateError(DevToolsAgentHost* host,
++                            WebContents* web_contents,
+                             int cert_error,
+                             const GURL& request_url,
+                             const CertErrorCallback& callback) {
+   DevToolsAgentHostImpl* host_impl = static_cast<DevToolsAgentHostImpl*>(host);
+   for (auto* security_handler :
+        protocol::SecurityHandler::ForAgentHost(host_impl)) {
+-    if (security_handler->NotifyCertificateError(cert_error, request_url,
+-                                                 callback)) {
++    if (security_handler->NotifyCertificateError(web_contents, cert_error,
++                                                 request_url, callback)) {
+       return true;
+     }
+   }
+@@ -2301,15 +2305,24 @@ bool HandleCertificateError(WebContents* web_contents,
+   }
+   scoped_refptr<DevToolsAgentHost> agent_host =
+       DevToolsAgentHost::GetOrCreateFor(web_contents).get();
+-  if (NotifyCertificateError(agent_host.get(), cert_error, request_url,
+-                             callback)) {
++  // A tab an Aux session holds keeps its certificate questions with the
++  // person: no debugger answers them, the browser-wide ones included, so the
++  // interstitial shows.
++  for (auto* security_handler : protocol::SecurityHandler::ForAgentHost(
++           static_cast<DevToolsAgentHostImpl*>(agent_host.get()))) {
++    if (security_handler->HoldsPersonsTabNow()) {
++      return false;
++    }
++  }
++  if (NotifyCertificateError(agent_host.get(), web_contents, cert_error,
++                             request_url, callback)) {
+     // Only allow a single agent host to handle the error.
+     callback.Reset();
+   }
+ 
+   for (auto* browser_agent_host : BrowserDevToolsAgentHost::Instances()) {
+-    if (NotifyCertificateError(browser_agent_host, cert_error, request_url,
+-                               callback)) {
++    if (NotifyCertificateError(browser_agent_host, web_contents, cert_error,
++                               request_url, callback)) {
+       // Only allow a single agent host to handle the error.
+       callback.Reset();
+     }
+@@ -2317,6 +2330,35 @@ bool HandleCertificateError(WebContents* web_contents,
+   return !callback;
+ }
+ 
++base::OnceClosure HandBackCertificateErrors(WebContents* web_contents) {
++  if (!DevToolsAgentHost::HasFor(web_contents)) {
++    return base::DoNothing();
++  }
++  scoped_refptr<DevToolsAgentHost> agent_host =
++      DevToolsAgentHost::GetOrCreateFor(web_contents);
++  std::vector<protocol::SecurityHandler*> handlers =
++      protocol::SecurityHandler::ForAgentHost(
++          static_cast<DevToolsAgentHostImpl*>(agent_host.get()));
++  for (auto* browser_agent_host : BrowserDevToolsAgentHost::Instances()) {
++    std::ranges::copy(
++        protocol::SecurityHandler::ForAgentHost(browser_agent_host),
++        std::back_inserter(handlers));
++  }
++  std::vector<protocol::SecurityHandler::CertErrorCallback> taken;
++  for (auto* security_handler : handlers) {
++    std::ranges::move(
++        security_handler->TakePendingCertificateErrors(web_contents),
++        std::back_inserter(taken));
++  }
++  return base::BindOnce(
++      [](std::vector<protocol::SecurityHandler::CertErrorCallback> taken) {
++        for (auto& callback : taken) {
++          std::move(callback).Run(std::nullopt);
++        }
++      },
++      std::move(taken));
++}
++
+ void WillStartDragging(FrameTreeNode* main_frame_tree_node,
+                        const DropData& drop_data,
+                        const blink::mojom::DragDataPtr drag_data,

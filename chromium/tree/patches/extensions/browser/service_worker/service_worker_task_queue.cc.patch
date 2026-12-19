@@ -1,0 +1,373 @@
+diff --git a/extensions/browser/service_worker/service_worker_task_queue.cc b/extensions/browser/service_worker/service_worker_task_queue.cc
+index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04b67f92cc 100644
+--- a/extensions/browser/service_worker/service_worker_task_queue.cc
++++ b/extensions/browser/service_worker/service_worker_task_queue.cc
+@@ -10,11 +10,14 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/memory/raw_ptr.h"
+ #include "base/check.h"
+ #include "base/containers/map_util.h"
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/strcat.h"
++#include "base/no_destructor.h"
++#include "extensions/browser/service_worker/service_worker_start_admission.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/syslog_logging.h"
+@@ -92,12 +95,30 @@ constexpr std::string_view kRegistrationRetryHistogramPrefix =
+ 
+ ServiceWorkerTaskQueue::TestObserver* g_test_observer = nullptr;
+ 
++struct ProcessWorkerStartAdmission {
++  ServiceWorkerStartAdmission gate;
++  std::set<raw_ptr<ServiceWorkerTaskQueue>> queues;
++  std::vector<ServiceWorkerTaskQueue::QueueStartAdmissionSnapshot> destroyed;
++};
++ProcessWorkerStartAdmission& WorkerStartAdmissionOwner() {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  static base::NoDestructor<ProcessWorkerStartAdmission> owner;
++  return *owner;
++}
++
+ }  // namespace
+ 
+ ServiceWorkerTaskQueue::ServiceWorkerTaskQueue(BrowserContext* browser_context)
+-    : browser_context_(browser_context) {}
++    : start_admission_generation_(WorkerStartAdmissionOwner().gate.generation()),
++      browser_context_(browser_context) {
++  WorkerStartAdmissionOwner().queues.insert(this);
++}
+ 
+ ServiceWorkerTaskQueue::~ServiceWorkerTaskQueue() {
++  auto& owner = WorkerStartAdmissionOwner();
++  // Retain unresolved ownership even if this queue disappears before close.
++  owner.destroyed.push_back(InspectQueueStartAdmission());
++  owner.queues.erase(this);
+   for (const auto& entry : observing_worker_contexts_) {
+     entry.first->RemoveSyncObserver(this);
+   }
+@@ -120,6 +141,66 @@ ServiceWorkerTaskQueue::RetryState::RetryState(
+     std::optional<blink::ServiceWorkerStatusCode> initial_status)
+     : backoff_entry(policy), initial_status(initial_status) {}
+ 
++bool ServiceWorkerTaskQueue::CanAdmitStart() const {
++  return WorkerStartAdmissionOwner().gate.Accepts(start_admission_generation_);
++}
++
++ServiceWorkerTaskQueue::QueueStartAdmissionSnapshot
++ServiceWorkerTaskQueue::InspectQueueStartAdmission() const {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  QueueStartAdmissionSnapshot result;
++  result.browser_context_token = browser_context_->UniqueToken();
++  result.captured_generation = start_admission_generation_;
++  for (const auto& [context, state] : worker_state_map_) {
++    result.workers.push_back({context, state->worker_id(), state->IsStarting(),
++                              state->IsReady()});
++  }
++  result.retired_workers = retired_worker_observations_;
++  for (const auto& [context, tasks] : pending_tasks_map_) {
++    result.pending_tasks += tasks.size();
++  }
++  result.registration_callbacks = registration_callbacks_;
++  result.verification_callbacks = verification_callbacks_;
++  result.pending_storage_registrations = pending_storage_registrations_.size();
++  result.pending_unregistrations = pending_unregistrations_.size();
++  result.closed_registration_results = closed_registration_results_;
++  result.closed_verification_results = closed_verification_results_;
++  return result;
++}
++
++void ServiceWorkerTaskQueue::CloseQueueStartAdmission() {
++  // Destroying OneShotTimers cancels their pending retries. Keep worker states,
++  // activations and tasks: empty retry maps are not worker-stop evidence.
++  worker_start_retries_.clear();
++  worker_registration_retries_.clear();
++  worker_unregistration_wait_retries_.clear();
++}
++
++// static
++ServiceWorkerTaskQueue::ProcessStartAdmissionSnapshot
++ServiceWorkerTaskQueue::InspectStartAdmissionForMigration() {
++  auto& owner = WorkerStartAdmissionOwner();
++  ProcessStartAdmissionSnapshot result;
++  result.admission_open = owner.gate.open();
++  result.generation = owner.gate.generation();
++  for (const auto& queue : owner.queues) {
++    result.queues.push_back(queue->InspectQueueStartAdmission());
++  }
++  result.destroyed_queues = owner.destroyed;
++  return result;
++}
++
++// static
++ServiceWorkerTaskQueue::ProcessStartAdmissionSnapshot
++ServiceWorkerTaskQueue::CloseStartAdmissionForMigration() {
++  auto& owner = WorkerStartAdmissionOwner();
++  owner.gate.Close();  // Close globally BEFORE cancelling current queue timers.
++  for (const auto& queue : owner.queues) {
++    queue->CloseQueueStartAdmission();
++  }
++  return InspectStartAdmissionForMigration();
++}
++
+ ServiceWorkerTaskQueue::TestObserver::TestObserver() = default;
+ 
+ ServiceWorkerTaskQueue::TestObserver::~TestObserver() = default;
+@@ -180,6 +261,12 @@ void ServiceWorkerTaskQueue::RendererDidInitializeServiceWorkerContext(
+     return;
+   }
+ 
++  if (!CanAdmitStart()) {
++    ProcessManager::Get(browser_context_)
++        ->StartTrackingServiceWorkerRunningInstance(worker_id);
++    return;  // Observe the real worker, never activate it for new API work.
++  }
++
+   if (BackgroundInfo::HasAsyncListenerRegistration(extension)) {
+     // Asynchronous listener registration does not support sub-event-named
+     // listeners (e.g. "webRequest.onBeforeRequest/s1"), which exist only in
+@@ -226,6 +313,7 @@ void ServiceWorkerTaskQueue::RendererDidStartServiceWorkerContext(
+ 
+ bool ServiceWorkerTaskQueue::RendererDidCompleteListenerRegistrationPhase(
+     const WorkerId& worker_id) {
++  if (!CanAdmitStart()) { return false; }
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   const ExtensionId& extension_id = worker_id.extension_id;
+ 
+@@ -307,6 +395,7 @@ bool ServiceWorkerTaskQueue::ShouldEnqueueTask(
+ bool ServiceWorkerTaskQueue::IsReadyToRunTasks(
+     content::BrowserContext* context,
+     const Extension* extension) const {
++  if (!CanAdmitStart()) { return false; }
+   if (!extension) {
+     // TODO(crbug.com/339908207): Create tests for this once crash is confirmed
+     // fixed.
+@@ -331,6 +420,7 @@ bool ServiceWorkerTaskQueue::IsReadyToRunTasks(
+ void ServiceWorkerTaskQueue::AddPendingTask(
+     const LazyContextId& lazy_context_id,
+     PendingTask task) {
++  if (!CanAdmitStart()) { std::move(task).Run(nullptr); return; }
+   DCHECK(lazy_context_id.IsForServiceWorker());
+   base::UmaHistogramBoolean(
+       "Extensions.ServiceWorkerBackground.AddPendingTaskForRunningWorker3",
+@@ -373,6 +463,11 @@ void ServiceWorkerTaskQueue::AddPendingTask(
+ void ServiceWorkerTaskQueue::DispatchTasksImmediately(
+     const SequencedContextId& context_id,
+     base::span<PendingTask> tasks) {
++  if (!CanAdmitStart()) {
++    for (auto& task : tasks) { std::move(task).Run(nullptr); }
++    return;
++  }
++  auto self = weak_factory_.GetWeakPtr();
+   ServiceWorkerState* worker_state = GetWorkerState(context_id);
+   DCHECK(worker_state);
+   DCHECK(worker_state->IsReady());
+@@ -385,12 +480,17 @@ void ServiceWorkerTaskQueue::DispatchTasksImmediately(
+       Extension::GetServiceWorkerScopeFromExtensionId(context_id.extension_id));
+ 
+   for (auto& task : tasks) {
++    if (!self || !self->CanAdmitStart()) {
++      std::move(task).Run(nullptr);
++      continue;
++    }
+     std::move(task).Run(
+         std::make_unique<LazyContextTaskQueue::ContextInfo>(context_info));
+   }
+ }
+ 
+ void ServiceWorkerTaskQueue::ActivateExtension(const Extension* extension) {
++  if (!CanAdmitStart()) { return; }
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+   // Extensions must not be activated once the browser context is shutting down.
+@@ -441,6 +541,8 @@ void ServiceWorkerTaskQueue::VerifyRegistration(
+     content::ServiceWorkerContext* service_worker_context,
+     const SequencedContextId& context_id,
+     const GURL& scope) {
++  if (!CanAdmitStart()) { return; }
++  ++verification_callbacks_;
+   service_worker_context->CheckHasServiceWorker(
+       scope, blink::StorageKey::CreateFirstParty(url::Origin::Create(scope)),
+       base::BindOnce(&ServiceWorkerTaskQueue::DidVerifyRegistration,
+@@ -459,6 +561,12 @@ void ServiceWorkerTaskQueue::Shutdown() {
+ 
+ void ServiceWorkerTaskQueue::OnWorkerStart(const SequencedContextId& context_id,
+                                            const WorkerId& worker_id) {
++  if (!CanAdmitStart()) {
++    // Closed start admission means these tasks will never run: deliver their
++    // real failure so the queue drains instead of holding them forever.
++    RunAndClearPendingTasksWithNullContext(context_id);
++    return;
++  }
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   if (!IsCurrentActivation(context_id.extension_id, context_id.token)) {
+     // Extension run with |activation_token| was already deactivated.
+@@ -498,6 +606,12 @@ void ServiceWorkerTaskQueue::OnWorkerStartFail(
+     const SequencedContextId& context_id,
+     base::Time start_time,
+     content::StatusCodeResponse status) {
++  if (!CanAdmitStart()) {
++    // Closed start admission means these tasks will never run: deliver their
++    // real failure so the queue drains instead of holding them forever.
++    RunAndClearPendingTasksWithNullContext(context_id);
++    return;
++  }
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   if (!IsCurrentActivation(context_id.extension_id, context_id.token)) {
+     // This can happen when the registration got unregistered right before we
+@@ -605,6 +719,7 @@ void ServiceWorkerTaskQueue::RegisterServiceWorker(
+     RegistrationReason reason,
+     const SequencedContextId& context_id,
+     const Extension& extension) {
++  if (!CanAdmitStart()) { return; }
+   // Tasks wait for the registration instead of starting the worker. Starts are
+   // only retried for registered workers, so also cancel any start retry.
+   ServiceWorkerState* worker_state = GetWorkerState(context_id);
+@@ -643,6 +758,7 @@ void ServiceWorkerTaskQueue::RegisterServiceWorker(
+ 
+   content::ServiceWorkerContext* service_worker_context =
+       GetServiceWorkerContext(extension.id());
++  ++registration_callbacks_;
+   service_worker_context->RegisterServiceWorker(
+       script_url,
+       blink::StorageKey::CreateFirstParty(url::Origin::Create(option.scope)),
+@@ -680,6 +796,11 @@ void ServiceWorkerTaskQueue::DeactivateExtension(const Extension* extension) {
+ 
+   RunAndClearPendingTasksWithNullContext(context_id);
+   const bool worker_previously_registered = worker_state->IsRegistered();
++  if (worker_state->IsStarting() || worker_state->worker_id().has_value()) {
++    retired_worker_observations_.push_back(
++        {context_id, worker_state->worker_id(), worker_state->IsStarting(),
++         worker_state->IsReady()});
++  }
+   worker_state_observations_.RemoveObservation(worker_state);
+   worker_state_map_.erase(context_id);
+   pending_tasks_map_.erase(context_id);
+@@ -725,6 +846,7 @@ ServiceWorkerTaskQueue::GetOrAddPendingTasks(
+ void ServiceWorkerTaskQueue::AddPendingTaskForContext(
+     PendingTask&& pending_task,
+     const SequencedContextId& context_id) {
++  if (!CanAdmitStart()) { std::move(pending_task).Run(nullptr); return; }
+   GetOrAddPendingTasks(context_id).push_back(std::move(pending_task));
+ }
+ 
+@@ -751,6 +873,7 @@ bool ServiceWorkerTaskQueue::HasPendingTasks(
+ void ServiceWorkerTaskQueue::MaybeStartWorker(
+     ServiceWorkerState* worker_state,
+     const SequencedContextId& context_id) {
++  if (!CanAdmitStart()) { return; }
+   if (worker_state->IsStarting()) {
+     return;
+   }
+@@ -765,6 +888,7 @@ void ServiceWorkerTaskQueue::MaybeStartWorker(
+ void ServiceWorkerTaskQueue::RetryRegisterServiceWorker(
+     const SequencedContextId& context_id,
+     RegistrationReason reason) {
++  if (!CanAdmitStart()) { return; }
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+   // Ensure the activation is still current.
+@@ -791,6 +915,7 @@ void ServiceWorkerTaskQueue::RetryRegisterServiceWorker(
+ 
+ void ServiceWorkerTaskQueue::RetryStartWorker(
+     const SequencedContextId& context_id) {
++  if (!CanAdmitStart()) { return; }
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+   // Ensure the activation is still current.
+@@ -931,6 +1056,9 @@ bool ServiceWorkerTaskQueue::ScheduleRetry(
+     RetryMap& retry_map,
+     std::optional<blink::ServiceWorkerStatusCode> failure_status,
+     base::OnceClosure retry_callback) {
++  if (!CanAdmitStart()) {
++    return false;
++  }
+   auto& retry_state = retry_map[token];
+   if (!retry_state) {
+     retry_state =
+@@ -972,6 +1100,12 @@ void ServiceWorkerTaskQueue::DidRegisterServiceWorker(
+     RegistrationReason reason,
+     base::Time start_time,
+     blink::ServiceWorkerStatusCode status_code) {
++  CHECK_GT(registration_callbacks_, 0u);
++  --registration_callbacks_;
++  if (!CanAdmitStart()) {
++    closed_registration_results_.push_back({context_id, status_code});
++    return;
++  }
+   const bool success = IsWorkerRegistrationSuccess(status_code);
+   base::UmaHistogramBoolean(
+       "Extensions.ServiceWorkerBackground.WorkerRegistrationState2", success);
+@@ -1086,8 +1220,12 @@ void ServiceWorkerTaskQueue::DidRegisterServiceWorker(
+                           base::Time::Now() - start_time);
+ 
+   worker_state->SetRegistrationState(RegistrationState::kRegistered);
+-  pending_storage_registrations_.insert_or_assign(
+-      extension->id(), *GetCurrentActivationToken(extension->id()));
++  // Only a resolved job can still store the registration. An abort counted as
++  // success during shutdown, or a script evaluation error, stores nothing.
++  if (status_code == blink::ServiceWorkerStatusCode::kOk) {
++    pending_storage_registrations_.insert_or_assign(
++        extension->id(), *GetCurrentActivationToken(extension->id()));
++  }
+ 
+   if (HasPendingTasks(context_id)) {
+     MaybeStartWorker(worker_state, context_id);
+@@ -1249,6 +1387,7 @@ void ServiceWorkerTaskQueue::OnRegistrationStoredSync(int64_t registration_id,
+   SequencedContextId context_id = {
+       extension_id, browser_context_->UniqueToken(), activation_token};
+   pending_storage_registrations_.erase(iter);
++  if (!CanAdmitStart()) { return; }
+ 
+   ExtensionRegistry* registry = ExtensionRegistry::Get(browser_context_);
+   const Extension* extension =
+@@ -1261,6 +1400,33 @@ void ServiceWorkerTaskQueue::OnRegistrationStoredSync(int64_t registration_id,
+   }
+ }
+ 
++void ServiceWorkerTaskQueue::OnRegistrationJobFinishedSync(
++    const GURL& scope,
++    bool registration_stored) {
++  // A job that stored its registration already cleared the entry in
++  // `OnRegistrationStoredSync()`. One still here never reaches storage: the job
++  // resolved to an already-stored registration, or failed after resolving.
++  if (!scope.SchemeIs(kExtensionScheme) || scope.GetPath() != "/") {
++    return;
++  }
++  const ExtensionId extension_id = scope.GetHost();
++  auto iter = pending_storage_registrations_.find(extension_id);
++  if (iter == pending_storage_registrations_.end()) {
++    return;
++  }
++  const base::UnguessableToken activation_token = iter->second;
++  pending_storage_registrations_.erase(iter);
++  if (!registration_stored || !CanAdmitStart()) {
++    return;
++  }
++  const Extension* extension = ExtensionRegistry::Get(browser_context_)
++                                   ->enabled_extensions()
++                                   .GetByID(extension_id);
++  if (extension && IsCurrentActivation(extension_id, activation_token)) {
++    SetRegisteredServiceWorkerInfo(extension->id(), extension->version());
++  }
++}
++
+ void ServiceWorkerTaskQueue::OnRegistrationDeletedSync(int64_t registration_id,
+                                                        const GURL& scope) {
+   if (scope.SchemeIs(kExtensionScheme) && scope.GetPath() == "/") {
+@@ -1462,6 +1628,12 @@ void ServiceWorkerTaskQueue::StopObserving(
+ void ServiceWorkerTaskQueue::DidVerifyRegistration(
+     const SequencedContextId& context_id,
+     content::ServiceWorkerCapability capability) {
++  CHECK_GT(verification_callbacks_, 0u);
++  --verification_callbacks_;
++  if (!CanAdmitStart()) {
++    closed_verification_results_.push_back({context_id, capability});
++    return;
++  }
+   const bool is_registered =
+       capability != content::ServiceWorkerCapability::NO_SERVICE_WORKER;
+   base::UmaHistogramBoolean(

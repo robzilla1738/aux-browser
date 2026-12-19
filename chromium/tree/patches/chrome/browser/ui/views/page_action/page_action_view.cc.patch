@@ -1,0 +1,26 @@
+diff --git a/chrome/browser/ui/views/page_action/page_action_view.cc b/chrome/browser/ui/views/page_action/page_action_view.cc
+index c34fb8acb36fb5a11c1b14541ff1e07ac6c6a8d9..f5236d1ece2b29d7ceb449a2274859d860e3a8b0 100644
+--- a/chrome/browser/ui/views/page_action/page_action_view.cc
++++ b/chrome/browser/ui/views/page_action/page_action_view.cc
+@@ -14,6 +14,7 @@
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+@@ -787,6 +788,13 @@ bool PageActionView::PaintedOnSolidBackground() const {
+ }
+ 
+ gfx::RoundedCornersF PageActionView::GetCornerRadii() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Match aux_copy_link_button_ and aux_site_button_ (6 DIP rounded square)
++  // when collapsed to an icon; keep pill corners for suggestion chips.
++  if (!ShouldShowLabel() && !PaintedOnSolidBackground()) {
++    return gfx::RoundedCornersF(6);
++  }
++#endif
+   if (features::IsPageActionsElevatedToolbarEnabled()) {
+     const float current_height =
+         height() > 0 ? static_cast<float>(height())

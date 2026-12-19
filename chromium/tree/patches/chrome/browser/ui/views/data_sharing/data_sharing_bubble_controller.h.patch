@@ -1,0 +1,51 @@
+diff --git a/chrome/browser/ui/views/data_sharing/data_sharing_bubble_controller.h b/chrome/browser/ui/views/data_sharing/data_sharing_bubble_controller.h
+index 0aff9bda8ce3e450e4bf41230163bf26addee608..77007fbe5b57ddb4a84ad466178dde2a2e38b14a 100644
+--- a/chrome/browser/ui/views/data_sharing/data_sharing_bubble_controller.h
++++ b/chrome/browser/ui/views/data_sharing/data_sharing_bubble_controller.h
+@@ -8,9 +8,12 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <vector>
+ 
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/weak_ptr.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/views/bubble/webui_bubble_manager.h"
+ #include "chrome/browser/ui/views/data_sharing/data_sharing_utils.h"
+ #include "chrome/browser/ui/webui/data_sharing/data_sharing_ui.h"
+@@ -43,6 +46,11 @@ class DataSharingBubbleController : public DataSharingUI::Delegate {
+       delete;
+   virtual ~DataSharingBubbleController();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool CanRebindForAuxProfileSwitch() const;
++  void RebindForAuxProfileSwitch(Profile* target_profile);
++#endif
++
+   static DataSharingBubbleController* From(
+       BrowserWindowInterface* browser_window_interface);
+ 
+@@ -100,7 +108,7 @@ class DataSharingBubbleController : public DataSharingUI::Delegate {
+   Profile* GetProfile();
+ 
+   const raw_ref<BrowserWindowInterface> browser_;
+-  const raw_ref<Profile> profile_;
++  raw_ref<Profile> profile_;
+   const raw_ref<TabStripModel> tab_strip_model_;
+ 
+   // Callback to invoke when the widget closes.
+@@ -136,6 +144,12 @@ class DataSharingBubbleController : public DataSharingUI::Delegate {
+   std::unique_ptr<views::Widget> bubble_widget_;
+ 
+   raw_ptr<DataSharingUI> data_sharing_ui_ = nullptr;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Existing Close schedules actual widget destruction. A profile cannot be
++  // rebound until every retired old-profile widget has really been destroyed.
++  std::vector<base::WeakPtr<views::Widget>> aux_retiring_widgets_;
++  bool aux_error_callback_belongs_to_closed_flow_ = false;
++#endif
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_DATA_SHARING_DATA_SHARING_BUBBLE_CONTROLLER_H_

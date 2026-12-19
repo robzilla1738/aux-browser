@@ -1,0 +1,106 @@
+diff --git a/content/browser/devtools/render_frame_devtools_agent_host.cc b/content/browser/devtools/render_frame_devtools_agent_host.cc
+index 90f05282de9032f8ee20343f119b1af374f189e0..713a7ce10ec0fcdb4977892a4e87cb8c5ae3cfbc 100644
+--- a/content/browser/devtools/render_frame_devtools_agent_host.cc
++++ b/content/browser/devtools/render_frame_devtools_agent_host.cc
+@@ -282,6 +282,11 @@ bool RenderFrameDevToolsAgentHost::WasEverAttachedToAnyFrame() {
+   return g_was_ever_attached_to_any_frame;
+ }
+ 
++// static
++void RenderFrameDevToolsAgentHost::MarkAttachedToAnyFrame() {
++  g_was_ever_attached_to_any_frame = true;
++}
++
+ // static
+ bool DevToolsAgentHost::IsDebuggerAttached(WebContents* web_contents) {
+   return RenderFrameDevToolsAgentHost::IsDebuggerAttached(web_contents) ||
+@@ -297,6 +302,31 @@ bool RenderFrameDevToolsAgentHost::IsDebuggerAttached(
+   return host && host->IsAttached();
+ }
+ 
++// static
++bool RenderFrameDevToolsAgentHost::IsDebuggerAttachedToFrame(
++    RenderFrameHostImpl* rfh) {
++  if (!rfh) {
++    return false;
++  }
++  if (auto agent_host =
++          DevToolsAgentHost::GetForId(rfh->devtools_frame_token().ToString());
++      agent_host && agent_host->IsAttached()) {
++    return true;
++  }
++  if (FrameTreeNode* node = rfh->frame_tree_node()) {
++    if (RenderFrameDevToolsAgentHost* host = FindAgentHost(node);
++        host && host->IsAttached()) {
++      return true;
++    }
++  }
++  if (rfh->IsOutermostMainFrame()) {
++    if (WebContents* web_contents = WebContents::FromRenderFrameHost(rfh)) {
++      return DevToolsAgentHost::IsDebuggerAttached(web_contents);
++    }
++  }
++  return false;
++}
++
+ // static
+ void RenderFrameDevToolsAgentHost::AddAllAgentHosts(
+     DevToolsAgentHost::List* result) {
+@@ -364,7 +394,10 @@ RenderFrameDevToolsAgentHost::RenderFrameDevToolsAgentHost(
+     : DevToolsAgentHostImpl(frame_host->devtools_frame_token().ToString()),
+       auto_attacher_(std::make_unique<FrameAutoAttacher>(GetRendererChannel())),
+       frame_tree_node_(nullptr) {
+-  g_was_ever_attached_to_any_frame = true;
++  // Note: `g_was_ever_attached_to_any_frame` is set in AttachSession() rather
++  // than here so passive target listing (e.g. chrome.debugger.getTargets() or
++  // DevToolsAgentHost::GetOrCreateAll()) without any attached client does not
++  // permanently disable main-frame same-site process reuse.
+   AddRef();  // Balanced in DestroyOnRenderFrameGone.
+   auto* wc = WebContentsImpl::FromRenderFrameHostImpl(frame_host);
+   CHECK(!wc->IsBeingDestroyed());
+@@ -413,6 +446,7 @@ bool RenderFrameDevToolsAgentHost::AttachSession(DevToolsSession* session) {
+   if (!ShouldAllowSession(frame_host_, session)) {
+     return false;
+   }
++  MarkAttachedToAnyFrame();
+ 
+   const bool is_main_frame = !frame_tree_node_ || !frame_tree_node_->parent();
+ 
+@@ -579,6 +613,21 @@ void RenderFrameDevToolsAgentHost::ReadyToCommitNavigation(
+     return;
+   }
+ 
++  // A session bound to a person's tab (Aux) that may not follow it into this
++  // document (a security interstitial) is detached before it commits, so
++  // nothing of the session's, a script to run on load or on each new document
++  // included, ever reaches that document: it stays the person's.
++  std::vector<DevToolsSession*> held_back;
++  for (DevToolsSession* session : sessions()) {
++    if (!session->MayFollowAuxNavigation(navigation_handle)) {
++      held_back.push_back(session);
++    }
++  }
++  scoped_refptr<RenderFrameDevToolsAgentHost> protect(this);
++  if (!held_back.empty()) {
++    ForceDetachRestrictedSessions(held_back);
++  }
++
+   // Child workers will eventually disconnect, but timing depends on the
+   // renderer process. To ensure consistent view over protocol, disconnect them
+   // right now.
+@@ -838,9 +887,14 @@ void RenderFrameDevToolsAgentHost::OnNavigationRequestWillBeSent(
+     url = frame_host_->GetLastCommittedURL();
+   std::vector<DevToolsSession*> restricted_sessions;
+   bool is_webui = frame_host_ && frame_host_->web_ui();
++  const bool is_subframe_navigation =
++      navigation_request.frame_tree_node() != frame_tree_node_;
+   for (DevToolsSession* session : sessions()) {
+-    if (!session->GetClient()->MayAttachToURL(url, is_webui))
++    if (!session->GetClient()->MayAttachToURL(url, is_webui) &&
++        !(is_subframe_navigation &&
++          session->GetClient()->MayStayAttachedForSubframeNavigation(url))) {
+       restricted_sessions.push_back(session);
++    }
+   }
+   if (!restricted_sessions.empty())
+     ForceDetachRestrictedSessions(restricted_sessions);

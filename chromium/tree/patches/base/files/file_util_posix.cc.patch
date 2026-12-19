@@ -1,0 +1,154 @@
+diff --git a/base/files/file_util_posix.cc b/base/files/file_util_posix.cc
+index 538fdbc6043d78d1d50ba159737a27d2fd69f344..b4997a641b29a0b125e24d23fe31cf60c86c62de 100644
+--- a/base/files/file_util_posix.cc
++++ b/base/files/file_util_posix.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "base/files/file_util.h"
++#include "base/files/aux_read_only_app.h"
+ 
+ #include <dirent.h>
+ #include <errno.h>
+@@ -489,6 +490,9 @@ bool DoCopyDirectory(const FilePath& from_path,
+       return false;
+     }
+ 
++#if BUILDFLAG(IS_MAC)
++    if (!AuxAppAllowsMutation(target_path)) return false;
++#endif
+     if (S_ISDIR(from_stat.st_mode)) {
+       if (mkdir(target_path.value().c_str(), GetCopyDirMode(from_stat)) == 0) {
+         continue;
+@@ -528,6 +532,11 @@ bool DoCopyDirectory(const FilePath& from_path,
+     }
+ 
+     int open_flags = O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK;
++#if BUILDFLAG(IS_MAC)
++    if (!AuxAppAllowsMutation(target_path)) {
++      return false;
++    }
++#endif
+     File outfile(open(target_path.value().c_str(), open_flags,
+                       GetCopyFileMode(stat_at_use)));
+     if (!outfile.IsValid()) {
+@@ -765,16 +774,28 @@ std::optional<FilePath> MakeAbsoluteFilePathNoResolveSymbolicLinks(
+ }
+ 
+ bool DeleteFile(const FilePath& path) {
++#if BUILDFLAG(IS_MAC)
++  if (!(AuxAppAllowsMutation(path, true))) return false;
++#endif
+   return DoDeleteFile(path, /*recursive=*/false);
+ }
+ 
+ bool DeletePathRecursively(const FilePath& path) {
++#if BUILDFLAG(IS_MAC)
++  if (!(AuxAppAllowsMutation(path, true))) return false;
++#endif
+   return DoDeleteFile(path, /*recursive=*/true);
+ }
+ 
+ bool ReplaceFile(const FilePath& from_path,
+                  const FilePath& to_path,
+                  File::Error* error) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsMutation(from_path, true) || !AuxAppAllowsMutation(to_path, true)) {
++    if (error) *error = File::FILE_ERROR_ACCESS_DENIED;
++    return false;
++  }
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+   if (rename(from_path.value().c_str(), to_path.value().c_str()) == 0) {
+     return true;
+@@ -927,6 +948,9 @@ ScopedFD CreateAndOpenFdForTemporaryFileInDir(
+     const FilePath& directory,
+     FilePath::StringViewType name_prefix,
+     FilePath* path) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsMutation(directory)) return ScopedFD();
++#endif
+   ScopedBlockingCall scoped_blocking_call(
+       FROM_HERE,
+       BlockingType::MAY_BLOCK);  // For call to mkstemp().
+@@ -941,6 +965,9 @@ ScopedFD CreateAndOpenFdForTemporaryFileInDir(
+ #if !BUILDFLAG(IS_FUCHSIA)
+ bool CreateSymbolicLink(const FilePath& target_path,
+                         const FilePath& symlink_path) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsMutation(symlink_path)) return false;
++#endif
+   DCHECK(!symlink_path.empty());
+   DCHECK(!target_path.empty());
+   return ::symlink(target_path.value().c_str(), symlink_path.value().c_str()) !=
+@@ -1013,6 +1040,9 @@ bool GetPosixFilePermissions(const FilePath& path, int* mode) {
+ }
+ 
+ bool SetPosixFilePermissions(const FilePath& path, int mode) {
++#if BUILDFLAG(IS_MAC)
++  if (!(AuxAppAllowsMutation(path))) return false;
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+   DCHECK_EQ(mode & ~FILE_PERMISSION_MASK, 0);
+ 
+@@ -1192,6 +1222,9 @@ ScopedFILE CreateAndOpenTemporaryStreamInDir(const FilePath& dir,
+ static bool CreateTemporaryDirInDirImpl(const FilePath& base_dir,
+                                         const FilePath& name_tmpl,
+                                         FilePath* new_dir) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsMutation(base_dir)) return false;
++#endif
+   ScopedBlockingCall scoped_blocking_call(
+       FROM_HERE, BlockingType::MAY_BLOCK);  // For call to mkdtemp().
+   DCHECK(EndsWith(name_tmpl.value(), "XXXXXX"))
+@@ -1346,6 +1379,10 @@ bool GetFileInfo(const FilePath& file_path, File::Info* results) {
+ }
+ 
+ FILE* OpenFile(const FilePath& filename, base::cstring_view mode) {
++#if BUILDFLAG(IS_MAC)
++  if ((mode.find('w') != mode.npos || mode.find('a') != mode.npos || mode.find('+') != mode.npos) &&
++      !AuxAppAllowsMutation(filename)) return nullptr;
++#endif
+   // 'e' is unconditionally added below, so be sure there is not one already
+   // present before a comma in |mode|.
+   size_t e_pos = mode.find('e');
+@@ -1437,6 +1474,9 @@ std::optional<uint64_t> ReadFile(const FilePath& filename, span<char> buffer) {
+ }
+ 
+ bool WriteFile(const FilePath& filename, span<const uint8_t> data) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsMutation(filename)) return false;
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+ #if BUILDFLAG(IS_ANDROID)
+   if (filename.IsVirtualDocumentPath()) {
+@@ -1463,6 +1503,9 @@ bool WriteFile(const FilePath& filename, span<const uint8_t> data) {
+ }
+ 
+ bool WriteFileDescriptor(int fd, span<const uint8_t> data) {
++#if BUILDFLAG(IS_MAC)
++  if (!(AuxAppAllowsDescriptorMutation(fd))) return false;
++#endif
+   while (!data.empty()) {
+     ssize_t bytes_written_partial =
+         HANDLE_EINTR(write(fd, data.data(), data.size()));
+@@ -1562,6 +1605,9 @@ bool AllocateFileRegion(File* file, int64_t offset, size_t size) {
+ }
+ 
+ bool AppendToFile(const FilePath& filename, span<const uint8_t> data) {
++#if BUILDFLAG(IS_MAC)
++  if (!(AuxAppAllowsMutation(filename))) return false;
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+   bool ret = true;
+   int fd = HANDLE_EINTR(open(filename.value().c_str(), O_WRONLY | O_APPEND));
+@@ -1775,6 +1821,9 @@ bool PreReadFile(const FilePath& file_path,
+ namespace internal {
+ 
+ bool MoveUnsafe(const FilePath& from_path, const FilePath& to_path) {
++#if BUILDFLAG(IS_MAC)
++  if (!(AuxAppAllowsMutation(from_path, true) && AuxAppAllowsMutation(to_path, true))) return false;
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+   // Windows compatibility: if |to_path| exists, |from_path| and |to_path|
+   // must be the same type, either both files, or both directories.

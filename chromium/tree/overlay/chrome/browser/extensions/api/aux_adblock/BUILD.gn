@@ -1,0 +1,52 @@
+import("//testing/test.gni")
+
+source_set("headers") { sources = [ "aux_adblock_api.h" ] public_deps = [ "//chrome/browser/extensions/api/aux_common" ] }
+source_set("aux_adblock") {
+ sources = [ "aux_adblock_api.cc", "aux_adblock_api.h", "filter_service.cc", "filter_service.h", "filter_hooks.cc", "filter_hooks.h", "cosmetic_host.cc", "cosmetic_host.h", "filter_webui.cc", "filter_webui.h", "filter_url_loader_factory.cc", "filter_url_loader_factory.h" ]
+ public_deps = [ ":headers", "//components/aux_adblock/mojom", "//components/aux_adblock:engine" ]
+ deps = [ "//base", "//chrome/browser/profiles:profile", "//content/public/browser", "//extensions/browser", "//net", "//services/network/public/cpp", "//services/network/public/mojom", "//third_party/blink/public/common", "//chrome/app:generated_resources", "//crypto", "//mojo/public/cpp/bindings", "//ui/base", "//url" ]
+}
+
+# The request throttle end to end with real loads. Also linked into
+# browser_tests; the standalone binary skips upstream tests that don't compile
+# against Aux.
+source_set("browser_tests") {
+  testonly = true
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  sources = [ "filter_browsertest.cc" ]
+  deps = [
+    ":aux_adblock",
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/test:test_support",
+    "//chrome/test:test_support_ui",
+    "//chrome/test/base:in_process_browser_test",
+    "//chrome/test/base:ui_test_utils",
+    "//content/public/browser",
+    "//content/test:browsertest_support",
+    "//net",
+    "//net:test_support",
+    "//testing/gtest",
+    "//url",
+  ]
+}
+
+test("aux_adblock_browser_tests") {
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  deps = [
+    ":browser_tests",
+    "//chrome/test:test_support",
+    "//chrome/test:test_support_ui",
+    "//chrome/test/base:browser_tests_runner",
+  ]
+  data_deps = [ "//chrome:packed_resources" ]
+  if (is_mac) {
+    data_deps += [
+      "//chrome",
+      "//chrome:chrome_framework",
+    ]
+  }
+}

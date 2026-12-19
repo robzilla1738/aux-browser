@@ -1,0 +1,107 @@
+diff --git a/chrome/browser/ui/browser_init_state.h b/chrome/browser/ui/browser_init_state.h
+index 874503a24e0af6da935af5917b3cd0ac1fa4b9b1..1468ae44adb9e73dee374f04f3d6f28d3ed42375 100644
+--- a/chrome/browser/ui/browser_init_state.h
++++ b/chrome/browser/ui/browser_init_state.h
+@@ -5,16 +5,26 @@
+ #ifndef CHROME_BROWSER_UI_BROWSER_INIT_STATE_H_
+ #define CHROME_BROWSER_UI_BROWSER_INIT_STATE_H_
+ 
++#include <cstdint>
++#include <map>
++#include <memory>
+ #include <optional>
+ #include <string>
++#include <utility>
+ 
++#include "base/files/file_path.h"
++#include "base/types/pass_key.h"
++#include "chrome/browser/ui/aux_profile_preview_data.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "ui/base/mojom/window_show_state.mojom.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ #include "ui/gfx/geometry/rect.h"
+ 
++class Browser;
+ class BrowserWindowInterface;
++class Profile;
++class ScopedProfileKeepAlive;
+ 
+ namespace ui {
+ class UnownedUserDataHost;
+@@ -92,6 +102,53 @@ class BrowserInitState {
+     return initial_focused_tab_group_id_;
+   }
+ 
++  bool is_aux_profile_switch_cache() const {
++    return browser_window_create_params_.aux_profile_switch_cache;
++  }
++  // Cancels stale asynchronous selections without cancelling profile loading.
++  uint64_t BeginAuxProfileSwitchRequest() {
++    return ++aux_profile_switch_request_generation_;
++  }
++  bool IsCurrentAuxProfileSwitchRequest(uint64_t generation) const {
++    return generation == aux_profile_switch_request_generation_;
++  }
++  uint64_t aux_profile_switch_workspace_id() const {
++    return aux_profile_switch_workspace_id_;
++  }
++
++  bool TakeAuxWorkspaceSetupPending() {
++    return std::exchange(aux_workspace_setup_pending_, false);
++  }
++  void MarkAuxWorkspaceSetupPending() { aux_workspace_setup_pending_ = true; }
++  enum class AuxWorkspaceRestoreState { kNotStarted, kPending, kReady, kBlocked, kAmbiguous, kRestoredSeparately };
++  AuxWorkspaceRestoreState aux_workspace_restore_state() const {
++    return aux_workspace_restore_state_;
++  }
++  void set_aux_workspace_restore_state(AuxWorkspaceRestoreState state) {
++    aux_workspace_restore_state_ = state;
++  }
++
++  // Switch the profile on the window’s existing creation parameters.
++  // All other creation metadata is retained; external access remains const.
++  void RebindProfileForAuxProfileSwitch(Profile& profile,
++                                        base::PassKey<Browser>);
++
++  // Keep cached profiles alive for this window separately from the
++  // active profile. Release them when the window state is destroyed.
++  void KeepAuxProfileSwitchProfileAlive(Profile* profile);
++
++  // This window retains preview metadata by profile path across
++  // in-place profile changes.
++  void RememberAuxProfilePreviewData(const base::FilePath& path,
++                                    aux::ProfilePreviewData data) {
++    aux_profile_preview_data_.insert_or_assign(path, std::move(data));
++  }
++  const aux::ProfilePreviewData* GetAuxProfilePreviewData(
++      const base::FilePath& path) const {
++    auto found = aux_profile_preview_data_.find(path);
++    return found == aux_profile_preview_data_.end() ? nullptr : &found->second;
++  }
++
+   bool omit_from_session_restore() const { return omit_from_session_restore_; }
+   bool should_trigger_session_restore() const {
+     return should_trigger_session_restore_;
+@@ -99,7 +156,20 @@ class BrowserInitState {
+ 
+  private:
+   // This Browser's create params.
+-  const BrowserWindowCreateParams browser_window_create_params_;
++  // Browser holds the pass key for updating the profile.
++  // Other callers see immutable creation parameters.
++  BrowserWindowCreateParams browser_window_create_params_;
++
++  // Workspace identifier independent of the browser session ID.
++  const uint64_t aux_profile_switch_workspace_id_;
++  uint64_t aux_profile_switch_request_generation_ = 0;
++  bool aux_workspace_setup_pending_ = false;
++  AuxWorkspaceRestoreState aux_workspace_restore_state_ =
++      AuxWorkspaceRestoreState::kNotStarted;
++  std::map<base::FilePath, std::unique_ptr<ScopedProfileKeepAlive>>
++      aux_profile_switch_keep_alives_;
++
++  std::map<base::FilePath, aux::ProfilePreviewData> aux_profile_preview_data_;
+ 
+   // Whether this Browser should be omitted from being saved/restored by session
+   // restore.

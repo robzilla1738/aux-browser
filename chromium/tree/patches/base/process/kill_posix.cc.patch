@@ -1,0 +1,36 @@
+diff --git a/base/process/kill_posix.cc b/base/process/kill_posix.cc
+index 846605f5028cdca65e5988c31aa177c238b88066..18998c1abcd605ed29e6d281608c0b18717bd5ea 100644
+--- a/base/process/kill_posix.cc
++++ b/base/process/kill_posix.cc
+@@ -23,12 +23,15 @@ namespace {
+ 
+ TerminationStatus GetTerminationStatusImpl(ProcessHandle handle,
+                                            bool can_block,
+-                                           int* exit_code) {
++                                           int* exit_code,
++                                           AuxChildReapEvidence* evidence = nullptr) {
+   DCHECK(exit_code);
+ 
+   int status = 0;
+   const pid_t result =
+       HANDLE_EINTR(waitpid(handle, &status, can_block ? 0 : WNOHANG));
++  if (evidence) *evidence = result == handle ? AuxChildReapEvidence::reaped
++      : result == 0 ? AuxChildReapEvidence::pending : AuxChildReapEvidence::unknown;
+   if (result == -1) {
+     DPLOG(ERROR) << "waitpid(" << handle << ")";
+     *exit_code = 0;
+@@ -90,6 +93,14 @@ TerminationStatus GetKnownDeadTerminationStatus(ProcessHandle handle,
+   return GetTerminationStatusImpl(handle, true /* can_block */, exit_code);
+ }
+ 
++TerminationStatus GetTerminationStatusWithAuxReapEvidence(
++    ProcessHandle handle, bool known_dead, int* exit_code,
++    AuxChildReapEvidence* evidence) {
++  if (known_dead && kill(handle, SIGKILL) != 0)
++    DPLOG(ERROR) << "Unable to terminate process " << handle;
++  return GetTerminationStatusImpl(handle, known_dead, exit_code, evidence);
++}
++
+ bool WaitForProcessesToExit(const FilePath::StringType& executable_name,
+                             TimeDelta wait,
+                             const ProcessFilter* filter) {

@@ -1,0 +1,78 @@
+diff --git a/chrome/browser/enterprise/network_header_injection/http_header_injection_client.cc b/chrome/browser/enterprise/network_header_injection/http_header_injection_client.cc
+index 2791449451f32189a7afc0c675f6a3d6466d5601..cbf07c62dbe843d0341e2872ff6143e9731e002f 100644
+--- a/chrome/browser/enterprise/network_header_injection/http_header_injection_client.cc
++++ b/chrome/browser/enterprise/network_header_injection/http_header_injection_client.cc
+@@ -67,6 +67,20 @@ HttpHeaderInjectionClient::HttpHeaderInjectionClient(
+ 
+ HttpHeaderInjectionClient::~HttpHeaderInjectionClient() = default;
+ 
++void HttpHeaderInjectionClient::OnConnected(
++    const GURL& request_url,
++    network::mojom::TrustedConnectionInfoPtr connection,
++    OnConnectedCallback callback) {
++  if (target_client_.is_bound()) {
++    target_client_->OnConnected(
++        request_url, std::move(connection),
++        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++            std::move(callback), net::ERR_FAILED, std::nullopt));
++  } else {
++    std::move(callback).Run(net::OK, std::nullopt);
++  }
++}
++
+ void HttpHeaderInjectionClient::OnBeforeSendHeaders(
+     const GURL& request_url,
+     const net::HttpRequestHeaders& headers,
+@@ -79,10 +93,11 @@ void HttpHeaderInjectionClient::OnBeforeSendHeaders(
+                 &HttpHeaderInjectionClient::OnTargetBeforeSendHeadersComplete,
+                 weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+                 request_url, headers),
+-            net::ERR_FAILED, std::nullopt, std::nullopt));
++            net::ERR_FAILED, std::nullopt, std::nullopt, std::nullopt));
+   } else {
+     OnTargetBeforeSendHeadersComplete(std::move(callback), request_url, headers,
+-                                      net::OK, std::nullopt, std::nullopt);
++                                      net::OK, std::nullopt, std::nullopt,
++                                      std::nullopt);
+   }
+ }
+ 
+@@ -111,15 +126,17 @@ void HttpHeaderInjectionClient::OnTargetBeforeSendHeadersComplete(
+     const net::HttpRequestHeaders& original_headers,
+     int32_t result,
+     const std::optional<net::HttpRequestHeaders>& headers,
+-    std::optional<base::DictValue> extended_net_log_events) {
++    std::optional<base::DictValue> extended_net_log_events,
++    const std::optional<GURL>& native_policy_redirect) {
+   if (result != net::OK) {
+-    std::move(callback).Run(result, std::nullopt, std::nullopt);
++    std::move(callback).Run(result, std::nullopt, std::nullopt,
++                            native_policy_redirect);
+     return;
+   }
+ 
+   if (!service_) {
+     std::move(callback).Run(net::OK, headers,
+-                            std::move(extended_net_log_events));
++                            std::move(extended_net_log_events), std::nullopt);
+     return;
+   }
+ 
+@@ -134,7 +151,7 @@ void HttpHeaderInjectionClient::OnTargetBeforeSendHeadersComplete(
+ 
+   if (!modified) {
+     std::move(callback).Run(net::OK, headers,
+-                            std::move(extended_net_log_events));
++                            std::move(extended_net_log_events), std::nullopt);
+     return;
+   }
+ 
+@@ -147,7 +164,7 @@ void HttpHeaderInjectionClient::OnTargetBeforeSendHeadersComplete(
+   final_headers->MergeFrom(headers_to_inject);
+ 
+   std::move(callback).Run(net::OK, final_headers,
+-                          std::move(extended_net_log_events));
++                          std::move(extended_net_log_events), std::nullopt);
+ }
+ 
+ }  // namespace enterprise_custom_headers

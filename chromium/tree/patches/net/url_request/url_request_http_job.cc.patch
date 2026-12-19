@@ -1,0 +1,78 @@
+diff --git a/net/url_request/url_request_http_job.cc b/net/url_request/url_request_http_job.cc
+index 3c8bd18bb51758d5ae7a2efa6f4c2a4b953650b3..22d1eb39564a45eb7cd1230a7e429666411f33a6 100644
+--- a/net/url_request/url_request_http_job.cc
++++ b/net/url_request/url_request_http_job.cc
+@@ -660,6 +660,9 @@ void URLRequestHttpJob::NotifyBeforeStartTransactionCallback(
+ 
+ void URLRequestHttpJob::MaybeStartTransactionInternal(int result) {
+   OnCallToDelegateComplete();
++  if (MaybeEmitConnectionPolicyRedirect(result)) {
++    return;
++  }
+   if (result == OK) {
+     StartTransactionInternal();
+   } else {
+@@ -1209,7 +1212,45 @@ void URLRequestHttpJob::ProcessStrictTransportSecurityHeader() {
+   }
+ }
+ 
++bool URLRequestHttpJob::MaybeEmitConnectionPolicyRedirect(int result) {
++  if (result != ERR_BLOCKED_BY_CLIENT) {
++    return false;
++  }
++  const auto destination = request_->TakePendingConnectionPolicyRedirect();
++  if (!destination) {
++    return false;
++  }
++  base::Time request_time = transaction_ && transaction_->GetResponseInfo()
++                                ? transaction_->GetResponseInfo()->request_time
++                                : base::Time::Now();
++  // The original pending transaction is synchronously destroyed before this
++  // owned job emits a native policy redirect. No old completion is replayed;
++  // the same URLRequest/CorsURLLoader retains its redirect and upload state.
++  if (transaction_) {
++    DestroyTransaction();
++  }
++  override_response_info_ = std::make_unique<HttpResponseInfo>();
++  override_response_info_->request_time = request_time;
++  override_response_info_->headers = RedirectUtil::SynthesizeRedirectHeaders(
++      *destination, RedirectUtil::ResponseCode::REDIRECT_307_TEMPORARY_REDIRECT,
++      "Aux content filter", request_->extra_request_headers());
++  request_->MarkConnectionPolicyRedirect(*destination);
++  NetLogResponseHeaders(
++      request_->net_log(),
++      NetLogEventType::URL_REQUEST_FAKE_RESPONSE_HEADERS_CREATED,
++      override_response_info_->headers.get());
++  // Use the maintained asynchronous redirect notification boundary. This is
++  // not a fabricated network response or a successful HTTP dispatch ACK.
++  TaskRunner(priority_)->PostTask(
++      FROM_HERE, base::BindOnce(&URLRequestHttpJob::NotifyHeadersComplete,
++                                weak_factory_.GetWeakPtr()));
++  return true;
++}
++
+ void URLRequestHttpJob::OnStartCompleted(int result) {
++  if (MaybeEmitConnectionPolicyRedirect(result)) {
++    return;
++  }
+   TRACE_EVENT0(NetTracingCategory(), "URLRequestHttpJob::OnStartCompleted");
+   RecordTimer();
+ 
+@@ -1245,8 +1286,15 @@ void URLRequestHttpJob::OnStartCompleted(int result) {
+       OnCallToDelegate(NetLogEventType::NETWORK_DELEGATE_HEADERS_RECEIVED);
+       preserve_fragment_on_redirect_url_ = std::nullopt;
+       IPEndPoint endpoint;
+-      if (transaction_) {
+-        transaction_->GetRemoteEndpoint(&endpoint);
++      if (transaction_ && !transaction_->GetRemoteEndpoint(&endpoint)) {
++        // A pure cache hit has no current network transaction. Retain the
++        // original response's persisted endpoint for trusted header owners.
++        const auto* response = transaction_->GetResponseInfo();
++        if (response && response->was_cached &&
++            (response->remote_endpoint.address().IsIPv4() ||
++             response->remote_endpoint.address().IsIPv6())) {
++          endpoint = response->remote_endpoint;
++        }
+       }
+ 
+       // ssl_info is not a reference because there's no way of avoiding copy

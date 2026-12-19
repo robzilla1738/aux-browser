@@ -1,0 +1,34 @@
+diff --git a/chrome/browser/devtools/devtools_ui_bindings.cc b/chrome/browser/devtools/devtools_ui_bindings.cc
+index eac49f0f414d85504e78d02c909ecf437c98d22c..8850477ce61c42d8041e8f57da8b09a31cf5fad7 100644
+--- a/chrome/browser/devtools/devtools_ui_bindings.cc
++++ b/chrome/browser/devtools/devtools_ui_bindings.cc
+@@ -52,6 +52,11 @@
+ #include "chrome/browser/lifetime/application_lifetime.h"
+ #include "chrome/browser/policy/profile_policy_connector.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/extensions/api/aux_browser_preferences/aux_element_picker_event.h"
++#include "components/sessions/content/session_tab_helper.h"
++#endif
+ #include "chrome/browser/profiles/profile_avatar_icon_util.h"
+ #include "chrome/browser/search/search.h"
+ #include "chrome/browser/search_engines/template_url_service_factory.h"
+@@ -1283,6 +1288,17 @@ void DevToolsUIBindings::OnHttpRequestPerformed(
+   std::move(callback).Run(&response);
+ }
+ 
++void DevToolsUIBindings::AskAux(const std::string& evidence) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto* page = delegate_->GetInspectedWebContents();
++  if (!page || evidence.empty()) return;
++  aux::DispatchElementPickerRequest(
++      Profile::FromBrowserContext(page->GetBrowserContext()),
++      aux::ElementPickerOp::kEvidence,
++      sessions::SessionTabHelper::IdForTab(page).id(), 0, evidence);
++#endif
++}
++
+ void DevToolsUIBindings::InspectElementCompleted() {
+   delegate_->InspectElementCompleted();
+ }

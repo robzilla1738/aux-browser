@@ -1,0 +1,29 @@
+diff --git a/chrome/browser/search_engines/ai_mode_button_service_factory.cc b/chrome/browser/search_engines/ai_mode_button_service_factory.cc
+index c8b97941ca11871be1f3b7730b071e9b5a2c8ab2..166d20d67d2885fc983547409bd556a9d1adb321 100644
+--- a/chrome/browser/search_engines/ai_mode_button_service_factory.cc
++++ b/chrome/browser/search_engines/ai_mode_button_service_factory.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_selections.h"
+ #include "chrome/browser/search_engines/template_url_service_factory.h"
+@@ -41,6 +42,10 @@ AiModeButtonServiceFactory::~AiModeButtonServiceFactory() = default;
+ std::unique_ptr<KeyedService>
+ AiModeButtonServiceFactory::BuildServiceInstanceForBrowserContext(
+     content::BrowserContext* context) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux has no AI Mode button; a null service removes its window controller too.
++  return nullptr;
++#else
+   Profile* profile = Profile::FromBrowserContext(context);
+   TemplateURLService* template_url_service =
+       TemplateURLServiceFactory::GetForProfile(profile);
+@@ -48,4 +53,5 @@ AiModeButtonServiceFactory::BuildServiceInstanceForBrowserContext(
+     return nullptr;
+   }
+   return std::make_unique<AiModeButtonService>(template_url_service);
++#endif
+ }

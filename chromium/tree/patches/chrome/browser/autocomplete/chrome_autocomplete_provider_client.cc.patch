@@ -1,0 +1,61 @@
+diff --git a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
+index deae01cae319e7019005c92ba707080b5d88108b..9e2e2eb9f2605eff5298149dbd8f066e62dc9fbc 100644
+--- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
++++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
+@@ -31,6 +31,7 @@
+ #include "chrome/browser/bitmap_fetcher/bitmap_fetcher_service_factory.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h"
+ #include "chrome/browser/global_features.h"
+ #include "chrome/browser/history/history_service_factory.h"
+@@ -98,6 +99,9 @@
+ #include "content/public/browser/service_worker_context.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #include "content/public/browser/web_contents_user_data.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "net/base/url_util.h"
+@@ -538,6 +542,14 @@ bool ChromeAutocompleteProviderClient::IsGuestSession() const {
+ }
+ 
+ bool ChromeAutocompleteProviderClient::SearchSuggestEnabled() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Focusing or typing in a Ghost's omnibox sends neither its URL nor its
++  // keystrokes to remote suggest or the Space's zero-suggest cache.
++  if (web_contents_getter_ &&
++      aux::ghost::IsGhost(web_contents_getter_.Run())) {
++    return false;
++  }
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   return profile_->GetPrefs()->GetBoolean(prefs::kSearchSuggestEnabled) &&
+          (!g_browser_process->platform_part() ||
+@@ -555,11 +567,23 @@ bool ChromeAutocompleteProviderClient::AllowDeletingBrowserHistory() const {
+ }
+ 
+ bool ChromeAutocompleteProviderClient::IsUrlDataCollectionActive() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (web_contents_getter_ &&
++      aux::ghost::IsGhost(web_contents_getter_.Run())) {
++    return false;
++  }
++#endif
+   return url_consent_helper_->IsEnabled();
+ }
+ 
+ bool ChromeAutocompleteProviderClient::IsPersonalizedUrlDataCollectionActive()
+     const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (web_contents_getter_ &&
++      aux::ghost::IsGhost(web_contents_getter_.Run())) {
++    return false;
++  }
++#endif
+   return personalized_url_consent_helper_->IsEnabled();
+ }
+ 

@@ -1,0 +1,102 @@
+diff --git a/chrome/browser/ui/autofill/chrome_autofill_client.cc b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+index 9afc7ce950aa90adeb8d1ce94d6849445050c268..1c8a499cd0923d03fccf923896d89e445ff2614d 100644
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -55,6 +55,7 @@
+ #include "chrome/browser/autofill/valuables_data_manager_factory.h"
+ #include "chrome/browser/autofill/wallet_pass_access_manager_factory.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/consent_auditor/consent_auditor_factory.h"
+ #include "chrome/browser/critical_actions/critical_action_factory.h"
+ #include "chrome/browser/device_reauth/chrome_device_authenticator_factory.h"
+@@ -264,6 +265,10 @@
+ #include "components/compose/core/browser/compose_manager.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ namespace autofill {
+ 
+ namespace {
+@@ -449,6 +454,12 @@ version_info::Channel ChromeAutofillClient::GetChannel() const {
+ }
+ 
+ bool ChromeAutofillClient::IsOffTheRecord() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost imports, saves and uploads nothing, like Incognito.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return true;
++  }
++#endif
+   return GetProfile()->IsOffTheRecord();
+ }
+ 
+@@ -508,6 +519,12 @@ PersonalDataManager& ChromeAutofillClient::GetPersonalDataManager() {
+ }
+ 
+ ValuablesDataManager* ChromeAutofillClient::GetValuablesDataManager() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is offered none of its Space's loyalty cards.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return nullptr;
++  }
++#endif
+   Profile* profile = GetProfile();
+   return ValuablesDataManagerFactory::GetForProfile(profile);
+ }
+@@ -1108,6 +1125,12 @@ int64_t ChromeAutofillClient::GetNavigationId() const {
+ }
+ 
+ bool ChromeAutofillClient::IsAutofillEnabled() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is offered none of its Space's autofill data.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return false;
++  }
++#endif
+   if (IsAutofillProfileEnabled() || AutofillClient::GetPaymentsAutofillClient()
+                                         ->IsAutofillPaymentMethodsEnabled()) {
+     return true;
+@@ -1128,6 +1151,12 @@ bool ChromeAutofillClient::IsAutofillEnabled() const {
+ }
+ 
+ bool ChromeAutofillClient::IsAutofillProfileEnabled() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is offered none of its Space's autofill data.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return false;
++  }
++#endif
+   if (!prefs::IsAutofillProfileEnabled(GetPrefs())) {
+     return false;
+   }
+@@ -1144,12 +1173,26 @@ bool ChromeAutofillClient::IsAutofillProfileEnabled() const {
+ bool ChromeAutofillClient::IsAutofillTypeBlockedByPolicy(
+     const GURL& url,
+     AutofillPolicyDataCategory category) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is offered no category of its Space's data: every suggestion
++  // generator (addresses, cards, IBANs, valuables, Autofill AI) and the
++  // address importer check this first.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return true;
++  }
++#endif
+   AutofillPolicyService* service =
+       AutofillPolicyServiceFactory::GetForProfile(GetProfile());
+   return service && service->IsAutofillTypeBlockedByPolicy(url, category);
+ }
+ 
+ bool ChromeAutofillClient::IsAutocompleteEnabled() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is offered none of its Space's autofill data.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return false;
++  }
++#endif
+   return prefs::IsAutocompleteEnabled(GetPrefs());
+ }
+ 

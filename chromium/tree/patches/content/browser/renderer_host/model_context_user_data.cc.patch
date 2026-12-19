@@ -1,0 +1,164 @@
+diff --git a/content/browser/renderer_host/model_context_user_data.cc b/content/browser/renderer_host/model_context_user_data.cc
+index 9ec93c6e9ca66cf5dbe8bfc181990d1b75146401..3a2ad2b923e139229e5ced1e62902bdf01ff521e 100644
+--- a/content/browser/renderer_host/model_context_user_data.cc
++++ b/content/browser/renderer_host/model_context_user_data.cc
+@@ -9,7 +9,9 @@
+ 
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
++#include "base/functional/bind.h"
+ #include "base/memory/ptr_util.h"
++#include "base/unguessable_token.h"
+ #include "content/browser/bad_message.h"
+ #include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/renderer_host/page_impl.h"
+@@ -18,6 +20,9 @@
+ #include "content/browser/renderer_host/render_frame_host_manager.h"
+ #include "content/browser/site_instance_impl.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/document_script_tools.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_switches.h"
+ #include "mojo/public/cpp/bindings/message.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -433,6 +438,30 @@ void ModelContextUserData::Bind(
+   user_data->receiver_.Bind(std::move(receiver));
+ }
+ 
++void ModelContextUserData::ExecuteOwnedTool(
++    const std::string& name,
++    const std::string& input_arguments,
++    blink::mojom::ModelContext::ExecuteScriptToolCallback callback) {
++  if (!IsWebMCPEnabled(render_frame_host()) ||
++      !model_context_remote_.is_bound()) {
++    std::move(callback).Run(std::nullopt,
++                            blink::mojom::ScriptToolErrorCode::kToolInvocationFailed);
++    return;
++  }
++  const auto it = std::find_if(
++      script_tools_.begin(), script_tools_.end(),
++      [&](const blink::mojom::ScriptToolPtr& tool) { return tool->name == name; });
++  // 158 executes a tool by the id its registration minted, not by name.
++  if (it == script_tools_.end() || !(*it)->tool_id) {
++    std::move(callback).Run(std::nullopt,
++                            blink::mojom::ScriptToolErrorCode::kInvalidToolName);
++    return;
++  }
++  model_context_remote_->ExecuteScriptTool(blink::ToolInvocationToken(),
++                                           *(*it)->tool_id, input_arguments,
++                                           std::move(callback));
++}
++
+ void ModelContextUserData::BindModelContext(
+     mojo::PendingAssociatedRemote<blink::mojom::ModelContext> model_context) {
+   if (model_context_remote_.is_bound()) {
+@@ -1106,4 +1135,108 @@ base::WeakPtr<ModelContextPageUserData> ModelContextPageUserData::GetWeakPtr() {
+   return weak_factory_.GetWeakPtr();
+ }
+ 
++namespace {
++
++DocumentScriptTool ToolInfo(const blink::mojom::ScriptTool& tool) {
++  DocumentScriptTool info;
++  info.name = tool.name;
++  info.description = tool.description;
++  if (tool.title) {
++    info.title = tool.title;
++  }
++  if (tool.annotations) {
++    info.read_only = tool.annotations->read_only;
++    info.consequential = tool.annotations->consequential;
++  }
++  return info;
++}
++
++ModelContextUserData* UserDataForFrame(RenderFrameHost* frame) {
++  return frame ? ModelContextUserData::GetForCurrentDocument(frame) : nullptr;
++}
++
++}  // namespace
++
++std::vector<DocumentScriptTool> ListDocumentScriptTools(
++    WebContents* web_contents) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  std::vector<DocumentScriptTool> tools;
++  if (!web_contents) {
++    return tools;
++  }
++  RenderFrameHost* main = web_contents->GetPrimaryMainFrame();
++  if (!main) {
++    return tools;
++  }
++  main->ForEachRenderFrameHostWithAction([&](RenderFrameHost* frame) {
++    if (frame->GetMainFrame() != main) {
++      return RenderFrameHost::FrameIterationAction::kSkipChildren;
++    }
++    ModelContextUserData* data = UserDataForFrame(frame);
++    if (!data) {
++      return RenderFrameHost::FrameIterationAction::kContinue;
++    }
++    for (const auto& tool : data->script_tools()) {
++      tools.push_back(ToolInfo(*tool));
++    }
++    return RenderFrameHost::FrameIterationAction::kContinue;
++  });
++  return tools;
++}
++
++void ExecuteDocumentScriptTool(
++    WebContents* web_contents,
++    const std::string& name,
++    const std::string& input_arguments,
++    base::OnceCallback<void(std::optional<std::string> result, bool success)>
++        callback) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (!web_contents) {
++    std::move(callback).Run(std::nullopt, false);
++    return;
++  }
++  RenderFrameHost* main = web_contents->GetPrimaryMainFrame();
++  if (!main) {
++    std::move(callback).Run(std::nullopt, false);
++    return;
++  }
++  ModelContextUserData* owner = nullptr;
++  main->ForEachRenderFrameHostWithAction([&](RenderFrameHost* frame) {
++    if (owner || frame->GetMainFrame() != main) {
++      return owner ? RenderFrameHost::FrameIterationAction::kStop
++                   : RenderFrameHost::FrameIterationAction::kSkipChildren;
++    }
++    ModelContextUserData* data = UserDataForFrame(frame);
++    if (!data) {
++      return RenderFrameHost::FrameIterationAction::kContinue;
++    }
++    for (const auto& tool : data->script_tools()) {
++      if (tool->name == name) {
++        owner = data;
++        return RenderFrameHost::FrameIterationAction::kStop;
++      }
++    }
++    return RenderFrameHost::FrameIterationAction::kContinue;
++  });
++  if (!owner) {
++    std::move(callback).Run(std::nullopt, false);
++    return;
++  }
++  owner->ExecuteOwnedTool(
++      name, input_arguments,
++      base::BindOnce(
++          [](base::OnceCallback<void(std::optional<std::string>, bool)> callback,
++             const std::optional<std::string>& result,
++             std::optional<blink::mojom::ScriptToolErrorCode> error) {
++            // 158 reports an error code where 157 reported success.
++            std::move(callback).Run(result, !error.has_value());
++          },
++          std::move(callback)));
++}
++
++DocumentScriptTool::DocumentScriptTool() = default;
++DocumentScriptTool::DocumentScriptTool(DocumentScriptTool&&) = default;
++DocumentScriptTool& DocumentScriptTool::operator=(DocumentScriptTool&&) = default;
++DocumentScriptTool::~DocumentScriptTool() = default;
++
+ }  // namespace content

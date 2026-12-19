@@ -1,0 +1,45 @@
+diff --git a/chrome/browser/extensions/browser_extension_window_controller.cc b/chrome/browser/extensions/browser_extension_window_controller.cc
+index 8fe2c2d477d8515094737e997633a11e9811f15f..f7ad56b62731752bd679109d1aec06b79cf36757 100644
+--- a/chrome/browser/extensions/browser_extension_window_controller.cc
++++ b/chrome/browser/extensions/browser_extension_window_controller.cc
+@@ -11,10 +11,12 @@
+ #include "base/feature_list.h"
+ #include "base/notimplemented.h"
+ #include "base/strings/stringprintf.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/extensions/window_controller_list.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
++#include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+@@ -186,6 +188,12 @@ content::WebContents* BrowserExtensionWindowController::GetWebContentsAt(
+ bool BrowserExtensionWindowController::IsVisibleToTabsAPIForExtension(
+     const Extension* extension,
+     bool allow_dev_tools_windows) const {
++  // A profile-switch cache is an internal tab owner, not an extension window.
++  // Keep ordinary hidden/minimized windows and non-cache omitted windows visible.
++  if (const auto* state = BrowserInitState::From(&browser_.get());
++      state && state->is_aux_profile_switch_cache()) {
++    return false;
++  }
+   // TODO(joelhockey): We are assuming that the caller is webui when |extension|
+   // is null and allowing access to all windows. It would be better if we could
+   // pass in mojom::ContextType or some way to detect caller type.
+@@ -289,6 +297,14 @@ base::ListValue BrowserExtensionWindowController::CreateTabList(
+     CHECK(web_contents);
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A Ghost is listed only to an extension that may see it.
++    if (ExtensionTabUtil::IsGhostHiddenFrom(web_contents, extension,
++                                            profile())) {
++      continue;
++    }
++#endif
++
+     const ExtensionTabUtil::ScrubTabBehavior scrub_tab_behavior =
+         ExtensionTabUtil::GetScrubTabBehavior(extension, context, web_contents);
+     tab_list.Append(

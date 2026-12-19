@@ -1,0 +1,34 @@
+name: Chromium delta
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chromium-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  delta:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify source files and parse every diff
+        run: python3 -B chromium/replay.py verify
+      - name: Check replay behavior and notice coverage
+        run: python3 -B -m unittest discover -s chromium -p 'test_*.py'
+      - name: Exercise the bookmark inbox with synthetic data
+        run: python3 -B chromium/tests/organization-inbox-smoke.py chromium/tree/overlay
+      - name: Check JavaScript fixture syntax
+        run: |
+          for file in chromium/tests/*.mjs chromium/tests/little-aux-extension/*.js
+          do
+            node --check "$file"
+          done

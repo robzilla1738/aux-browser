@@ -1,0 +1,105 @@
+diff --git a/chrome/browser/ui/browser.h b/chrome/browser/ui/browser.h
+index 6a069bf21ef0d45aefcea78fd46df81a34a08eb4..f755a2046f7321ad002d678d20c9ceaf6c5c20fd 100644
+--- a/chrome/browser/ui/browser.h
++++ b/chrome/browser/ui/browser.h
+@@ -24,6 +24,7 @@
+ #include "base/timer/elapsed_timer.h"
+ #include "base/types/expected.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/tab_contents/web_contents_collection.h"
+ #include "chrome/browser/ui/bookmarks/bookmark_bar.h"
+ #include "chrome/browser/ui/bookmarks/bookmark_bar_controller.h"
+@@ -81,6 +82,11 @@ namespace web_app {
+ class AppBrowserController;
+ }
+ 
++namespace aux {
++class ProfileSwitchTransaction;
++class ProfileSwitchTabCollection;
++}
++
+ namespace web_modal {
+ class WebContentsModalDialogHost;
+ }
+@@ -110,6 +116,17 @@ class Browser : public TabStripModelObserver,
+ 
+   ~Browser() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Original session-tabs polling skips the actual transaction and its
++  // temporary empty-tab suppression, independently of the cache role.
++  bool IsAuxProfileSwitchInProgress() const {
++    return aux_profile_switch_in_progress_;
++  }
++  bool IsAuxProfileSwitchEmptySuppressed() const {
++    return aux_profile_switch_suppress_empty_;
++  }
++#endif
++
+   // Interface implementations ////////////////////////////////////////////////
+ 
+   // Overridden from TabStripModelObserver:
+@@ -142,6 +159,11 @@ class Browser : public TabStripModelObserver,
+   base::CallbackListSubscription RegisterBrowserCloseCancelled(
+       BrowserCloseCancelledCallback callback) override;
+   base::WeakPtr<BrowserWindowInterface> GetWeakPtr() override;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Preserve a genuine window-close request until the synchronous transfer
++  // ends.
++  bool DeferCloseForAuxProfileSwitch();
++#endif
+   base::CallbackListSubscription RegisterActiveTabDidChange(
+       ActiveTabChangeCallback callback) override;
+   tabs::TabInterface* GetActiveTabInterface() override;
+@@ -171,6 +193,22 @@ class Browser : public TabStripModelObserver,
+   const DesktopBrowserWindowCapabilities* capabilities() const override;
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  friend class aux::ProfileSwitchTransaction;
++  friend class UnloadController;
++  friend class aux::ProfileSwitchTabCollection;
++
++  // Original same-window transaction only. No public profile setter: the
++  // owner must have paused persistent sinks and detached every collection.
++  void CommitAuxProfileSwitchIdentity(
++      Profile* target,
++      std::unique_ptr<ScopedProfileKeepAlive> prepared_keep_alive);
++  uint32_t SuppressEmptyForAuxProfileSwitch();
++  void CloseAuxProfileSwitchWorkspaces();
++  void PostClearAuxProfileSwitchEmptySuppression(uint32_t generation);
++  void ClearAuxProfileSwitchEmptySuppression(uint32_t generation);
++#endif
++
+   friend BrowserWindowInterface* CreateBrowserWindow(
+       BrowserWindowCreateParams create_params);
+   friend std::unique_ptr<BrowserWindowInterface>
+@@ -263,7 +301,11 @@ class Browser : public TabStripModelObserver,
+   const Type type_;
+ 
+   // This Browser's profile.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  raw_ptr<Profile, AcrossTasksDanglingUntriaged> profile_;
++#else
+   const raw_ptr<Profile, AcrossTasksDanglingUntriaged> profile_;
++#endif
+ 
+   // Prevent Profile deletion until this browser window is closed.
+   std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive_;
+@@ -303,6 +345,15 @@ class Browser : public TabStripModelObserver,
+   // Tracks whether the browser object is fully initialized.
+   bool is_initialized_ = false;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Original Browser+104/+105/+108: whole transaction, transient empty-tab
++  // suppression and generation, not a global/profile-wide saving toggle.
++  bool aux_profile_switch_in_progress_ = false;
++  bool aux_profile_switch_deferred_close_ = false;
++  bool aux_profile_switch_suppress_empty_ = false;
++  uint32_t aux_profile_switch_generation_ = 0;
++#endif
++
+   // The following factory is used to close the frame at a later time.
+   base::WeakPtrFactory<Browser> weak_factory_{this};
+ };

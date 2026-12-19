@@ -1,0 +1,61 @@
+diff --git a/chrome/browser/ui/extensions/extension_action_view_model.cc b/chrome/browser/ui/extensions/extension_action_view_model.cc
+index 9a97f7e77510b984951a1a20bab03d899c0b7b33..3d6c0c33f22e4ef91003d3f9a226faeee863ab51 100644
+--- a/chrome/browser/ui/extensions/extension_action_view_model.cc
++++ b/chrome/browser/ui/extensions/extension_action_view_model.cc
+@@ -31,6 +31,15 @@
+ #include "chrome/browser/ui/extensions/extension_action_delegate.h"
+ #include "chrome/browser/ui/extensions/extension_popup_types.h"
+ #include "chrome/browser/ui/extensions/extension_side_panel_utils.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
++#include "chrome/browser/ui/side_panel/side_panel_ui.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/component_bootstrap.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/site_engine.h"
++#endif
++#endif
+ #include "chrome/browser/ui/extensions/icon_with_badge_image_source.h"
+ #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+ #include "chrome/browser/ui/ui_features.h"
+@@ -41,6 +50,7 @@
+ #include "extensions/browser/extension_action_manager.h"
+ #include "extensions/browser/extension_prefs.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/permissions/site_permissions_helper.h"
+ #include "extensions/browser/pref_names.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -472,6 +482,19 @@ void ExtensionActionViewModel::ExecuteUserAction(InvocationSource source) {
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The Aux logo opens the Agent panel and, pressed again, closes it. The
++  // Agent extension only ever opens it (chrome.sidePanel.open).
++  if (extensions::util::IsTrustedAuxAgentExtension(extension_.get())) {
++    if (SidePanelUI* side_panel = SidePanelUI::From(browser_);
++        side_panel && side_panel->IsSidePanelEntryShowing(
++                          SidePanelEntryKey(SidePanelEntryId::kExtension, extension_->id()))) {
++      side_panel->Close();
++      return;
++    }
++  }
++#endif
++
+   content::WebContents* const web_contents = GetCurrentWebContents();
+   if (!IsEnabled(web_contents)) {
+     // Close the extensions menu async, because closing the menu causes teardown
+@@ -521,6 +544,12 @@ void ExtensionActionViewModel::ExecuteUserAction(InvocationSource source) {
+       FROM_HERE, base::BindOnce(&ExtensionActionViewModel::CloseMenuTask,
+                                 weak_ptr_factory_.GetWeakPtr()));
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux::site_engine::PerformExtensionAction(web_contents, extension_->id())) {
++    return;
++  }
++#endif
++
+   // This method is only called to execute an action by the user, so we can
+   // always grant tab permissions.
+   constexpr bool kGrantTabPermissions = true;

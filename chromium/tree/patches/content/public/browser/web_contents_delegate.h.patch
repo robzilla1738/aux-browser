@@ -1,0 +1,50 @@
+diff --git a/content/public/browser/web_contents_delegate.h b/content/public/browser/web_contents_delegate.h
+index 7e0c703c677d356941c4dbefd2c814c9165c1234..32187abeb1ecc2cb449de67eca7ac51aafb10cbf 100644
+--- a/content/public/browser/web_contents_delegate.h
++++ b/content/public/browser/web_contents_delegate.h
+@@ -5,6 +5,8 @@
+ #ifndef CONTENT_PUBLIC_BROWSER_WEB_CONTENTS_DELEGATE_H_
+ #define CONTENT_PUBLIC_BROWSER_WEB_CONTENTS_DELEGATE_H_
+ 
++#include "base/unguessable_token.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include <stdint.h>
+ 
+ #include <memory>
+@@ -238,6 +240,11 @@ class CONTENT_EXPORT WebContentsDelegate {
+   // Request the delegate to close this web contents, and do whatever cleanup
+   // it needs to do.
+   virtual void CloseContents(WebContents* source) {}
++  // A nonempty embedding invocation must be handled explicitly; it never
++  // becomes an ordinary close merely because its original authority retired.
++  virtual void CloseContentsWithEmbeddingInvocation(WebContents* source,
++      base::UnguessableToken invocation,
++      content::WeakDocumentPtr original_document) {}
+ 
+   // Request the delegate to resize this WebContents to the specified size in
+   // screen coordinates. The embedder is free to ignore the request.
+@@ -289,6 +296,11 @@ class CONTENT_EXPORT WebContentsDelegate {
+                                  bool proceed,
+                                  bool* proceed_to_fire_unload);
+ 
++  virtual void BeforeUnloadFiredWithEmbeddingInvocation(
++      WebContents* tab, bool proceed, bool* proceed_to_fire_unload,
++      base::UnguessableToken invocation,
++      content::WeakDocumentPtr original_document);
++
+   // Returns true if the location bar should be focused by default rather than
+   // the page contents. NOTE: this is only used if WebContents can't determine
+   // for itself whether the location bar should be focused by default. For a
+@@ -634,6 +646,12 @@ class CONTENT_EXPORT WebContentsDelegate {
+   // Notification that the page has lost the pointer lock.
+   virtual void LostPointerLock() {}
+ 
++  // True when a pointer lock in `web_contents` belongs to the page alone: the
++  // platform cursor is neither hidden nor held, because no window shows the
++  // page (an agent's headless page). The page still gets the lock and the
++  // movement of the events it is sent.
++  virtual bool IsPointerLockVirtual(WebContents* web_contents);
++
+   // Returns true if we are waiting for the user to make a selection on the
+   // pointer lock permission request dialog.
+   virtual bool IsWaitingForPointerLockPrompt(WebContents* web_contents);

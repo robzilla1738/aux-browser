@@ -1,0 +1,65 @@
+diff --git a/chrome/browser/ui/views/frame/base_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/base_tab_strip_region_view.cc
+index 0425c6b55a8bb707c202d63692f9ac0c1a97c868..82b758037aa14641dee6bcd6c7c5a371a8068ea4 100644
+--- a/chrome/browser/ui/views/frame/base_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/base_tab_strip_region_view.cc
+@@ -9,6 +9,8 @@
+ #include <variant>
+ 
+ #include "base/callback_list.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_actions.h"
+@@ -106,7 +108,15 @@ BaseTabStripRegionView::BaseTabStripRegionView(
+     : orientation_(orientation),
+       browser_view_(browser_view),
+       root_action_item_(root_action_item),
+-      tab_strip_model_(browser_view->browser()->GetTabStripModel()) {}
++      tab_strip_model_(browser_view->browser()->GetTabStripModel()) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Vertical sidebar entries need the hover controller during construction
++  // and retain it across a collection reset.
++  if (orientation_ == TabStripOrientation::kVertical)
++    hover_card_controller_ = std::make_unique<TabHoverCardController>(
++        this, browser_view_->browser());
++#endif
++}
+ 
+ BaseTabStripRegionView::~BaseTabStripRegionView() {
+   tab_strip_observer_bridge_.reset();
+@@ -141,8 +151,9 @@ void BaseTabStripRegionView::InitializeTabStrip() {
+     return;
+   }
+ 
+-  hover_card_controller_ =
+-      std::make_unique<TabHoverCardController>(this, browser_view_->browser());
++  if (!hover_card_controller_)
++    hover_card_controller_ =
++        std::make_unique<TabHoverCardController>(this, browser_view_->browser());
+   hover_tab_selector_ = std::make_unique<HoverTabSelector>(tab_strip_model_);
+ 
+   root_node_ = std::make_unique<RootTabCollectionNode>(
+@@ -205,6 +216,9 @@ void BaseTabStripRegionView::ResetTabStrip() {
+   on_child_moved_subscription_.reset();
+   on_active_tab_changed_subscription_.reset();
+ 
++  if (hover_card_controller_)
++    hover_card_controller_->UpdateHoverCard(
++        nullptr, HoverCardUpdateType::kEvent);
+   root_node_->Reset();
+ 
+   root_node_->SetController(nullptr);
+@@ -218,7 +232,12 @@ void BaseTabStripRegionView::ResetTabStrip() {
+ 
+   hover_tab_selector_->CancelTabTransition();
+   hover_tab_selector_.reset();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (orientation_ != TabStripOrientation::kVertical)
++    hover_card_controller_.reset();
++#else
+   hover_card_controller_.reset();
++#endif
+ 
+   root_node_.reset();
+ }

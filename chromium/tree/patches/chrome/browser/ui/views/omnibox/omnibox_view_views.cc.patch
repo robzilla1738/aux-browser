@@ -1,0 +1,186 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+index 818a6ddcda496892a142b786a118102e7b4c9981..d4a3c12fe5791d3f6c1218356c9a1e86239c07fb 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+ 
++#include "chrome/browser/buildflags.h"
++
+ #include <algorithm>
+ #include <memory>
+ #include <set>
+@@ -147,6 +149,10 @@
+ #include "ui/views/widget/widget.h"
+ #include "url/gurl.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_clean_link.h"
++#endif
++
+ #if BUILDFLAG(IS_MAC)
+ #include "ui/base/cocoa/appkit_utils.h"
+ #endif
+@@ -160,6 +166,18 @@ namespace {
+ using ::metrics::OmniboxEventProto;
+ using ::ui::mojom::DragOperation;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Super Copy: the page's whole address, unedited, copies, cuts and drags as
++// the page itself, without the parameters that only track the share
++// (aux_clean_link.h), as Copy URL does. Part of it copies exactly as selected.
++bool IsAuxWholeAddress(bool select_all,
++                       bool user_input_in_progress,
++                       bool write_url,
++                       const GURL& url) {
++  return select_all && !user_input_in_progress && write_url && url.is_valid();
++}
++#endif
++
+ }  // namespace
+ 
+ // OmniboxState ---------------------------------------------------------------
+@@ -241,6 +259,30 @@ OmniboxViewViews::~OmniboxViewViews() {
+ #endif
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool OmniboxViewViews::CanPrepareForAuxProfileSwitch() const {
++  // Genuine SaveStateToTab commits/cancels composition using the ordinary
++  // tab-switch lifecycle before the source tab leaves this window.
++  return !IsMenuShowing();
++}
++
++void OmniboxViewViews::PrepareForAuxProfileSwitch() {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  weak_factory_.InvalidateWeakPtrs();
++  scoped_template_url_service_observation_.Reset();
++}
++
++void OmniboxViewViews::RebindForAuxProfileSwitch() {
++  CHECK(location_bar_view_);
++  CHECK(location_bar_view_->GetProfile()->IsRegularProfile());
++  scoped_template_url_service_observation_.Reset();
++  scoped_template_url_service_observation_.Observe(
++      controller()->client()->GetTemplateURLService());
++  SetShouldDoLearning(!location_bar_view_->GetProfile()->IsOffTheRecord());
++  InstallPlaceholderText();
++}
++#endif
++
+ void OmniboxViewViews::Init() {
+   set_controller(this);
+   SetTextInputType(GetPreferredTextInputType());
+@@ -398,6 +440,17 @@ void OmniboxViewViews::InstallPlaceholderText() {
+   std::optional<std::u16string> maybe_a11y_placeholder_text;
+   omnibox::ComputePlaceholderText(*controller(), placeholder_text,
+                                   maybe_a11y_placeholder_text);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux names no search provider here, matching its new tab page. A site
++  // chosen with Tab shows its name in the chip before the text, so the empty
++  // field asks only for the search, unless the site has its own words.
++  if (!controller()->edit_model()->is_keyword_selected()) {
++    placeholder_text = l10n_util::GetStringUTF16(IDS_AUX_SEARCH_OR_TYPE_URL);
++  } else if (controller()->edit_model()->keyword_placeholder().empty()) {
++    placeholder_text = l10n_util::GetStringUTF16(IDS_AUX_KEYWORD_SEARCH_PLACEHOLDER);
++  }
++  maybe_a11y_placeholder_text.reset();
++#endif
+   SetPlaceholderText(placeholder_text);
+   const std::u16string a11y_text =
+       maybe_a11y_placeholder_text.value_or(placeholder_text);
+@@ -683,6 +736,51 @@ int OmniboxViewViews::GetTextWidth() const {
+   return GetRenderText()->GetContentWidth() + GetInsets().width();
+ }
+ 
++int OmniboxViewViews::FitAuxText(bool edit) {
++  gfx::RenderText* text = GetRenderText();
++  // A provider can replace the selected suffix several times per key. Only
++  // the typed prefix owns the field height until that completion is accepted.
++  std::u16string_view input = Textfield::GetText();
++  const gfx::Range selection = GetSelectedRange();
++  const bool completing = edit && selection.is_reversed() &&
++                          selection.start() == input.size() &&
++                          controller()->edit_model()->user_input_in_progress() &&
++                          input.substr(0, selection.end()) ==
++                              controller()->edit_model()->user_text();
++  if (completing)
++    input = input.substr(0, selection.end());
++  const bool wrap = edit && width() > 0 &&
++                    gfx::GetStringWidth(input, GetFontList()) +
++                            GetInsets().width() + 1 >
++                        width();
++  if (wrap != text->multiline()) {
++    if (wrap) {
++      // The one line is centred in the field; wrapped lines hang from the top.
++      aux_wrap_top_ = text->GetBaseline() - GetFontList().GetBaseline();
++      // Edited text is never elided; it wraps, a long run at any character.
++      text->SetElideBehavior(gfx::NO_ELIDE);
++      text->SetWordWrapBehavior(gfx::WRAP_LONG_WORDS);
++    }
++    text->SetVerticalAlignment(wrap ? gfx::ALIGN_TOP : gfx::ALIGN_MIDDLE);
++    text->SetMultiline(wrap);
++    // The display rect follows the mode (Textfield::OnBoundsChanged).
++    OnBoundsChanged(bounds());
++    SchedulePaint();
++  }
++  if (!wrap)
++    return 0;
++  if (completing) {
++    const int lines = 1 + text->GetLineContainingCaret(text->selection_model());
++    return lines * GetAuxLineHeight();
++  }
++  return text->GetStringSize().height();
++}
++
++int OmniboxViewViews::GetAuxLineHeight() const {
++  return std::max(GetFontList().GetHeight(),
++                  views::Textfield::GetRenderText()->min_line_height());
++}
++
+ int OmniboxViewViews::GetUnelidedTextWidth() const {
+   const auto elide_behavior = GetRenderText()->elide_behavior();
+   GetRenderText()->SetElideBehavior(gfx::NO_ELIDE);
+@@ -699,6 +797,12 @@ gfx::Size OmniboxViewViews::GetMinimumSize() const {
+ }
+ 
+ void OmniboxViewViews::OnPaint(gfx::Canvas* canvas) {
++  // Only the pixels are substituted. The editor retains its full text,
++  // accessibility value and focus/selection/navigation ownership.
++  if (aux_resting_presentation_ && !HasFocus() &&
++      !controller()->edit_model()->user_input_in_progress()) {
++    return;
++  }
+   // The metric below is a critical user journey to avoid impact we exclude
+   // free-d memory from additional safety checks.
+   // TODO(crbug.com/478634529): Optimize and remove if possible.
+@@ -2453,6 +2557,13 @@ void OmniboxViewViews::HandleCutOrCopyAdjustments(
+   bool write_url = false;
+   controller()->edit_model()->AdjustTextForCopy(GetSelectedRange().GetMin(),
+                                                 text, &url, &write_url);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (IsAuxWholeAddress(IsSelectAll(),
++                        controller()->edit_model()->user_input_in_progress(),
++                        write_url, url)) {
++    *text = base::UTF8ToUTF16(aux::CleanLink(url).spec());
++  }
++#endif
+   if (IsSelectAll()) {
+     UMA_HISTOGRAM_COUNTS_1M(OmniboxEditModel::kCutOrCopyAllTextHistogram, 1);
+ 
+@@ -2491,6 +2602,14 @@ void OmniboxViewViews::OnWriteDragData(ui::OSExchangeData* data) {
+     if (IsSelectAll()) {
+       controller()->edit_model()->GetDataForURLExport(&url, &title, &favicon);
+     }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (IsAuxWholeAddress(
++            IsSelectAll(), controller()->edit_model()->user_input_in_progress(),
++            write_url, url)) {
++      url = aux::CleanLink(url);
++      data->SetString(base::UTF8ToUTF16(url.spec()));
++    }
++#endif
+     button_drag_utils::SetURLAndDragImage(url, title, favicon.AsImageSkia(),
+                                           nullptr, data);
+     data->SetURL(url, title);

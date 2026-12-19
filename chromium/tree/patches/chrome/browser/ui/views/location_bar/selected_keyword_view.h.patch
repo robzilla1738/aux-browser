@@ -1,0 +1,50 @@
+diff --git a/chrome/browser/ui/views/location_bar/selected_keyword_view.h b/chrome/browser/ui/views/location_bar/selected_keyword_view.h
+index 26bcb276a9a9471d8956c246b2a5330afdc8ae40..a4ddd19eb33b47d55b5f73391f591340150eb6ef 100644
+--- a/chrome/browser/ui/views/location_bar/selected_keyword_view.h
++++ b/chrome/browser/ui/views/location_bar/selected_keyword_view.h
+@@ -8,6 +8,7 @@
+ #include <string>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
+ #include "components/omnibox/browser/searchbox_utils.h"
+ #include "third_party/skia/include/core/SkColor.h"
+@@ -57,6 +58,18 @@ class SelectedKeywordView : public IconLabelBubbleView {
+   gfx::Size GetMinimumSize() const override;
+   void OnThemeChanged() override;
+   SkColor GetForegroundColor() const override;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  SkColor GetBackgroundColor() const override;
++
++  // The chip's fill: the Space's accent taken to a deep mid-tone (OKLCH
++  // lightness 0.5, a little more chroma), so white reads on it in light and
++  // dark and on any Space's colour. The suggestions page mixes the same
++  // colour from --color-sys-primary (searchbox_match.css), so the chip, the
++  // chosen row and its Tab key are one colour.
++  static SkColor AuxChipColor(SkColor accent);
++
++  void RebindForAuxProfileSwitch(Profile& profile);
++#endif
+ 
+   // The current keyword, or an empty string if no keyword is displayed.
+   void SetKeyword(const std::u16string& keyword);
+@@ -68,13 +81,17 @@ class SelectedKeywordView : public IconLabelBubbleView {
+   // IconLabelBubbleView:
+   void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
+   int GetExtraInternalSpacing() const override;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool ShouldShowSeparator() const override;
++  void UpdateBorder() override;
++#endif
+ 
+   void SetLabelForCurrentWidth();
+ 
+   void UpdateIcon();
+ 
+   // May be nullptr in tests.
+-  const raw_ptr<Profile> profile_;
++  raw_ptr<Profile> profile_;
+ 
+   // May be nullptr in tests.
+   const raw_ptr<const OmniboxController> omnibox_controller_;

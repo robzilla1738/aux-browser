@@ -1,0 +1,37 @@
+diff --git a/components/soda/soda_util.cc b/components/soda/soda_util.cc
+index d7790736c65d18586b9b31d3e438d882adfb906b..c6c46da515437c4b12d0d03e9b66c519b1ca5353 100644
+--- a/components/soda/soda_util.cc
++++ b/components/soda/soda_util.cc
+@@ -88,7 +88,16 @@ bool IsOnDeviceSpeechRecognitionSupported() {
+ #elif BUILDFLAG(IS_LINUX)
+   return IsSupportedLinux();
+ #elif BUILDFLAG(IS_MAC)
+-  return IsSupportedMac();
++#if defined(ENABLE_AUX_BROWSER)
++  // Aux ships without Google's on-device speech library (SODA), which only
++  // Chrome's component updater delivers, so on-device Web Speech stays off
++  // rather than failing. Live Caption runs on Apple's Speech framework instead
++  // (UsesPlatformLiveCaption).
++  constexpr bool kShipsSoda = false;
++#else
++  constexpr bool kShipsSoda = true;
++#endif
++  return kShipsSoda && IsSupportedMac();
+ #elif BUILDFLAG(IS_WIN)
+   return IsSupportedWin();
+ #else
+@@ -96,6 +105,14 @@ bool IsOnDeviceSpeechRecognitionSupported() {
+ #endif
+ }
+ 
++bool UsesPlatformLiveCaption() {
++#if BUILDFLAG(IS_MAC) && defined(ENABLE_AUX_BROWSER)
++  return true;
++#else
++  return false;
++#endif
++}
++
+ media::mojom::AvailabilityStatus GetSodaAvailabilityStatus(
+     std::string_view language) {
+   if (!base::FeatureList::IsEnabled(media::kOnDeviceWebSpeech) ||

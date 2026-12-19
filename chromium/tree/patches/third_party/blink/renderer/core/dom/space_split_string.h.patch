@@ -1,0 +1,28 @@
+diff --git a/third_party/blink/renderer/core/dom/space_split_string.h b/third_party/blink/renderer/core/dom/space_split_string.h
+index 58156854d085b1400be3cac1ae0945eea32ca120..0d3e5fa2283e46e3f977573ab0cc35054a5c24c5 100644
+--- a/third_party/blink/renderer/core/dom/space_split_string.h
++++ b/third_party/blink/renderer/core/dom/space_split_string.h
+@@ -97,6 +97,8 @@ class CORE_EXPORT SpaceSplitString {
+   void Trace(Visitor* visitor) const { visitor->Trace(data_); }
+ 
+  private:
++  friend class AuxDocumentCosmeticFilter;
++
+   class CORE_EXPORT Data : public GarbageCollected<Data> {
+    public:
+     using value_type = AtomicString;
+@@ -169,6 +171,14 @@ class CORE_EXPORT SpaceSplitString {
+     }
+   }
+ 
++  // Returns the backing Data pointer if and only if it is shared (and thus
++  // strictly immutable for its entire lifetime: every SpaceSplitString mutator
++  // calls EnsureUnique() before modifying Data).
++  const Data* SharedImmutableData() const {
++    const Data* data = data_.Get();
++    return (data && data->MightBeShared()) ? data : nullptr;
++  }
++
+   Member<Data> data_;
+ };
+ 

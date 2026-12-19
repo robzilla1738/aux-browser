@@ -1,0 +1,245 @@
+diff --git a/chrome/browser/extensions/api/messaging/launch_context_posix.cc b/chrome/browser/extensions/api/messaging/launch_context_posix.cc
+index 686da413362f5b3acd72bd1cf78601fc5ad67c18..efc94e78901a5499ec8ecd910896bd0fc87d72a1 100644
+--- a/chrome/browser/extensions/api/messaging/launch_context_posix.cc
++++ b/chrome/browser/extensions/api/messaging/launch_context_posix.cc
+@@ -4,10 +4,15 @@
+ 
+ #include "chrome/browser/extensions/api/messaging/launch_context.h"
+ 
++#include <fcntl.h>
++#include <sys/stat.h>
++
+ #include <memory>
+ #include <utility>
+ 
++#include "base/base_paths.h"
+ #include "base/command_line.h"
++#include "base/functional/bind.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_file.h"
+ #include "base/logging.h"
+@@ -16,10 +21,17 @@
+ #include "base/process/launch.h"
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/extensions/api/messaging/native_messaging_host_manifest.h"
+ #include "chrome/browser/extensions/api/messaging/native_messaging_logging.h"
+ #include "chrome/common/chrome_paths.h"
+ #include "net/base/file_stream.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/extensions/api/messaging/aux_native_messaging_lifetime.h"
++#include "chrome/browser/aux/AuxSelectedStateHome.h"
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+@@ -35,6 +47,67 @@ base::FilePath FindManifestInDir(int dir_key, const std::string& host_name) {
+   return base::FilePath();
+ }
+ 
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++base::FilePath FindChromeManifest(const std::string& host_name,
++                                  bool allow_user_level_hosts) {
++  if (!NativeMessagingHostManifest::IsValidName(host_name)) {
++    return base::FilePath();
++  }
++  const std::string filename = host_name + ".json";
++  if (allow_user_level_hosts) {
++    base::FilePath app_data;
++    if (base::PathService::Get(base::DIR_APP_DATA, &app_data)) {
++      const base::FilePath user =
++          app_data.Append(FILE_PATH_LITERAL("Google"))
++              .Append(FILE_PATH_LITERAL("Chrome"))
++              .Append(FILE_PATH_LITERAL("NativeMessagingHosts"))
++              .Append(filename);
++      if (base::PathExists(user)) {
++        return user;
++      }
++    }
++  }
++  const base::FilePath system =
++      base::FilePath(FILE_PATH_LITERAL("/Library/Google/Chrome/NativeMessagingHosts"))
++          .Append(filename);
++  return base::PathExists(system) ? system : base::FilePath();
++}
++
++base::FilePath FindChromiumFamilyManifest(const std::string& host_name,
++                                          bool allow_user_level_hosts) {
++  if (!NativeMessagingHostManifest::IsValidName(host_name)) {
++    return base::FilePath();
++  }
++  const std::string filename = host_name + ".json";
++  if (allow_user_level_hosts) {
++    base::FilePath app_data;
++    if (base::PathService::Get(base::DIR_APP_DATA, &app_data)) {
++      constexpr const char* kChromiumFamilyDirs[] = {
++          "Chromium",
++          "Arc/User Data",
++          "BraveSoftware/Brave-Browser",
++          "Microsoft Edge",
++          "Vivaldi",
++      };
++      for (const char* relative_dir : kChromiumFamilyDirs) {
++        const base::FilePath manifest =
++            app_data.AppendASCII(relative_dir)
++                .AppendASCII("NativeMessagingHosts")
++                .AppendASCII(filename);
++        if (base::PathExists(manifest)) {
++          return manifest;
++        }
++      }
++    }
++  }
++  const base::FilePath system_chromium =
++      base::FilePath(
++          FILE_PATH_LITERAL("/Library/Application Support/Chromium/NativeMessagingHosts"))
++          .Append(filename);
++  return base::PathExists(system_chromium) ? system_chromium : base::FilePath();
++}
++#endif
++
+ }  // namespace
+ 
+ // static
+@@ -48,6 +121,18 @@ base::FilePath LaunchContext::FindManifest(const std::string& host_name,
+   if (result.empty()) {
+     result = FindManifestInDir(chrome::DIR_NATIVE_MESSAGING, host_name);
+   }
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (result.empty()) {
++    result = FindChromeManifest(host_name, allow_user_level_hosts);
++  }
++  // Third-party password managers and companion apps (1Password, Bitwarden,
++  // KeePassXC, etc.) register native messaging hosts in Chromium-family
++  // directories when Aux is not yet in their installer list. Keep Aux and
++  // Chrome's registrations ahead of these fallbacks.
++  if (result.empty()) {
++    result = FindChromiumFamilyManifest(host_name, allow_user_level_hosts);
++  }
++#endif
+ 
+   if (result.empty()) {
+     error_message = "Can't find native messaging host " + host_name;
+@@ -60,7 +145,12 @@ base::FilePath LaunchContext::FindManifest(const std::string& host_name,
+ std::optional<LaunchContext::ProcessState> LaunchContext::LaunchNativeProcess(
+     const base::CommandLine& command_line,
+     // This is only relevant on Windows
+-    bool native_hosts_executables_launch_directly) {
++    bool native_hosts_executables_launch_directly
++#if BUILDFLAG(IS_MAC)
++    , std::shared_ptr<const AuxNativeMessagingProfileOwner> profile_owner,
++    const GURL& origin, const std::string& native_host_name
++#endif
++    ) {
+   base::LaunchOptions options;
+ 
+   int read_pipe_fds[2] = {};
+@@ -96,8 +186,69 @@ std::optional<LaunchContext::ProcessState> LaunchContext::LaunchNativeProcess(
+   options.disclaim_responsibility = true;
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  // A third-party host must not inherit a writable browser/profile log FD.
++  // Keep native-messaging stdin/stdout framing unchanged; stderr is diagnostic.
++  base::ScopedFD diagnostic_sink(
++      HANDLE_EINTR(open("/dev/null", O_WRONLY | O_CLOEXEC | O_NOFOLLOW)));
++  struct stat diagnostic_stat = {};
++  if (!diagnostic_sink.is_valid() ||
++      fstat(diagnostic_sink.get(), &diagnostic_stat) != 0 ||
++      !S_ISCHR(diagnostic_stat.st_mode) || diagnostic_stat.st_uid != 0) {
++    LOG(ERROR) << "Native messaging diagnostic sink unavailable";
++    return std::nullopt;
++  }
++  options.fds_to_remap.emplace_back(diagnostic_sink.get(), STDERR_FILENO);
++  // A host already under App Sandbox runs as itself: it can't start inside
++  // another sandbox, and its own confines it to its container
++  // (AuxNativeHostLease::ConfinedByAppSandbox). Every other host runs under
++  // Aux's write restrictions. Canonicalize symlinks (e.g. Homebrew or
++  // /usr/local/bin wrappers) once up front so signature checks, sandbox path
++  // rules, and AuxNativeHostLease::Prepare all bind the exact Mach-O path.
++  base::FilePath canonical_image;
++  const base::FilePath image =
++      base::NormalizeFilePath(command_line.GetProgram(), &canonical_image)
++          ? canonical_image
++          : command_line.GetProgram();
++  base::CommandLine normalized_command_line(command_line);
++  if (image != command_line.GetProgram()) {
++    normalized_command_line.SetProgram(image);
++    options.current_directory = image.DirName();
++  }
++  const bool app_sandboxed = AuxNativeHostLease::ConfinedByAppSandbox(image);
++  auto sandboxed_host = app_sandboxed
++      ? std::optional<base::CommandLine>(normalized_command_line)
++      : aux::peer::PrepareNativeHostPathWriteRestrictions(normalized_command_line);
++  if (!sandboxed_host) {
++    LOG(ERROR) << "Native messaging path restrictions unavailable";
++    return std::nullopt;
++  }
++  auto custody = AuxNativeMessagingLifetime::Reserve(
++      std::move(profile_owner), origin.spec(), native_host_name, image);
++  if (!custody) {
++    LOG(ERROR) << "Native messaging launch admission is closed";
++    return std::nullopt;
++  }
++#if defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
++  base::Process local_process = custody->LaunchOrdinary(*sandboxed_host,options);
++#else
++  base::Process local_process = base::LaunchProcess(*sandboxed_host, options);
++#endif
++#else
+   base::Process local_process = base::LaunchProcess(command_line, options);
++#endif
++#if BUILDFLAG(IS_MAC)
++  custody->BindLaunch(local_process.IsValid() ? local_process.Pid() : -1,
++                     local_process.IsValid() ? local_process.CreationTime() : base::Time());
++#endif
+   if (!local_process.IsValid()) {
++#if BUILDFLAG(IS_MAC)
++    read_pipe_read_fd.reset();read_pipe_write_fd.reset();
++    write_pipe_read_fd.reset();write_pipe_write_fd.reset();
++    custody->ObservePipeClosed(3);
++    LOG(ERROR) << "Native messaging host didn't start: " << image.value()
++               << (app_sandboxed ? " (its own App Sandbox)" : " (Aux's write restrictions)");
++#endif
+     NM_LOG(ERROR) << "Error launching process";
+     return std::nullopt;
+   }
+@@ -107,8 +258,12 @@ std::optional<LaunchContext::ProcessState> LaunchContext::LaunchNativeProcess(
+   write_pipe_read_fd.reset();
+   read_pipe_write_fd.reset();
+ 
+-  return ProcessState(std::move(local_process), std::move(read_pipe_read_fd),
+-                      std::move(write_pipe_write_fd));
++  ProcessState state(std::move(local_process), std::move(read_pipe_read_fd),
++                     std::move(write_pipe_write_fd));
++#if BUILDFLAG(IS_MAC)
++  state.aux_child_lifetime = std::move(custody);
++#endif
++  return state;
+ }
+ 
+ void LaunchContext::ConnectPipes(base::ScopedPlatformFile read_file,
+@@ -117,11 +272,15 @@ void LaunchContext::ConnectPipes(base::ScopedPlatformFile read_file,
+   CHECK(native_process_.IsValid());
+ 
+   base::PlatformFile read_file_unowned = read_file.get();
+-  OnSuccess(read_file_unowned,
+-            std::make_unique<net::FileStream>(base::File(std::move(read_file)),
+-                                              background_task_runner_),
+-            std::make_unique<net::FileStream>(base::File(std::move(write_file)),
+-                                              background_task_runner_));
++  auto read_stream=std::make_unique<net::FileStream>(base::File(std::move(read_file)),background_task_runner_);
++  auto write_stream=std::make_unique<net::FileStream>(base::File(std::move(write_file)),background_task_runner_);
++#if BUILDFLAG(IS_MAC)
++  read_stream->SetCloseObserver(base::BindOnce(
++      &AuxNativeMessagingLifetime::ObservePipeClosed,aux_child_lifetime_,1));
++  write_stream->SetCloseObserver(base::BindOnce(
++      &AuxNativeMessagingLifetime::ObservePipeClosed,aux_child_lifetime_,2));
++#endif
++  OnSuccess(read_file_unowned,std::move(read_stream),std::move(write_stream));
+ }
+ 
+ }  // namespace extensions

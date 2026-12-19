@@ -1,0 +1,297 @@
+diff --git a/components/sessions/core/tab_restore_service_helper.cc b/components/sessions/core/tab_restore_service_helper.cc
+index 67b5e76d81d3718cf9b2d9d0d6bf73d92a9bc06c..5f054b0feb34df51f5029fa79c5f3ba21b8939a4 100644
+--- a/components/sessions/core/tab_restore_service_helper.cc
++++ b/components/sessions/core/tab_restore_service_helper.cc
+@@ -69,6 +69,33 @@ void MaybeAddSplitToWindow(tab_restore::Window& window,
+   }
+ }
+ 
++// Preserve a surviving branch when one member is restored out of window/group history.
++void RemoveSplitMemberMetadata(
++    std::vector<std::unique_ptr<tab_restore::Tab>>& tabs,
++    std::map<split_tabs::SplitTabId, std::unique_ptr<tab_restore::Split>>& splits,
++    size_t removed) {
++  const auto id = tabs[removed]->split_id;
++  if (!id) return;
++  size_t offset = 0;
++  for (size_t i = 0; i < removed; ++i) if (tabs[i]->split_id == id) ++offset;
++  auto visual = tabs[removed]->split_visual_data;
++  bool retain = false;
++  const size_t count = std::ranges::count_if(tabs, [&](const auto& tab) { return tab->split_id == id; });
++  if (visual && visual->pane_tree() && visual->pane_tree()->pane_slots().size() == count && count > 2 &&
++      offset < visual->pane_tree()->pane_slots().size()) {
++    auto tree = *visual->pane_tree();
++    retain = tree.RemoveLeaf(tree.pane_slots()[offset]);
++    if (retain) visual->SetPaneTree(std::move(tree));
++  }
++  for (size_t i = 0; i < tabs.size(); ++i) {
++    if (i == removed || tabs[i]->split_id != id) continue;
++    if (retain) tabs[i]->split_visual_data = visual;
++    else { tabs[i]->split_id.reset(); tabs[i]->split_visual_data.reset(); }
++  }
++  if (retain && splits.contains(*id)) splits.at(*id)->visual_data = *visual;
++  else splits.erase(*id);
++}
++
+ // Specifies what entries are added.
+ enum class AddBehavior {
+   // Adds the current entry, and entries preceeding it.
+@@ -187,17 +214,18 @@ void ReconstructSplits(
+                    std::vector<raw_ptr<tab_restore::Tab>>>& split_tabs_map,
+     const std::map<SessionID, LiveTab*>& restored_tab_map) {
+   for (const auto& [split_id, tabs] : split_tabs_map) {
+-    CHECK(tabs.size() == 2);
+-    auto leading_it = restored_tab_map.find(tabs[0]->id);
+-    auto trailing_it = restored_tab_map.find(tabs[1]->id);
+-    if (leading_it != restored_tab_map.end() &&
+-        trailing_it != restored_tab_map.end()) {
+-      const split_tabs::SplitTabVisualData visual_data =
+-          tabs[0]->split_visual_data.value_or(split_tabs::SplitTabVisualData());
+-
+-      context->ReconstructSplit(leading_it->second, trailing_it->second,
+-                                split_id, visual_data);
++    if (tabs.size() < 2 || tabs.size() > split_tabs::SplitPaneTree::kMaxPanes) continue;
++    std::vector<LiveTab*> restored;
++    for (const auto& tab : tabs) {
++      auto found = restored_tab_map.find(tab->id);
++      if (found == restored_tab_map.end()) { restored.clear(); break; }
++      restored.push_back(found->second);
+     }
++    if (restored.size() != tabs.size()) continue;
++    const auto visual = tabs[0]->split_visual_data.value_or(split_tabs::SplitTabVisualData());
++    if (visual.pane_tree() ? visual.pane_tree()->pane_slots().size() != tabs.size()
++                          : tabs.size() != 2) continue;
++    context->ReconstructSplit(restored, split_id, visual);
+   }
+ }
+ 
+@@ -476,22 +504,19 @@ void TabRestoreServiceHelper::CreateHistoricalSplit(
+ 
+   auto split = CreateHistoricalSplitImpl(context, id, split_tabs);
+ 
+-  if (split && split->tabs.size() == 2) {
+-    bool tab0_valid = ValidateTab(*split->tabs[0]);
+-    bool tab1_valid = ValidateTab(*split->tabs[1]);
+-
+-    if (tab0_valid && tab1_valid) {
+-      AddEntry(std::move(split), true, true);
+-    } else if (tab0_valid) {
+-      AddEntry(std::move(split->tabs[0]), true, true);
+-    } else if (tab1_valid) {
+-      AddEntry(std::move(split->tabs[1]), true, true);
+-    } else {
+-      closing_split_tabs_.erase(id);
++  if (split && ValidateSplit(*split)) {
++    AddEntry(std::move(split), true, true);
++  } else if (split) {
++    // Never discard valid pages because another pane cannot be serialized (or,
++    // like a Ghost, may not be). Each valid pane is recorded here on its own;
++    // the panes' own closes stay suppressed so none is recorded twice.
++    for (auto& tab : split->tabs) {
++      if (!tab || !ValidateTab(*tab)) continue;
++      tab->split_id.reset(); tab->split_visual_data.reset();
++      AddEntry(std::move(tab), true, true);
+     }
+   } else {
+-    // In the case of an error, clear the cache so that the history can proceed
+-    // normally.
++    // No split entry is possible; each pane's own close records it.
+     closing_split_tabs_.erase(id);
+   }
+ }
+@@ -577,7 +602,7 @@ TabRestoreServiceHelper::CreateHistoricalSplitImpl(
+     LiveTabContext* context,
+     const split_tabs::SplitTabId& id,
+     const std::vector<std::pair<int, LiveTab*>>& split_tabs) {
+-  if (split_tabs.size() != 2) {
++  if (split_tabs.size() < 2 || split_tabs.size() > split_tabs::SplitPaneTree::kMaxPanes) {
+     return nullptr;
+   }
+ 
+@@ -695,18 +720,20 @@ bool TabRestoreServiceHelper::DeleteFromSplit(
+     Split* split,
+     std::unique_ptr<Tab>& remaining_tab) {
+   CHECK(ValidateSplit(*split));
+-  DCHECK_EQ(split->tabs.size(), 2u);
+-  bool leading_deleted = DeleteFromTab(predicate, split->tabs[0].get());
+-  bool trailing_deleted = DeleteFromTab(predicate, split->tabs[1].get());
+-
+-  if (leading_deleted && trailing_deleted) {
+-    return true;
+-  }
+-  if (leading_deleted) {
+-    remaining_tab = std::move(split->tabs[1]);
+-  } else if (trailing_deleted) {
+-    remaining_tab = std::move(split->tabs[0]);
++  for (size_t i = split->tabs.size(); i-- > 0;) {
++    if (!DeleteFromTab(predicate, split->tabs[i].get())) continue;
++    if (split->visual_data.pane_tree() && split->tabs.size() > 1) {
++      auto tree = *split->visual_data.pane_tree();
++      tree.RemoveLeaf(tree.pane_slots()[i]);
++      split->visual_data.SetPaneTree(std::move(tree));
++    }
++    split->tabs.erase(split->tabs.begin() + i);
+   }
++  if (split->tabs.empty()) return true;
++  if (split->tabs.size() == 1) {
++    remaining_tab = std::move(split->tabs.front());
++    remaining_tab->split_id.reset(); remaining_tab->split_visual_data.reset();
++  } else for (auto& tab : split->tabs) tab->split_visual_data = split->visual_data;
+   return false;
+ }
+ 
+@@ -827,7 +854,7 @@ LiveTabContext* TabRestoreServiceHelper::RestoreTabOrGroupFromWindow(
+ 
+     // Cleanup.
+     std::optional<tab_groups::TabGroupId> group_id = tab.group;
+-    std::optional<split_tabs::SplitTabId> split_id = tab.split_id;
++    RemoveSplitMemberMetadata(window.tabs, window.split_tabs, tab_i);
+     window.tabs.erase(window.tabs.begin() + tab_i);
+ 
+     if (group_id.has_value()) {
+@@ -841,18 +868,6 @@ LiveTabContext* TabRestoreServiceHelper::RestoreTabOrGroupFromWindow(
+       }
+     }
+ 
+-    if (split_id.has_value()) {
+-      auto other_tabs_in_split = std::find_if(
+-          window.tabs.begin(), window.tabs.end(), [&split_id](const auto& t) {
+-            return t->split_id.has_value() && t->split_id.value() == split_id;
+-          });
+-
+-      if (other_tabs_in_split != window.tabs.end()) {
+-        (*other_tabs_in_split)->split_id = std::nullopt;
+-        (*other_tabs_in_split)->split_visual_data = std::nullopt;
+-        window.split_tabs.erase(split_id.value());
+-      }
+-    }
+ 
+     if (!window.tabs.empty()) {
+       // Adjust |selected_tab index| to keep the window in a valid state.
+@@ -1264,6 +1279,8 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
+             live_tabs.push_back(restored_tab->GetWeakPtr());
+           }
+           CHECK(ValidateGroup(group));
++          RemoveSplitMemberMetadata(group.tabs, group.split_tabs,
++              std::distance(group.tabs.begin(), it));
+           group.tabs.erase(it);
+         } else {
+           // 2. Restore a split view from the group.
+@@ -1281,7 +1298,7 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
+     case tab_restore::Type::SPLIT: {
+       auto& split = static_cast<tab_restore::Split&>(entry);
+       CHECK(ValidateSplit(split));
+-      CHECK_EQ(split.tabs.size(), 2u);
++      CHECK_GE(split.tabs.size(), 2u);
+ 
+       if (entry_id_matches_restore_id) {
+         if (split.timestamp != base::Time() &&
+@@ -1291,32 +1308,22 @@ std::optional<std::vector<LiveTab*>> TabRestoreServiceHelper::RestoreEntryById(
+               TimeNow() - split.timestamp);
+         }
+ 
+-        LiveTab* restored_leading_tab = nullptr;
+-        context = RestoreTab(*split.tabs[0], context, disposition, entry.type,
+-                             &restored_leading_tab, false);
+-        if (restored_leading_tab) {
+-          live_tabs.push_back(restored_leading_tab->GetWeakPtr());
+-        }
+-
+-        // Directly restore the trailing tab into the same context as the
+-        // leading tab to ensure that they remain unified in a single browser
+-        // window.
+-        LiveTab* restored_trailing_tab = context->AddRestoredTab(
+-            *split.tabs[1], context->GetTabCount(), false, false, entry.type);
+-        if (restored_trailing_tab && !split.tabs[1]->navigations.empty()) {
+-          int nav_index = std::clamp(
+-              split.tabs[1]->current_navigation_index, 0,
+-              static_cast<int>(split.tabs[1]->navigations.size() - 1));
+-          client_->OnTabRestored(
+-              split.tabs[1]->navigations.at(nav_index).virtual_url());
+-          live_tabs.push_back(restored_trailing_tab->GetWeakPtr());
+-        }
+-
+-        if (restored_leading_tab && restored_trailing_tab &&
+-            split.split_id.has_value()) {
+-          context->ReconstructSplit(restored_leading_tab, restored_trailing_tab,
+-                                    split.split_id.value(), split.visual_data);
++        std::vector<LiveTab*> restored;
++        LiveTab* leading = nullptr;
++        context = RestoreTab(*split.tabs[0], context, disposition, entry.type, &leading, false);
++        if (leading) { restored.push_back(leading); live_tabs.push_back(leading->GetWeakPtr()); }
++        for (size_t i = 1; context && i < split.tabs.size(); ++i) {
++          auto* next = context->AddRestoredTab(*split.tabs[i], context->GetTabCount(), false, false, entry.type);
++          if (!next) continue;
++          restored.push_back(next); live_tabs.push_back(next->GetWeakPtr());
++          if (!split.tabs[i]->navigations.empty()) {
++            const int index = std::clamp(split.tabs[i]->current_navigation_index, 0,
++                static_cast<int>(split.tabs[i]->navigations.size()) - 1);
++            client_->OnTabRestored(split.tabs[i]->navigations[index].virtual_url());
++          }
+         }
++        if (context && restored.size() == split.tabs.size() && split.split_id)
++          context->ReconstructSplit(restored, *split.split_id, split.visual_data);
+ 
+       } else {
+         std::unique_ptr<Tab> remaining_tab = RestoreOneTabFromSplit(
+@@ -1585,6 +1592,11 @@ void TabRestoreServiceHelper::PopulateTab(Tab* tab,
+                                           LiveTabContext* context,
+                                           LiveTab* live_tab) {
+   tab->current_navigation_index = 0;
++  // A tab the client keeps out of history keeps no navigations; every caller
++  // drops a tab without them.
++  if (!client_->ShouldTrackLiveTab(live_tab)) {
++    return;
++  }
+   if (!live_tab->IsInitialBlankNavigation() && live_tab->GetEntryCount() > 0) {
+     AddSerializedNavigationEntries(
+         live_tab, AddBehavior::kCurrentAndPreceedingEntries, tab->navigations);
+@@ -1738,7 +1750,16 @@ TabRestoreServiceHelper::RestoreOneTabFromSplit(
+         live_tabs.push_back(restored_tab->GetWeakPtr());
+       }
+ 
+-      // Extract the remaining tab, remove split association, and return it.
++      if (!restored_tab) return nullptr;
++      if (split.tabs.size() > 2 && split.visual_data.pane_tree()) {
++        auto tree = *split.visual_data.pane_tree();
++        tree.RemoveLeaf(tree.pane_slots()[i]);
++        split.visual_data.SetPaneTree(std::move(tree));
++        split.tabs.erase(split.tabs.begin() + i);
++        for (auto& remaining : split.tabs) remaining->split_visual_data = split.visual_data;
++        return nullptr;
++      }
++      // A single remaining tab returns to ordinary history.
+       std::unique_ptr<Tab> remaining_tab = std::move(split.tabs[1 - i]);
+       remaining_tab->split_id = std::nullopt;
+       remaining_tab->split_visual_data = std::nullopt;
+@@ -1828,11 +1849,11 @@ bool TabRestoreServiceHelper::ValidateGroup(const Group& group) {
+ }
+ 
+ bool TabRestoreServiceHelper::ValidateSplit(const Split& split) {
+-  if (split.tabs.size() != 2) {
+-    return false;
+-  }
+-  return split.tabs[0] && split.tabs[1] && ValidateTab(*split.tabs[0]) &&
+-         ValidateTab(*split.tabs[1]);
++  if (split.tabs.size() < 2 || split.tabs.size() > split_tabs::SplitPaneTree::kMaxPanes) return false;
++  if (split.visual_data.pane_tree()
++      ? (!split.visual_data.pane_tree()->IsValid() || split.visual_data.pane_tree()->pane_slots().size() != split.tabs.size())
++      : split.tabs.size() != 2) return false;
++  return std::ranges::all_of(split.tabs, [](const auto& tab) { return tab && ValidateTab(*tab); });
+ }
+ 
+ bool TabRestoreServiceHelper::IsTabInteresting(const Tab& tab) {
+@@ -1865,11 +1886,8 @@ bool TabRestoreServiceHelper::IsGroupInteresting(const Group& group) {
+ }
+ 
+ bool TabRestoreServiceHelper::IsSplitInteresting(const Split& split) {
+-  if (split.tabs.size() != 2) {
+-    return false;
+-  }
+-  return (split.tabs[0] && IsTabInteresting(*split.tabs[0])) ||
+-         (split.tabs[1] && IsTabInteresting(*split.tabs[1]));
++  return split.tabs.size() >= 2 && split.tabs.size() <= split_tabs::SplitPaneTree::kMaxPanes &&
++      std::ranges::any_of(split.tabs, [this](const auto& tab) { return tab && IsTabInteresting(*tab); });
+ }
+ 
+ bool TabRestoreServiceHelper::FilterEntry(const Entry& entry) {

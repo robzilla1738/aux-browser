@@ -1,0 +1,731 @@
+diff --git a/chrome/browser/extensions/api/debugger/debugger_api.cc b/chrome/browser/extensions/api/debugger/debugger_api.cc
+index 206fc6d9e21444bc54051a214b3ed94a5edb59b4..10ce15022acdcf3bd9a1a2a57214dc9c0a844b2a 100644
+--- a/chrome/browser/extensions/api/debugger/debugger_api.cc
++++ b/chrome/browser/extensions/api/debugger/debugger_api.cc
+@@ -7,18 +7,45 @@
+ #include "chrome/browser/extensions/api/debugger/debugger_api.h"
+ 
+ #include <algorithm>
++#include <cmath>
++#include <deque>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include "base/base64.h"
++#include "base/files/file.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_file.h"
++#include "base/memory/weak_ptr.h"
++#include "base/supports_user_data.h"
++#include "base/task/thread_pool.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/aux/profile_identity.h"
++#include "printing/buildflags/buildflags.h"
++#if BUILDFLAG(ENABLE_PRINT_PREVIEW)
++#include "chrome/browser/printing/print_view_manager.h"
++#endif
++#include "components/download/public/common/download_item.h"
++#include "content/public/browser/devtools_manager_delegate.h"
++#include "content/public/browser/download_item_utils.h"
++#include "content/public/browser/download_manager.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
++
+ #include <map>
+ #include <memory>
+ #include <optional>
+ #include <set>
+ #include <string_view>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/check.h"
+ #include "base/command_line.h"
+ #include "base/containers/flat_map.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/i18n/rtl.h"
+ #include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
+@@ -31,6 +58,8 @@
+ #include "base/types/optional_util.h"
+ #include "base/values.h"
+ #include "chrome/browser/extensions/extension_service.h"
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/lifetime/termination_notification.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -96,6 +125,9 @@
+ #include "chrome/browser/enterprise/connectors/reporting/extension_actor_tracker.h"
+ #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ using content::DevToolsAgentHost;
+ using content::RenderProcessHost;
+ using content::RenderWidgetHost;
+@@ -169,6 +201,13 @@ void DebuggeeFromDebuggerSession(Debuggee& dst, const DebuggerSession& src) {
+   dst.target_id = src.target_id;
+ }
+ 
++bool IsOtherExtensionUrl(const Extension& extension, const GURL& url) {
++  const GURL& check =
++      url.SchemeIsBlob() ? url::Origin::Create(url).GetURL() : url;
++  return check.SchemeIs(extensions::kExtensionScheme) &&
++         check.host() != extension.id();
++}
++
+ #if BUILDFLAG(ENABLE_PDF)
+ // Returns whether `url` is the URL for the built-in PDF extension.
+ bool IsPdfExtensionUrl(const GURL& url) {
+@@ -183,6 +222,23 @@ bool IsPdfExtensionPrincipal(const content::SecurityPrincipal& principal) {
+ }
+ #endif  // BUILDFLAG(ENABLE_PDF)
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// A Ghost is invisible to an extension not allowed in Incognito, and to Aux's
++// agent except when paired inside a Split-with-Ghost view.
++bool IsGhostHiddenFrom(const Extension& extension,
++                       Profile* extension_profile,
++                       DevToolsAgentHost& agent_host) {
++  content::WebContents* contents = agent_host.GetWebContents();
++  if (extension.id() == util::kAuxAgentExtensionId &&
++      aux::ghost::IsGhostSplitPane(contents)) {
++    return false;
++  }
++  return (aux::ghost::IsGhost(contents) ||
++          aux::ghost::IsGhost(agent_host.GetProcessHost())) &&
++         util::IsGhostHiddenFromExtension(extension.id(), extension_profile);
++}
++#endif
++
+ bool ExtensionMayAttachToTargetProfile(Profile* extension_profile,
+                                        bool allow_incognito_access,
+                                        DevToolsAgentHost& agent_host) {
+@@ -376,6 +432,20 @@ bool ExtensionMayAttachToRenderFrameHost(
+         }
+ #endif  // BUILDFLAG(ENABLE_PDF)
+ 
++        // Another extension's isolated subframe (such as a password manager's
++        // inline autofill iframe) must not prevent attaching to the enclosing
++        // page or detach an existing tab debugger session on revalidation.
++        // Skip only proper descendants (`rfh != render_frame_host`) so direct
++        // attachment and Target auto-attach to the other extension's frame
++        // remain strictly denied.
++        if (rfh != render_frame_host &&
++            (IsOtherExtensionUrl(extension, rfh->GetLastCommittedURL()) ||
++             IsOtherExtensionUrl(extension, rfh->GetSiteInstance()
++                                                ->GetSecurityPrincipal()
++                                                .GetDeprecatedSiteURL()))) {
++          return content::RenderFrameHost::FrameIterationAction::kSkipChildren;
++        }
++
+         if (rfh->GetWebUI()) {
+           *error = manifest_errors::kCannotAccessChromeUrl;
+           result = false;
+@@ -394,6 +464,21 @@ bool ExtensionMayAttachToRenderFrameHost(
+           return content::RenderFrameHost::FrameIterationAction::kStop;
+         }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++        // A Ghost is invisible to an extension not allowed in Incognito, and
++        // to Aux's agent except on paired Split-with-Ghost panes.
++        if (aux::ghost::IsGhost(rfh) &&
++            !(extension.id() == util::kAuxAgentExtensionId &&
++              aux::ghost::IsGhostSplitPane(
++                  content::WebContents::FromRenderFrameHost(rfh))) &&
++            util::IsGhostHiddenFromExtension(extension.id(),
++                                             extension_profile)) {
++          *error = manifest_errors::kCannotAccessPage;
++          result = false;
++          return content::RenderFrameHost::FrameIterationAction::kStop;
++        }
++#endif
++
+         // We check both the last committed URL and the SiteURL because this
+         // method may be called in the middle of a navigation where the SiteURL
+         // has been updated but navigation hasn't committed yet.
+@@ -512,6 +597,12 @@ bool ExtensionMayAttachToAgentHost(const Extension& extension,
+     *error = kRestrictedError;
+     return false;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (IsGhostHiddenFrom(extension, extension_profile, agent_host)) {
++    *error = manifest_errors::kCannotAccessPage;
++    return false;
++  }
++#endif
+   if (WebContents* wc = agent_host.GetWebContents()) {
+     return ExtensionMayAttachToWebContents(extension, extension_profile, *wc,
+                                            error);
+@@ -579,6 +670,334 @@ AttachedClientHosts& GetAttachedClientHosts() {
+   return *attached_client_hosts;
+ }
+ 
++// Included in the existing debugger API TU. No new transport or download policy.
++class AuxDebuggerDownloads final : public base::SupportsUserData::Data,
++                                   public content::DownloadManager::Observer {
++ public:
++  static AuxDebuggerDownloads* Existing(Profile* profile);
++  static AuxDebuggerDownloads* For(Profile* profile);
++  explicit AuxDebuggerDownloads(Profile* profile);
++  ~AuxDebuggerDownloads() override;
++  std::string Capture(content::DevToolsAgentHost* host, base::RepeatingCallback<bool()> guard);
++  base::DictValue List(const std::string& lease);
++  void Read(const base::DictValue& params,
++            base::OnceCallback<void(base::DictValue)> reply);
++  void Release(const std::string& lease, int tab_id,
++               const std::string& target_id,
++               base::OnceCallback<void(base::DictValue)> reply);
++  void OnDownloadCreated(content::DownloadManager* manager,
++                         download::DownloadItem* item) override;
++  void ManagerGoingDown(content::DownloadManager* manager) override;
++ private:
++  struct Item {
++    uintptr_t identity;
++    uint32_t id;
++    double started;
++    std::string url,filename;
++    content::WeakDocumentPtr origin;
++    std::string snapshot,identity_text;
++    int64_t offset=0;
++    bool reading=false;
++  };
++  struct Owner {
++    scoped_refptr<content::DevToolsAgentHost> host;
++    std::string binding,restore;
++    base::RepeatingCallback<bool()> document_guard;
++    base::TimeTicks last_use;
++    int window_id;
++    std::map<std::string,Item> items;
++    int tab_id;
++    std::string target_id;
++    bool closing = false;
++    size_t pending_reads = 0;
++    std::vector<base::OnceCallback<void(base::DictValue)>> release_waiters;
++  };
++  bool Current(const Owner& owner);
++  download::DownloadItem* CurrentItem(const Owner& owner,
++                                      const std::string& guid);
++  void ReadComplete(std::string lease,std::string guid,std::string snapshot,
++                    base::OnceCallback<void(base::DictValue)> reply,
++                    base::DictValue result);
++  void FinishRelease(const std::string& lease);
++  void FailReleases();
++  void Expire();
++  base::RepeatingTimer expiration_;
++  raw_ptr<Profile> profile_;
++  std::map<std::string,Owner> owners_;
++  // Only known owners whose reads have drained become idempotent proof.
++  // Unknown leases never acquire authority from absence or a timer.
++  std::map<std::string,std::pair<int,std::string>> released_;
++  std::deque<std::string> released_order_;
++  base::ScopedObservation<content::DownloadManager,
++                          content::DownloadManager::Observer> observation_{this};
++  base::WeakPtrFactory<AuxDebuggerDownloads> weak_factory_{this};
++};
++namespace {
++const char kAuxDebuggerDownloadsKey[]="aux.component-debugger-downloads";
++// The largest download a lease reads back, in 256 KiB chunks.
++constexpr int64_t kAuxDownloadReadLimit=int64_t{4}*1024*1024*1024;
++base::DictValue AuxDownloadFault() {
++  return base::DictValue().Set("error",base::DictValue().Set("code",-32000)
++      .Set("message","Original native tab download is unavailable"));
++}
++base::DictValue AuxDownloadReleased(const char* status) {
++  return base::DictValue().Set("result", base::DictValue()
++      .Set("released", true).Set("status", status).Set("pendingReads", 0));
++}
++std::string AuxDownloadFileIdentity(const struct stat& st) {
++  if(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<0)return {};
++  return base::NumberToString(st.st_dev)+":"+base::NumberToString(st.st_ino)+":"+
++      base::NumberToString(st.st_size)+":"+base::NumberToString(st.st_mtimespec.tv_sec)+":"+
++      base::NumberToString(st.st_mtimespec.tv_nsec)+":"+base::NumberToString(st.st_ctimespec.tv_sec)+":"+
++      base::NumberToString(st.st_ctimespec.tv_nsec);
++}
++base::DictValue AuxReadDownloadChunk(base::FilePath path,int64_t size,
++                                    int64_t offset,std::string expected) {
++  if(size<0||size>kAuxDownloadReadLimit||offset<0||offset>size)return AuxDownloadFault();
++  base::ScopedFD parent(open("/",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
++  // A configured download folder may be a symlink. Resolve its parent only:
++  // resolving the leaf here would bypass the O_NOFOLLOW check below.
++  const auto canonical_parent=base::MakeAbsoluteFilePath(path.DirName());
++  if(!parent.is_valid()||canonical_parent.empty())return AuxDownloadFault();
++  const auto components=canonical_parent.GetComponents();
++  for(const auto& part:components) {
++    if(part=="/")continue;
++    if(part.empty()||part=="."||part=="..")return AuxDownloadFault();
++    base::ScopedFD next(openat(parent.get(),part.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
++    if(!next.is_valid())return AuxDownloadFault();
++    parent=std::move(next);
++  }
++  const auto leaf=path.BaseName().value();
++  if(leaf.empty()||leaf=="."||leaf=="..")return AuxDownloadFault();
++  base::ScopedFD fd(openat(parent.get(),leaf.c_str(),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC));
++  struct stat before{},after{},named{};
++  if(!fd.is_valid()||fstat(fd.get(),&before)!=0||before.st_size!=size)return AuxDownloadFault();
++  const auto identity=AuxDownloadFileIdentity(before);
++  if(identity.empty()||(!expected.empty()&&identity!=expected))return AuxDownloadFault();
++  base::File file(fd.release());
++  std::vector<uint8_t> bytes(static_cast<size_t>(std::min<int64_t>(256*1024,size-offset)));
++  auto read=file.Read(offset,bytes);
++  if(!read||*read!=bytes.size()||fstat(file.GetPlatformFile(),&after)!=0||
++      fstatat(parent.get(),leaf.c_str(),&named,AT_SYMLINK_NOFOLLOW)!=0||
++      AuxDownloadFileIdentity(after)!=identity||AuxDownloadFileIdentity(named)!=identity)
++    return AuxDownloadFault();
++  return base::DictValue().Set("result",base::DictValue()
++      .Set("identity",identity).Set("data",base::Base64Encode(bytes))
++      .Set("offset",static_cast<double>(offset)).Set("nextOffset",static_cast<double>(offset+bytes.size()))
++      .Set("size",static_cast<double>(size)).Set("eof",offset+bytes.size()==static_cast<uint64_t>(size)));
++}
++}  // namespace
++AuxDebuggerDownloads* AuxDebuggerDownloads::Existing(Profile* profile) {
++  return static_cast<AuxDebuggerDownloads*>(profile->GetUserData(&kAuxDebuggerDownloadsKey));
++}
++AuxDebuggerDownloads* AuxDebuggerDownloads::For(Profile* profile) {
++  auto* existing=Existing(profile);
++  if(existing)return existing;
++  auto owned=std::make_unique<AuxDebuggerDownloads>(profile);auto* result=owned.get();
++  profile->SetUserData(&kAuxDebuggerDownloadsKey,std::move(owned));return result;
++}
++AuxDebuggerDownloads::AuxDebuggerDownloads(Profile* profile):profile_(profile) {
++  observation_.Observe(profile->GetDownloadManager());
++  expiration_.Start(FROM_HERE,base::Minutes(1),this,&AuxDebuggerDownloads::Expire);
++}
++AuxDebuggerDownloads::~AuxDebuggerDownloads() {
++  weak_factory_.InvalidateWeakPtrs();
++  FailReleases();
++}
++bool AuxDebuggerDownloads::Current(const Owner& owner) {
++  if(owner.closing)return false;
++  return (!owner.document_guard || owner.document_guard.Run())&& observation_.IsObserving()&&profile_->IsRegularProfile()&&!profile_->IsOffTheRecord()&&
++      !aux::IsProfileCookieRestorePending(profile_)&&
++      owner.binding==aux::GetProfileCookieBindingEpoch(profile_)&&
++      owner.restore==aux::GetProfileCookieRestoreEpoch(profile_);
++}
++std::string AuxDebuggerDownloads::Capture(content::DevToolsAgentHost* host, base::RepeatingCallback<bool()> guard) {
++  if(!observation_.IsObserving())return {};
++  auto weak=weak_factory_.GetWeakPtr();
++  Expire();
++  if(!weak||!observation_.IsObserving())return {};
++  if(owners_.size()>=256||!host||host->GetBrowserContext()!=profile_||!host->GetWebContents())return {};
++  Owner owner{host,aux::GetProfileCookieBindingEpoch(profile_),aux::GetProfileCookieRestoreEpoch(profile_),std::move(guard),base::TimeTicks::Now(),ExtensionTabUtil::GetWindowIdOfTab(host->GetWebContents()),{},
++      ExtensionTabUtil::GetTabId(host->GetWebContents()),host->GetId(),false,0,{}};
++  if(owner.tab_id<0||owner.target_id.empty()||owner.binding.empty()||owner.restore.empty()||!Current(owner))return {};
++  auto id=base::Uuid::GenerateRandomV4().AsLowercaseString();owners_.emplace(id,std::move(owner));return id;
++}
++void AuxDebuggerDownloads::OnDownloadCreated(content::DownloadManager* manager,download::DownloadItem* item) {
++  if(manager!=observation_.GetSource()||!item||item->GetGuid().empty()||
++      content::DownloadItemUtils::GetBrowserContext(item)!=profile_)return;
++  auto* contents=content::DownloadItemUtils::GetWebContents(item);
++  auto* frame=content::DownloadItemUtils::GetRenderFrameHost(item);
++  if(!contents||!frame||content::WebContents::FromRenderFrameHost(frame)!=contents)return;
++  for(auto& [id,owner]:owners_) {
++    if(!Current(owner)||owner.items.size()>=256)continue;
++    auto* original=owner.host->GetWebContents();
++    if(!original)continue;
++    const auto source_window=ExtensionTabUtil::GetWindowIdOfTab(contents);
++    const bool direct=original==contents;
++    // A popup the tab opened, in the tab's window as it is now (the tab may
++    // have moved since the lease began) or in none.
++    const bool popup=contents->GetFirstWebContentsInLiveOriginalOpenerChain()==original&&
++        (source_window==ExtensionTabUtil::GetWindowIdOfTab(original)||source_window<0);
++    if(!direct&&!popup)continue;
++    owner.last_use=base::TimeTicks::Now();
++    // Retain factual native creation provenance. A completed popup may close
++    // before its file is requested; never replace it with the active page.
++    owner.items.emplace(item->GetGuid(),Item{reinterpret_cast<uintptr_t>(item),item->GetId(),
++        base::Time::Now().InMillisecondsFSinceUnixEpoch(),item->GetURL().spec(),
++        item->GetFileNameToReportUser().AsUTF8Unsafe(),frame->GetWeakDocumentPtr(),{},{},0,false});
++  }
++}
++void AuxDebuggerDownloads::FailReleases() {
++  observation_.Reset();
++  std::vector<base::OnceCallback<void(base::DictValue)>> waiters;
++  for(auto& [lease,owner]:owners_) {
++    owner.closing=true;
++    for(auto& reply:owner.release_waiters)waiters.push_back(std::move(reply));
++    owner.release_waiters.clear();
++  }
++  released_.clear();
++  released_order_.clear();
++  for(auto& reply:waiters)std::move(reply).Run(AuxDownloadFault());
++}
++void AuxDebuggerDownloads::ManagerGoingDown(content::DownloadManager*) {
++  if(!observation_.IsObserving())return;
++  auto weak=weak_factory_.GetWeakPtr();
++  observation_.Reset();
++  FailReleases();
++  if(!weak)return;
++  // An admitted BLOCK_SHUTDOWN read still owns its descriptors. Keep its
++  // owner until the actual reply, without claiming teardown completed it.
++  std::erase_if(owners_,[](const auto& entry){return !entry.second.pending_reads;});
++}
++download::DownloadItem* AuxDebuggerDownloads::CurrentItem(const Owner& owner,const std::string& guid) {
++  auto found=owner.items.find(guid);
++  if(!Current(owner)||found==owner.items.end())return nullptr;
++  auto* item=observation_.GetSource()->GetDownloadByGuid(guid);
++  return item&&reinterpret_cast<uintptr_t>(item)==found->second.identity&&
++      content::DownloadItemUtils::GetBrowserContext(item)==profile_&&!item->IsDangerous()&&
++      !item->GetFileExternallyRemoved()?item:nullptr;
++}
++base::DictValue AuxDebuggerDownloads::List(const std::string& lease) {
++  auto found=owners_.find(lease);if(found==owners_.end()||!Current(found->second))return AuxDownloadFault();
++  found->second.last_use=base::TimeTicks::Now();
++  base::ListValue items;
++  for(const auto& [guid,original]:found->second.items) {
++    auto* item=CurrentItem(found->second,guid);if(!item)continue;
++    items.Append(base::DictValue().Set("guid",guid).Set("downloadId",static_cast<double>(original.id))
++        .Set("startedAt",original.started).Set("url",original.url)
++        .Set("filename",item->GetFileNameToReportUser().AsUTF8Unsafe())
++        .Set("state",item->GetState()==download::DownloadItem::COMPLETE?"complete":
++                     item->GetState()==download::DownloadItem::IN_PROGRESS?"progress":"failed"));
++  }
++  return base::DictValue().Set("result",base::DictValue().Set("items",std::move(items)));
++}
++void AuxDebuggerDownloads::Release(const std::string& lease, int tab_id,
++    const std::string& target_id, base::OnceCallback<void(base::DictValue)> reply) {
++  if(!observation_.IsObserving()) {std::move(reply).Run(AuxDownloadFault());return;}
++  const auto retired=released_.find(lease);
++  if(retired!=released_.end()&&retired->second==std::make_pair(tab_id,target_id)) {
++    std::move(reply).Run(AuxDownloadReleased("already-absent"));return;
++  }
++  auto found=owners_.find(lease);
++  if(found==owners_.end()||found->second.tab_id!=tab_id||
++      found->second.target_id!=target_id||found->second.release_waiters.size()>=16) {
++    std::move(reply).Run(AuxDownloadFault());return;
++  }
++  // Close admission before waiting, independently of the debugger/document.
++  found->second.closing=true;
++  found->second.release_waiters.push_back(std::move(reply));
++  FinishRelease(lease);
++}
++void AuxDebuggerDownloads::FinishRelease(const std::string& lease) {
++  auto found=owners_.find(lease);
++  if(found==owners_.end()||!found->second.closing||found->second.pending_reads)return;
++  auto owner=std::move(found->second);
++  owners_.erase(found);
++  if(!observation_.IsObserving()) {
++    for(auto& reply:owner.release_waiters)std::move(reply).Run(AuxDownloadFault());
++    return;
++  }
++  if(released_order_.size()>=512) {
++    released_.erase(released_order_.front());released_order_.pop_front();
++  }
++  released_.emplace(lease,std::make_pair(owner.tab_id,owner.target_id));
++  released_order_.push_back(lease);
++  for(auto& reply:owner.release_waiters)
++    std::move(reply).Run(AuxDownloadReleased("released"));
++}
++void AuxDebuggerDownloads::Read(const base::DictValue& params,base::OnceCallback<void(base::DictValue)> reply) {
++  const auto* lease=params.FindString("lease");const auto* guid=params.FindString("guid");
++  auto found=lease?owners_.find(*lease):owners_.end();
++  auto* item=found!=owners_.end()&&guid?CurrentItem(found->second,*guid):nullptr;
++  auto offset=params.FindDouble("offset");const auto* snapshot=params.FindString("snapshot");
++  if(!item||item->GetState()!=download::DownloadItem::COMPLETE||item->GetTargetFilePath().empty()||
++      !offset||*offset<0||*offset>kAuxDownloadReadLimit||*offset!=std::floor(*offset)){
++    std::move(reply).Run(AuxDownloadFault());return;
++  }
++  found->second.last_use=base::TimeTicks::Now();
++  auto& original=found->second.items.at(*guid);
++  if(original.reading||*offset!=original.offset||
++      (original.offset&&(!snapshot||*snapshot!=original.snapshot))){std::move(reply).Run(AuxDownloadFault());return;}
++  if(original.snapshot.empty())original.snapshot=base::Uuid::GenerateRandomV4().AsLowercaseString();
++  original.reading=true;
++  ++found->second.pending_reads;
++  auto callbacks=base::SplitOnceCallback(std::move(reply));
++  if(!base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE,{base::MayBlock(),base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++      base::BindOnce(AuxReadDownloadChunk,item->GetTargetFilePath(),item->GetReceivedBytes(),original.offset,original.identity_text),
++      base::BindOnce(&AuxDebuggerDownloads::ReadComplete,weak_factory_.GetWeakPtr(),*lease,*guid,original.snapshot,std::move(callbacks.first)))) {
++    // A rejected post definitely never ran and acquired no descriptors.
++    original.reading=false;
++    --found->second.pending_reads;
++    std::move(callbacks.second).Run(AuxDownloadFault());
++  }
++}
++void AuxDebuggerDownloads::ReadComplete(std::string lease,std::string guid,std::string snapshot,
++    base::OnceCallback<void(base::DictValue)> reply,base::DictValue result) {
++  auto owner=owners_.find(lease);
++  CHECK(owner!=owners_.end());
++  CHECK(owner->second.pending_reads>0);
++  --owner->second.pending_reads;
++  auto original=owner->second.items.find(guid);
++  CHECK(original!=owner->second.items.end());
++  original->second.reading=false;
++  auto* item=CurrentItem(owner->second,guid);
++  auto* body=result.FindDict("result");
++  if(!item||item->GetState()!=download::DownloadItem::COMPLETE||!body) {
++    result=AuxDownloadFault();
++  } else {
++    const auto* identity=body->FindString("identity");auto next=body->FindDouble("nextOffset");
++    auto& state=original->second;
++    if(state.snapshot!=snapshot||!identity||!next||(!state.identity_text.empty()&&state.identity_text!=*identity)) {
++      result=AuxDownloadFault();
++    } else {
++      state.identity_text=*identity;state.offset=static_cast<int64_t>(*next);
++      body->Remove("identity");body->Set("snapshot",snapshot);
++    }
++  }
++  // AuxReadDownloadChunk has returned: its ScopedFD/File destructors have
++  // closed the descriptors on the worker sequence. Detach was never this signal.
++  auto weak=weak_factory_.GetWeakPtr();
++  std::move(reply).Run(std::move(result));
++  if(weak)weak->FinishRelease(lease);
++}
++
++void AuxDebuggerDownloads::Expire() {
++  std::vector<std::string> retired;
++  for(auto& [lease,owner]:owners_) {
++    if(!owner.closing&&(!Current(owner)||base::TimeTicks::Now()-owner.last_use>base::Minutes(15))) {
++      owner.closing=true;
++    }
++    // Share the exact release fence: a timer closes admission, while only a
++    // known owner with zero admitted reads can become terminal proof.
++    if(owner.closing&&!owner.pending_reads)retired.push_back(lease);
++  }
++  auto weak=weak_factory_.GetWeakPtr();
++  for(const auto& lease:retired) {
++    if(!weak)return;
++    weak->FinishRelease(lease);
++  }
++}
++
+ class ExtensionDevToolsClientHost : public content::DevToolsAgentHostClient,
+                                     public ExtensionRegistryObserver,
+                                     public ProfileObserver {
+@@ -609,6 +1028,9 @@ class ExtensionDevToolsClientHost : public content::DevToolsAgentHostClient,
+   void CreateWarningInfobar();
+ #endif
+   const ExtensionId& extension_id() { return extension_->id(); }
++  bool IsTrustedAuxAgent() const {
++    return util::IsTrustedAuxAgentExtension(extension_.get());
++  }
+   DevToolsAgentHost* agent_host() { return agent_host_.get(); }
+   void RespondDetachedToPendingRequests();
+   void Close();
+@@ -627,7 +1049,9 @@ class ExtensionDevToolsClientHost : public content::DevToolsAgentHostClient,
+   bool MayAttachToRenderFrameHost(
+       content::RenderFrameHost* render_frame_host) override;
+   bool MayAttachToURL(const GURL& url, bool is_webui) override;
++  bool MayStayAttachedForSubframeNavigation(const GURL& url) override;
+   bool IsTrusted() override;
++  bool MayUseAuxDocumentCapabilities() override;
+   bool MayReadLocalFiles() override;
+   bool MayWriteLocalFiles() override;
+   std::optional<url::Origin> GetNavigationInitiatorOrigin() override;
+@@ -681,7 +1105,9 @@ class ExtensionDevToolsClientHost : public content::DevToolsAgentHostClient,
+   std::set<std::string> suppressed_target_ids_;
+ 
+   base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
++  base::RepeatingCallback<bool()> aux_download_document_guard_;
+   base::WeakPtrFactory<ExtensionDevToolsClientHost> weak_factory_{this};
++  base::WeakPtrFactory<ExtensionDevToolsClientHost> aux_download_weak_{this};
+ };
+ 
+ ExtensionDevToolsClientHost::ExtensionDevToolsClientHost(
+@@ -720,10 +1146,12 @@ bool ExtensionDevToolsClientHost::Attach() {
+ 
+   // We allow policy-installed extensions to circumvent the normal
+   // infobar warning. See crbug.com/41302695.
++  // Aux's own extension shows Stop and the tab-row mark instead of the bar.
+   const bool suppress_warning =
+       base::CommandLine::ForCurrentProcess()->HasSwitch(
+           ::switches::kSilentDebuggerExtensionAPI) ||
+-      Manifest::IsPolicyLocation(extension_->location());
++      Manifest::IsPolicyLocation(extension_->location()) ||
++      util::IsTrustedAuxAgentExtension(extension_.get());
+ 
+   if (!suppress_warning) {
+ #if BUILDFLAG(IS_ANDROID)
+@@ -862,12 +1290,87 @@ void ExtensionDevToolsClientHost::SendMessageToBackend(
+ 
+   base::DictValue protocol_request;
+   int request_id = ++last_request_id_;
++  if (method == "Aux.beginDownloads" || method == "Aux.listOwnedDownloads" ||
++      method == "Aux.readOwnedDownload") {
++    auto refuse = [&]() {
++      auto result = AuxDownloadFault(); result.Set("id", request_id);
++      function->SendResponseBody(base::Value(std::move(result)));
++    };
++    if (!MayUseAuxDocumentCapabilities() || session_id.has_value() || !command_params) {
++      refuse(); return;
++    }
++    const auto& params = command_params->additional_properties;
++    if (const auto* marker = params.Find("__auxDocumentCapability")) {
++      const auto* token = marker->GetIfString();
++      auto* delegate = static_cast<content::DevToolsManagerDelegate*>(ChromeDevToolsManagerDelegate::GetInstance());
++      if (!token || token->empty() || token->size() > 64 || !delegate) { refuse(); return; }
++      auto guard = delegate->GetAuxDocumentCommandGuard(agent_host_.get(), *token);
++      if (!guard || !guard.Run()) { refuse(); return; }
++      aux_download_document_guard_ = std::move(guard);
++    }
++    if (aux_download_document_guard_ && !aux_download_document_guard_.Run()) { refuse(); return; }
++    auto* downloads = AuxDebuggerDownloads::For(profile_);
++    base::DictValue result;
++    const auto* lease = params.FindString("lease");
++    if (method == "Aux.beginDownloads") {
++      auto captured = downloads->Capture(agent_host_.get(), aux_download_document_guard_);
++      if (captured.empty()) { refuse(); return; }
++      result.Set("result", base::DictValue().Set("lease", captured));
++    } else if (!lease || lease->empty()) { refuse(); return;
++    } else if (method == "Aux.listOwnedDownloads") {
++      result = downloads->List(*lease);
++    } else {
++      downloads->Read(params, base::BindOnce(
++          [](base::WeakPtr<ExtensionDevToolsClientHost> host,
++             scoped_refptr<DebuggerSendCommandFunction> retained, int id,
++             base::RepeatingCallback<bool()> guard, base::DictValue body) {
++            // Detach requests cancellation; the original promise settles only
++            // after the actual file read has closed its descriptors.
++            if (!host) { retained->SendDetachedError(); return; }
++            if (guard && !guard.Run()) body = AuxDownloadFault();
++            body.Set("id", id);
++            retained->SendResponseBody(base::Value(std::move(body)));
++          }, aux_download_weak_.GetWeakPtr(), base::WrapRefCounted(function),
++          request_id, aux_download_document_guard_));
++      return;
++    }
++    result.Set("id", request_id); function->SendResponseBody(base::Value(std::move(result))); return;
++  }
+   pending_requests_[request_id] = function;
+   protocol_request.Set("id", request_id);
+   protocol_request.Set("method", method);
+   if (command_params) {
+-    protocol_request.Set("params",
+-                         command_params->additional_properties.Clone());
++    auto params = command_params->additional_properties.Clone();
++#if BUILDFLAG(ENABLE_PRINT_PREVIEW)
++    if (method == "Page.enable" && !session_id &&
++        params.FindBool("__auxAgentPopup").value_or(false) &&
++        !params.contains("__auxDocumentCapability") &&
++        MayUseAuxDocumentCapabilities()) {
++      params.Remove("__auxAgentPopup");
++      auto* contents = agent_host_->GetWebContents();
++      auto* manager =
++          contents ? printing::PrintViewManager::FromWebContents(contents)
++                   : nullptr;
++      if (manager) {
++        auto weak = weak_factory_.GetWeakPtr();
++        manager->AttachAuxPopup(base::BindRepeating(
++            [](base::WeakPtr<ExtensionDevToolsClientHost> client) {
++              return !!client;
++            },
++            weak));
++        if (!weak) {
++          return;
++        }
++      }
++    }
++#endif
++    // Preserve even malformed markers: the original strict document guard
++    // must refuse them, never reinterpret their removal as an unguarded call.
++    if (const auto* capability = params.Find("__auxDocumentCapability")) {
++      protocol_request.Set("auxDocumentCapability", capability->Clone());
++      params.Remove("__auxDocumentCapability");
++    }
++    protocol_request.Set("params", std::move(params));
+   }
+   if (session_id.has_value()) {
+     protocol_request.Set("sessionId", session_id.value());
+@@ -1128,10 +1631,22 @@ bool ExtensionDevToolsClientHost::MayAttachToURL(const GURL& url,
+                                            &error);
+ }
+ 
++bool ExtensionDevToolsClientHost::MayStayAttachedForSubframeNavigation(
++    const GURL& url) {
++  return IsOtherExtensionUrl(*extension_, url) &&
++         (!url.inner_url() ||
++          IsOtherExtensionUrl(*extension_, *url.inner_url()));
++}
++
+ bool ExtensionDevToolsClientHost::IsTrusted() {
+   return ExtensionIsTrusted(*extension_);
+ }
+ 
++bool ExtensionDevToolsClientHost::MayUseAuxDocumentCapabilities() {
++  return util::IsTrustedAuxAgentExtension(extension_.get()) &&
++         profile_->IsRegularProfile() && !profile_->IsOffTheRecord();
++}
++
+ bool ExtensionDevToolsClientHost::MayReadLocalFiles() {
+   return util::AllowFileAccess(extension_->id(), profile_);
+ }
+@@ -1263,9 +1778,14 @@ std::string DebuggerFunction::FormatErrorMessage(const std::string& format) {
+ bool DebuggerFunction::InitAgentHost(std::string* error) {
+   if (debuggee_.tab_id) {
+     WebContents* web_contents = nullptr;
++    bool allow_ghost_split_pane = false;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    allow_ghost_split_pane =
++        extension() && extension()->id() == util::kAuxAgentExtensionId;
++#endif
+     bool result = ExtensionTabUtil::GetTabById(
+         *debuggee_.tab_id, browser_context(), include_incognito_information(),
+-        &web_contents);
++        &web_contents, allow_ghost_split_pane);
+     if (result && web_contents) {
+       if (!ExtensionMayAttachToWebContents(
+               *extension(), Profile::FromBrowserContext(browser_context()),
+@@ -1353,6 +1873,15 @@ bool DebuggerFunction::InitClientHost(std::string* error) {
+   return true;
+ }
+ 
++bool IsAuxAgentDebugging(const content::WebContents& contents) {
++  return std::ranges::any_of(
++      GetAttachedClientHosts(), [&contents](ExtensionDevToolsClientHost* host) {
++        return host->IsTrustedAuxAgent() &&
++               host->agent_host() &&
++               host->agent_host()->GetWebContents() == &contents;
++      });
++}
++
+ ExtensionDevToolsClientHost* DebuggerFunction::FindClientHost() {
+   if (!agent_host_.get()) {
+     return nullptr;
+@@ -1478,6 +2007,31 @@ ExtensionFunction::ResponseAction DebuggerSendCommandFunction::Run() {
+   EXTENSION_FUNCTION_VALIDATE(params);
+ 
+   DebuggeeFromDebuggerSession(debuggee_, params->target);
++  if(params->method=="Aux.releaseDownloads") {
++    // Cleanup only: never resolve/create a target or borrow another debugger.
++    auto* profile=Profile::FromBrowserContext(browser_context());
++    const auto& target=params->target;
++    const auto* properties=params->command_params?&params->command_params->additional_properties:nullptr;
++    const auto* lease=properties?properties->FindString("lease"):nullptr;
++    const auto* target_id=properties?properties->FindString("targetId"):nullptr;
++    if(!util::IsTrustedAuxAgentExtension(extension())||!profile||
++        !profile->IsRegularProfile()||profile->IsOffTheRecord()||
++        !target.tab_id||*target.tab_id<0||target.target_id||target.extension_id||target.session_id||
++        !properties||properties->size()!=2||!lease||lease->empty()||lease->size()>64||
++        lease->find('\0')!=std::string::npos||!target_id||target_id->empty()||
++        target_id->size()>128||target_id->find('\0')!=std::string::npos) {
++      SendResponseBody(base::Value(AuxDownloadFault()));return AlreadyResponded();
++    }
++    auto* downloads=AuxDebuggerDownloads::Existing(profile);
++    if(!downloads) {
++      SendResponseBody(base::Value(AuxDownloadFault()));return AlreadyResponded();
++    }
++    downloads->Release(*lease,*target.tab_id,*target_id,base::BindOnce(
++        [](scoped_refptr<DebuggerSendCommandFunction> retained,base::DictValue body) {
++          retained->SendResponseBody(base::Value(std::move(body)));
++        },base::WrapRefCounted(this)));
++    return did_respond()?AlreadyResponded():RespondLater();
++  }
+   std::string error;
+   if (!InitClientHost(&error)) {
+     return RespondNow(Error(std::move(error)));
+@@ -1597,6 +2151,11 @@ ExtensionFunction::ResponseAction DebuggerGetTargetsFunction::Run() {
+         web_contents && web_contents->IsPrivileged()) {
+       continue;
+     }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (extension() && IsGhostHiddenFrom(*extension(), profile, *host)) {
++      continue;
++    }
++#endif
+     if (host->GetType() == DevToolsAgentHost::kTypeGuest && extension()) {
+       std::string error;
+       if (auto* wc = host->GetWebContents();

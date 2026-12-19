@@ -1,0 +1,22 @@
+diff --git a/chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_page_action_controller.cc b/chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_page_action_controller.cc
+index 0a5e9cce40424b65d14d006a59c8d22b7f130e46..f8e4037832510b7d9a4cec65d321c95cc74b1cdf 100644
+--- a/chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_page_action_controller.cc
++++ b/chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_page_action_controller.cc
+@@ -194,6 +194,17 @@ void CookieControlsPageActionController::OnDidActivate(
+   if (!controller) {
+     return;
+   }
++  // Real TabModels can move between the active and cached workspace windows.
++  // Resolve both the controller AND bubble close source from the actual new
++  // window on activation, instead of keeping Init's original coordinator.
++  bubble_will_close_subscription_ =
++      bubble_delegate_->RegisterBubbleClosingCallback(base::BindRepeating(
++          &CookieControlsPageActionController::OnBubbleClosed,
++          base::Unretained(this)));
++  if (controller_observation_.IsObserving() &&
++      controller_observation_.GetSource() != controller) {
++    controller_observation_.Reset();
++  }
+   if (!controller_observation_.IsObserving()) {
+     controller_observation_.Observe(controller);
+   }

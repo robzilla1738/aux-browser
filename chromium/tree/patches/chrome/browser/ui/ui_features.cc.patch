@@ -1,0 +1,172 @@
+diff --git a/chrome/browser/ui/ui_features.cc b/chrome/browser/ui/ui_features.cc
+index 3956b9f46693670ce284b88e769ccdeafafbc25f..1e83832f03b7867f0f14ec6ec0abf08a056eade2 100644
+--- a/chrome/browser/ui/ui_features.cc
++++ b/chrome/browser/ui/ui_features.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/ui_features.h"
+ 
+ #include "base/feature_list.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+@@ -17,6 +18,22 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "ui/base/ui_base_features.h"
+ 
++#if !BUILDFLAG(IS_ANDROID)
++namespace {
++
++bool IsWebUIToolbarSupported() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The Aux frame, profile switching and extension controls are native
++  // Views. Upstream field trials must not replace only parts of that toolbar.
++  return false;
++#else
++  return true;
++#endif
++}
++
++}  // namespace
++#endif  // !BUILDFLAG(IS_ANDROID)
++
+ namespace features {
+ 
+ // Enables the migration of browser commands to Action API.
+@@ -100,7 +117,7 @@ BASE_FEATURE(kKeyboardLockHeldEscExitsTabFullscreen,
+ BASE_FEATURE(kLinuxPerProfileAppId, base::FEATURE_DISABLED_BY_DEFAULT);
+ #endif
+ 
+-BASE_FEATURE(kTabStripDeclutter, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kTabStripDeclutter, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE_PARAM(bool,
+                    kTabStripDeclutterActiveTabCloseHideEnabled,
+                    &kTabStripDeclutter,
+@@ -353,7 +370,7 @@ BASE_FEATURE(kNewTabButtonContextMenu, base::FEATURE_ENABLED_BY_DEFAULT);
+ // Enables preview images in tab-hover cards.
+ // https://crbug.com/41439486
+ BASE_FEATURE(kTabHoverCardImages,
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(ENABLE_AUX_BROWSER)
+              base::FEATURE_DISABLED_BY_DEFAULT
+ #else
+              base::FEATURE_ENABLED_BY_DEFAULT
+@@ -449,61 +466,71 @@ BASE_FEATURE(kWebUIMediaButton, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kWebUIGlicButton, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ bool IsWebUIReloadButtonEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUIReloadButton));
+ }
+ 
+ bool IsWebUIHomeButtonEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUIHomeButton));
+ }
+ 
+ bool IsWebUIBatterySaverButtonEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUIBatterySaverButton));
+ }
+ 
+ bool IsWebUIAppMenuButtonEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUIAppMenuButton));
+ }
+ 
+ bool IsWebUIBackForwardButtonEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUIBackForwardButton));
+ }
+ 
+ bool IsWebUIPinnedToolbarActionsEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUIPinnedToolbarActions));
+ }
+ 
+ bool IsWebUIExtensionsContainerEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUIExtensionsContainer));
+ }
+ 
+ bool IsWebUISplitTabsButtonEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUISplitTabsButton));
+ }
+ 
+ bool IsWebUIAvatarButtonEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUIAvatarButton));
+ }
+ 
+ bool IsWebUIMediaButtonEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUIMediaButton));
+ }
+@@ -515,14 +542,16 @@ bool IsWebUIGlicButtonEnabled() {
+ }
+ 
+ bool IsWebUIPerformanceInterventionButtonEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(
+               features::kWebUIPerformanceInterventionButton));
+ }
+ 
+ bool IsWebUILocationBarEnabled() {
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (base::FeatureList::IsEnabled(features::kWebUIToolbar) ||
+           base::FeatureList::IsEnabled(features::kWebUILocationBar));
+ }
+@@ -530,7 +559,8 @@ bool IsWebUILocationBarEnabled() {
+ bool IsWebUIToolbarEnabled() {
+   // Checking features::kInitialWebUI first is a minor optimization, since all
+   // other methods return false if it is disabled.
+-  return base::FeatureList::IsEnabled(features::kInitialWebUI) &&
++  return IsWebUIToolbarSupported() &&
++         base::FeatureList::IsEnabled(features::kInitialWebUI) &&
+          (IsWebUIReloadButtonEnabled() || IsWebUISplitTabsButtonEnabled() ||
+           IsWebUIHomeButtonEnabled() || IsWebUILocationBarEnabled() ||
+           IsWebUIBackForwardButtonEnabled() ||
+@@ -545,6 +575,7 @@ bool IsWebUIToolbarEnabled() {
+ bool IsWebUIToolbarFullyEnabled() {
+   // The first block is an optimization, and is not needed for correctness.
+   return (base::FeatureList::IsEnabled(features::kWebUIToolbar) &&
++          IsWebUIToolbarSupported() &&
+           base::FeatureList::IsEnabled(features::kInitialWebUI)) ||
+          (IsWebUIReloadButtonEnabled() && IsWebUISplitTabsButtonEnabled() &&
+           IsWebUIHomeButtonEnabled() && IsWebUILocationBarEnabled() &&

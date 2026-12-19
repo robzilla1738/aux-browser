@@ -1,0 +1,106 @@
+diff --git a/content/browser/media/session/media_session_impl.h b/content/browser/media/session/media_session_impl.h
+index 41ef57c62314ba9eb8adda92934daa1f7510ae04..0274a6b396e53e588784f02e4ee85a012832e448 100644
+--- a/content/browser/media/session/media_session_impl.h
++++ b/content/browser/media/session/media_session_impl.h
+@@ -5,8 +5,10 @@
+ #ifndef CONTENT_BROWSER_MEDIA_SESSION_MEDIA_SESSION_IMPL_H_
+ #define CONTENT_BROWSER_MEDIA_SESSION_MEDIA_SESSION_IMPL_H_
+ 
++#include "base/unguessable_token.h"
+ #include <stddef.h>
+ 
++#include <cstdint>
+ #include <map>
+ #include <optional>
+ #include <set>
+@@ -27,6 +29,7 @@
+ #include "content/public/browser/page_user_data.h"
+ #include "content/public/browser/presentation_observer.h"
+ #include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents_user_data.h"
+ #include "media/base/picture_in_picture_events_info.h"
+ #include "mojo/public/cpp/bindings/receiver_set.h"
+@@ -180,6 +183,14 @@ class MediaSessionImpl : public MediaSession,
+   CONTENT_EXPORT void RemovePlayer(MediaSessionPlayerObserver* observer,
+                                    int player_id) override;
+ 
++  // A video playing without sound (muted, or with no sound track) holds no
++  // place in the session, but it may still float in automatic
++  // picture-in-picture as its tab is left, which then makes it a player.
++  // Called as it starts, pauses and ends.
++  CONTENT_EXPORT void SetSilentVideo(MediaSessionPlayerObserver* observer,
++                                     int player_id,
++                                     bool in_progress);
++
+   // Called when a player is paused in the content.
+   // If the paused player is the last player, we suspend the MediaSession.
+   // Otherwise, the paused player will be removed from the MediaSession.
+@@ -293,6 +304,14 @@ class MediaSessionImpl : public MediaSession,
+   // Automatically enter picture-in-picture from a non-user source (e.g. in
+   // reaction to content being hidden).
+   void EnterAutoPictureInPicture() override;
++  void EnterAutoPictureInPictureWithEligibility(
++      base::RepeatingCallback<bool()> eligible) override;
++
++  // Consumes only the matching automatic ticket. The returned check must run
++  // at the native effect boundary, after any queued renderer work.
++  CONTENT_EXPORT base::OnceCallback<bool()> TakeAutoPictureInPictureAuthority(
++      const base::UnguessableToken& token, RenderFrameHost* frame,
++      uint32_t player_id);
+ 
+   // Save the current video frame.
+   void SaveVideoFrame() override;
+@@ -583,6 +602,38 @@ class MediaSessionImpl : public MediaSession,
+   // is registered by the browser (the user did not provide an
+   // `enterpictureinpicture` action handler).
+   void MaybeEnterBrowserInitiatedAutomaticPictureInPicture();
++  struct AutoPipCandidate {
++    PlayerIdentifier player;
++    gfx::Size size;
++  };
++  bool IsAutoPipPlayerEligible(const PlayerIdentifier& player) const;
++  bool IsAutoPipPlayerPlaying(const PlayerIdentifier& player) const;
++  std::vector<PlayerIdentifier> AutoPipCandidates() const;
++  void SelectAutoPipPlayer(base::RepeatingCallback<bool()> eligible);
++  void AutoPipPlayerSizesReady(
++      uint64_t generation, WeakDocumentPtr document,
++      base::RepeatingCallback<bool()> eligible,
++      std::vector<AutoPipCandidate> candidates);
++  void AutoPipPlayerRevalidated(
++      uint64_t generation, WeakDocumentPtr document,
++      base::RepeatingCallback<bool()> eligible,
++      PlayerIdentifier player, gfx::Size expected_size, gfx::Size current_size);
++  void CancelAutoPipSelection(uint64_t generation);
++  struct AutoPipAuthority {
++    base::UnguessableToken token;
++    std::optional<PlayerIdentifier> player;
++    bool registered_handler;
++    WeakDocumentPtr document;
++    uint64_t generation;
++    base::TimeTicks deadline;
++    base::RepeatingCallback<bool()> eligible;
++  };
++  bool CheckAutoPipAuthority(const AutoPipAuthority& authority);
++  bool IsAutoPipAuthorityPlayerCurrent(const AutoPipAuthority& authority) const;
++  std::optional<AutoPipAuthority> auto_pip_authority_;
++  base::TimeTicks auto_pip_selection_deadline_;
++  uint64_t auto_pip_generation_ = 0;
++  base::OneShotTimer auto_pip_selection_timer_;
+ 
+   // Records the UKM for browser-initiated automatic picture-in-picture.
+   void RecordBrowserInitiatedAutomaticPictureInPictureUkm(bool is_dry_run);
+@@ -630,6 +681,13 @@ class MediaSessionImpl : public MediaSession,
+   // players are also restored to |normal_players_|.
+   base::flat_set<PlayerIdentifier> hidden_players_;
+ 
++  // Videos in progress without sound, outside the session: candidates for
++  // automatic picture-in-picture only (SetSilentVideo).
++  base::flat_set<PlayerIdentifier> silent_videos_;
++  // Whether the last actions offered browser-initiated automatic
++  // picture-in-picture.
++  bool browser_auto_pip_offered_ = false;
++
+   State audio_focus_state_ = State::INACTIVE;
+   MediaSession::SuspendType suspend_type_;
+ 

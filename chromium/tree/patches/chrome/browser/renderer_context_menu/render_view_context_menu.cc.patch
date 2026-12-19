@@ -1,0 +1,316 @@
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04fa164c0a 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -3,6 +3,22 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++#include "extensions/browser/extension_util.h"
++#endif
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_preview/aux_ghost.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_ingress.h"
++#include "chrome/browser/ui/views/frame/aux_clean_link.h"
++#include "chrome/browser/ui/views/frame/aux_smart_copy.h"
++#include "chrome/browser/ui/views/frame/aux_smart_paste.h"
++#endif
+ 
+ #include <stddef.h>
+ 
+@@ -1099,6 +1115,14 @@ bool HasSearchProviderItem(const ui::SimpleMenuModel& menu_model) {
+              .has_value();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool IsAuxSmartCopyCommand(int id) {
++  return id == aux::kCopyTableCommand ||
++         id == aux::kCopyTableMarkdownCommand ||
++         id == aux::kCopyTableCsvCommand || id == aux::kCopyTableJsonCommand ||
++         id == aux::kCopyCodeCommand;
++}
++#endif
+ }  // namespace
+ 
+ // static
+@@ -1153,9 +1177,29 @@ RenderViewContextMenu::RenderViewContextMenu(
+           browser_context_,
+           this,
+           &menu_model_,
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++          base::BindRepeating(
++              [](content::BrowserContext* browser_context,
++                 bool is_ghost,
++                 const content::ContextMenuParams& params,
++                 const extensions::MenuItem* item) {
++                if (is_ghost &&
++                    extensions::util::IsGhostHiddenFromExtension(
++                        item->extension_id(), browser_context)) {
++                  return false;
++                }
++                return extensions::context_menu_helpers::MenuItemMatchesParams(
++                    params, item);
++              },
++              browser_context_,
++              aux::ghost::IsGhost(source_web_contents_),
++              params_)
++#else
+           base::BindRepeating(
+               extensions::context_menu_helpers::MenuItemMatchesParams,
+-              params_)),
++              params_)
++#endif
++          ),
+       current_url_(render_frame_host.GetLastCommittedURL()),
+       main_frame_url_(render_frame_host.GetMainFrame()->GetLastCommittedURL()),
+       profile_link_submenu_model_(this),
+@@ -1278,7 +1322,13 @@ void RenderViewContextMenu::WriteURLToClipboard(const GURL& url, int id) {
+       ui::ClipboardBuffer::kCopyPaste,
+       CreateDataEndpoint(/*notify_if_restricted=*/true));
+   scw.SetDataSourceURL(main_frame_url_, current_url_);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  const GURL copied =
++      id == IDC_CONTENT_CONTEXT_COPYLINKLOCATION ? aux::CleanLink(url) : url;
++  scw.WriteText(FormatURLForClipboard(copied));
++#else
+   scw.WriteText(FormatURLForClipboard(url));
++#endif
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+   if (id == IDC_CONTENT_CONTEXT_COPYLINKLOCATION &&
+@@ -1465,6 +1515,10 @@ void RenderViewContextMenu::InitMenu() {
+     AppendLinkToTextItems();
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  AppendAuxSmartCopyItems();
++#endif
++
+   if (content_type_->SupportsGroup(
+           ContextMenuContentType::ITEM_GROUP_EXISTING_LINK_TO_TEXT)) {
+     AppendLinkToTextItems();
+@@ -1692,6 +1746,13 @@ const TemplateURL* RenderViewContextMenu::GetImageSearchProvider() const {
+     return nullptr;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Searching Google by image is Google Lens, which Aux doesn't offer.
++  if (search::DefaultSearchProviderIsGoogle(GetProfile())) {
++    return nullptr;
++  }
++#endif
++
+   // TODO(b/266624865): Image Search items do not function correctly when
+   // |GetBrowser| returns nullptr, as is the case for a context menu in the
+   // side panel, so for now we do not append image items in that case.
+@@ -1728,6 +1789,16 @@ std::u16string RenderViewContextMenu::GetImageSearchProviderName(
+ }
+ 
+ void RenderViewContextMenu::RecordUsedItem(int id) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (id == aux::preview::kPeekLinkCommand ||
++      id == aux::preview::kGhostLinkCommand ||
++      id == aux::preview::kGhostSplitLinkCommand ||
++      id == aux::kSmartPasteContextCommand ||
++      IsAuxSmartCopyCommand(id)) {
++    return;
++  }
++#endif
++
+   // Log general ID.
+ 
+   int enum_id =
+@@ -1843,6 +1914,16 @@ void RenderViewContextMenu::RecordUsedItem(int id) {
+ }
+ 
+ void RenderViewContextMenu::RecordShownItem(int id, bool is_submenu) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (id == aux::preview::kPeekLinkCommand ||
++      id == aux::preview::kGhostLinkCommand ||
++      id == aux::preview::kGhostSplitLinkCommand ||
++      id == aux::kSmartPasteContextCommand ||
++      IsAuxSmartCopyCommand(id)) {
++    return;
++  }
++#endif
++
+   // The "RenderViewContextMenu.Shown" histogram is not recorded for submenus.
+   if (is_submenu) {
+     return;
+@@ -1977,7 +2058,56 @@ void RenderViewContextMenu::AppendDevtoolsForUnpackedExtensions() {
+                                   IDS_CONTENT_CONTEXT_INSPECTBACKGROUNDPAGE);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void RenderViewContextMenu::AppendAuxSmartCopyItems() {
++  if (params_.is_editable || !GetBrowser() ||
++      (!params_.is_in_code_block && !params_.is_in_table)) {
++    return;
++  }
++  menu_model_.AddSeparator(ui::NORMAL_SEPARATOR);
++  if (params_.is_in_code_block) {
++    menu_model_.AddItem(aux::kCopyCodeCommand,
++                        l10n_util::GetStringUTF16(IDS_AUX_COPY_CODE));
++  }
++  if (params_.is_in_table) {
++    aux_copy_table_submenu_model_.AddItem(
++        aux::kCopyTableMarkdownCommand,
++        l10n_util::GetStringUTF16(IDS_AUX_COPY_TABLE_MARKDOWN));
++    aux_copy_table_submenu_model_.AddItem(
++        aux::kCopyTableCsvCommand,
++        l10n_util::GetStringUTF16(IDS_AUX_COPY_TABLE_CSV));
++    aux_copy_table_submenu_model_.AddItem(
++        aux::kCopyTableJsonCommand,
++        l10n_util::GetStringUTF16(IDS_AUX_COPY_TABLE_JSON));
++    menu_model_.AddSubMenu(aux::kCopyTableCommand,
++                           l10n_util::GetStringUTF16(IDS_AUX_COPY_TABLE_AS),
++                           &aux_copy_table_submenu_model_);
++  }
++}
++#endif
++
+ void RenderViewContextMenu::AppendLinkItems() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (params_.link_url.SchemeIsHTTPOrHTTPS() && !params_.link_url.has_username() &&
++      !params_.link_url.has_password() && !aux::ghost::IsGhost(source_web_contents_) &&
++      aux::preview::CanOpenQuick(GetBrowser()))
++    menu_model_.AddItem(aux::preview::kPeekLinkCommand,
++                        l10n_util::GetStringUTF16(IDS_AUX_PEEK_OPEN_LINK));
++  // The link in a clean room, signed out of everything (aux_ghost.h).
++  if (params_.link_url.SchemeIsHTTPOrHTTPS() && !params_.link_url.has_username() &&
++      !params_.link_url.has_password() && aux::preview::CanOpenGhost(GetBrowser())) {
++    menu_model_.AddItem(aux::preview::kGhostLinkCommand,
++                        l10n_util::GetStringUTF16(IDS_AUX_GHOST_OPEN_LINK));
++    auto* source_tab =
++        tabs::TabInterface::MaybeGetFromContents(source_web_contents_);
++    if (aux::preview::CanSplitWithGhost(GetBrowser(), source_tab,
++                                        params_.link_url)) {
++      menu_model_.AddItem(aux::preview::kGhostSplitLinkCommand,
++                          l10n_util::GetStringUTF16(IDS_AUX_GHOST_SPLIT_OPEN_LINK));
++    }
++  }
++#endif
++
+   if (!params_.link_url.is_empty()) {
+     const bool in_app = IsInProgressiveWebApp();
+ 
+@@ -3146,11 +3276,19 @@ void RenderViewContextMenu::AppendSearchProvider() {
+     if (!lens::features::
+             IsLensOverlayTextSelectionContextMenuEntrypointEnabled() ||
+         GetBrowser() || IsPrintPreviewContent(current_url_)) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // Aux names no search provider in its menus ("Search the Web for").
++      menu_model_.AddItem(
++          IDC_CONTENT_CONTEXT_SEARCHWEBFOR,
++          l10n_util::GetStringFUTF16(IDS_CONTENT_CONTEXT_SEARCHWEBFOR,
++                                     u"the Web", printable_selection_text));
++#else
+       menu_model_.AddItem(
+           IDC_CONTENT_CONTEXT_SEARCHWEBFOR,
+           l10n_util::GetStringFUTF16(IDS_CONTENT_CONTEXT_SEARCHWEBFOR,
+                                      default_provider->short_name(),
+                                      printable_selection_text));
++#endif
+       menu_model_.SetElementIdentifierAt(
+           menu_model_.GetIndexOfCommandId(IDC_CONTENT_CONTEXT_SEARCHWEBFOR)
+               .value(),
+@@ -3276,6 +3414,13 @@ void RenderViewContextMenu::AppendOtherEditableItems() {
+   if (!has_misspelled_word) {
+     menu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_PASTE_AND_MATCH_STYLE,
+                                     IDS_CONTENT_CONTEXT_PASTE_AND_MATCH_STYLE);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (aux::CanSmartPaste(GetBrowser(), source_web_contents_,
++                           /*require_focused_editable=*/false)) {
++      menu_model_.AddItemWithStringId(aux::kSmartPasteContextCommand,
++                                      IDS_AUX_SHORTCUT_SMART_PASTE);
++    }
++#endif
+   }
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -3557,6 +3702,31 @@ void RenderViewContextMenu::AppendLiveCaptionItem() {
+ // Menu delegate functions -----------------------------------------------------
+ 
+ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (id == aux::preview::kPeekLinkCommand)
++    return GetRenderFrameHost() && params_.link_url.SchemeIsHTTPOrHTTPS() &&
++        !aux::ghost::IsGhost(source_web_contents_) &&
++        aux::preview::CanOpenQuick(GetBrowser());
++  if (id == aux::preview::kGhostLinkCommand)
++    return GetRenderFrameHost() && params_.link_url.SchemeIsHTTPOrHTTPS() &&
++        aux::preview::CanOpenGhost(GetBrowser());
++  if (id == aux::preview::kGhostSplitLinkCommand) {
++    auto* source_tab =
++        tabs::TabInterface::MaybeGetFromContents(source_web_contents_);
++    return GetRenderFrameHost() && params_.link_url.SchemeIsHTTPOrHTTPS() &&
++           aux::preview::CanSplitWithGhost(GetBrowser(), source_tab,
++                                           params_.link_url);
++  }
++  if (id == aux::kSmartPasteContextCommand) {
++    return GetRenderFrameHost() &&
++           aux::CanSmartPaste(GetBrowser(), source_web_contents_,
++                              /*require_focused_editable=*/false);
++  }
++  if (IsAuxSmartCopyCommand(id)) {
++    return GetRenderFrameHost();
++  }
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Disable context menu in locked fullscreen mode to prevent users from
+   // exiting this mode (the menu is not really disabled as the user can still
+@@ -4000,6 +4170,46 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+     return;
+   }
+   command_executed_ = true;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (id == aux::preview::kPeekLinkCommand) {
++    aux::preview::OpenPeek(GetBrowser(), GetRenderFrameHost(), params_.link_url,
++                          aux::preview::Trigger::kContextMenu);
++    return;
++  }
++  if (id == aux::preview::kGhostLinkCommand) {
++    aux::preview::OpenGhost(GetBrowser(), GetRenderFrameHost(), params_.link_url);
++    return;
++  }
++  if (id == aux::preview::kGhostSplitLinkCommand) {
++    auto* source_tab =
++        tabs::TabInterface::MaybeGetFromContents(source_web_contents_);
++    aux::preview::OpenSplitWithGhost(GetBrowser(), source_tab, params_.link_url,
++                                     GetRenderFrameHost());
++    return;
++  }
++  if (id == aux::kSmartPasteContextCommand) {
++    aux::SmartPaste(GetBrowser(), source_web_contents_, GetRenderFrameHost(),
++                    aux::SmartPasteSource::kContextMenu);
++    return;
++  }
++  if (IsAuxSmartCopyCommand(id)) {
++    content::RenderFrameHost* frame = GetRenderFrameHost();
++    if (!frame) {
++      return;
++    }
++    using Format = aux::smart_copy::TableFormat;
++    if (id == aux::kCopyCodeCommand) {
++      aux::CopyCode(GetBrowser(), frame);
++    } else if (id == aux::kCopyTableMarkdownCommand) {
++      aux::CopyTable(GetBrowser(), frame, Format::kMarkdown);
++    } else if (id == aux::kCopyTableCsvCommand) {
++      aux::CopyTable(GetBrowser(), frame, Format::kCsv);
++    } else if (id == aux::kCopyTableJsonCommand) {
++      aux::CopyTable(GetBrowser(), frame, Format::kJson);
++    }
++    return;
++  }
++#endif
+ 
+   // Process extension menu items.
+   if (ContextMenuMatcher::IsExtensionsCustomCommandId(id)) {

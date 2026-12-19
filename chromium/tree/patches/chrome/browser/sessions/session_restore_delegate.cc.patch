@@ -1,0 +1,55 @@
+diff --git a/chrome/browser/sessions/session_restore_delegate.cc b/chrome/browser/sessions/session_restore_delegate.cc
+index cf92997e445e54ab302e44b3e15da1c40b7b24da..ae743cdae8f328a184a2041af89bd86e3a8d9208 100644
+--- a/chrome/browser/sessions/session_restore_delegate.cc
++++ b/chrome/browser/sessions/session_restore_delegate.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/common/url_constants.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/tab_groups/tab_group_visual_data.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ 
+ namespace {
+@@ -87,15 +88,39 @@ void SessionRestoreDelegate::RestoreTabs(
+   if (tabs.empty())
+     return;
+ 
++  // Keep ordinary background tabs as Chromium's restored placeholders. They
++  // load through the normal tab activation path, preserving their session
++  // navigation, stable identity and place in the strip without startup work.
++  // Skip tabs whose main frame already committed a navigation: they are
++  // already loaded, and BackgroundTabLoadingPolicy::ScheduleLoadForRestoredTabs
++  // requires an uncommitted restored frame.
++  std::vector<RestoredTab> eager_tabs;
++  for (const auto& tab : tabs) {
++    if (!tab.is_active() && !tab.is_pinned() && !tab.is_app()) {
++      continue;
++    }
++    content::WebContents* contents = tab.contents();
++    if (!contents || contents->GetLastCommittedURL().is_empty()) {
++      continue;
++    }
++    if (content::RenderFrameHost* main_frame = contents->GetPrimaryMainFrame();
++        main_frame && !main_frame->GetLastCommittedURL().is_empty()) {
++      continue;
++    }
++    eager_tabs.push_back(tab);
++  }
++  if (eager_tabs.empty()) {
++    return;
++  }
+   SessionRestoreStatsCollector::GetOrCreateInstance(
+       restore_started,
+       std::make_unique<
+           SessionRestoreStatsCollector::UmaStatsReportingDelegate>())
+-      ->TrackTabs(tabs);
++      ->TrackTabs(eager_tabs);
+ 
+   std::vector<content::WebContents*> web_contents_vector;
+-  web_contents_vector.reserve(tabs.size());
+-  for (const auto& tab : tabs) {
++  web_contents_vector.reserve(eager_tabs.size());
++  for (const auto& tab : eager_tabs) {
+     CHECK(tab.contents());
+     web_contents_vector.push_back(tab.contents());
+   }

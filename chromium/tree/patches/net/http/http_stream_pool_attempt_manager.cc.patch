@@ -1,0 +1,52 @@
+diff --git a/net/http/http_stream_pool_attempt_manager.cc b/net/http/http_stream_pool_attempt_manager.cc
+index efb5a714f24b9ff30233cfa17819dadad5085797..eebb34c69d73fe2898e300b148484ecc67dd58e1 100644
+--- a/net/http/http_stream_pool_attempt_manager.cc
++++ b/net/http/http_stream_pool_attempt_manager.cc
+@@ -804,6 +804,17 @@ void HttpStreamPool::AttemptManager::OnTcpBasedAttemptComplete(
+   CHECK(stream_socket);
+   CHECK(service_endpoint_request_);
+   stream_socket->SetDnsAliases(service_endpoint_request_->GetDnsAliasResults());
++  DnsCanonicalNamesByAddress actual_answers;
++  for (const auto& endpoint : service_endpoint_request_->GetEndpointResults()) {
++    for (const auto& [address, names] : endpoint.metadata.dns_canonical_names) {
++      actual_answers[address].insert(names.begin(), names.end());
++    }
++  }
++  IPEndPoint peer;
++  if (stream_socket->GetPeerAddress(&peer) == OK) {
++    stream_socket->SetDnsCanonicalNameReceipt(CaptureDnsCanonicalNameReceipt(
++        stream_key().destination().host(), peer.address(), actual_answers));
++  }
+ 
+   spdy_throttle_timer_.Stop();
+ 
+@@ -1908,8 +1919,13 @@ void HttpStreamPool::AttemptManager::MaybeCreateSpdyStreamAndNotify(
+ 
+   std::vector<std::unique_ptr<SpdyHttpStream>> streams(request_jobs_.size());
+   std::ranges::generate(streams, [&] {
+-    return std::make_unique<SpdyHttpStream>(spdy_session, net_log().source(),
+-                                            dns_aliases);
++    auto stream = std::make_unique<SpdyHttpStream>(
++        spdy_session, net_log().source(), dns_aliases);
++    stream->SetDnsCanonicalNameReceipt(
++        http_network_session()
++            ->spdy_session_pool()
++            ->GetDnsCanonicalNameReceiptForSessionKey(spdy_session_key()));
++    return stream;
+   });
+ 
+   while (!streams.empty()) {
+@@ -1937,8 +1953,12 @@ void HttpStreamPool::AttemptManager::MaybeCreateQuicStreamAndNotify(
+ 
+   std::vector<std::unique_ptr<QuicHttpStream>> streams(request_jobs_.size());
+   std::ranges::generate(streams, [&] {
+-    return std::make_unique<QuicHttpStream>(
++    auto stream = std::make_unique<QuicHttpStream>(
+         quic_session->CreateHandle(stream_key().destination()), dns_aliases);
++    stream->SetDnsCanonicalNameReceipt(
++        quic_session->GetDnsCanonicalNameReceiptForSessionKey(
++            quic_session_alias_key().session_key()));
++    return stream;
+   });
+ 
+   while (!streams.empty()) {

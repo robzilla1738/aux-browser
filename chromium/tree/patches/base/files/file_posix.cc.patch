@@ -1,0 +1,170 @@
+diff --git a/base/files/file_posix.cc b/base/files/file_posix.cc
+index c0097f4b6e266dd971ff9855c2e7fd6ed5910376..372d2482be6e64526ad50c1261082a533e5b0a03 100644
+--- a/base/files/file_posix.cc
++++ b/base/files/file_posix.cc
+@@ -20,6 +20,12 @@ static_assert(sizeof(base::stat_wrapper_t::st_size) >= 8);
+ 
+ #include <atomic>
+ #include <optional>
++#include <limits.h>
++#include <mutex>
++#include <vector>
++#include <stdlib.h>
++#include "base/files/aux_read_only_app.h"
++#include "base/no_destructor.h"
+ 
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+@@ -48,6 +54,80 @@ static_assert(sizeof(base::stat_wrapper_t::st_size) >= 8);
+ 
+ namespace base {
+ 
++#if BUILDFLAG(IS_MAC)
++namespace {
++struct AuxReadOnlyApp {
++  std::mutex mutex;
++  FilePath path;
++  dev_t device = 0;
++  ino_t inode = 0;
++};
++AuxReadOnlyApp& ReadOnlyApp() {
++  static NoDestructor<AuxReadOnlyApp> state;
++  return *state;
++}
++FilePath PhysicalMutationPath(FilePath path) {
++  if (!path.IsAbsolute()) {
++    char cwd[PATH_MAX];
++    if (!getcwd(cwd, sizeof(cwd))) return {};
++    path = FilePath(cwd).Append(path);
++  }
++  std::vector<FilePath::StringType> suffix;
++  for (;;) {
++    char physical[PATH_MAX];
++    if (realpath(path.value().c_str(), physical)) {
++      FilePath result(physical);
++      for (auto it = suffix.rbegin(); it != suffix.rend(); ++it)
++        result = result.Append(*it);
++      return result;
++    }
++    struct stat value;
++    if (errno != ENOENT || lstat(path.value().c_str(), &value) == 0 ||
++        errno != ENOENT || path == path.DirName()) return {};
++    suffix.push_back(path.BaseName().value());
++    path = path.DirName();
++  }
++}
++}
++bool RegisterAuxReadOnlyApp(const FilePath& app) {
++  auto& state = ReadOnlyApp();
++  std::lock_guard<std::mutex> lock(state.mutex);
++  auto physical = PhysicalMutationPath(app);
++  struct stat value;
++  if (physical.empty() || physical.BaseName().value() != "Aux.app" ||
++      stat(physical.value().c_str(), &value) != 0 || !S_ISDIR(value.st_mode)) return false;
++  if (!state.path.empty())
++    return state.path == physical && state.device == value.st_dev && state.inode == value.st_ino;
++  state.path = physical;
++  state.device = value.st_dev;
++  state.inode = value.st_ino;
++  return true;
++}
++bool AuxAppAllowsMutation(const FilePath& path, bool destructive) {
++  auto& state = ReadOnlyApp();
++  std::lock_guard<std::mutex> lock(state.mutex);
++  if (state.path.empty()) return true;
++  struct stat value;
++  auto target = PhysicalMutationPath(path);
++  const bool allowed = stat(state.path.value().c_str(), &value) == 0 &&
++      value.st_dev == state.device && value.st_ino == state.inode &&
++      !target.empty() && target != state.path && !state.path.IsParent(target) &&
++      (!destructive || !target.IsParent(state.path));
++  if (!allowed) errno = EACCES;
++  return allowed;
++}
++bool AuxAppAllowsDescriptorMutation(int fd) {
++  auto& state = ReadOnlyApp();
++  { std::lock_guard<std::mutex> lock(state.mutex); if (state.path.empty()) return true; }
++  struct stat value;
++  if (fstat(fd, &value) != 0) return false;
++  if (!S_ISREG(value.st_mode) && !S_ISDIR(value.st_mode)) return true;
++  char path[PATH_MAX];
++  return fcntl(fd, F_GETPATH, path) == 0 && AuxAppAllowsMutation(FilePath(path));
++}
++#endif
++
++
+ // Make sure our Whence mappings match the system headers.
+ static_assert(File::FROM_BEGIN == SEEK_SET && File::FROM_CURRENT == SEEK_CUR &&
+                   File::FROM_END == SEEK_END,
+@@ -365,6 +445,9 @@ std::optional<size_t> File::ReadAtCurrentPosNoBestEffort(
+ }
+ 
+ int File::Write(int64_t offset, const char* data, int size) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsDescriptorMutation(file_.get())) return -1;
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+ 
+   if (IsOpenAppend(file_.get())) {
+@@ -396,6 +479,9 @@ int File::Write(int64_t offset, const char* data, int size) {
+ }
+ 
+ int File::WriteAtCurrentPos(const char* data, int size) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsDescriptorMutation(file_.get())) return -1;
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+   DCHECK(IsValid());
+   if (size < 0) {
+@@ -421,6 +507,9 @@ int File::WriteAtCurrentPos(const char* data, int size) {
+ 
+ std::optional<size_t> File::WriteAtCurrentPosNoBestEffort(
+     base::span<const uint8_t> data) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsDescriptorMutation(file_.get())) return std::nullopt;
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+   DCHECK(IsValid());
+ 
+@@ -448,6 +537,9 @@ int64_t File::GetLength() const {
+ }
+ 
+ bool File::SetLength(int64_t length) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsDescriptorMutation(file_.get())) return false;
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+   DCHECK(IsValid());
+ 
+@@ -456,6 +548,9 @@ bool File::SetLength(int64_t length) {
+ }
+ 
+ bool File::SetTimes(Time last_access_time, Time last_modified_time) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsDescriptorMutation(file_.get())) return false;
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+   DCHECK(IsValid());
+ 
+@@ -563,6 +658,11 @@ File::Error File::OSErrorToFileError(int saved_errno) {
+ 
+ // TODO(erikkay): does it make sense to support FLAG_EXCLUSIVE_* here?
+ void File::DoInitialize(const FilePath& path, uint32_t flags) {
++#if BUILDFLAG(IS_MAC)
++  if ((flags & (FLAG_WRITE | FLAG_APPEND | FLAG_WRITE_ATTRIBUTES | FLAG_CREATE |
++                FLAG_CREATE_ALWAYS | FLAG_OPEN_ALWAYS | FLAG_OPEN_TRUNCATED)) &&
++      !AuxAppAllowsMutation(path)) { error_details_ = FILE_ERROR_ACCESS_DENIED; return; }
++#endif
+   ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+   DCHECK(!IsValid());
+ 
+@@ -764,6 +864,9 @@ int File::Lstat(const FilePath& path, stat_wrapper_t* sb) {
+ }
+ 
+ int File::Mkdir(const FilePath& path, mode_t mode) {
++#if BUILDFLAG(IS_MAC)
++  if (!AuxAppAllowsMutation(path)) return -1;
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   if (path.IsVirtualDocumentPath()) {
+     std::optional<files_internal::VirtualDocumentPath> vp =

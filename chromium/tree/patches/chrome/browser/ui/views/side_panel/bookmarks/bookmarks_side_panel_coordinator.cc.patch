@@ -1,0 +1,64 @@
+diff --git a/chrome/browser/ui/views/side_panel/bookmarks/bookmarks_side_panel_coordinator.cc b/chrome/browser/ui/views/side_panel/bookmarks/bookmarks_side_panel_coordinator.cc
+index cc4300c1fcf8f4354791e36f3c9b7e3220ced634..0265eb99a07b7aa910bcc4d7e12549f39ae8b807 100644
+--- a/chrome/browser/ui/views/side_panel/bookmarks/bookmarks_side_panel_coordinator.cc
++++ b/chrome/browser/ui/views/side_panel/bookmarks/bookmarks_side_panel_coordinator.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/side_panel/bookmarks/bookmarks_side_panel_coordinator.h"
++#include "base/check_op.h"
+ 
+ #include "base/functional/callback.h"
+ #include "chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.h"
+@@ -44,8 +45,19 @@ BookmarksSidePanelCoordinator* BookmarksSidePanelCoordinator::From(
+ BookmarksSidePanelCoordinator::BookmarksSidePanelCoordinator(
+     ui::UnownedUserDataHost& unowned_user_data_host,
+     SidePanelRegistry& global_registry)
+-    : scoped_unowned_user_data_(unowned_user_data_host, *this) {
+-  global_registry.Register(std::make_unique<SidePanelEntry>(
++    : global_registry_(global_registry),
++      scoped_unowned_user_data_(unowned_user_data_host, *this) {
++  CreateAndRegisterEntry(&global_registry);
++}
++
++void BookmarksSidePanelCoordinator::CreateAndRegisterEntry(
++    SidePanelRegistry* global_registry) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_paused_) {
++    return;
++  }
++#endif
++  global_registry->Register(std::make_unique<SidePanelEntry>(
+       SidePanelEntry::Key(SidePanelEntry::Id::kBookmarks),
+       base::BindRepeating(
+           &BookmarksSidePanelCoordinator::CreateBookmarksWebView,
+@@ -72,3 +84,29 @@ BookmarksSidePanelCoordinator::CreateBookmarksWebView(
+       bookmarks_web_view.get()->contents_wrapper()->web_contents());
+   return bookmarks_web_view;
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void BookmarksSidePanelCoordinator::PrepareForAuxProfileSwitch() {
++  CHECK(!aux_profile_switch_paused_);
++  // 158 constructs this coordinator with the window's registry, not the window.
++  auto* registry = &global_registry_.get();
++  aux_profile_switch_paused_ = true;
++  const SidePanelEntry::Key key(SidePanelEntry::Id::kBookmarks);
++  aux_profile_switch_had_entry_ = registry->GetEntryForKey(key) != nullptr;
++  // Real deregistration retires this entry's actual active/cached WebContents
++  // and the old profile captured by its view-creation callback.
++  registry->Deregister(key);
++}
++
++void BookmarksSidePanelCoordinator::RebindForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_paused_);
++  auto* registry = &global_registry_.get();
++  aux_profile_switch_paused_ = false;
++  if (aux_profile_switch_had_entry_) {
++    // Register the unchanged actual lazy view callback. Never open/navigate
++    // a target panel or preserve an old-profile WebContents as its content.
++    CreateAndRegisterEntry(registry);
++  }
++  aux_profile_switch_had_entry_ = false;
++}
++#endif

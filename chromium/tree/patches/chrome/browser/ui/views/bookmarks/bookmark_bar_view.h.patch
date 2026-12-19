@@ -1,0 +1,44 @@
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h
+index 8f00550c7d1aa85e38961ffde5af0b3e64edd74e..b78d62a5d642f1f0b894b3c470f6393690c1ad8d 100644
+--- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h
++++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.h
+@@ -18,6 +18,8 @@
+ #include "base/scoped_observation.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/bookmarks/bookmark_merged_surface_service.h"
+ #include "chrome/browser/bookmarks/bookmark_merged_surface_service_observer.h"
+ #include "chrome/browser/ui/bookmarks/bookmark_bar.h"
+@@ -106,6 +108,14 @@ class BookmarkBarView
+   BookmarkBarView& operator=(const BookmarkBarView&) = delete;
+   ~BookmarkBarView() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Owner transaction only: prepare while the old profile is still bound;
++  // rebind after the real target Browser/model/profile sources are coherent.
++  // Keep this View, static controls, observer list and BrowserView delegate.
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch();
++#endif
++
+   static bool GetAnimationsEnabled();
+ 
+   static void DisableAnimationsForTesting(bool disabled);
+@@ -522,11 +532,14 @@ class BookmarkBarView
+   // Owned by this view, since its actions are attributed to the bookmark bar.
+   // `~BookmarkBarView()` removes this view as its observer before it is
+   // destroyed.
+-  const std::unique_ptr<bookmark_bar_api::BookmarkBarUIController> controller_;
++  std::unique_ptr<bookmark_bar_api::BookmarkBarUIController> controller_;
+ 
+   // True if the owning browser is showing an infobar.
+   bool infobar_visible_ = false;
+ 
++  bool aux_profile_switch_prepared_ = false;
++  bool aux_profile_switch_previous_enabled_ = true;
++
+   // Animation controlling showing and hiding of the bar.
+   gfx::SlideAnimation size_animation_{this};
+ 

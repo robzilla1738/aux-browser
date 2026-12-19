@@ -1,0 +1,69 @@
+diff --git a/content/test/mock_widget_input_handler.cc b/content/test/mock_widget_input_handler.cc
+index 872b354c120f245337cb5afba8144ab3c1071f51..7aaaab418d9f7b7b9328b058c4f4bb2d307aebd4 100644
+--- a/content/test/mock_widget_input_handler.cc
++++ b/content/test/mock_widget_input_handler.cc
+@@ -46,6 +46,11 @@ void MockWidgetInputHandler::MouseCaptureLost() {
+       std::make_unique<DispatchedMessage>("MouseCaptureLost"));
+ }
+ 
++void MockWidgetInputHandler::CancelMousePress() {
++  dispatched_messages_.emplace_back(
++      std::make_unique<DispatchedMessage>("CancelMousePress"));
++}
++
+ void MockWidgetInputHandler::SetEditCommandsForNextKeyEvent(
+     std::vector<blink::mojom::EditCommandPtr> commands) {
+   dispatched_messages_.emplace_back(
+@@ -265,9 +270,10 @@ MockWidgetInputHandler::DispatchedEventMessage::DispatchedEventMessage(
+ 
+ MockWidgetInputHandler::DispatchedEventMessage::~DispatchedEventMessage() {
+   if (callback_) {
+-    std::move(callback_).Run(
+-        blink::mojom::InputEventResultSource::kUnknown, ui::LatencyInfo(),
+-        blink::mojom::InputEventResultState::kNotConsumed, nullptr, nullptr);
++    std::move(callback_).Run(blink::mojom::InputEventResultSource::kUnknown,
++                             ui::LatencyInfo(),
++                             blink::mojom::InputEventResultState::kNotConsumed,
++                             nullptr, nullptr, nullptr);
+     base::RunLoop().RunUntilIdle();
+   }
+ }
+@@ -281,7 +287,8 @@ void MockWidgetInputHandler::DispatchedEventMessage::CallCallback(
+     blink::mojom::InputEventResultState state) {
+   if (callback_) {
+     std::move(callback_).Run(blink::mojom::InputEventResultSource::kMainThread,
+-                             ui::LatencyInfo(), state, nullptr, nullptr);
++                             ui::LatencyInfo(), state, nullptr, nullptr,
++                             nullptr);
+     base::RunLoop().RunUntilIdle();
+   }
+ }
+@@ -294,7 +301,7 @@ void MockWidgetInputHandler::DispatchedEventMessage::CallCallback(
+     blink::mojom::TouchActionOptionalPtr touch_action) {
+   if (callback_) {
+     std::move(callback_).Run(source, latency_info, state, std::move(overscroll),
+-                             std::move(touch_action));
++                             std::move(touch_action), nullptr);
+     base::RunLoop().RunUntilIdle();
+   }
+ }
+@@ -348,4 +355,19 @@ MockWidgetInputHandler::DispatchedFinishComposingMessage::ToFinishComposing() {
+   return this;
+ }
+ 
++void MockWidgetInputHandler::PrepareAuxContextAction(
++    blink::mojom::AuxContextActionParamsPtr,
++    PrepareAuxContextActionCallback callback) {
++  std::move(callback).Run("");
++}
++
++void MockWidgetInputHandler::ApplyAuxContextAction(
++    const std::string&,
++    const std::string&,
++    float,
++    const gfx::PointF&,
++    ApplyAuxContextActionCallback callback) {
++  std::move(callback).Run(blink::mojom::AuxContextActionResult::kRefused);
++}
++
+ }  // namespace content

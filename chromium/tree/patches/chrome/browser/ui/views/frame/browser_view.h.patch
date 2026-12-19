@@ -1,0 +1,161 @@
+diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
+index 39f1b1c4311eabf5253579509d7f6810a2c0e652..9f970f0024ca93bf7302134b4dd06b6c172f910c 100644
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <tuple>
+ #include <vector>
+ 
+ #include "base/callback_list.h"
+@@ -29,6 +30,7 @@
+ #include "chrome/browser/ui/immersive/immersive_mode_controller.h"
+ #include "chrome/browser/ui/tabs/organizer/organizer_panel_controller.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "chrome/browser/ui/views/frame/aux_frame_presentation_state.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/translate/partial_translate_bubble_model.h"
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+@@ -40,6 +42,7 @@
+ #include "chrome/browser/ui/views/frame/vertical_tab_strip_background_blur_backdrop.h"
+ #include "chrome/browser/ui/views/tabs/tab.h"
+ #include "chrome/browser/ui/webui/tab_search/tab_search.mojom.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/common/buildflags.h"
+ #include "components/apps/link_capturing/intent_picker_info.h"
+ #include "components/enterprise/buildflags/buildflags.h"
+@@ -60,6 +63,11 @@
+ #include "ui/base/mojom/window_show_state.mojom-forward.h"
+ #include "ui/base/pointer/touch_ui_controller.h"
+ #include "ui/gfx/native_ui_types.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "third_party/blink/public/mojom/page/draggable_region.mojom-forward.h"
++#include "third_party/skia/include/core/SkRegion.h"
++#endif
++
+ #include "ui/views/controls/button/button.h"
+ #include "ui/views/controls/webview/unhandled_keyboard_event_handler.h"
+ #include "ui/views/interaction/view_subregion_anchor.h"
+@@ -77,6 +85,7 @@
+ class AccessibilityFocusHighlight;
+ class BookmarkBarController;
+ class BookmarkBarView;
++class NativePerformance;
+ class BrowserWindowInterface;
+ class BrowserViewLayout;
+ class ContentsContainerView;
+@@ -99,6 +108,7 @@ class TabStrip;
+ class TabStripRegionView;
+ class ToolbarButtonProvider;
+ class ToolbarView;
++namespace aux { class AuxNavigationPlacement; }
+ class TopContainerView;
+ class TopControlsSlideController;
+ class TopControlsSlideControllerTest;
+@@ -191,6 +201,19 @@ class BrowserView : public BrowserWindow,
+ 
+   Profile* GetProfile() const;
+ 
++  // Frame consumers use actual native parenting, never just a requested pref.
++  bool IsAuxSidebarNavigationHosted() const;
++  bool IsAuxMinimalUiEnabled() const;
++  void ScheduleAuxFramePresentationUpdate();
++
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool CanRebindForAuxProfileSwitch(Profile* target) const;
++  uint64_t BeginAuxProfileSwitch(Profile* target);
++  void RebindAuxProfileSwitch(uint64_t generation);
++  void EndAuxProfileSwitch(uint64_t generation);
++#endif
++
+   const TopControlsSlideController* top_controls_slide_controller() const {
+     return top_controls_slide_controller_.get();
+   }
+@@ -274,6 +297,12 @@ class BrowserView : public BrowserWindow,
+   // Returns either the Horizontal or Vertical TabStrip.
+   TabStripRegionView* tab_strip_view() const;
+ 
++  // Actual same-window profile transaction owner. May be null when the
++  // window has no native vertical region; no test accessor is used by it.
++  VerticalTabStripRegionView* vertical_tab_strip_region_view() const {
++    return vertical_tab_strip_region_view_.get();
++  }
++
+   // Test only function. When the VerticalTabs feature is enabled,
+   // `vertical_tab_strip_container_` will have a value for normal tabbed
+   // browsers even if it is not the active TabStrip. Prefer to use
+@@ -470,6 +499,13 @@ class BrowserView : public BrowserWindow,
+ 
+   // Returns whether any of the features enabling draggable regions is enabled.
+   bool AreDraggableRegionsEnabled() const;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  void AuxPopupDraggableRegionsChanged(
++      const std::vector<blink::mojom::DraggableRegionPtr>& regions,
++      content::WebContents* contents);
++  void ClearAuxPopupDraggableRegions(content::WebContents* contents);
++#endif
++
+ 
+   // Returns true when the window controls overlay should be displayed instead
+   // of a full titlebar. This is only supported for desktop web apps.
+@@ -719,6 +755,7 @@ class BrowserView : public BrowserWindow,
+ 
+   // content::WebContentsObserver:
+   void TitleWasSet(content::NavigationEntry* entry) override;
++  void OnBackgroundColorChanged() override;
+   void DidFinishNavigation(
+       content::NavigationHandle* navigation_handle) override;
+ 
+@@ -1401,6 +1438,33 @@ class BrowserView : public BrowserWindow,
+   base::CallbackListSubscription paint_as_active_subscription_;
+ 
+   PrefChangeRegistrar registrar_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Physical-window capability before any profile policy was applied.
++  bool aux_fullscreen_allowed_without_policy_ = false;
++  bool aux_profile_switch_paused_ = false;
++  uint64_t aux_profile_switch_generation_ = 0;
++  base::WeakPtr<Profile> aux_profile_switch_source_;
++  base::WeakPtr<Profile> aux_profile_switch_target_;
++  void BindPrefsForAuxProfileSwitch();
++  // Moves the sidebar's address field where the profile's preference says.
++  void UpdateAuxAddressPosition();
++  void UpdateAuxFramePresentation();
++  void OnAuxFramePreferenceChanged();
++  // Brings every part of the window surface, and Aux's pages, to whether the
++  // window shows its material, which ends as it starts into full screen and
++  // returns once it has left (aux_theme::GlassWindow(window)).
++  void AuxWindowMaterialChanged();
++  std::unique_ptr<aux::AuxNavigationPlacement> aux_navigation_placement_;
++  raw_ptr<views::View> aux_navigation_sidebar_host_ = nullptr;
++  bool aux_frame_update_pending_ = false;
++  std::optional<std::tuple<aux::FramePresentationInputs, bool, int, int>> aux_frame_last_inputs_;
++  bool aux_frame_tearing_down_ = false;
++  bool aux_minimal_ui_enabled_ = false;
++  bool aux_initial_navigation_settled_ = false;
++  int aux_navigation_refused_width_ = -1;
++
++#endif
++
+ 
+   base::CallbackListSubscription vertical_tab_subscription_;
+ 
+@@ -1420,6 +1484,15 @@ class BrowserView : public BrowserWindow,
+   base::EnumSet<TabStripAndWebAppViewsReparentedState>
+       tab_strip_web_apps_reparented_state_;
+ 
++  std::unique_ptr<NativePerformance> native_performance_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool IsPointInAuxPageDragRegion(const gfx::Point& point);
++  bool IsPointInAuxPopupDraggableRegion(const gfx::Point& point);
++  // Original BrowserView810/818: region is valid only for its actual active WC.
++  base::WeakPtr<content::WebContents> aux_popup_draggable_contents_;
++  std::optional<SkRegion> aux_popup_draggable_region_;
++#endif
++
+   mutable base::WeakPtrFactory<BrowserView> weak_ptr_factory_{this};
+ };
+ 

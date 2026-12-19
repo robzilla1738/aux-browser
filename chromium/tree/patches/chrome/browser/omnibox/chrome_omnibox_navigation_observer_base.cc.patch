@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/omnibox/chrome_omnibox_navigation_observer_base.cc b/chrome/browser/omnibox/chrome_omnibox_navigation_observer_base.cc
+index 1acd180526a59a119efbd261ab25138c4ea01a9a..4897358f493d4038720b921c0ec2e6f9dac6d71a 100644
+--- a/chrome/browser/omnibox/chrome_omnibox_navigation_observer_base.cc
++++ b/chrome/browser/omnibox/chrome_omnibox_navigation_observer_base.cc
+@@ -11,6 +11,7 @@
+ #include "base/functional/bind.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "chrome/browser/autocomplete/shortcuts_backend_factory.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/intranet_redirect_detector.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -43,6 +44,10 @@
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ // Helpers --------------------------------------------------------------------
+ 
+ class ChromeOmniboxNavigationObserverBase;
+@@ -362,6 +367,17 @@ void ChromeOmniboxNavigationObserverBase::OpenAlternativeNavMatch(
+   if (!web_contents) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Opening the alternative from a Ghost changes neither its Space's
++  // shortcuts nor its search history.
++  if (aux::ghost::IsGhost(web_contents)) {
++    web_contents->OpenURL(content::OpenURLParams::CreateBrowserInitiated(
++                              alternative_nav_match.destination_url,
++                              disposition, ui::PAGE_TRANSITION_TYPED),
++                          /*navigation_handle_callback=*/{});
++    return;
++  }
++#endif
+ 
+   Profile* profile =
+       Profile::FromBrowserContext(web_contents->GetBrowserContext());

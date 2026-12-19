@@ -1,0 +1,82 @@
+diff --git a/chrome/browser/extensions/api/messaging/BUILD.gn b/chrome/browser/extensions/api/messaging/BUILD.gn
+index 8f66d3efea96118082aec5c4c78f688f34c734b8..8dddcbcf486da334ba366570d82e0683ae397d0c 100644
+--- a/chrome/browser/extensions/api/messaging/BUILD.gn
++++ b/chrome/browser/extensions/api/messaging/BUILD.gn
+@@ -38,6 +38,7 @@ source_set("messaging") {
+       sources += [
+         "launch_context.cc",
+         "launch_context.h",
++        "aux_native_messaging_lifetime.h",
+         "native_message_process_host.cc",
+         "native_message_process_host.h",
+         "native_messaging_launch_from_native.cc",
+@@ -66,6 +67,14 @@ source_set("messaging") {
+   if (is_win) {
+     sources += [ "launch_context_win.cc" ]
+   }
++  if (is_mac) {
++    sources += [
++      "aux_mac_launch_constraints.cc",
++      "aux_mac_launch_constraints.h",
++      "aux_native_host_lease.cc",
++      "aux_native_host_lease.h",
++    ]
++  }
+ 
+   public_deps = [
+     "//base",
+@@ -94,6 +103,17 @@ source_set("messaging") {
+     "//url",
+   ]
+ 
++  if (is_mac) {
++    deps += [
++      "//chrome/browser:buildflags",
++      "//chrome/browser/aux:platform",
++    ]
++    frameworks = [
++      "CoreFoundation.framework",
++      "Security.framework",
++    ]
++  }
++
+   if (is_android) {
+     deps += [ "//chrome/browser/extensions/api/messaging/android:jni_headers" ]
+   } else {
+@@ -152,6 +172,9 @@ source_set("unit_tests") {
+         "native_messaging_launch_from_native_unittest.cc",
+         "native_messaging_policy_handler_unittest.cc",
+       ]
++      if (is_mac) {
++        sources += [ "aux_mac_launch_constraints_unittest.cc" ]
++      }
+     }
+   }
+ 
+@@ -260,6 +283,26 @@ if (enable_desktop_android_extensions) {
+   }
+ }
+ 
++if (is_mac) {
++  executable("aux_mac_launch_constraints_test") {
++    testonly = true
++    sources = [
++      "aux_mac_launch_constraints.cc",
++      "aux_mac_launch_constraints.h",
++      "aux_mac_launch_constraints_unittest.cc",
++    ]
++    deps = [
++      "//base",
++      "//base/test:run_all_unittests",
++      "//testing/gtest",
++    ]
++    frameworks = [
++      "CoreFoundation.framework",
++      "Security.framework",
++    ]
++  }
++}
++
+ if (is_win) {
+   # The files below are required to exercise the code that properly launches
+   # Native Hosts with paths containing characters that are problematic for

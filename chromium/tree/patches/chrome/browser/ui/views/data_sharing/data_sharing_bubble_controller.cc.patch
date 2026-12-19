@@ -1,0 +1,96 @@
+diff --git a/chrome/browser/ui/views/data_sharing/data_sharing_bubble_controller.cc b/chrome/browser/ui/views/data_sharing/data_sharing_bubble_controller.cc
+index ad1cb3aa7f4c4218fc967ad5fbfb8fe923922dda..9c374348e6457e3eaca60c7db3e98a899101d83e 100644
+--- a/chrome/browser/ui/views/data_sharing/data_sharing_bubble_controller.cc
++++ b/chrome/browser/ui/views/data_sharing/data_sharing_bubble_controller.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "chrome/browser/ui/views/data_sharing/data_sharing_bubble_controller.h"
+ 
++#include <algorithm>
++
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/check_deref.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/ptr_util.h"
+@@ -11,6 +15,7 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+@@ -114,6 +119,36 @@ DataSharingBubbleController::~DataSharingBubbleController() {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool DataSharingBubbleController::CanRebindForAuxProfileSwitch() const {
++  return !bubble_widget_ && !bubble_view_ && !data_sharing_ui_ &&
++         !on_close_callback_ && !on_share_link_requested_callback_ &&
++         !share_link_callback_ && !join_callback_ &&
++         (!on_error_callback_ || aux_error_callback_belongs_to_closed_flow_) &&
++         !group_action_ && !group_action_progress_ &&
++         std::ranges::none_of(aux_retiring_widgets_,
++                              [](const auto& widget) { return !!widget; });
++}
++
++void DataSharingBubbleController::RebindForAuxProfileSwitch(
++    Profile* target_profile) {
++  CHECK(CanRebindForAuxProfileSwitch());
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  CHECK_EQ(browser_->GetType(), BrowserWindowInterface::TYPE_NORMAL);
++  CHECK_EQ(browser_->GetProfile(), target_profile);
++  CHECK_EQ(From(&browser_.get()), this);
++  CHECK_EQ(browser_->GetTabStripModel(), &tab_strip_model_.get());
++  CHECK(tab_strip_model_->empty());
++  // Only an unused error handler of an already-closed real flow may remain.
++  // Retire it without inventing an error, success or cancellation callback.
++  on_error_callback_.Reset();
++  aux_error_callback_belongs_to_closed_flow_ = false;
++  aux_retiring_widgets_.clear();
++  profile_ = raw_ref<Profile>(*target_profile);
++}
++#endif
++
+ void DataSharingBubbleController::Show(data_sharing::RequestInfo request_info) {
+   // Guard on the widget rather than the bubble view: the modal flows no longer
+   // create a view, and only one dialog may be open at a time.
+@@ -185,6 +220,11 @@ void DataSharingBubbleController::Close() {
+   if (!bubble_widget_) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Set before terminal callbacks: a callback that installs a new error
++  // handler clears this flag, so it cannot be mistaken for completed work.
++  aux_error_callback_belongs_to_closed_flow_ = true;
++#endif
+ 
+   if (on_share_link_requested_callback_) {
+     std::move(on_share_link_requested_callback_)
+@@ -209,6 +249,13 @@ void DataSharingBubbleController::Close() {
+     data_sharing_ui_ = nullptr;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (bubble_widget_) {
++    std::erase_if(aux_retiring_widgets_,
++                  [](const auto& widget) { return !widget; });
++    aux_retiring_widgets_.push_back(bubble_widget_->GetWeakPtr());
++  }
++#endif
+   base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
+       FROM_HERE, bubble_widget_.release());
+ }
+@@ -219,6 +266,9 @@ void DataSharingBubbleController::SetOnCloseCallback(OnCloseCallback callback) {
+ 
+ void DataSharingBubbleController::SetShowErrorDialogCallback(
+     base::OnceCallback<void()> callback) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux_error_callback_belongs_to_closed_flow_ = false;
++#endif
+   on_error_callback_ = std::move(callback);
+ }
+ 

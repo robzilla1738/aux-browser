@@ -1,0 +1,40 @@
+diff --git a/chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.cc b/chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.cc
+index dc4aa11dce0c0db91c1897c608d54048e74df02a..144dcb24daf70801baa6ddfc2976678916800afa 100644
+--- a/chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.cc
++++ b/chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.cc
+@@ -2,6 +2,9 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/check.h"
++#include "base/functional/callback_helpers.h"
++#include "base/functional/bind.h"
+ #include "chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.h"
+ 
+ #include <optional>
+@@ -30,6 +33,15 @@ TabStripUIControllerImpl::TabStripUIControllerImpl(
+ 
+ TabStripUIControllerImpl::~TabStripUIControllerImpl() = default;
+ 
++void TabStripUIControllerImpl::LeaveAuxMutation() {
++  CHECK(active_command_depth_ > 0);
++  --active_command_depth_;
++}
++
++bool TabStripUIControllerImpl::HasClientsOrActiveCommand() const {
++  return !receivers_.empty() || active_command_depth_ != 0;
++}
++
+ void TabStripUIControllerImpl::Bind(
+     mojo::PendingReceiver<mojom::TabStripUIController> receiver) {
+   receivers_.Add(&bridge_, std::move(receiver));
+@@ -38,6 +50,9 @@ void TabStripUIControllerImpl::Bind(
+ mojom::TabStripUIController::ShowTabContextMenuResult
+ TabStripUIControllerImpl::ShowTabContextMenu(const tabs_api::NodeId& id,
+                                              const gfx::Point& location) {
++  ++active_command_depth_;
++  base::ScopedClosureRunner command_scope(base::BindOnce(
++      &TabStripUIControllerImpl::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
+   std::optional<tabs::TabHandle> tab_handle = id.ToTabHandle();
+   if (!tab_handle.has_value()) {
+     return base::unexpected(mojo_base::mojom::Error::New(

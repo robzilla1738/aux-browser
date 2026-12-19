@@ -1,0 +1,168 @@
+--- a/lib/types.ts
++++ b/lib/types.ts
+@@ -589,4 +589,5 @@
+   hyperlink_id: number; // u16 (0 = no link, >0 = hyperlink ID in set)
+   grapheme_len: number; // u8 (number of extra codepoints beyond first)
++  bg_explicit?: boolean; // u8 at byte 15 in the WASM cell layout
+ }
+ 
+--- a/lib/ghostty.ts
++++ b/lib/ghostty.ts
+@@ -678,4 +678,5 @@
+         hyperlink_id: view.getUint16(cellOffset + 12, true),
+         grapheme_len: u8[cellOffset + 14],
++        bg_explicit: u8[cellOffset + 15] !== 0,
+       });
+     }
+@@ -870,4 +871,5 @@
+       cell.hyperlink_id = view.getUint16(offset + 12, true);
+       cell.grapheme_len = u8[offset + 14]; // grapheme_len is at byte 14
++      cell.bg_explicit = u8[offset + 15] !== 0;
+     }
+   }
+--- a/lib/terminal.ts
++++ b/lib/terminal.ts
+@@ -210,4 +210,11 @@
+           const config = this.buildWasmConfig();
+           if (config) this.wasmTerm?.setConfig(config);
++          if (this.wasmTerm) this.renderer.render(this.wasmTerm, true, this.viewportY, this);
++        }
++        break;
++
++      case 'allowTransparency':
++        if (this.renderer) {
++          this.renderer.setAllowTransparency(this.options.allowTransparency);
+           if (this.wasmTerm) this.renderer.render(this.wasmTerm, true, this.viewportY, this);
+         }
+@@ -471,4 +478,5 @@
+         cursorBlink: false,
+         theme: this.options.theme,
++        allowTransparency: this.options.allowTransparency,
+         ghostty: this.ghostty!,
+       });
+--- a/lib/renderer.ts
++++ b/lib/renderer.ts
+@@ -49,4 +49,5 @@
+   cursorBlink?: boolean; // Default: false
+   theme?: ITheme;
++  allowTransparency?: boolean;
+   devicePixelRatio?: number; // Default: window.devicePixelRatio
+   ghostty?: Ghostty;
+@@ -112,4 +113,5 @@
+   private cursorBlink: boolean;
+   private theme: Required<ITheme>;
++  private allowTransparency: boolean;
+   private devicePixelRatio?: number;
+   private ghostty?: Ghostty;
+@@ -173,4 +175,5 @@
+     this.cursorBlink = options.cursorBlink ?? false;
+     this.theme = { ...DEFAULT_THEME, ...options.theme };
++    this.allowTransparency = options.allowTransparency ?? false;
+     this.devicePixelRatio = options.devicePixelRatio;
+     this.ghostty = options.ghostty;
+@@ -303,5 +306,5 @@
+     // Fill the backing store in physical pixels before restoring CSS coordinates.
+     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+-    this.ctx.fillStyle = this.theme.background;
++    this.ctx.fillStyle = this.canvasBackground;
+     this.ctx.fillRect(0, 0, width, height);
+     this.ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+@@ -579,5 +582,5 @@
+     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+     this.ctx.clearRect(0, lineY, lineWidth, this.deviceMetrics.height);
+-    this.ctx.fillStyle = this.theme.background;
++    this.ctx.fillStyle = this.canvasBackground;
+     this.ctx.fillRect(0, lineY, lineWidth, this.deviceMetrics.height);
+     this.ctx.restore();
+@@ -643,21 +646,20 @@
+   }
+ 
++  setAllowTransparency(enabled: boolean): void {
++    this.allowTransparency = enabled;
++  }
++
++  private get canvasBackground(): string {
++    return this.allowTransparency ? 'transparent' : this.theme.background;
++  }
++
+   private getCellBackground(cell: GhosttyCell, x: number, y: number): string | undefined {
+     if (this.isInSelection(x, y)) return this.theme.selectionBackground;
+ 
+-    let bg_r = cell.bg_r,
+-      bg_g = cell.bg_g,
+-      bg_b = cell.bg_b;
+-
+-    if (cell.flags & CellFlags.INVERSE) {
+-      // When inverted, background becomes foreground
+-      bg_r = cell.fg_r;
+-      bg_g = cell.fg_g;
+-      bg_b = cell.fg_b;
+-    }
+-
+-    // The theme background drawn for the full line shows through for default cells.
+-    if (bg_r === 0 && bg_g === 0 && bg_b === 0) return;
+-    return this.rgbToCSS(bg_r, bg_g, bg_b);
++    if (cell.flags & CellFlags.INVERSE) return this.rgbToCSS(cell.fg_r, cell.fg_g, cell.fg_b);
++    // The full-line theme background shows through for default cells.
++    if (this.allowTransparency && cell.bg_explicit === false) return;
++    if (cell.bg_explicit !== true && cell.bg_r === 0 && cell.bg_g === 0 && cell.bg_b === 0) return;
++    return this.rgbToCSS(cell.bg_r, cell.bg_g, cell.bg_b);
+   }
+ 
+@@ -1034,5 +1036,5 @@
+     // Always clear the scrollbar area first (fixes ghosting when fading out)
+     ctx.clearRect(scrollbarX - 2, 0, scrollbarWidth + 6, canvasHeight);
+-    ctx.fillStyle = this.theme.background;
++    ctx.fillStyle = this.canvasBackground;
+     ctx.fillRect(scrollbarX - 2, 0, scrollbarWidth + 6, canvasHeight);
+ 
+@@ -1155,5 +1157,5 @@
+     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+-    this.ctx.fillStyle = this.theme.background;
++    this.ctx.fillStyle = this.canvasBackground;
+     this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+     this.ctx.restore();
+--- a/ghostty/src/terminal/c/web.zig
++++ b/ghostty/src/terminal/c/web.zig
+@@ -53,6 +53,11 @@
+     hyperlink_id: u16,
+     grapheme_len: u8 = 0, // Number of extra codepoints beyond first
+-    _pad: u8 = 0,
++    bg_explicit: u8 = 0,
+ };
++
++comptime {
++    if (@sizeOf(GhosttyCell) != 16 or @offsetOf(GhosttyCell, "bg_explicit") != 15)
++        @compileError("Ghostty web cell layout changed");
++}
+ 
+ /// Dirty state
+@@ -344,5 +349,6 @@
+                 .rgb => |rgb| rgb,
+             };
+-            const bg: color.RGB = if (sty.bg(cell, &rs.colors.palette)) |rgb| rgb else rs.colors.background;
++            const explicit_bg = sty.bg(cell, &rs.colors.palette);
++            const bg: color.RGB = explicit_bg orelse rs.colors.background;
+ 
+             // Build flags
+@@ -379,4 +385,5 @@
+                 .hyperlink_id = if (cell.hyperlink) 1 else 0,
+                 .grapheme_len = grapheme_len,
++                .bg_explicit = @intFromBool(explicit_bg != null),
+             };
+             idx += 1;
+@@ -536,5 +543,6 @@
+             .rgb => |rgb| rgb,
+         };
+-        const bg: color.RGB = if (sty.bg(cell, &rs.colors.palette)) |rgb| rgb else rs.colors.background;
++        const explicit_bg = sty.bg(cell, &rs.colors.palette);
++        const bg: color.RGB = explicit_bg orelse rs.colors.background;
+ 
+         // Build flags
+@@ -571,4 +579,5 @@
+             .hyperlink_id = if (cell.hyperlink) 1 else 0,
+             .grapheme_len = grapheme_len,
++            .bg_explicit = @intFromBool(explicit_bg != null),
+         };
+     }

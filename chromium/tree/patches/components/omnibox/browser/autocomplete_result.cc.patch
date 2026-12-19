@@ -1,0 +1,36 @@
+diff --git a/components/omnibox/browser/autocomplete_result.cc b/components/omnibox/browser/autocomplete_result.cc
+index 3d652e5ab689bbcb53fe0936f29fdf56b156aa61..86222c63b11394c9bbdce70e857ef6c03af3721a 100644
+--- a/components/omnibox/browser/autocomplete_result.cc
++++ b/components/omnibox/browser/autocomplete_result.cc
+@@ -463,8 +463,15 @@ void AutocompleteResult::SortAndCull(
+       page_classification);
+ 
+   bool is_zero_suggest = input.IsZeroSuggest();
++  // Aux draws one searchbox, New Tab's field, and its page arranges the list
++  // (the person's own pages before search suggestions), so typed text there is
++  // always grouped, by the section that sends the best of each kind.
++  const bool is_aux_new_tab_input =
++      !is_zero_suggest &&
++      page_classification == OmniboxEventProto::NTP_REALBOX;
+   const bool use_grouping_for_non_zps =
+-      base::FeatureList::IsEnabled(omnibox::kGroupingFrameworkForNonZPS) &&
++      (is_aux_new_tab_input ||
++       base::FeatureList::IsEnabled(omnibox::kGroupingFrameworkForNonZPS)) &&
+       !is_zero_suggest;
+   bool use_grouping = is_zero_suggest || use_grouping_for_non_zps;
+ 
+@@ -759,8 +766,12 @@ void AutocompleteResult::SortAndCull(
+     matches_ = Section::GroupMatches(std::move(sections), matches_);
+   } else if (use_grouping_for_non_zps) {
+     PSections sections;
+-    if (is_android_any &&
+-        page_classification == metrics::OmniboxEventProto::ANDROID_HUB) {
++    if (is_aux_new_tab_input) {
++      sections.push_back(
++          std::make_unique<AuxNewTabNonZpsSection>(suggestion_groups_map_));
++    } else if (is_android_any &&
++               page_classification ==
++                   metrics::OmniboxEventProto::ANDROID_HUB) {
+       sections.push_back(
+           std::make_unique<AndroidHubNonZPSSection>(suggestion_groups_map_));
+     } else if (is_android_any &&

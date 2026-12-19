@@ -1,0 +1,116 @@
+diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_ui.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_ui.cc
+index cecec10af308bf359d282ec1a5d3d32efb4b9d2a..c51d2eeadaffa647551c4320f04d9e0245edc118 100644
+--- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_ui.cc
++++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_ui.cc
+@@ -7,9 +7,11 @@
+ #include <string>
+ #include <utility>
+ 
++#include "base/no_destructor.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/feedback/show_feedback_page.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
+ #include "chrome/browser/ui/accelerator_table.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h"
+@@ -36,6 +38,36 @@
+ #include "ui/webui/resources/grit/webui_resources.h"
+ #include "ui/webui/webui_util.h"
+ 
++namespace {
++
++ReadAnythingUntrustedUI::AuxChromeGeometryProvider&
++GetGeometryProviderStorage() {
++  static base::NoDestructor<ReadAnythingUntrustedUI::AuxChromeGeometryProvider>
++      provider;
++  return *provider;
++}
++
++}  // namespace
++
++// static
++void ReadAnythingUntrustedUI::SetAuxChromeGeometryProvider(
++    AuxChromeGeometryProvider provider) {
++  GetGeometryProviderStorage() = std::move(provider);
++}
++
++// static
++ReadAnythingUntrustedUI::AuxChromeGeometry
++ReadAnythingUntrustedUI::GetAuxChromeGeometry() {
++  auto& provider = GetGeometryProviderStorage();
++  if (provider) {
++    return provider.Run();
++  }
++  AuxChromeGeometry fallback;
++  fallback.window_style =
++      aux_theme::WindowStyleName(aux_theme::EffectiveWindowStyle());
++  return fallback;
++}
++
+ ReadAnythingUIUntrustedConfig::ReadAnythingUIUntrustedConfig()
+     : DefaultTopChromeWebUIConfig(
+           content::kChromeUIUntrustedScheme,
+@@ -66,16 +98,14 @@ ReadAnythingUntrustedUI::ReadAnythingUntrustedUI(content::WebUI* web_ui)
+       {"themeTitle", IDS_READING_MODE_COLORS_COMBOBOX_LABEL},
+       {"letterSpacingTitle", IDS_READING_MODE_LETTER_SPACING_COMBOBOX_LABEL},
+       {"fontSizeTitle", IDS_READING_MODE_FONT_SIZE},
+-      {"defaultColorTitle", IDS_READING_MODE_DEFAULT_COLOR_LABEL},
+-      {"lightColorTitle", IDS_READING_MODE_LIGHT_COLOR_LABEL},
++      {"defaultColorTitle", IDS_AUX_READING_MODE_THEME_MATCH_SPACE},
++      {"lightColorTitle", IDS_AUX_READING_MODE_THEME_PAPER},
+       {"darkColorTitle", IDS_READING_MODE_DARK_COLOR_LABEL},
+-      {"yellowColorTitle", IDS_READING_MODE_YELLOW_COLOR_LABEL},
+-      {"blueColorTitle", IDS_READING_MODE_BLUE_COLOR_LABEL},
++      {"yellowColorTitle", IDS_AUX_READING_MODE_THEME_SEPIA},
++      {"blueColorTitle", IDS_AUX_READING_MODE_THEME_MIST},
+       {"highContrastColorTitle", IDS_READING_MODE_HIGH_CONTRAST_COLOR_LABEL},
+-      {"lowContrastLightColorTitle",
+-       IDS_READING_MODE_LOW_CONTRAST_LIGHT_COLOR_LABEL},
+-      {"lowContrastDarkColorTitle",
+-       IDS_READING_MODE_LOW_CONTRAST_DARK_COLOR_LABEL},
++      {"lowContrastLightColorTitle", IDS_AUX_READING_MODE_THEME_WARM_STONE},
++      {"lowContrastDarkColorTitle", IDS_AUX_READING_MODE_THEME_DUSK},
+       {"fontResetTitle", IDS_READING_MODE_FONT_RESET},
+       {"fontResetTooltip", IDS_READING_MODE_FONT_RESET_TOOLTIP},
+       {"autoHighlightTitle", IDS_READING_MODE_AUTO_HIGHLIGHT_LABEL},
+@@ -143,7 +173,7 @@ ReadAnythingUntrustedUI::ReadAnythingUntrustedUI(content::WebUI* web_ui)
+       {"voiceSpeedLabel", IDS_READING_MODE_VOICE_SPEED},
+       {"voiceHighlightLabel", IDS_READING_MODE_VOICE_HIGHLIGHT},
+       {"voiceSpeedWithRateLabel", IDS_READING_MODE_VOICE_SPEED_WITH_RATE},
+-      {"voiceSpeedOptionTitle", IDS_READING_MODE_VOICE_SPEED_OPTION_TITLE},
++      {"voiceSpeedOptionTitle", IDS_AUX_READING_MODE_VOICE_SPEED_OPTION},
+       {"voiceSelectionLabel", IDS_READING_MODE_VOICE_SELECTION},
+       {"systemVoiceLabel", IDS_READING_MODE_SYSTEM_VOICE},
+       {"increaseFontSizeLabel",
+@@ -222,6 +252,13 @@ ReadAnythingUntrustedUI::ReadAnythingUntrustedUI(content::WebUI* web_ui)
+       {"menuItemOpensDialogLabel", IDS_READING_MODE_MENU_ITEM_OPENS_DIALOG},
+       {"cancel", IDS_CANCEL},
+       {"save", IDS_SAVE},
++      {"themeCurrentLabel", IDS_AUX_READING_MODE_THEME_CURRENT},
++      {"columnWidthLabel", IDS_AUX_READING_MODE_COLUMN_WIDTH_LABEL},
++      {"columnWidthNarrow", IDS_AUX_READING_MODE_COLUMN_WIDTH_NARROW},
++      {"columnWidthStandard", IDS_AUX_READING_MODE_COLUMN_WIDTH_STANDARD},
++      {"columnWidthWide", IDS_AUX_READING_MODE_COLUMN_WIDTH_WIDE},
++      {"readingTimeEstimate", IDS_AUX_READING_MODE_READING_TIME},
++      {"appearanceButtonLabel", IDS_AUX_READING_MODE_APPEARANCE_BUTTON},
+   };
+   for (const auto& str : kLocalizedStrings) {
+     webui::AddLocalizedString(source, str.name, str.id);
+@@ -236,6 +273,16 @@ ReadAnythingUntrustedUI::ReadAnythingUntrustedUI(content::WebUI* web_ui)
+   source->AddString("readingModeClose",
+                     l10n_util::GetStringFUTF16(IDS_READING_MODE_CLOSE,
+                                                reading_mode_shortcut));
++  // Pass the live Aux window shape and native gutter / card / popover geometry
++  // from aux::frame_metrics and aux_popup_surface (registered by the Views
++  // layer so no metric constants are duplicated here).
++  const AuxChromeGeometry geometry = GetAuxChromeGeometry();
++  source->AddString("auxWindowStyle", geometry.window_style);
++  source->AddInteger("auxPanelGutter", geometry.panel_gutter);
++  source->AddInteger("auxCardRadius", geometry.card_radius);
++  source->AddInteger("auxPopoverRadius", geometry.popover_radius);
++  source->AddInteger("auxPopoverInset", geometry.popover_inset);
++  source->AddInteger("auxPopoverRowRadius", geometry.popover_row_radius);
+ 
+   // Rather than call `webui::SetupWebUIDataSource`, manually set up source
+   // here. This ensures that if CSPs change in a way that is safe for chrome://

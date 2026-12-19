@@ -1,0 +1,22 @@
+diff --git a/components/viz/common/frame_sinks/copy_output_request.cc b/components/viz/common/frame_sinks/copy_output_request.cc
+index c3507cf3abfc5f5a47baed0b70922062a7d3882d..49222847d77d160c434620daaf0c86fdb096cb75 100644
+--- a/components/viz/common/frame_sinks/copy_output_request.cc
++++ b/components/viz/common/frame_sinks/copy_output_request.cc
+@@ -64,6 +64,17 @@ CopyOutputRequest::CopyOutputRequest(ResultFormat result_format,
+                     perfetto::Track::FromPointer(this));
+ }
+ 
++bool CopyOutputRequest::SetAuxPersonCaptureFrames(std::vector<SurfaceId> surfaces, std::vector<uint32_t> tokens) {
++  if (surfaces.size() > 64 || surfaces.size() != tokens.size()) return false;
++  for (size_t i = 0; i < surfaces.size(); ++i) {
++    if (!surfaces[i].is_valid() || !tokens[i]) return false;
++    for (size_t j = 0; j < i; ++j) if (surfaces[i].frame_sink_id() == surfaces[j].frame_sink_id()) return false;
++  }
++  aux_person_capture_surfaces_ = std::move(surfaces);
++  aux_person_capture_tokens_ = std::move(tokens);
++  return true;
++}
++
+ CopyOutputRequest::~CopyOutputRequest() {
+   if (!result_callback_.is_null()) {
+     // Send an empty result to indicate the request was never satisfied.

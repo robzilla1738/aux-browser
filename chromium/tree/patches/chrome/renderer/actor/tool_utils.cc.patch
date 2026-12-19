@@ -1,0 +1,107 @@
+diff --git a/chrome/renderer/actor/tool_utils.cc b/chrome/renderer/actor/tool_utils.cc
+index 7cf8b33a3e3ab51552e5ada7b173daadf260f947..e70d9351c0cc9b65e8b5dc74b12a5a131fedb3b4 100644
+--- a/chrome/renderer/actor/tool_utils.cc
++++ b/chrome/renderer/actor/tool_utils.cc
+@@ -8,6 +8,7 @@
+ #include <optional>
+ #include <sstream>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/check.h"
+@@ -183,6 +184,43 @@ void InteractionPointRefiner::AddExclusion(const gfx::Rect& exclusion) {
+   std::swap(saved_hit_boxes, hit_boxes_);
+ }
+ 
++namespace {
++
++// A control that takes a click for itself: a link, a button, a form field or
++// an element whose role says it acts.
++bool IsOwnControl(const blink::WebElement& element) {
++  if (element.IsLink() || element.IsFormControlElement() ||
++      element.IsContentEditable() || element.HasHTMLTagName("button") ||
++      element.HasHTMLTagName("summary") ||
++      ((element.HasHTMLTagName("video") || element.HasHTMLTagName("audio")) &&
++       element.HasAttribute("controls"))) {
++    return true;
++  }
++  static constexpr std::string_view kActingRoles[] = {
++      "button", "link", "checkbox", "radio", "switch", "tab",
++      "menuitem", "menuitemcheckbox", "menuitemradio", "option", "slider",
++      "textbox", "combobox", "searchbox", "spinbutton"};
++  const std::string role = element.GetAttribute("role").Utf8();
++  return std::find(std::begin(kActingRoles), std::end(kActingRoles), role) !=
++         std::end(kActingRoles);
++}
++
++// The control nested inside `target` that a click at `hit` would reach
++// instead of `target` itself: the nearest one between them, or null.
++blink::WebElement NestedControl(const blink::WebNode& target,
++                                const blink::WebElement& hit) {
++  for (blink::WebNode node = hit; !node.IsNull() && node != target;
++       node = node.ParentOrShadowHostNode()) {
++    blink::WebElement element = node.DynamicTo<blink::WebElement>();
++    if (!element.IsNull() && IsOwnControl(element)) {
++      return element;
++    }
++  }
++  return blink::WebElement();
++}
++
++}  // namespace
++
+ std::optional<gfx::PointF> InteractionPointFromWebNode(
+     WebWidget* widget,
+     const blink::WebNode& node) {
+@@ -216,6 +254,7 @@ std::optional<gfx::PointF> InteractionPointFromWebNode(
+   InteractionPointRefiner ipr(node);
+   size_t iterations = 0;
+   std::optional<gfx::PointF> first_point = ipr.GetPoint();
++  std::optional<gfx::PointF> nested_fallback;
+   if (!first_point.has_value()) {
+     return std::nullopt;
+   }
+@@ -226,6 +265,11 @@ std::optional<gfx::PointF> InteractionPointFromWebNode(
+         widget->HitTestResultAt(test_point.value());
+     auto hit_element =
+         hit_test_result.GetNodeOrPseudoNode().DynamicTo<blink::WebElement>();
++    if (hit_element.IsNull()) {
++      // Text hits belong to their enclosing flat-tree element. Use it for
++      // control ownership and occlusion, preserving pseudo-element hits above.
++      hit_element = hit_test_result.GetElement();
++    }
+     if (hit_element.IsNull()) {
+       return test_point;
+     }
+@@ -235,8 +279,19 @@ std::optional<gfx::PointF> InteractionPointFromWebNode(
+     // those. Also check if the hit element was pulled in via a Web
+     // Components slot.
+     if (node.ContainsViaFlatTree(&hit_element)) {
+-      // Found an interaction point.
+-      return test_point;
++      // A click on a container (a feed's post, a card) is for the container
++      // itself: a point on a link or button nested inside it would act on
++      // that control instead. Such a point is kept only as the fallback, used
++      // when no part of the container is its own.
++      blink::WebElement nested = NestedControl(node, hit_element);
++      if (nested.IsNull()) {
++        // Found an interaction point.
++        return test_point;
++      }
++      if (!nested_fallback) {
++        nested_fallback = test_point;
++      }
++      hit_element = nested;
+     }
+     if (++iterations ==
+         features::kGlicActorInterationPointDiscoveryMaxIterations.Get()) {
+@@ -245,7 +300,7 @@ std::optional<gfx::PointF> InteractionPointFromWebNode(
+ 
+     ipr.ExcludeElement(hit_element);
+   }
+-  return first_point;
++  return nested_fallback ? nested_fallback : first_point;
+ }
+ 
+ blink::WebNode GetNodeFromId(const content::RenderFrame& local_root_frame,

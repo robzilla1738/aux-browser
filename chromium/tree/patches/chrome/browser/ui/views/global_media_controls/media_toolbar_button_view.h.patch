@@ -1,0 +1,45 @@
+diff --git a/chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.h b/chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.h
+index 551da9d4002d39c5cfa8005174f3b17232b8020d..08818b8b92c03c2927cc97b2d85bdf53fd3809d4 100644
+--- a/chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.h
++++ b/chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_VIEWS_GLOBAL_MEDIA_CONTROLS_MEDIA_TOOLBAR_BUTTON_VIEW_H_
+ 
+ #include "base/memory/raw_ptr.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/global_media_controls/media_toolbar_button_controller_delegate.h"
+ #include "chrome/browser/ui/views/global_media_controls/media_toolbar_button.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
+@@ -15,6 +16,7 @@ class BrowserWindowInterface;
+ class BrowserView;
+ class MediaNotificationService;
+ class MediaToolbarButtonController;
++class Profile;
+ class MediaToolbarButtonContextualMenu;
+ 
+ // Media icon shown in the trusted area of toolbar. Its lifetime is tied to that
+@@ -33,6 +35,12 @@ class MediaToolbarButtonView : public ToolbarButton,
+   MediaToolbarButtonView& operator=(const MediaToolbarButtonView&) = delete;
+   ~MediaToolbarButtonView() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool CanPrepareForAuxProfileSwitch(Profile* target) const;
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch();
++#endif
++
+   // MediaToolbarButtonControllerDelegate implementation.
+   void Show() override;
+   void Hide() override;
+@@ -52,7 +60,10 @@ class MediaToolbarButtonView : public ToolbarButton,
+ 
+   const raw_ptr<BrowserWindowInterface> browser_;
+ 
+-  const raw_ptr<MediaNotificationService> service_;
++  raw_ptr<MediaNotificationService> service_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool aux_profile_switch_paused_ = false;
++#endif
+ 
+   std::unique_ptr<MediaToolbarButtonController> controller_;
+ 

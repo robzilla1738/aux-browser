@@ -1,0 +1,61 @@
+diff --git a/net/http/http_stream.h b/net/http/http_stream.h
+index b4214bd49ae13d68ebeb6b4b19c7ed505fd0cc9c..b60ed4ceee02189998c73c2ecd1d0b550b5115d4 100644
+--- a/net/http/http_stream.h
++++ b/net/http/http_stream.h
+@@ -17,11 +17,13 @@
+ #include <optional>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ 
+ #include "base/byte_size.h"
+ #include "base/containers/flat_set.h"
+ #include "net/base/completion_once_callback.h"
+ #include "net/base/connection_migration_information.h"
++#include "net/base/dns_canonical_name_receipt.h"
+ #include "net/base/idempotency.h"
+ #include "net/base/load_timing_internal_info.h"
+ #include "net/base/net_error_details.h"
+@@ -46,12 +48,12 @@ class SSLInfo;
+ 
+ class NET_EXPORT_PRIVATE HttpStream {
+  public:
+-  HttpStream() = default;
++  HttpStream();
+ 
+   HttpStream(const HttpStream&) = delete;
+   HttpStream& operator=(const HttpStream&) = delete;
+ 
+-  virtual ~HttpStream() = default;
++  virtual ~HttpStream();
+ 
+   // Registers the HTTP request for the stream.  Must be called before calling
+   // InitializeStream().  Separating the registration of the request from the
+@@ -211,6 +213,17 @@ class NET_EXPORT_PRIVATE HttpStream {
+   // the connection, in no particular order.
+   virtual const base::flat_set<std::string>& GetDnsAliases() const = 0;
+ 
++  // Bound by the native stream creator to the original query and chosen peer.
++  // A missing receipt means unavailable, never proof of an uncloaked hostname.
++  void SetDnsCanonicalNameReceipt(
++      std::optional<DnsCanonicalNameReceipt> receipt) {
++    dns_canonical_name_receipt_ = std::move(receipt);
++  }
++  const std::optional<DnsCanonicalNameReceipt>& GetDnsCanonicalNameReceipt()
++      const {
++    return dns_canonical_name_receipt_;
++  }
++
+   // The value in the ACCEPT_CH frame received during TLS handshake via the
+   // ALPS extension, or the empty string if the server did not send one.  Unlike
+   // Accept-CH header fields received in HTTP responses, this value is available
+@@ -245,6 +258,9 @@ class NET_EXPORT_PRIVATE HttpStream {
+   // not HTTP/1.x (Or HTTP/0.9, though that shouldn't happen), the HttpStream
+   // should make sure the underlying connection is not available for reuse.
+   virtual void SetHTTP11Required() {}
++
++ private:
++  std::optional<DnsCanonicalNameReceipt> dns_canonical_name_receipt_;
+ };
+ 
+ }  // namespace net

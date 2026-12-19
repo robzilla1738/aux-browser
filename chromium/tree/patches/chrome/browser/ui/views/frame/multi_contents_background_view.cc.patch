@@ -1,0 +1,103 @@
+diff --git a/chrome/browser/ui/views/frame/multi_contents_background_view.cc b/chrome/browser/ui/views/frame/multi_contents_background_view.cc
+index 56e57faa10148b44cba0993aed5eaed74adedb0b..6f8bd6bf212ab4eea84d6042cac519ba92d6e714 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_background_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_background_view.cc
+@@ -4,6 +4,20 @@
+ 
+ #include "chrome/browser/ui/views/frame/multi_contents_background_view.h"
+ 
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/themes/aux_theme_editor.h"
++#endif
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/contents_container_view.h"
++#include "chrome/browser/ui/views/frame/contents_web_view.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
++#include "third_party/skia/include/core/SkRRect.h"
++#include "ui/gfx/aux_continuous_corners.h"
++#include "ui/gfx/geometry/rrect_f.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/gfx/scoped_canvas.h"
+ #include "chrome/browser/ui/views/frame/themed_background.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/compositor/layer_solid_color.h"
+@@ -32,6 +46,9 @@ void MultiContentsBackgroundView::OnThemeChanged() {
+   views::View::OnThemeChanged();
+   if (auto new_type = CalculateLayerType(); new_type != layer()->type()) {
+     SetPaintToLayer(new_type);
++    // Aux's gutter may show the window material through it.
++    if (new_type == ui::LAYER_TEXTURED)
++      layer()->SetFillsBoundsOpaquely(false);
+   }
+ 
+   if (layer()->AsSolidColor()) {
+@@ -43,10 +60,67 @@ void MultiContentsBackgroundView::OnThemeChanged() {
+ 
+ void MultiContentsBackgroundView::OnPaint(gfx::Canvas* canvas) {
+   CHECK(layer()->AsTextured());
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The gutter is the window's surface, not a toolbar-colored matte: the
++  // sidebar's with tabs in the sidebar, and with tabs across the top the page
++  // card's, the same see-through shade the card's top paints
++  // (themed_background.cc). An opaque matte here made every page solid in a
++  // see-through window as soon as the tabs moved to the top. A window in full
++  // screen isn't see-through (aux_theme::GlassWindow(window)).
++  if (browser_view_->ShouldDrawVerticalTabStrip() ||
++      aux_theme::GlassWindow(browser_view_->GetWidget())) {
++    gfx::ScopedCanvas scoped_canvas(canvas);
++    if (!browser_view_->ShouldDrawVerticalTabStrip()) {
++      // With tabs across the top the card is one surface at one opacity: the
++      // toolbar's, this gutter's and the page's own. A see-through Aux page
++      // lays its own shade, so the gutter stays out from under each page;
++      // drawn there too, the page came out denser than the toolbar above it.
++      if (const auto* multi = browser_view_->multi_contents_view()) {
++        for (const auto& container : multi->contents_container_views()) {
++          const views::View* const page = container->contents_view();
++          // A page that leaves its ground clear for the Aura light (New Tab)
++          // sits on the surface, as it does in the sidebar layout.
++          if (!container->GetVisible() || !page->GetVisible() ||
++              container->contents_view()->aux_leaves_ground_clear()) {
++            continue;
++          }
++          const gfx::Rect bounds =
++              views::View::ConvertRectToTarget(page, this, page->GetLocalBounds());
++          const gfx::RoundedCornersF& corners = container->contents_view()->GetBackgroundRadii();
++          const SkVector radii[4] = {{corners.upper_left(), corners.upper_left()},
++                                     {corners.upper_right(), corners.upper_right()},
++                                     {corners.lower_right(), corners.lower_right()},
++                                     {corners.lower_left(), corners.lower_left()}};
++          SkRRect card;
++          card.setRectRadii(gfx::RectToSkRect(bounds), radii);
++          canvas->sk_canvas()->clipPath(gfx::ContinuousRoundRectPath(gfx::RRectF(card)), SkClipOp::kDifference,
++                                        true);
++        }
++      }
++    }
++    ThemedBackground::PaintAuxWindowSurface(canvas, this, browser_view_);
++    return;
++  }
++  // Tabs across the top in a window that isn't see-through: the card is
++  // opaque, and the Space's backdrop runs on behind the pages as it does
++  // behind them in the sidebar layout, so a page that leaves its ground clear
++  // for the Aura light (New Tab) shows it, grain and all.
++  if (ThemedBackground::HasAuxBackdrop(this, browser_view_)) {
++    ThemedBackground::PaintAuxPageCard(canvas, this, browser_view_);
++    return;
++  }
++#endif
+   ThemedBackground::PaintBackground(canvas, this, browser_view_);
+ }
+ 
+ ui::LayerType MultiContentsBackgroundView::CalculateLayerType() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A solid-color layer is opaque: the window surface is painted instead
++  // wherever it may be see-through (OnPaint).
++  if (browser_view_->ShouldDrawVerticalTabStrip() || aux_theme::GlassWindow() ||
++      ThemedBackground::HasAuxBackdrop(this, browser_view_))
++    return ui::LAYER_TEXTURED;
++#endif
+   const bool has_custom_image =
+       !ThemedBackground::GetBackgroundColor(this, browser_view_).has_value();
+   return has_custom_image ? ui::LAYER_TEXTURED : ui::LAYER_SOLID_COLOR;

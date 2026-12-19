@@ -1,0 +1,209 @@
+diff --git a/chrome/browser/enterprise/network_header_injection/http_header_injection_client_unittest.cc b/chrome/browser/enterprise/network_header_injection/http_header_injection_client_unittest.cc
+index 41f5ad17c6545506d535d4fa146346a12316457c..e021eb8ececd99708cac10b0289aede576468cb2 100644
+--- a/chrome/browser/enterprise/network_header_injection/http_header_injection_client_unittest.cc
++++ b/chrome/browser/enterprise/network_header_injection/http_header_injection_client_unittest.cc
+@@ -67,7 +67,8 @@ class MockTrustedHeaderClient : public network::mojom::TrustedHeaderClient {
+         .WillByDefault([](const GURL& request_url,
+                           const net::HttpRequestHeaders& headers,
+                           OnBeforeSendHeadersCallback callback) {
+-          std::move(callback).Run(net::OK, std::nullopt, std::nullopt);
++          std::move(callback).Run(net::OK, std::nullopt, std::nullopt,
++                                  std::nullopt);
+         });
+     ON_CALL(*this, OnHeadersReceived(_, _, _, _))
+         .WillByDefault([](const std::string& headers,
+@@ -83,6 +84,11 @@ class MockTrustedHeaderClient : public network::mojom::TrustedHeaderClient {
+     return receiver_.BindNewPipeAndPassRemote();
+   }
+ 
++  void OnConnected(const GURL&,
++                   network::mojom::TrustedConnectionInfoPtr,
++                   OnConnectedCallback callback) override {
++    std::move(callback).Run(net::OK, std::nullopt);
++  }
+   MOCK_METHOD(void,
+               OnBeforeSendHeaders,
+               (const GURL& request_url,
+@@ -147,12 +153,13 @@ TEST_F(HttpHeaderInjectionClientTest, PassThroughWithoutInjectionService) {
+   headers.SetHeader("X-Original", "Value");
+ 
+   base::test::TestFuture<int32_t, std::optional<net::HttpRequestHeaders>,
+-                         std::optional<base::DictValue>>
++                         std::optional<base::DictValue>, std::optional<GURL>>
+       future;
+   remote->OnBeforeSendHeaders(
+       GURL("https://example.com"), headers,
+       future.GetCallback<int32_t, const std::optional<net::HttpRequestHeaders>&,
+-                         std::optional<base::DictValue>>());
++                         std::optional<base::DictValue>,
++                         const std::optional<GURL>&>());
+   int32_t out_result = future.Get<0>();
+   std::optional<net::HttpRequestHeaders> out_headers = future.Get<1>();
+ 
+@@ -172,7 +179,8 @@ TEST_F(HttpHeaderInjectionClientTest, TargetClientModifiesHeaders) {
+                  callback) {
+             net::HttpRequestHeaders modified_headers;
+             modified_headers.SetHeader("X-Modified", "ModifiedValue");
+-            std::move(callback).Run(net::OK, modified_headers, std::nullopt);
++            std::move(callback).Run(net::OK, modified_headers, std::nullopt,
++                                    std::nullopt);
+           });
+ 
+   mojo::Remote<network::mojom::TrustedHeaderClient> remote;
+@@ -185,12 +193,13 @@ TEST_F(HttpHeaderInjectionClientTest, TargetClientModifiesHeaders) {
+   headers.SetHeader("X-Original", "Value");
+ 
+   base::test::TestFuture<int32_t, std::optional<net::HttpRequestHeaders>,
+-                         std::optional<base::DictValue>>
++                         std::optional<base::DictValue>, std::optional<GURL>>
+       future;
+   remote->OnBeforeSendHeaders(
+       GURL("https://example.com"), headers,
+       future.GetCallback<int32_t, const std::optional<net::HttpRequestHeaders>&,
+-                         std::optional<base::DictValue>>());
++                         std::optional<base::DictValue>,
++                         const std::optional<GURL>&>());
+   int32_t out_result = future.Get<0>();
+   std::optional<net::HttpRequestHeaders> out_headers = future.Get<1>();
+ 
+@@ -215,7 +224,7 @@ TEST_F(HttpHeaderInjectionClientTest, TargetClientFails) {
+              network::mojom::TrustedHeaderClient::OnBeforeSendHeadersCallback
+                  callback) {
+             std::move(callback).Run(net::ERR_ABORTED, std::nullopt,
+-                                    std::nullopt);
++                                    std::nullopt, std::nullopt);
+           });
+ 
+   mojo::Remote<network::mojom::TrustedHeaderClient> remote;
+@@ -228,12 +237,13 @@ TEST_F(HttpHeaderInjectionClientTest, TargetClientFails) {
+   headers.SetHeader("X-Original", "Value");
+ 
+   base::test::TestFuture<int32_t, std::optional<net::HttpRequestHeaders>,
+-                         std::optional<base::DictValue>>
++                         std::optional<base::DictValue>, std::optional<GURL>>
+       future;
+   remote->OnBeforeSendHeaders(
+       GURL("https://example.com"), headers,
+       future.GetCallback<int32_t, const std::optional<net::HttpRequestHeaders>&,
+-                         std::optional<base::DictValue>>());
++                         std::optional<base::DictValue>,
++                         const std::optional<GURL>&>());
+   int32_t out_result = future.Get<0>();
+   std::optional<net::HttpRequestHeaders> out_headers = future.Get<1>();
+ 
+@@ -256,12 +266,13 @@ TEST_F(HttpHeaderInjectionClientTest, InjectsHeaders) {
+   headers.SetHeader("X-Original", "Value");
+ 
+   base::test::TestFuture<int32_t, std::optional<net::HttpRequestHeaders>,
+-                         std::optional<base::DictValue>>
++                         std::optional<base::DictValue>, std::optional<GURL>>
+       future;
+   remote->OnBeforeSendHeaders(
+       GURL("https://example.com"), headers,
+       future.GetCallback<int32_t, const std::optional<net::HttpRequestHeaders>&,
+-                         std::optional<base::DictValue>>());
++                         std::optional<base::DictValue>,
++                         const std::optional<GURL>&>());
+   int32_t out_result = future.Get<0>();
+   std::optional<net::HttpRequestHeaders> out_headers = future.Get<1>();
+ 
+@@ -294,7 +305,8 @@ TEST_F(HttpHeaderInjectionClientTest, InjectsHeadersWithTargetClient) {
+                  callback) {
+             net::HttpRequestHeaders modified_headers;
+             modified_headers.SetHeader("X-Modified", "ModifiedValue");
+-            std::move(callback).Run(net::OK, modified_headers, std::nullopt);
++            std::move(callback).Run(net::OK, modified_headers, std::nullopt,
++                                    std::nullopt);
+           });
+ 
+   mojo::Remote<network::mojom::TrustedHeaderClient> remote;
+@@ -307,12 +319,13 @@ TEST_F(HttpHeaderInjectionClientTest, InjectsHeadersWithTargetClient) {
+   headers.SetHeader("X-Original", "Value");
+ 
+   base::test::TestFuture<int32_t, std::optional<net::HttpRequestHeaders>,
+-                         std::optional<base::DictValue>>
++                         std::optional<base::DictValue>, std::optional<GURL>>
+       future;
+   remote->OnBeforeSendHeaders(
+       GURL("https://example.com"), headers,
+       future.GetCallback<int32_t, const std::optional<net::HttpRequestHeaders>&,
+-                         std::optional<base::DictValue>>());
++                         std::optional<base::DictValue>,
++                         const std::optional<GURL>&>());
+   int32_t out_result = future.Get<0>();
+   std::optional<net::HttpRequestHeaders> out_headers = future.Get<1>();
+ 
+@@ -348,7 +361,8 @@ TEST_F(HttpHeaderInjectionClientTest, PolicyOverwritesTargetClientHeaders) {
+             net::HttpRequestHeaders modified_headers = headers;
+             // Target client tries to inject the same header the policy uses!
+             modified_headers.SetHeader("X-Enterprise", "RogueValue");
+-            std::move(callback).Run(net::OK, modified_headers, std::nullopt);
++            std::move(callback).Run(net::OK, modified_headers, std::nullopt,
++                                    std::nullopt);
+           });
+ 
+   mojo::Remote<network::mojom::TrustedHeaderClient> remote;
+@@ -361,12 +375,13 @@ TEST_F(HttpHeaderInjectionClientTest, PolicyOverwritesTargetClientHeaders) {
+   headers.SetHeader("X-Original", "Value");
+ 
+   base::test::TestFuture<int32_t, std::optional<net::HttpRequestHeaders>,
+-                         std::optional<base::DictValue>>
++                         std::optional<base::DictValue>, std::optional<GURL>>
+       future;
+   remote->OnBeforeSendHeaders(
+       GURL("https://example.com"), headers,
+       future.GetCallback<int32_t, const std::optional<net::HttpRequestHeaders>&,
+-                         std::optional<base::DictValue>>());
++                         std::optional<base::DictValue>,
++                         const std::optional<GURL>&>());
+   int32_t out_result = future.Get<0>();
+   std::optional<net::HttpRequestHeaders> out_headers = future.Get<1>();
+ 
+@@ -399,12 +414,13 @@ TEST_F(HttpHeaderInjectionClientTest, TargetClientReturnsNullopt) {
+   headers.SetHeader("X-Original", "Value");
+ 
+   base::test::TestFuture<int32_t, std::optional<net::HttpRequestHeaders>,
+-                         std::optional<base::DictValue>>
++                         std::optional<base::DictValue>, std::optional<GURL>>
+       future;
+   remote->OnBeforeSendHeaders(
+       GURL("https://example.com"), headers,
+       future.GetCallback<int32_t, const std::optional<net::HttpRequestHeaders>&,
+-                         std::optional<base::DictValue>>());
++                         std::optional<base::DictValue>,
++                         const std::optional<GURL>&>());
+   int32_t out_result = future.Get<0>();
+   std::optional<net::HttpRequestHeaders> out_headers = future.Get<1>();
+ 
+@@ -433,12 +449,13 @@ TEST_F(HttpHeaderInjectionClientTest, TargetClientReturnsNulloptWithPolicy) {
+   headers.SetHeader("X-Original", "Value");
+ 
+   base::test::TestFuture<int32_t, std::optional<net::HttpRequestHeaders>,
+-                         std::optional<base::DictValue>>
++                         std::optional<base::DictValue>, std::optional<GURL>>
+       future;
+   remote->OnBeforeSendHeaders(
+       GURL("https://example.com"), headers,
+       future.GetCallback<int32_t, const std::optional<net::HttpRequestHeaders>&,
+-                         std::optional<base::DictValue>>());
++                         std::optional<base::DictValue>,
++                         const std::optional<GURL>&>());
+   int32_t out_result = future.Get<0>();
+   std::optional<net::HttpRequestHeaders> out_headers = future.Get<1>();
+ 
+@@ -469,12 +486,13 @@ TEST_F(HttpHeaderInjectionClientTest, BadConfigMultipleValuesForSameHeader) {
+ 
+   net::HttpRequestHeaders headers;
+   base::test::TestFuture<int32_t, std::optional<net::HttpRequestHeaders>,
+-                         std::optional<base::DictValue>>
++                         std::optional<base::DictValue>, std::optional<GURL>>
+       future;
+   remote->OnBeforeSendHeaders(
+       GURL("https://example.com/"), headers,
+       future.GetCallback<int32_t, const std::optional<net::HttpRequestHeaders>&,
+-                         std::optional<base::DictValue>>());
++                         std::optional<base::DictValue>,
++                         const std::optional<GURL>&>());
+ 
+   int32_t out_result = future.Get<0>();
+   std::optional<net::HttpRequestHeaders> out_headers = future.Get<1>();

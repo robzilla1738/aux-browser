@@ -1,0 +1,59 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
+index d2b935e0c80a1a82d08b4da25496f5b0b5360773..4300c7c79958ef629bec5f9bf59307f34f89fe45 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
+@@ -49,14 +49,22 @@ views::ProposedLayout TabViewVerticalLayout::CalculateProposedLayout(
+     const views::SizeBounds& size_bounds) const {
+   const int width =
+       size_bounds.width().value_or(tabs::kVerticalTabStripUncollapsedMaxWidth);
+-  const int height = GetLayoutConstant(
+-      TabView().pinned_ ? LayoutConstant::kVerticalTabPinnedHeight
+-                        : LayoutConstant::kVerticalTabHeight);
++  // Pinned rows take precedence over the narrower session layout.
++  // Ordinary rows use the Chromium tab height.
++  const int height = TabView().pinned_ ? 40
++      : (TabView().is_agent_session_tab_ ? 32
++          : GetLayoutConstant(LayoutConstant::kVerticalTabHeight));
+   views::ProposedLayout layouts;
+   layouts.host_size = gfx::Size(width, height);
+ 
+   gfx::Rect bounds_remaining = gfx::Rect(layouts.host_size);
+-  bounds_remaining.Inset(TabView().tab_styling()->GetContentsInsets());
++  if (TabView().is_agent_session_tab_) {
++    // Apply eight pixels on either side inside the view’s own insets.
++    bounds_remaining.Inset(TabView().GetInsets());
++    bounds_remaining.Inset(gfx::Insets::VH(0, 8));
++  } else {
++    bounds_remaining.Inset(TabView().tab_styling()->GetContentsInsets());
++  }
+ 
+   // If the tab is collapsed but animating with a wider width then we shouldn't
+   // center the contents.
+@@ -172,21 +180,15 @@ bool TabViewVerticalLayout::IsChildVisible(const views::View* child_view,
+       return false;
+     }
+ 
+-    // When uncollapsing the tabstrip, intentionally start showing the close
+-    // button on active non-hovered tabs a little bit sooner than reaching the
+-    // uncollapsed min width, because otherwise the close buttons in a grouped
+-    // split tab will visibly show up at different times due to rounding.
+-    constexpr int kUncollapsedMinWidthThreshold = 3;
+-
++    // Show the close button only on hover or keyboard
++    // focus, including for the active tab.
+     const bool hovered_or_focused =
+         TabView().hovered_ || TabView().HasFocus() ||
+         (TabView().close_button_ && TabView().close_button_->HasFocus());
+-    if (width <
+-        TabView().UncollapsedMinWidth() - kUncollapsedMinWidthThreshold) {
+-      return TabView().active_ && hovered_or_focused;
+-    }
+-
+-    return TabView().active_ || hovered_or_focused;
++    // Leave enough width for the title next to the button.
++    // The collapsed icon rail never has that much room.
++    constexpr int kMinWidthForCloseButton = 3 * kIconDesignWidth;
++    return hovered_or_focused && width >= kMinWidthForCloseButton;
+   }
+ 
+   NOTREACHED() << "Unknown tab child view";

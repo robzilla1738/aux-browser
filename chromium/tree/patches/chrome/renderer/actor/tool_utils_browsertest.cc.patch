@@ -1,0 +1,43 @@
+diff --git a/chrome/renderer/actor/tool_utils_browsertest.cc b/chrome/renderer/actor/tool_utils_browsertest.cc
+index 5e4897d1b8fd942f877e278e35191a5bc74776db..a96259703b59789f315e87cdbd0fd536d4702ba7 100644
+--- a/chrome/renderer/actor/tool_utils_browsertest.cc
++++ b/chrome/renderer/actor/tool_utils_browsertest.cc
+@@ -12,6 +12,8 @@
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/web/web_document.h"
+ #include "third_party/blink/public/web/web_element.h"
++#include "third_party/blink/public/web/web_frame_widget.h"
++#include "third_party/blink/public/web/web_hit_test_result.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+ #include "third_party/blink/public/web/web_node.h"
+ #include "third_party/blink/public/web/web_view.h"
+@@ -71,6 +73,29 @@ class ToolUtilsTest : public ChromeRenderViewTest {
+   }
+ };
+ 
++TEST_F(ToolUtilsTest, InteractionPointOnCardAvoidsNestedButtonText) {
++  LoadHTML(R"HTML(
++    <div role="button" aria-label="Project card" id="card"
++         style="position:relative;width:240px;height:100px">
++      <button id="photo" style="position:absolute;inset:15%">Photo</button>
++    </div>
++  )HTML");
++  auto* widget = GetMainRenderFrame()->GetWebFrame()->FrameWidget();
++  const auto card = GetNodeByHtmlId("card").To<blink::WebElement>();
++  const auto photo = GetNodeByHtmlId("photo").To<blink::WebElement>();
++  const gfx::PointF center(card.VisibleBoundsInWidget().CenterPoint());
++  const auto center_hit = widget->HitTestResultAt(center);
++  ASSERT_TRUE(center_hit.GetNodeOrPseudoNode().IsTextNode());
++  ASSERT_EQ(photo, center_hit.GetElement());
++
++  const auto card_point = InteractionPointFromWebNode(widget, card);
++  ASSERT_TRUE(card_point);
++  EXPECT_EQ(card, widget->HitTestResultAt(*card_point).GetElement());
++  const auto photo_point = InteractionPointFromWebNode(widget, photo);
++  ASSERT_TRUE(photo_point);
++  EXPECT_EQ(photo, widget->HitTestResultAt(*photo_point).GetElement());
++}
++
+ // Tests with valid frame and node ID.
+ TEST_F(ToolUtilsTest, GetNodeFromId_Valid) {
+   blink::WebNode div1 = GetNodeByHtmlId("div1");

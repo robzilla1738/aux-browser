@@ -1,0 +1,58 @@
+diff --git a/components/permissions/permission_request_manager.h b/components/permissions/permission_request_manager.h
+index 0b4b3bac77a090957c0feed5e1260dca544e3ba7..2d55fc99665880b0312fd77324c3b88a0fffe8d0 100644
+--- a/components/permissions/permission_request_manager.h
++++ b/components/permissions/permission_request_manager.h
+@@ -198,6 +198,14 @@ class PermissionRequestManager
+       const override;
+   GURL GetRequestingOrigin() const override;
+   GURL GetEmbeddingOrigin() const override;
++  // Browser-owned decisions for an exact ready batch, including hidden tabs.
++  // This is not a renderer/API entry point and does not create permission authority.
++  bool ResolveRequestsFromBrowser(
++      const std::vector<const PermissionRequest*>& expected_requests, bool allow,
++      base::RepeatingCallback<bool()> before_effect);
++  // Retire an exact browser-owned ready batch without persisting DENIED.
++  bool CancelRequestsFromBrowser(
++      const std::vector<const PermissionRequest*>& expected_requests);
+   void Accept(const PromptOptions& prompt_options) override;
+   void AcceptThisTime(const PromptOptions& prompt_options) override;
+   void Deny(const PromptOptions& prompt_options) override;
+@@ -423,6 +431,12 @@ class PermissionRequestManager
+   // process them after the new requests.
+   void PreemptAndRequeueCurrentRequest();
+ 
++  std::vector<base::WeakPtr<PermissionRequest>> CurrentRequestLifetimes() const;
++  bool IsCurrentBatch(const std::vector<base::WeakPtr<PermissionRequest>>& expected) const;
++  bool IsCurrentBrowserBatch(const std::vector<const PermissionRequest*>& expected) const;
++  void AcceptCurrentRequests(const PromptOptions& prompt_options,
++      base::RepeatingCallback<bool()> before_grant = {});
++  void DenyCurrentRequests(const PromptOptions& prompt_options);
+   // If a request isn't already in progress, dequeue and show the request
+   // prompt.
+   void DequeueRequestIfNeeded();
+@@ -468,19 +482,19 @@ class PermissionRequestManager
+       PermissionRequest* request);
+ 
+   // Trigger |visitor| for each live weak request which matches the given
+-  // request (see |IsDuplicateOf|) in the |duplicate_requests_|. Returns an
+-  // iterator into |duplicate_requests_|, points the matching list, or
+-  // duplicate_requests_.end() if no match.
++  // request (see |IsDuplicateOf|) in the |duplicate_requests_|. Reacquire
++  // ownership after callbacks; no iterator survives a visitor invocation.
+   using DuplicateRequestVisitor =
+       base::RepeatingCallback<void(const std::unique_ptr<PermissionRequest>&)>;
+-  PermissionRequestList::iterator VisitDuplicateRequests(
++  void VisitDuplicateRequests(
+       DuplicateRequestVisitor visitor,
+       PermissionRequest* request);
+ 
+   // Calls PermissionGranted on a request and all its duplicates.
+-  void PermissionGrantedIncludingDuplicates(PermissionRequest* request,
++  bool PermissionGrantedIncludingDuplicates(PermissionRequest* request,
+                                             const PromptOptions& prompt_options,
+-                                            bool is_one_time);
++                                            bool is_one_time,
++                                            base::RepeatingCallback<bool()> before_grant = {});
+   // Calls PermissionDenied on a request and all its duplicates.
+   void PermissionDeniedIncludingDuplicates(PermissionRequest* request);
+   // Calls Cancelled on a request and all its duplicates.

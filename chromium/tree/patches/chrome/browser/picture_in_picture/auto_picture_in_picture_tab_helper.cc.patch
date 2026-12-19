@@ -1,0 +1,78 @@
+diff --git a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
+index c74e4ade7367f0bdcfde1719b94e19e54a242739..8bffa45462412f2ae1ab93105d1e1deec8b11a85 100644
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
++#include "chrome/browser/buildflags.h"
+ 
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -634,7 +635,28 @@ void AutoPictureInPictureTabHelper::MaybeEnterAutoPictureInPicture() {
+   auto_picture_in_picture_activation_time_ =
+       clock_->NowTicks() + blink::kActivationLifespan;
+   auto_pip_trigger_reason_ = GetAutoPipReason();
+-  content::MediaSession::Get(web_contents())->EnterAutoPictureInPicture();
++  auto* profile = Profile::FromBrowserContext(web_contents()->GetBrowserContext());
++  std::string page_id;
++  int window_id = -1;
++  content::MediaSession::Get(web_contents())->EnterAutoPictureInPictureWithEligibility(
++      base::BindRepeating(&AutoPictureInPictureTabHelper::RevalidateAutoPictureInPicture,
++          dispatch_weak_factory_.GetWeakPtr(),
++          web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
++          profile, std::move(page_id), window_id));
++}
++
++bool AutoPictureInPictureTabHelper::RevalidateAutoPictureInPicture(
++    base::WeakPtr<AutoPictureInPictureTabHelper> helper,
++    content::WeakDocumentPtr document, Profile* profile,
++    std::string page_id, int window_id) {
++  if (!helper || !helper->web_contents() ||
++      document.AsRenderFrameHostIfValid() != helper->web_contents()->GetPrimaryMainFrame() ||
++      Profile::FromBrowserContext(helper->web_contents()->GetBrowserContext()) != profile ||
++      helper->tab_observer_helper_->IsTabActivated() ||
++      helper->clock_->NowTicks() >= helper->auto_picture_in_picture_activation_time_ ||
++      (helper->window_occlusion_helper_ &&
++       helper->window_occlusion_helper_->GetOcclusionState() == OcclusionState::kOccluded)) return false;
++  return helper->IsEligibleForAutoPictureInPicture(false);
+ }
+ 
+ void AutoPictureInPictureTabHelper::MaybeScheduleAsyncTasks() {
+@@ -800,8 +822,13 @@ bool AutoPictureInPictureTabHelper::IsEligibleForAutoPictureInPicture(
+ }
+ 
+ bool AutoPictureInPictureTabHelper::MeetsVideoPlaybackConditions() const {
+-  return has_audio_focus_ && is_playing_ && WasRecentlyAudible() &&
+-         has_safe_url_ && MeetsMediaEngagementConditions() &&
++  // Media playing with sound, or a video the browser may float without it:
++  // the session offers that only for a video in progress in the page's own
++  // frame, and the renderer only for the page's main video.
++  const bool playing =
++      (has_audio_focus_ && is_playing_ && WasRecentlyAudible()) ||
++      CanEnterBrowserInitiatedAutoPictureInPicture();
++  return playing && has_safe_url_ && MeetsMediaEngagementConditions() &&
+          !web_contents()->IsBeingVisiblyCaptured();
+ }
+ 
+@@ -1043,6 +1070,19 @@ bool AutoPictureInPictureTabHelper::AreAutoPictureInPicturePreconditionsMet()
+   return clock_->NowTicks() < auto_picture_in_picture_activation_time_;
+ }
+ 
++void AutoPictureInPictureTabHelper::OnNativeManualDocumentPictureInPicture(
++    content::RenderFrameHost& frame) {
++  if (!frame.IsActive() || !frame.IsRenderFrameLive() ||
++      web_contents()->GetPrimaryMainFrame() != &frame ||
++      content::WebContents::FromRenderFrameHost(&frame) != web_contents()) {
++    return;
++  }
++  dispatch_weak_factory_.InvalidateWeakPtrs();
++  auto_picture_in_picture_activation_time_ = base::TimeTicks();
++  auto_pip_trigger_reason_ =
++      media::PictureInPictureEventsInfo::AutoPipReason::kUnknown;
++}
++
+ void AutoPictureInPictureTabHelper::set_auto_blocker_for_testing(
+     permissions::PermissionDecisionAutoBlockerBase* auto_blocker) {
+   auto_blocker_ = auto_blocker;

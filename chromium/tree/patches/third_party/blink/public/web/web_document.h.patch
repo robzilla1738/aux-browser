@@ -1,0 +1,52 @@
+diff --git a/third_party/blink/public/web/web_document.h b/third_party/blink/public/web/web_document.h
+index dfb05059d03c5dc210f84c51ba8ec7f29fbfd2ae..fb917fe56e3444d406afead88cf74d384161b61b 100644
+--- a/third_party/blink/public/web/web_document.h
++++ b/third_party/blink/public/web/web_document.h
+@@ -155,11 +155,46 @@ class BLINK_EXPORT WebDocument : public WebNode {
+       WebCssOrigin = WebCssOrigin::kAuthor,
+       BackForwardCacheAware = BackForwardCacheAware::kAllow);
+ 
++  // Inserts a process-wide cached immutable user stylesheet keyed by
++  // (cache_key, is_html_document, is_quirks_mode), reusing the parsed
++  // StyleSheetContents and RuleSet across frames and iframes.
++  WebStyleSheetKey InsertSharedStyleSheet(
++      uint64_t cache_key,
++      const WebString& source_code,
++      const WebStyleSheetKey* = nullptr,
++      WebCssOrigin = WebCssOrigin::kUser,
++      BackForwardCacheAware = BackForwardCacheAware::kAllow);
++
+   // Removes the CSS which was previously inserted by a call to
+-  // InsertStyleSheet().
++  // InsertStyleSheet() or InsertSharedStyleSheet().
+   void RemoveInsertedStyleSheet(const WebStyleSheetKey&,
+                                 WebCssOrigin = WebCssOrigin::kAuthor);
+ 
++  struct WebAuxCosmeticIndexedRule {
++    uint32_t index = 0;
++    bool is_id = false;
++    WebString token;
++    WebString selector;
++  };
++  struct WebAuxCosmeticUnindexedRule {
++    uint32_t index = 0;
++    WebString selector;
++  };
++
++  static bool HasCachedAuxCosmeticIndex(uint64_t generic_id);
++  static uint64_t MostRecentAuxCosmeticIndexId();
++  static void CacheAuxCosmeticIndex(
++      uint64_t generic_id,
++      uint32_t total_count,
++      const WebString& unindexed_css,
++      const std::vector<WebAuxCosmeticIndexedRule>& indexed_rules,
++      const std::vector<WebAuxCosmeticUnindexedRule>& unindexed_rules);
++  bool SetAuxCosmeticFilter(
++      uint64_t generic_id,
++      uint32_t max_generic_count,
++      const std::vector<WebString>& generic_exceptions);
++  void ClearAuxCosmeticFilter();
++
+   // Arranges to call WebLocalFrameClient::didMatchCSS(frame(), ...) when one of
+   // the selectors matches or stops matching an element in this document.
+   // Each call to this method overrides any previous calls.

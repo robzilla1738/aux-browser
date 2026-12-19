@@ -1,0 +1,176 @@
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
+index be2907861d483b48576a7c7e87f8c9cc59840afc..568522ed8593dea6a29713fea38d8b5195ae8796 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.h
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
+@@ -13,6 +13,8 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/command_observer.h"
+ #include "chrome/browser/glic/browser_ui/glic_split_button_delegate.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+@@ -46,9 +48,14 @@
+ #include "chromeos/ash/experiences/arc/mojom/intent_helper.mojom-forward.h"  // nogncheck https://crbug.com/784179
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++namespace aux {
++class AuxAgentIdentity;
++class AuxPinnedExtensionsView;
++}  // namespace aux
+ namespace glic {
+ class GlicActivityListBubble;
+ }
++class Profile;
+ class AvatarToolbarButton;
+ class AvatarToolbarButtonInterface;
+ class BatterySaverButton;
+@@ -63,6 +70,7 @@ class ReloadButton;
+ class WebUIToolbarWebView;
+ class PinnedToolbarActionsContainer;
+ class ToolbarButton;
++class ToolbarChipButton;
+ class AvatarToolbarButtonBrowserTest;
+ class ToolbarController;
+ class ToolbarDivider;
+@@ -123,6 +131,46 @@ class ToolbarView : public views::AccessiblePaneView,
+   // Create the contents of the Browser Toolbar.
+   void Init();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Called after the native preview controller has registered Little Aux.
++  void InitAuxQuickExtensions();
++
++  // Rebuild only native extension/pinned toolbar owners and profile prefs.
++  // The outer toolbar, location bar and other controls remain alive.
++  bool CanRebindOwnedActionsForAuxProfileSwitch() const;
++  void PrepareOwnedActionsForAuxProfileSwitch();
++  void RebindOwnedActionsForAuxProfileSwitch(Profile* target_profile);
++  // Only before identity commits, after the real source tabs are restored.
++  void AbortOwnedActionsForAuxProfileSwitch(Profile* source_profile);
++  // The account Agent shown by the agent button and the "Ask" pill; null in
++  // app and popup windows.
++  aux::AuxAgentIdentity* aux_agent_identity() { return aux_agent_identity_.get(); }
++#endif
++
++  // Two-row native layout for an Aux sidebar host. The genuine location bar,
++  // navigation buttons and responsive overflow controller remain children of
++  // this ToolbarView. Unsupported alternate/WebUI editors refuse docking.
++  bool CanUseAuxSidebarNavigationLayout() const;
++  bool IsAuxNavigationInteractionActive() const;
++  bool SetAuxSidebarNavigationLayout(bool enabled);
++  // Compact only redundant top-row padding; never hide the actual location
++  // bar, permission indicators, chat/profile/extensions or their controllers.
++  void SetAuxMinimalUiLayout(bool enabled);
++  bool IsAuxSidebarNavigationLayout() const {
++    return aux_sidebar_navigation_layout_;
++  }
++  // Height of the location row the sidebar layout adds below the buttons;
++  // 0 otherwise. The titlebar excludes it so the traffic lights stay put.
++  // Takes the address field back from the sidebar's row, without a layout.
++  void ReclaimAuxLocationBar();
++  // Leading space the button row leaves for the sidebar's caption buttons and
++  // collapse toggle when it shares their row. The location row keeps full width.
++  void SetAuxSidebarNavigationLeadingInset(int inset);
++  views::View* GetAuxExtensionAnchor();
++  views::View* GetAuxExtensionAnchorFor(const std::string& action_id);
++  void UpdateAuxPinnedExtensionsState();
++  void ShowAuxSitePanel();
++
+   // Forces the toolbar (and transitively the location bar) to update its
+   // current state.  If |tab| is non-NULL, we're switching (back?) to this tab
+   // and should restore any previous location bar state (such as user editing)
+@@ -179,6 +227,9 @@ class ToolbarView : public views::AccessiblePaneView,
+   // Accessors.
+   BrowserWindowInterface* browser() const { return browser_; }
+   views::Button* GetChromeLabsButton() const;
++  ExtensionsToolbarDesktop* extensions_container() const {
++    return extensions_container_;
++  }
+   ExtensionsToolbarDesktop* extensions_container_for_testing() const {
+     return extensions_container_;
+   }
+@@ -285,6 +336,13 @@ class ToolbarView : public views::AccessiblePaneView,
+   void SetToolbarVisibility(bool visible);
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  void RebuildOwnedActionsForAuxProfileSwitch(Profile* target_profile);
++  // Hides the extensions container and hangs its popups from the address
++  // field, where the site panel lists the extensions.
++  void HostAuxExtensionsInAddressField();
++#endif
++
+   // Forwards view overrides to this class.
+   class ContainerView;
+ 
+@@ -388,6 +446,11 @@ class ToolbarView : public views::AccessiblePaneView,
+   // Controls. Most of these can be null, e.g. in popup windows. Only
+   // |location_bar_| is guaranteed to exist. These pointers are owned by the
+   // view hierarchy.
++  raw_ptr<views::View> aux_agent_button_ = nullptr;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  raw_ptr<aux::AuxPinnedExtensionsView> aux_pinned_extensions_ = nullptr;
++  size_t aux_pinned_extensions_index_ = 0;
++#endif
+   raw_ptr<ToolbarButton> back_ = nullptr;
+   raw_ptr<ToolbarButton> forward_ = nullptr;
+   raw_ptr<ReloadButton> reload_ = nullptr;
+@@ -445,18 +508,52 @@ class ToolbarView : public views::AccessiblePaneView,
+   std::optional<ui::ScopedUnownedUserData<ToolbarButtonProvider>>
+       scoped_unowned_user_data_;
+ 
++  int AuxSidebarNavigationLeadingExtra() const;
++  // Buttons that leave the sidebar's button row, which keeps back, forward
++  // and reload: their features live elsewhere in the sidebar or app menu.
++  std::vector<views::View*> AuxSidebarHiddenViews() const;
++
+   raw_ptr<views::FlexLayout> layout_manager_ = nullptr;
++  bool aux_sidebar_navigation_layout_ = false;
++  bool aux_minimal_ui_layout_ = false;
++  // The address field's own ignored-by-layout state before the sidebar took
++  // it, restored when the field comes back.
++  bool aux_location_bar_was_ignored_ = false;
++  size_t aux_location_bar_index_ = 0;
++  // Each AuxSidebarHiddenViews() entry's own ignored-by-layout state before
++  // the sidebar layout took it out of the row, restored when it ends.
++  std::vector<bool> aux_sidebar_hidden_was_ignored_;
++  // ...and whether each was shown; hidden ones can't take focus or anchor.
++  std::vector<bool> aux_sidebar_hidden_was_visible_;
++  bool aux_extensions_was_ignored_ = false;
++  // The address field's site panel holds the extensions: no extensions button
++  // or extension icons in this toolbar, whichever layout it is in.
++  bool aux_extensions_in_field_ = false;
++  int aux_sidebar_navigation_leading_inset_ = 0;
++
+ 
+   AppMenuIconController app_menu_icon_controller_;
+ 
+   std::unique_ptr<ExtensionsToolbarCoordinator> extensions_toolbar_coordinator_;
+ 
+-  BooleanPrefMember show_forward_button_;
++  std::unique_ptr<BooleanPrefMember> show_forward_button_ =
++      std::make_unique<BooleanPrefMember>();
+ 
+   // Controls whether or not a home button should be shown on the toolbar.
+-  BooleanPrefMember show_home_button_;
+-
+-  BooleanPrefMember show_chrome_labs_button_;
++  std::unique_ptr<BooleanPrefMember> show_home_button_ =
++      std::make_unique<BooleanPrefMember>();
++
++  std::unique_ptr<BooleanPrefMember> show_chrome_labs_button_ =
++      std::make_unique<BooleanPrefMember>();
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  std::unique_ptr<aux::AuxAgentIdentity> aux_agent_identity_;
++  raw_ptr<Profile> aux_switch_source_profile_ = nullptr;
++  bool aux_owned_actions_prepared_ = false;
++  bool aux_overflow_button_was_enabled_ = false;
++  std::optional<size_t> aux_extensions_child_index_;
++  std::optional<size_t> aux_pinned_actions_child_index_;
++#endif
+ 
+   // The display mode used when laying out the toolbar.
+   const DisplayMode display_mode_;

@@ -1,0 +1,2791 @@
+
+.composer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 2px;
+  container: composer / inline-size;
+  font: var(--aux-text-small);
+}
+
+.composer-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  /* Its surface and curve, R, are the field's (tokens.css): 26 on every chat surface; 22 only in the mini popup, whose window is its card. */
+}
+
+.composer-card:has(> .composer-drop) > :not(.composer-drop) {
+  opacity: 0;
+  transition: opacity 120ms var(--aux-ease);
+}
+
+.composer-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-inline: var(--aux-field-radius);
+  border-radius: inherit;
+  background: color-mix(in oklab, var(--aux-brand) 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--aux-brand) 55%, transparent);
+  color: var(--aux-text);
+  font: 500 var(--aux-text-small);
+  text-align: center;
+  pointer-events: none;
+  transition: opacity 120ms var(--aux-ease);
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.composer-drop > svg {
+  flex: none;
+}
+
+.composer-row {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: calc(var(--aux-field-radius) - 16px) calc(var(--aux-field-radius) - 16px) calc(var(--aux-field-radius) - 16px) calc(var(--aux-field-radius) - 14px);
+}
+
+.composer-row > :is(.composer-row__lead, .composer-badge) {
+  margin-bottom: 2px;
+}
+
+.composer-row__lead {
+  color: var(--aux-muted-text);
+}
+
+.composer-row__text {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-field {
+  flex: 1;
+  min-width: 0;
+  /* Send's height: its one line 6 above and below. */
+  min-height: 32px;
+  max-height: 240px;
+  padding: 6px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+  resize: none;
+  /* Grows with its text, with no script; past its height it scrolls, with no scrollbar (tokens.css, the field). */
+  field-sizing: content;
+}
+
+.composer-field::placeholder {
+  color: var(--aux-muted-text);
+}
+
+.composer-below .composer-trigger {
+  height: 28px;
+  padding-inline: 8px;
+  font-size: 13px;
+}
+
+.composer-below .composer-trigger > svg:not(.composer-trigger__chevron, .composer-trigger__mark) {
+  width: 16px;
+  height: 16px;
+}
+
+/* Under the card (ControlsBelow): the access mode at the start and the agent, the model and the context at the end, as
+   plain 28-high text controls with no box of their own, 4 under the card. Each group's ink lines up with the field's
+   text, R - 8 in from the card's edge (a control keeps 8 inside it), and a row too narrow wraps its end group under
+   its start rather than cut a control. */
+.composer-below {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  margin-top: 4px;
+  padding-inline: calc(var(--aux-field-radius) - 16px);
+}
+
+.composer-below__group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.composer-below__group:last-child {
+  margin-inline-start: auto;
+}
+
+.composer-below__group:empty {
+  display: none;
+}
+
+/* Send and Stop close the row: round and filled, the one solid thing in it, and so is the microphone while it is the
+   row's last. */
+.kit-button.composer-send,
+.kit-button.composer-dictate {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  /* The microphone changes roles in one frame. A color transition would
+     briefly paint its old foreground against the new background. */
+  transition: none;
+}
+.kit-button.composer-send[aria-busy='true']:disabled,
+.nt-send > .kit-button[aria-busy='true']:disabled {
+  opacity: 1;
+}
+
+/* Draw one full silhouette for the primary action. The lens's light rim
+   used to cut into the dark fill where the two clips met at the top. */
+:is(.composer-send, .composer-dictate, .nt-send > .kit-button, .composer-dictation > .kit-button).kit-button--default {
+  border: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  background-image: linear-gradient(light-dark(rgb(255 255 255 / 10%), transparent), transparent 70%);
+  box-shadow: var(--aux-shadow-sm);
+}
+
+.composer-below__group .composer-trigger:has(+ .kit-menu + .context-meter, + .context-meter) {
+  padding-inline-end: 0;
+}
+
+.composer-dictate + .composer-send {
+  margin-inline-start: 4px;
+}
+
+/* A narrow card keeps the row on one line by dropping words, not controls, and only the words the
+   row has no room for: the end group stays beside the start while its controls fit with a letter of the model's name,
+   takes the room left, and the name fills what it can, cut with an ellipsis (the trigger's tooltip has it whole). Its
+   lines break at any letter, so its narrowest is one, and one line shows. */
+@container composer (width < 440px) {
+  .composer-below__group:last-child {
+    flex: 1 1 0;
+    justify-content: flex-end;
+    min-width: min-content;
+  }
+
+  .composer-below__group:last-child > :not(.composer-trigger--model) {
+    flex-shrink: 0;
+  }
+
+  /* Beats the narrower card's flex: none below: the model's chip is the one that gives. */
+  .composer-below .composer-trigger.composer-trigger--model {
+    flex-shrink: 1;
+  }
+
+  .composer-below .composer-trigger--model .composer-trigger__label {
+    display: -webkit-box;
+    white-space: normal;
+    word-break: break-all;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+  }
+}
+
+@container composer (width < 380px) {
+  .composer-below .composer-trigger__chevron {
+    display: none;
+  }
+
+  .composer-below .composer-trigger {
+    flex: none;
+    padding-inline: 5px;
+  }
+
+  .composer-below,
+  .composer-below__group {
+    gap: 0;
+  }
+}
+
+.composer-trigger {
+  min-width: 0;
+  padding-inline: 6px;
+  color: var(--aux-muted-text);
+}
+
+.composer-trigger__label {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-trigger__detail {
+  flex: none;
+  /* 85% of the second ink: AA on the dark card at 13px (72% was about 3.6:1). */
+  color: color-mix(in oklab, var(--aux-muted-text) 85%, transparent);
+  white-space: nowrap;
+}
+
+@container composer (width < 520px) {
+  .composer-trigger__detail {
+    display: none;
+  }
+}
+
+/* + with a Project chosen: the + glyph, then the Project's name, one chip. Its glyphs sit 6 in at each side, as the bare
+   +'s glyph sits in its 28 circle, so the text starts as far after the chip's chevron as after a bare +. */
+.composer-trigger--plus {
+  gap: 4px;
+  padding-inline: 6px;
+}
+
+/* Work in folder: the folder within the Project after its name, cut where it is long (the trigger's title has it whole);
+   a narrow card (a side panel) keeps only the name, so the field keeps room to type. */
+.composer-trigger--plus .composer-trigger__detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container composer (width < 520px) {
+  .composer-trigger--plus .composer-trigger__detail {
+    display: inline;
+    max-width: 88px;
+  }
+}
+
+@container composer (width < 440px) {
+  .composer-trigger--plus .composer-trigger__detail {
+    display: none;
+  }
+}
+
+.kit-menu--plus .kit-menu__item {
+  flex: none;
+  white-space: nowrap;
+}
+
+.kit-menu--plus .kit-menu__count {
+  max-inline-size: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The folder in the + menu's Work in folder row: second ink, at the row's end. The row's label is never cut: the path
+   takes what is left and, when long, loses its start, not the folder's own name (as .code-merge__path does; the <bdi>
+   keeps the slashes in order and the whole path is the row's title). */
+.kit-menu__item:has(> .kit-menu__count--path) > .kit-menu__name {
+  flex: none;
+}
+
+.kit-menu__count--path {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-menu__item:dir(rtl) > .kit-menu__count--path {
+  text-align: left;
+}
+
+/* Local or New worktree, and the worktree being made: its spinner the size of the row's glyphs. */
+.composer-trigger--workspace {
+  gap: 4px;
+}
+
+.composer-trigger--workspace .kit-spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
+/* The model menu's effort: a row of small segments at its foot, the chosen one raised as a lens (tokens.css, Liquid
+   Glass), as the access and reply chips choose. A level whose word is long wraps to the next row rather than cutting. */
+/* The effort row names its level at the end, before the chevron, as a value in a settings list does. */
+.kit-menu__effort .kit-menu__value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  color: var(--aux-pane-ink-2);
+}
+
+.kit-menu__effort .kit-menu__chevron {
+  margin-inline-start: 2px;
+  color: var(--aux-pane-ink-2);
+}
+
+.composer-trigger--access .composer-trigger__label {
+  max-width: none;
+}
+
+@container composer (width < 240px) {
+  .composer-below .composer-trigger--access {
+    flex: 1 1 96px;
+    justify-content: flex-start;
+    height: auto;
+    min-height: 28px;
+    text-align: start;
+  }
+
+  .composer-below .composer-trigger--access > svg {
+    flex: none;
+  }
+
+  .composer-trigger--access .composer-trigger__label {
+    overflow-wrap: anywhere;
+    white-space: normal;
+    line-height: 16px;
+  }
+}
+
+.composer-trigger__mark {
+  flex: none;
+}
+
+.composer-trigger__chevron {
+  flex: none;
+  opacity: 0.5;
+}
+
+.composer-trigger--model[aria-expanded='true']:not([data-quiet-hover], :has(+ .kit-menu[data-trigger-edge])) {
+  background-color: var(--aux-accent);
+  color: var(--aux-accent-text);
+}
+
+.composer-trigger--thinking {
+  padding-inline: 4px;
+}
+
+.composer-trigger--model + .kit-menu + .composer-trigger--thinking {
+  margin-inline-start: -4px;
+}
+
+/* ---- The agent menu (7.4): each agent's name over its description, which wraps to two lines at most. */
+
+.composer-agent__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-block: 2px;
+}
+
+.composer-agent__missing {
+  margin: 0;
+  padding: 6px 10px 8px;
+  color: var(--aux-destructive);
+  font: var(--aux-text-caption);
+}
+
+/* A chosen agent that is gone: the chip says so in the destructive ink, with its warning icon. */
+.composer-trigger.composer-trigger--missing,
+.composer-trigger.composer-trigger--missing:hover:not(:disabled) {
+  color: var(--aux-destructive);
+}
+
+.composer-agent__text .kit-menu__hint {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* ---- Attachments (5.3) */
+
+.composer-attachments {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 8px;
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+}
+
+/* 8 in from the card's corner, a chip is its corner less 8, and its picture, 6 in, less 6 more (never under 4). */
+.composer-attachments .chip {
+  border-radius: calc(calc(var(--aux-field-corner) - 8px) * var(--aux-corner-extent));
+}
+
+.composer-attachments .chip__thumbnail {
+  border-radius: calc(max(4px, calc(var(--aux-field-corner) - 14px)) * var(--aux-corner-extent));
+}
+
+/* ---- The edit badge (5.4) */
+
+.composer-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding-inline-start: 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in oklab, oklch(82.8% 0.189 84.429) 20%, transparent);
+  color: oklch(76.9% 0.188 70.08);
+  font: var(--aux-text-caption);
+  font-weight: var(--aux-weight-medium);
+}
+
+/* Incognito, in violet (6.3). */
+.composer-badge--incognito {
+  background: color-mix(in oklab, oklch(60.6% 0.25 292.717) 18%, transparent);
+  color: light-dark(oklch(54.1% 0.281 293.009), oklch(70.2% 0.183 293.541));
+}
+
+.composer-badge:not(:has(button)) {
+  padding-inline-end: 10px;
+}
+
+.composer-note {
+  margin: 0 0 6px;
+  padding-inline: 12px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+/* ---- The queue card (5.5) */
+
+/* Inline status rows sit inside the composer. Pending messages have their own surface above the draft. */
+.composer-queue {
+  padding: calc(var(--aux-field-radius) - 16px) calc(var(--aux-field-radius) - 16px) 0;
+}
+
+.composer-queue--pending {
+  margin-block-end: 8px;
+  padding: 4px 8px;
+  border-radius: calc(var(--aux-radius-xl) * var(--aux-corner-extent));
+  background: var(--aux-field-ground);
+  box-shadow: 0 0 0 var(--aux-hairline) var(--aux-border-surface);
+  backdrop-filter: var(--aux-field-blur);
+}
+
+.composer-queue__paused {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  /* On the rows' inner line. */
+  padding: 0 4px 6px;
+  color: var(--aux-muted-text);
+  font-size: 12px;
+}
+
+.composer-queue__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: clamp(64px, 38cqh, 208px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  scrollbar-width: thin;
+}
+
+.composer-queue__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding-inline: 4px;
+  border-radius: calc(16px * var(--aux-corner-extent));
+}
+
+.composer-queue__row:focus-visible {
+  outline: 1px solid var(--aux-muted-text);
+  outline-offset: -2px;
+}
+
+.composer-queue--pending .composer-queue__row {
+  flex: none;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  height: auto;
+  min-height: 32px;
+  padding-block: 4px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+}
+
+.composer-queue--pending .composer-queue__row:hover,
+.composer-queue--pending .composer-queue__row:focus-within {
+  background: var(--aux-line-soft);
+}
+
+.composer-queue__message,
+.composer-queue__actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.composer-queue__message {
+  flex: 1 1 100px;
+}
+
+.composer-queue__actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
+.composer-queue__actions > button {
+  flex: none;
+}
+
+.composer-queue__actions > .kit-button--xs {
+  min-height: 24px;
+  height: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 16px;
+}
+
+.composer-queue__actions > button:focus-visible {
+  outline: 1px solid var(--aux-muted-text);
+  outline-offset: -2px;
+}
+
+.composer-queue__row[data-dragging] {
+  opacity: 0.5;
+}
+
+.composer-queue__row[data-drop='before'] {
+  box-shadow: inset 0 2px var(--aux-ring);
+}
+
+.composer-queue__row[data-drop='after'] {
+  box-shadow: inset 0 -2px var(--aux-ring);
+}
+
+.composer-queue__handle {
+  display: flex;
+  flex: none;
+  color: var(--aux-muted-text);
+}
+
+.composer-queue__handle[draggable='true'] {
+  cursor: grab;
+}
+
+.composer-queue__row[data-dragging] .composer-queue__handle {
+  cursor: grabbing;
+}
+
+.composer-queue__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--aux-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- The goal sits above the draft, like the pending queue. */
+.composer-goal {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 0 8px 6px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.composer-goal details {
+  min-width: 0;
+  flex: 1;
+}
+
+.composer-goal summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding-inline: 6px;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  cursor: pointer;
+}
+
+.composer-goal summary:hover {
+  background: var(--aux-muted);
+}
+
+.composer-goal summary svg {
+  flex: none;
+}
+
+.composer-goal details[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+
+.composer-goal[data-status='done'] summary svg:first-child {
+  color: var(--aux-success);
+}
+
+.composer-goal__state {
+  font-weight: var(--aux-weight-medium);
+}
+
+.composer-goal__objective {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--aux-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.composer-goal__detail {
+  max-height: min(160px, 25vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline: 6px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.composer-goal__detail p {
+  margin: 4px 0;
+}
+
+.composer-goal__detail p:first-child {
+  color: var(--aux-text);
+}
+
+/* ---- Mentions and slash commands (5.7) */
+
+.composer-suggestions {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  inset-inline-start: 0;
+  z-index: 5;
+  width: min(320px, 100%);
+  max-height: 240px;
+  /* A pane: its edge, corner, ink and shadow are tokens.css's (the pane); its surface is the pane's solid one, since the
+     card it opens from is its backdrop root and the transcript behind would read through a blur that can't reach it. */
+  background: var(--aux-pane-background-solid);
+  padding: calc(var(--aux-pane-inset) - 1px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* A pull request carries a number, a title and a branch: its list is wider than a mention's, so the title reads. */
+.composer-suggestions:has(.composer-suggestions__number) {
+  width: min(440px, 100%);
+}
+
+.composer-suggestions [role='group'] + [role='group'] {
+  margin-top: 8px;
+}
+
+.composer-suggestions .kit-menu__item {
+  width: 100%;
+}
+
+/* The headings line up with the rows' icons. */
+.composer-suggestions .kit-menu__label {
+  padding-inline: 6px;
+}
+
+.composer-suggestions__name,
+.composer-suggestions__detail {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-suggestions__name {
+  font-weight: var(--aux-weight-medium);
+}
+
+.composer-suggestions__detail {
+  color: var(--aux-muted-text);
+  text-align: end;
+}
+
+/* A pull request's branch gives way to its title: it is cut first, and never takes more than a third of the row. */
+.composer-suggestions__detail--second {
+  flex: 0 1 auto;
+  max-width: 33%;
+}
+
+.composer-suggestions__icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.composer-suggestions__error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--aux-muted-text);
+  font-size: 13px;
+}
+
+.composer-suggestions__why {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A pull request's number, before its title: second ink, its digits one width. */
+.composer-suggestions__number {
+  flex: none;
+  color: var(--aux-muted-text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* `#` while it is first read: rows of the list's own height, an icon's place and a line, pulsing as the kit's skeletons do. */
+.composer-suggestions__skeleton {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 6px;
+}
+
+.composer-suggestions__skeleton > span {
+  height: 10px;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: var(--aux-muted);
+}
+
+.composer-suggestions__skeleton > span:first-child {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+/* An alert belongs to its field, outside the flow that centres the chat mark and New Tab.
+   Mini sizes its draft window to the notices, so those remain in flow. */
+.composer-notices,
+.nt-notice {
+  position: absolute;
+  inset: auto 0 100%;
+  max-height: 25dvh;
+  overflow-y: auto;
+  pointer-events: none;
+}
+
+.mini-popup[data-state='new'] .composer-notices {
+  display: contents;
+}
+
+.chat-frame:has(.chat-frame__status:not(:empty)) .composer-notices {
+  margin-bottom: 36px;
+}
+
+.app-chats .composer-notices {
+  inset-block: 100% auto;
+  z-index: 1;
+}
+
+.composer-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding-inline: calc(var(--aux-field-radius) - 8px) calc(var(--aux-field-radius) - 16px);
+  pointer-events: auto;
+  overflow-wrap: anywhere;
+  color: var(--aux-secondary-text);
+  font: var(--aux-text-caption);
+}
+
+/* Above a transcript the words need their own surface. Keep the empty chat's quiet line. */
+:where(.chat-frame:not(:has(.chat-frame__empty-mark)), .app-chats, .app-column, .mini-popup__composer) .composer-notices .composer-notice {
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  padding-block: 4px;
+  padding-inline: 12px 6px;
+  border: var(--aux-hairline) solid var(--aux-pane-edge);
+  border-radius: calc(var(--aux-pane-radius) * var(--aux-corner-extent));
+  background: var(--aux-pane-background-solid);
+  color: var(--aux-pane-ink);
+}
+
+.composer-notice > span {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .composer-notice {
+    transition: opacity 160ms var(--aux-ease);
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}
+
+.composer-card {
+  z-index: 1;
+}
+
+
+.suspension {
+  display: flex;
+  flex-direction: column;
+}
+
+.composer-waiting {
+  display: flex;
+  gap: 4px;
+  align-items: flex-end;
+  padding-inline-end: calc(var(--aux-field-radius) - 16px);
+  padding-block-end: calc(var(--aux-field-radius) - 16px);
+}
+
+.composer-waiting > .suspension {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Keep Stop outside every scroll surface. The explanation gives way first;
+   if the choices alone cannot fit, the entire card can scroll to each control. */
+.chat-frame__composer:has(.composer-waiting) :is(.composer, .composer-card, .composer-waiting) {
+  min-height: 0;
+}
+
+.chat-frame__composer .composer-waiting > .suspension {
+  position: relative;
+  align-self: stretch;
+  overflow-y: auto;
+  scroll-padding-block: 6px;
+}
+
+.chat-frame__composer .composer-waiting .suspension > *,
+.chat-frame__composer .suspension__top > * {
+  flex: none;
+}
+
+.chat-frame__composer .composer-waiting .suspension > .suspension__top {
+  flex-shrink: 1;
+  min-height: calc(2lh + 8px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--aux-border-strong) transparent;
+}
+
+.chat-frame__composer .suspension__top:focus-visible,
+.chat-frame__composer .suspension .suspension__option:focus-visible {
+  outline: 2px solid var(--aux-focus-border);
+  outline-offset: -2px;
+}
+
+/* The title, command and scope normally take up to twelve lines. In less
+   room, scroll them as one region and put short decisions together when they fit. */
+@container active-chat (height < calc(44px + 5lh + 114px + 76px + 60px + 12lh)) {
+  .suspension .suspension__choices:not(:has(.suspension__option--choice)) { flex-flow: row wrap; }
+  .suspension__choices .suspension__option:not(.suspension__option--choice) { flex: 1 0 auto; max-width: 100%; overflow-wrap: anywhere; }
+  .suspension .suspension__top:not(.suspension__top--needs-you) { gap: 4px; padding-block: 6px; }
+  .suspension .suspension__scope { padding-block: 2px; }
+  /* Give the action and its first line the initial viewport. Keep the question accessible. */
+  .suspension__top[data-detail] .suspension__title {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .chat-frame__composer .composer-waiting .suspension > .suspension__top[data-detail] {
+    gap: 2px;
+    padding-block: 2px;
+    min-height: 54px;
+  }
+  .suspension__top[data-detail] .suspension__scope {
+    padding: 0 4px;
+    border: none;
+    background: none;
+  }
+  .suspension__top[data-detail] .suspension__detail { padding: 2px 4px; }
+  .suspension .suspension__always { padding-block-end: 6px; }
+  .suspension__top .suspension__detail { max-height: none; overflow: visible; }
+}
+
+/* A number, the handoff label and its keyboard shortcut need a second line. */
+@container composer (width < 265px) {
+  .suspension .suspension__always {
+    padding-inline: 10px;
+    overflow-wrap: anywhere;
+  }
+
+  .suspension .suspension__exact {
+    display: block;
+    white-space: normal;
+  }
+
+  .suspension .suspension__exact-command {
+    display: block;
+    white-space: nowrap;
+  }
+
+  .suspension .suspension__option--choice {
+    flex: none;
+    flex-wrap: wrap;
+    padding: 4px;
+  }
+
+  .suspension__option--choice .suspension__number { width: auto; }
+  .suspension__option--choice .suspension__label { flex: 1 1 7ch; }
+  .suspension .suspension__reply--needs-you { flex-wrap: wrap; }
+  .suspension .suspension__reply-field.kit-input { flex: 1 1 8ch; min-width: 0; }
+}
+
+.suspension[tabindex]:focus:not(:focus-visible) { outline: none; }
+.suspension[tabindex]:focus-visible {
+  outline: 2px solid var(--aux-secondary-text);
+  outline-offset: -2px;
+}
+
+.suspension__elicitation,
+.suspension__hooks {
+  display: grid;
+  gap: var(--aux-space-2);
+  min-width: 0;
+  padding-inline: var(--aux-space-2);
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+  overflow-wrap: anywhere;
+}
+
+.suspension__elicitation p,
+.suspension__hooks p,
+.suspension__hooks ul { margin: 0; }
+
+.suspension__elicitation a { justify-self: start; }
+.suspension__hooks ul { display: grid; gap: var(--aux-space-1); padding-inline-start: var(--aux-space-4); }
+/* A path or command, on its own line under its label in the code fill, read left to right in every language. */
+.suspension__hooks code {
+  display: block;
+  margin-top: var(--aux-space-half);
+  padding: 2px 6px;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: var(--aux-code-fill);
+  font: 12px / 18px var(--aux-font-mono);
+  white-space: pre-wrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.suspension :disabled {
+  opacity: 0.5;
+}
+
+.suspension__title {
+  margin: 0;
+  padding-block: 16px 0;
+  padding-inline: 16px 10px;
+  color: var(--aux-primary);
+  font: var(--aux-text-small);
+  font-weight: var(--aux-weight-medium);
+}
+
+.suspension__title--large {
+  padding: 0 4px;
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.suspension__step {
+  margin: 0;
+  padding: 16px 16px 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.suspension__step + .suspension__title {
+  padding-top: 4px;
+}
+
+.suspension__source {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 16px 16px 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.suspension__source-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suspension__source + .suspension__step,
+.suspension__source + .suspension__title {
+  padding-top: 6px;
+}
+
+.suspension__top > .suspension__source {
+  padding: 0 4px;
+}
+
+.suspension__top > .suspension__source + .suspension__title {
+  margin-top: -6px;
+}
+
+.suspension__options,
+.suspension__choices {
+  display: flex;
+  flex-direction: column;
+  max-height: 176px;
+  overflow-y: auto;
+  padding: 12px 8px;
+}
+
+.suspension__choices {
+  padding: 6px 10px;
+}
+
+.suspension__option {
+  display: flex;
+  gap: 2px;
+  align-items: flex-start;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+  text-align: start;
+  cursor: pointer;
+}
+
+.suspension__option:hover,
+.suspension__option[aria-checked='true'] {
+  background: var(--aux-muted);
+}
+
+/* A choice that cannot be taken (a routine asked more access than its chat has). */
+.suspension__option:disabled {
+  background: none;
+  opacity: 0.5;
+  cursor: default;
+}
+
+.suspension__option:focus-visible {
+  outline: 2px solid var(--aux-ring);
+  outline-offset: -2px;
+}
+
+.suspension__number {
+  flex: none;
+  width: 18px;
+  color: var(--aux-muted-text);
+  font-weight: var(--aux-weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.suspension__hint {
+  display: block;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+/* The agent's question (ask_user_question), in place of the input: the question in the text's ink, then its answers as rows
+   with a keycap for their number, a check on the one chosen, and the written answer and Send below. */
+.suspension--question {
+  padding: 16px 10px 10px;
+  gap: 12px;
+}
+
+.suspension--question > .suspension__step,
+.suspension--question > .suspension__source {
+  padding: 0 8px;
+}
+
+.suspension--question > .suspension__source + .suspension__step {
+  padding-top: 0;
+}
+
+.suspension__question {
+  margin: 0;
+  padding: 0 8px;
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--aux-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.suspension--question .suspension__options {
+  gap: 4px;
+  max-height: min(280px, 40dvh);
+  padding: 0;
+}
+
+.suspension--question .suspension__option {
+  gap: 10px;
+  align-items: center;
+  min-height: 36px;
+  padding: 7px 8px;
+  transition: background-color var(--aux-duration) var(--aux-ease);
+}
+
+.suspension__key {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  font-family: var(--aux-font);
+  font-variant-numeric: tabular-nums;
+}
+
+.suspension__option[aria-checked='true'] .suspension__key {
+  border-color: transparent;
+  background: var(--aux-text);
+  color: var(--aux-ground);
+}
+
+.suspension__choice {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.suspension__label-text {
+  color: var(--aux-text);
+  font-weight: var(--aux-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.suspension__picked {
+  flex: none;
+  color: var(--aux-text);
+}
+
+/* Align Stop with the answer controls while keeping it reachable outside the scrolling list. */
+.composer-waiting:has(> .suspension--question) > .composer-send {
+  margin-block-end: 12px;
+}
+
+.suspension__response {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  background: var(--aux-secondary);
+}
+
+.suspension__response:focus-within { box-shadow: inset 0 0 0 1px var(--aux-ring); }
+.suspension__evidence:not(:has(ul, p)) { display: none; }
+
+.suspension--question .suspension__field {
+  field-sizing: content;
+  background: transparent;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  font: var(--aux-text-small);
+}
+
+.suspension--question .suspension__field:focus-visible {
+  outline: none;
+}
+
+.suspension--question .suspension__evidence {
+  padding-inline: 4px;
+}
+
+.suspension__buttons--question {
+  padding: 0;
+}
+
+.suspension__buttons--question > :first-child:not(.suspension__submit) {
+  margin-inline-end: auto;
+}
+
+.suspension__submit {
+  gap: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .suspension--question .suspension__option {
+    transition: none;
+  }
+}
+
+.suspension__field {
+  box-sizing: border-box;
+  min-height: 32px;
+  max-height: 96px;
+  margin: 0 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: var(--aux-secondary);
+  color: var(--aux-text);
+  font: var(--aux-text-caption);
+  resize: none;
+}
+
+.suspension__reply .suspension__field {
+  flex: 1;
+  margin: 0;
+}
+
+.provider-question {
+  min-width: 0;
+  margin-bottom: 6px;
+  background: var(--aux-secondary);
+  border: 1px solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+}
+
+.provider-question__summary {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.provider-question__label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.provider-question__label strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+}
+
+.provider-question__error {
+  margin: 0;
+  padding: 0 10px 8px;
+  color: var(--aux-destructive);
+  font: var(--aux-text-caption);
+}
+
+.suspension__evidence {
+  padding-inline: 12px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.suspension__evidence ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.suspension__evidence li {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-block: 0;
+  padding-inline: 8px 4px;
+  min-height: 24px;
+  border: 1px solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+}
+
+.suspension__evidence li > span:first-of-type {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suspension__buttons,
+.suspension__footer,
+.suspension__reply {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 4px 12px 12px;
+}
+
+.suspension__back {
+  margin-inline-end: auto;
+}
+
+.suspension__buttons--question > .suspension__back:not(:first-child) {
+  margin-inline-end: 0;
+}
+
+.suspension__content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+
+.suspension__message {
+  margin: 0;
+  padding: 0 20px;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: pre-wrap;
+}
+
+.suspension__preview {
+  display: grid;
+  gap: 6px;
+  margin: 0 16px;
+  padding: 10px 12px;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  font: var(--aux-text-caption);
+}
+
+.suspension__preview dt {
+  color: var(--aux-muted-text);
+  text-transform: capitalize;
+}
+
+.suspension__preview dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.suspension__screenshot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 16px;
+}
+
+.suspension__screenshot img {
+  display: block;
+  width: 100%;
+  max-height: 200px;
+  object-fit: contain;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-muted) 40%, transparent);
+}
+
+.suspension__screenshot figcaption {
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.suspension__footer {
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 4px;
+}
+
+.suspension__answers {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+}
+
+.suspension__answers > * {
+  flex: 1;
+}
+
+.suspension__top {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px;
+}
+
+.suspension__scope,
+.suspension__detail {
+  margin: 0;
+  padding: 8px 12px;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-muted) 40%, transparent);
+  font: var(--aux-text-small);
+  font-weight: var(--aux-weight-medium);
+}
+
+/* Why it asks and the step's title, in words: wrapped between words, never in the code face (the 712 card's "Fu / ll access"). */
+.suspension__reason {
+  margin: 0;
+  padding: 0 4px;
+  font: var(--aux-text-small);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.suspension__top[data-detail] {
+  scrollbar-gutter: stable;
+  scroll-padding: 6px;
+}
+
+.suspension__top[data-detail] .suspension__scope,
+.suspension-detail-dialog header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.suspension-detail-dialog {
+  margin: auto;
+  width: min(80ch, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  padding: 10px;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-xl) * var(--aux-corner-extent));
+  background: var(--aux-popover);
+  color: var(--aux-text);
+}
+
+.suspension-detail-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.suspension-detail-dialog .suspension__detail {
+  max-height: none;
+  overflow: auto;
+}
+
+.suspension__detail {
+  user-select: text;
+  max-height: 160px;
+  overflow: auto;
+  font: 12px/1.5 var(--aux-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.suspension__always {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 0 20px 12px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+/* ── Exact command: begin ── */
+/* "Do not ask again for <command> in <Project>" on one line: the command gives way first, the words around it stay. */
+.suspension__exact {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  white-space: pre;
+}
+
+/* Let the grant scope wrap in either reading direction. Only the duplicate command may elide. */
+.suspension__exact-words {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.suspension__exact-command {
+  /* The command gives way first (the card shows it whole above); a short one keeps its own width, with no gap after it. */
+  flex: 0 1000 auto;
+  min-width: min(6ch, 25%);
+  overflow: hidden;
+  color: var(--aux-text);
+  font: 12px/1.5 var(--aux-font-mono);
+  text-overflow: ellipsis;
+}
+/* ── Exact command: end ── */
+
+@media (max-width: 480px) {
+  .suspension__answers {
+    flex-direction: column;
+  }
+}
+
+/* ---- Dictation (6.4): a view over the field, painting no background of its own */
+
+.composer-row__text:has(.composer-dictation) > :not(.composer-dictation) {
+  visibility: hidden;
+}
+
+/* Hide redundant outer Mic / Send controls while DictationView owns the inline row controls. */
+.composer-row:has(.composer-dictation) > :is(.composer-dictate, .composer-send) {
+  display: none;
+}
+
+.composer-dictation {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-inline: 4px;
+}
+
+.composer-dictation__wave {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  align-items: center;
+  width: min(20%, 78px);
+  height: 20px;
+  overflow: clip;
+}
+
+.composer-dictation__wave > span {
+  flex: 0 0 2px;
+  border-radius: calc(1px * var(--aux-corner-extent));
+  background: var(--aux-text);
+  transition: height 50ms linear;
+}
+
+.composer-dictation__wave > span[data-quiet] {
+  opacity: 0.3;
+}
+
+.composer-dictation__words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-dictation__time {
+  flex: none;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-dictation__wave > span {
+    transition: none;
+  }
+}
+
+.suspension__action,
+.suspension__why {
+  margin: 0;
+  padding: 0 4px;
+  font: var(--aux-text-small);
+  overflow-wrap: anywhere;
+}
+
+.suspension__why {
+  margin-top: 4px;
+  color: var(--aux-muted-text);
+}
+
+/* The needs-you form: the title, the step 6 under it, the reason 4 under that. */
+.suspension__top--needs-you {
+  gap: 0;
+}
+
+.suspension__top--needs-you .suspension__action {
+  margin-top: 6px;
+}
+
+.suspension__option--choice {
+  align-items: center;
+  width: 100%;
+  padding-inline: 12px;
+}
+
+.suspension__option--choice[data-chosen] {
+  background: var(--aux-accent);
+}
+
+.suspension__label {
+  flex: 1;
+  color: var(--aux-accent-text);
+}
+
+.suspension__reply--needs-you {
+  padding: 0 10px 10px;
+}
+
+.suspension__reply-field.kit-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--aux-page);
+  font: var(--aux-text-small);
+}
+
+/* Its own border, so focus darkens it, as every field's does (tokens.css --aux-focus-border). */
+.suspension__reply-field.kit-input:focus-visible {
+  border-color: var(--aux-focus-border);
+}
+
+/* The tooltip grows with the available context and plan details. */
+.context-meter {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-muted-text);
+  interest-delay: 350ms 150ms;
+}
+
+.context-meter:focus-visible {
+  outline: 2px solid var(--aux-ring);
+}
+
+.context-meter__tip {
+  position: fixed;
+  inset: auto;
+  position-area: block-start span-inline-start;
+  justify-self: end;
+  position-try-fallbacks: flip-block, flip-inline;
+  flex-direction: column;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  margin: 0 0 6px;
+  padding: 4px 0;
+  overflow: auto;
+}
+
+.context-meter__tip[data-detailed] {
+  min-width: min(172px, calc(100vw - 16px));
+}
+
+.context-meter__tip:popover-open {
+  display: flex;
+}
+
+.context-meter__row,
+.context-meter__provider {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px;
+  font: var(--aux-weight-medium) 13px / 18px var(--aux-font);
+}
+
+.context-meter__provider {
+  justify-content: flex-start;
+  gap: 6px;
+  color: var(--aux-pane-ink-2);
+}
+
+.context-meter__label {
+  color: var(--aux-pane-ink-2);
+}
+
+.context-meter__value {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  flex: none;
+}
+
+.context-meter__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: light-dark(#b45309, #fbbf24);
+}
+
+.context-meter__dot[data-level='red'] {
+  background: var(--aux-destructive);
+}
+
+.context-meter__separator {
+  height: var(--aux-hairline);
+  margin: 4px 0;
+  background: var(--aux-border);
+}
+.kit-input.composer-new-prompt {
+  width: 100%;
+  height: auto;
+  min-height: 5lh;
+  max-height: 40dvh;
+  padding: 10px 12px;
+  resize: vertical;
+}
+
+.composer-saved-prompts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  max-height: min(45vh, 320px);
+  overflow: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+}
+
+.composer-saved-prompt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+}
+
+.composer-saved-prompt__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-saved-prompt > button {
+  flex: none;
+}
+
+.composer-saved-prompt__body > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-saved-prompt__body > small {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  color: var(--aux-muted-text);
+}
+
+.kit-menu__provider-options {
+  display: grid;
+  max-height: min(32dvh, 260px);
+  overflow-y: auto;
+  gap: 6px;
+  margin: 2px 6px 4px;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--aux-border);
+}
+
+.kit-menu__provider-options label {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.kit-menu__provider-options input,
+.kit-menu__provider-options select {
+  min-width: 0;
+  width: 100%;
+  padding: 2px 6px;
+  color: var(--aux-text);
+  background: var(--aux-secondary);
+  border: 1px solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  font: var(--aux-text-small);
+}
+
+/* ---- Context Window Breakdown Inspector popover (inherits native Aux pane tokens via .kit-menu) */
+
+.context-inspector {
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  font: var(--aux-text-caption);
+  color: var(--aux-pane-ink);
+}
+
+.context-inspector__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-inspector__title-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.context-inspector__title {
+  color: var(--aux-pane-ink);
+  font: var(--aux-weight-semibold) 14px / 20px var(--aux-font);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-inspector__source {
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-weight-medium) 11px / 16px var(--aux-font);
+}
+
+.context-inspector__tokens {
+  color: var(--aux-pane-ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.context-inspector__muted {
+  color: var(--aux-pane-ink-2);
+}
+
+.context-inspector__val {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--aux-pane-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-inspector__bar {
+  display: flex;
+  gap: 1.5px;
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--aux-pane-row);
+  overflow: hidden;
+}
+
+.context-inspector__bar-seg {
+  height: 100%;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--aux-pane-ink);
+  opacity: 0.32;
+}
+
+.context-inspector__bar-seg[data-cat='conversation'] { background: var(--aux-brand); opacity: 0.92; }
+.context-inspector__bar-seg[data-cat='files'] { opacity: 0.68; }
+.context-inspector__bar-seg[data-cat='shell'] { opacity: 0.54; }
+.context-inspector__bar-seg[data-cat='media'] { opacity: 0.62; }
+.context-inspector__bar-seg[data-cat='mcp'] { opacity: 0.44; }
+.context-inspector__bar-seg[data-cat='skills'] { opacity: 0.38; }
+.context-inspector__bar-seg[data-cat='agents_md'] { opacity: 0.3; }
+.context-inspector__bar-seg[data-cat='baseline'] { opacity: 0.22; }
+
+.context-inspector__categories {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.context-inspector__cat {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr) auto 32px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.context-inspector__swatch {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--aux-pane-ink);
+  opacity: 0.32;
+}
+
+.context-inspector__swatch[data-cat='conversation'] { background: var(--aux-brand); opacity: 0.92; }
+.context-inspector__swatch[data-cat='files'] { opacity: 0.68; }
+.context-inspector__swatch[data-cat='shell'] { opacity: 0.54; }
+.context-inspector__swatch[data-cat='media'] { opacity: 0.62; }
+.context-inspector__swatch[data-cat='mcp'] { opacity: 0.44; }
+.context-inspector__swatch[data-cat='skills'] { opacity: 0.38; }
+.context-inspector__swatch[data-cat='agents_md'] { opacity: 0.3; }
+.context-inspector__swatch[data-cat='baseline'] { opacity: 0.22; }
+
+.context-inspector__cat-label {
+  color: var(--aux-pane-ink);
+  font-weight: var(--aux-weight-medium);
+}
+
+.context-inspector__cat-tokens,
+.context-inspector__cat-share {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-inspector__cat-tokens {
+  color: var(--aux-pane-ink);
+}
+
+.context-inspector__cat-share {
+  color: var(--aux-pane-ink-2);
+}
+
+.context-inspector__empty {
+  margin: 0;
+  color: var(--aux-pane-ink-2);
+}
+
+.context-inspector__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: var(--aux-hairline) solid var(--aux-pane-line);
+}
+
+.context-inspector__meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-inspector__provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  color: var(--aux-pane-ink-2);
+  font-weight: var(--aux-weight-medium);
+}
+
+.context-inspector__compact-row {
+  margin-top: 2px;
+}
+
+.context-inspector__compact-btn {
+  padding-inline: 8px;
+  color: var(--aux-pane-ink);
+}
+
+.context-inspector__compact-btn:hover:not(:disabled) {
+  background: var(--aux-pane-row);
+}
+
+/* Clear sits in the controls row without making it taller than the rows round it. */
+.context-inspector__controls .kit-button {
+  margin-block: -2px;
+}
+
+.context-inspector__details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: var(--aux-hairline) solid var(--aux-pane-line);
+}
+
+.context-inspector__disclosure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 24px;
+  padding: 0 4px;
+  margin-inline: -4px;
+  border: 0;
+  border-radius: calc(var(--aux-pane-row-radius) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+  cursor: pointer;
+}
+
+.context-inspector__disclosure:hover,
+.context-inspector__disclosure:focus-visible {
+  background: var(--aux-pane-row);
+  color: var(--aux-pane-ink);
+}
+
+.context-inspector__disclosure:focus-visible {
+  outline: var(--aux-focus-outline);
+  outline-offset: -1px;
+}
+
+.context-inspector__chevron {
+  transition: rotate var(--aux-duration) var(--aux-ease);
+}
+
+.context-inspector__disclosure[aria-expanded='true'] .context-inspector__chevron {
+  rotate: 90deg;
+}
+
+.context-inspector__disclosure[aria-expanded='true'] .context-inspector__chevron:dir(rtl) {
+  rotate: -90deg;
+}
+
+.context-inspector__details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.context-inspector__top-items {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.context-inspector__top-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-inspector__item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--aux-pane-ink);
+}
+
+.context-inspector__item-count {
+  flex: none;
+  color: var(--aux-pane-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-inspector__item-tokens {
+  flex: none;
+  color: var(--aux-pane-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-inspector__export {
+  width: calc(100% + 12px);
+  margin-inline: -6px;
+  padding-inline: 8px;
+  min-height: 28px;
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+  color: var(--aux-pane-ink);
+}
+
+.context-inspector__ttl {
+  font-variant-numeric: tabular-nums;
+}
+
+.context-inspector__schemas {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.context-inspector__schemas-head .context-inspector__item-label {
+  color: var(--aux-pane-ink-2);
+  font-weight: var(--aux-weight-medium);
+}
+
+.context-inspector__schema-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 196px;
+  margin: 0;
+  padding: 0 0 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.context-inspector__schema-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.context-inspector__schema-server .context-inspector__item-label {
+  color: var(--aux-pane-ink-2);
+}
+
+.context-inspector__schema-item {
+  padding-inline-start: 10px;
+}
+
+/* The payload dialog sits in the popover's DOM but in the top layer; it takes the page's type, not the menu's. */
+.context-inspector__payload {
+  display: contents;
+}
+
+.raw-payload.kit-dialog {
+  font: var(--aux-text-body);
+}
+
+.raw-payload__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(560px, calc(100dvh - 180px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.kit-dialog p.raw-payload__meta {
+  margin: 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.raw-payload__state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 64px;
+  margin: 0;
+  color: var(--aux-muted-text);
+}
+
+.raw-payload__fold {
+  display: flex;
+  flex-direction: column;
+}
+
+.raw-payload__fold .raw-payload__fold {
+  margin-inline-start: 12px;
+}
+
+.raw-payload__summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  font-weight: var(--aux-weight-medium);
+  cursor: pointer;
+}
+
+.raw-payload__summary:hover,
+.raw-payload__summary:focus-visible {
+  background: var(--aux-muted);
+}
+
+.raw-payload__summary:focus-visible {
+  outline: var(--aux-focus-outline);
+  outline-offset: -1px;
+}
+
+.raw-payload__summary::-webkit-details-marker {
+  display: none;
+}
+
+.raw-payload__chevron {
+  flex: none;
+  color: var(--aux-muted-text);
+  transition: rotate var(--aux-duration) var(--aux-ease);
+}
+
+.raw-payload__fold[open] > .raw-payload__summary .raw-payload__chevron {
+  rotate: 90deg;
+}
+
+.raw-payload__fold[open] > .raw-payload__summary .raw-payload__chevron:dir(rtl) {
+  rotate: -90deg;
+}
+
+.raw-payload__count {
+  margin-inline-start: auto;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.raw-payload__fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0 8px 8px;
+}
+
+.raw-payload__toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.raw-payload__code {
+  max-height: 320px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: var(--aux-code-fill);
+  font: 12px / 18px var(--aux-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+
+.raw-payload__diff > span {
+  display: block;
+  min-height: 18px;
+}
+
+.raw-payload__diff [data-op='add'] {
+  background: color-mix(in srgb, var(--aux-success) 14%, transparent);
+}
+
+.raw-payload__diff [data-op='del'] {
+  background: color-mix(in srgb, var(--aux-destructive) 12%, transparent);
+}
+
+.raw-payload__gap {
+  color: var(--aux-muted-text);
+}
+
+/* ---- Interactive Quote Chip (with editable note + jump-back) */
+
+.chip--quote {
+  --aux-chip-width: 260px;
+}
+
+.chip--quote .chip__jump {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.chip--quote .chip__jump .chip__name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip--quote .chip__jump:hover .chip__name {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chip--quote .chip__note-input {
+  width: 100%;
+  min-width: 120px;
+  height: 20px;
+  padding: 0 5px;
+  border: var(--aux-hairline) solid var(--aux-focus-border);
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: var(--aux-page);
+  color: var(--aux-text);
+  font: var(--aux-text-caption);
+  outline: none;
+}
+
+/* ---- Private Masked SecretRequestCard */
+
+.suspension--secret__top {
+  gap: 10px;
+  padding: 12px 14px 8px;
+}
+
+.secret-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.secret-card__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.secret-card__icon {
+  flex: none;
+  color: var(--aux-muted-text);
+}
+
+.secret-card__titles {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.secret-card__titles .suspension__title {
+  padding: 0;
+}
+
+.secret-card__description {
+  margin: 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.secret-card__description summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.secret-card__description p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.secret-card__delivery {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 180px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--aux-secondary);
+  color: var(--aux-muted-text);
+  font: 11px / 16px var(--aux-font-mono);
+}
+
+.secret-card__delivery-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.secret-card__modes {
+  display: inline-flex;
+  width: fit-content;
+  gap: 2px;
+  padding: 2px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-text) 6%, transparent);
+}
+
+.secret-card__mode {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+  cursor: pointer;
+}
+
+.secret-card__mode[aria-selected='true'] {
+  background: light-dark(var(--aux-surface-1), color-mix(in oklab, var(--aux-text) 12%, transparent));
+  color: var(--aux-text);
+  box-shadow: var(--aux-lens-edge);
+}
+
+.secret-card__mode:focus-visible {
+  outline: var(--aux-focus-outline);
+  outline-offset: -1px;
+}
+
+.secret-card__input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding-inline: 10px 4px;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-text) 4%, transparent);
+}
+
+.secret-card__input-wrap:focus-within {
+  border-color: var(--aux-focus-border);
+}
+
+.secret-card__input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+}
+
+.secret-card__input--mono {
+  font: 13px / 20px var(--aux-font-mono);
+}
+
+.secret-card__error {
+  margin: 0;
+  color: var(--aux-destructive);
+  font: var(--aux-text-caption);
+}
+
+.secret-card__privacy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+/* ---- Keyboard Shortcut Cheat-Sheet Modal (⌘/) */
+
+.shortcut-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  max-height: min(74vh, 600px);
+  overflow-y: auto;
+  outline: none;
+}
+
+.shortcut-sheet__group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.shortcut-sheet__heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding-bottom: 2px;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-semibold) 12px / 16px var(--aux-font);
+}
+
+.shortcut-sheet__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shortcut-sheet__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+  padding: 2px 2px;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+}
+
+.shortcut-sheet__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--aux-text);
+  font: var(--aux-text-caption);
+  overflow-wrap: anywhere;
+}
+
+.shortcut-sheet__keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.shortcut-sheet__chord {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.shortcut-sheet__sep {
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.shortcut-sheet__code {
+  padding: 2px 6px;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: var(--aux-secondary);
+  color: var(--aux-secondary-text);
+  font: 11px / 15px var(--aux-font-mono);
+}
+
+/* ---- Dictation Settings Popover (Auto/Hold/Toggle + Ranked Mic Priority) */
+
+.dictation-settings__section {
+  padding: 4px 6px 6px;
+}
+
+.dictation-settings__modes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-pane-ink) 6%, transparent);
+}
+
+.dictation-settings__mode {
+  height: 24px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+  cursor: pointer;
+}
+
+.dictation-settings__mode[aria-checked='true'] {
+  background: light-dark(rgb(from var(--aux-popover) r g b / 85%), color-mix(in oklab, var(--aux-pane-ink) 16%, transparent));
+  color: var(--aux-pane-ink);
+  box-shadow: var(--aux-lens-edge);
+}
+
+.dictation-settings__mode:focus-visible {
+  outline: var(--aux-focus-outline);
+  outline-offset: -1px;
+}
+
+.dictation-settings__mics {
+  display: flex;
+  flex-direction: column;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.dictation-settings__rank {
+  width: 16px;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.dictation-settings__mic-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+}
+
+.dictation-settings__engine-row {
+  justify-content: space-between;
+}
+
+.dictation-settings__engine-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 60%;
+  margin-inline-start: auto;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-text-caption);
+}
+
+.dictation-settings__engine-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dictation-settings__chevron {
+  flex: none;
+  color: var(--aux-pane-ink-2);
+}
+
+.composer-dictation--error {
+  gap: 8px;
+}
+
+.composer-dictation__error-text {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--aux-destructive);
+  font: var(--aux-text-caption);
+  line-height: 16px;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-inspector__chevron {
+    transition: none;
+  }
+}
+
+/* ---- A per-chat MCP server the chat's CLI also loads (MenuBodies.tsx): a quiet word beside its switch, never a block. */
+.composer-mcp-twin {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  max-width: 45%;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-text-caption);
+}
+
+.composer-mcp-twin > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-mcp-twin > svg {
+  flex: none;
+}
+
+.kit-menu__empty.composer-mcp-twins {
+  max-width: 280px;
+  font: var(--aux-text-caption);
+}
+
+/* ---- An MCP prompt's arguments (McpPromptArgsDialog.tsx). */
+.composer-prompt-args {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+}
+
+.composer-prompt-args__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: var(--aux-text-small);
+}
+
+.composer-prompt-args__name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: var(--aux-weight-medium);
+}
+
+.composer-prompt-args__required,
+.composer-prompt-args__field > small {
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+/* ---- ⌃R prompt history (PromptHistoryDialog.tsx): one search field over the list, rows with a soft hover well. */
+.composer-history__search {
+  width: 100%;
+}
+
+.composer-history {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  max-height: min(50vh, 360px);
+  margin: 8px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  scrollbar-width: thin;
+}
+
+.composer-history__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  corner-shape: var(--aux-corner-shape);
+  cursor: default;
+}
+
+.composer-history__item[aria-selected='true'] {
+  background: var(--aux-accent);
+}
+
+.composer-history__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-history__source {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-history__chat {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-dialog p.composer-history__empty {
+  margin: 12px 0 0;
+  color: var(--aux-muted-text);
+}

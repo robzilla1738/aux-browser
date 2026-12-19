@@ -1,0 +1,222 @@
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.cc b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.cc
+index e582c70239cba9924f189579ff12977660bb485b..480dacd6db38e75c15a5c7fdac63152b0435ae37 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.cc
+@@ -4,6 +4,14 @@
+ 
+ #include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.h"
+ 
++#include "chrome/browser/buildflags.h"
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/grit/generated_resources.h"
++#include "ui/base/l10n/l10n_util.h"
++#endif
++
+ #include <algorithm>
+ #include <memory>
+ #include <optional>
+@@ -59,6 +67,11 @@ constexpr int kTitleDomainSpacing = 4;
+ // Margins space surrounding the text (title and domain) in the hover card.
+ constexpr auto kTextMargins = gfx::Insets::VH(12, 12);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// The page preview's inset from the card's edges.
++constexpr int kAuxPreviewInset = 6;
++#endif
++
+ // Border spacing for the tab group header hovercard.
+ constexpr auto kGroupHovercardBorderMargins = gfx::Insets::VH(6, 12);
+ // Margins space surrounding each text element for the tab group header
+@@ -132,10 +145,25 @@ class TabHoverCardBubbleView::ThumbnailView
+   // where layers must be explicitly clipped (because they are not clipped by
+   // the widget).
+   void SetRoundedCorners(bool round_corners, float radius) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // Aux: the preview is a small picture inset in the card, so all four of
++    // its corners round, whatever is under it and whichever image shows. Only
++    // the fading image had a layer to clip, and only at the bottom, so the
++    // page preview could show square corners inside the card.
++    // Clip the entire layer during and after transitions.
++    if (!layer()) {
++      SetPaintToLayer();
++      layer()->SetFillsBoundsOpaquely(false);
++    }
++    layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(radius));
++    layer()->SetIsFastRoundedCorner(true);
++    return;
++#else
+     const gfx::RoundedCornersF corners =
+         round_corners ? gfx::RoundedCornersF(0, 0, radius, radius)
+                       : gfx::RoundedCornersF(0, 0, 0, 0);
+     image_fading_out_->layer()->SetRoundedCornerRadius(corners);
++#endif
+   }
+ 
+   // Sets the new preview image. The old image will be faded out.
+@@ -235,16 +263,26 @@ class TabHoverCardBubbleView::ThumbnailView
+     switch (image_type) {
+       case ImageType::kNone:
+       case ImageType::kNoneButWaiting:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++        // No block of the card's color where a preview is still to come: the
++        // card is a see-through pane, and a solid patch in it would show.
++        image_view->SetBackground(nullptr);
++#else
+         image_view->SetBackground(
+             views::CreateSolidBackground(bubble_view_->background_color()));
++#endif
+         break;
+       case ImageType::kPlaceholder:
+       case ImageType::kCrashed:
+         image_view->SetVerticalAlignment(views::ImageView::Alignment::kCenter);
+         image_view->SetImageSize(image.size());
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++        image_view->SetBackground(nullptr);
++#else
+         image_view->SetBackground(views::CreateSolidBackground(
+             image_view->GetColorProvider()->GetColor(
+                 kColorTabHoverCardBackground)));
++#endif
+         break;
+       case ImageType::kThumbnail:
+         image_view->SetVerticalAlignment(views::ImageView::Alignment::kLeading);
+@@ -388,12 +426,30 @@ class TabHoverCardBubbleView::TabCardView : public views::View {
+         1, views::style::CONTEXT_DIALOG_BODY_TEXT, views::style::STYLE_BODY_4));
+     domain_label_->SetEnabledColor(kColorTabHoverCardSecondaryText);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    ghost_label_ = AddChildView(std::make_unique<FadeLabelView>(
++        3, views::style::CONTEXT_DIALOG_BODY_TEXT, views::style::STYLE_BODY_4));
++    ghost_label_->SetEnabledColor(kColorTabHoverCardSecondaryText);
++    gfx::Insets ghost_margins = kTextMargins;
++    ghost_margins.set_top(kTitleDomainSpacing);
++    ghost_label_->SetProperty(views::kMarginsKey, ghost_margins);
++    ghost_label_->SetVisible(false);
++#endif
++
+     if (bubble_view_->bubble_params().show_image_preview) {
+       thumbnail_view_ =
+           AddChildView(std::make_unique<ThumbnailView>(bubble_view_));
+       thumbnail_view_->SetAnimationEnabled(
+           bubble_view_->bubble_params().use_animation);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // The page leads the card, inset and rounded inside it, with the title,
++      // address and memory below it.
++      ReorderChildView(thumbnail_view_, 0);
++      thumbnail_view_->SetProperty(views::kMarginsKey, gfx::Insets::TLBR(kAuxPreviewInset, kAuxPreviewInset, 0, kAuxPreviewInset));
++      thumbnail_view_->SetRoundedCorners(true, std::max(4, bubble_view_->corner_radius() - kAuxPreviewInset));
++#else
+       thumbnail_view_->SetRoundedCorners(true, bubble_view_->corner_radius());
++#endif
+     }
+ 
+     footer_view_ = AddChildView(std::make_unique<FooterView>());
+@@ -465,12 +521,36 @@ class TabHoverCardBubbleView::TabCardView : public views::View {
+       const bool domain_visible = !card_data.domain_data.text.empty();
+       domain_label_->SetVisible(domain_visible);
+       gfx::Insets title_margins = kTextMargins;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      if (domain_visible || card_data.is_ghost) {
++        title_margins.set_bottom(0);
++      }
++#else
+       if (domain_visible) {
+         title_margins.set_bottom(0);
+       }
++#endif
+       title_label_->SetProperty(views::kMarginsKey, title_margins);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      gfx::Insets domain_margins = kTextMargins;
++      domain_margins.set_top(kTitleDomainSpacing);
++      if (card_data.is_ghost) {
++        domain_margins.set_bottom(0);
++      }
++      domain_label_->SetProperty(views::kMarginsKey, domain_margins);
++#endif
+     }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (ghost_label_) {
++      ghost_label_->SetVisible(card_data.is_ghost);
++      if (card_data.is_ghost) {
++        ghost_label_->SetData(
++            {l10n_util::GetStringUTF16(IDS_AUX_GHOST_TOOLTIP), false});
++      }
++    }
++#endif
++
+     footer_view_->SetAlertData(card_data.alert_data);
+ 
+     const bool show_collaboration_messaging =
+@@ -510,6 +590,13 @@ class TabHoverCardBubbleView::TabCardView : public views::View {
+     footer_view_->SetCollaborationMessagingData(
+         {collaboration_messaging_row_data});
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (thumbnail_view_) {
++      // The inset picture keeps its own corner, footer or not.
++      thumbnail_view_->SetRoundedCorners(
++          true, std::max(4, bubble_view_->corner_radius() - kAuxPreviewInset));
++    }
++#else
+     const bool show_footer = card_data.alert_data.alert_state.has_value() ||
+                              card_data.show_discard_status ||
+                              show_memory_usage || show_collaboration_messaging;
+@@ -519,6 +606,7 @@ class TabHoverCardBubbleView::TabCardView : public views::View {
+       thumbnail_view_->SetRoundedCorners(!show_footer,
+                                          bubble_view_->corner_radius());
+     }
++#endif
+   }
+ 
+   ThumbnailView* thumbnail_view() { return thumbnail_view_; }
+@@ -529,12 +617,20 @@ class TabHoverCardBubbleView::TabCardView : public views::View {
+   void SetTextFade(double percent) {
+     title_label_->SetFade(percent);
+     domain_label_->SetFade(percent);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (ghost_label_) {
++      ghost_label_->SetFade(percent);
++    }
++#endif
+     footer_view_->SetFade(percent);
+   }
+ 
+  private:
+   raw_ptr<FadeLabelView> title_label_ = nullptr;
+   raw_ptr<FadeLabelView> domain_label_ = nullptr;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  raw_ptr<FadeLabelView> ghost_label_ = nullptr;
++#endif
+   raw_ptr<FooterView> footer_view_ = nullptr;
+   raw_ptr<ThumbnailView> thumbnail_view_ = nullptr;
+   const raw_ptr<TabHoverCardBubbleView> bubble_view_;
+@@ -645,9 +741,26 @@ TabHoverCardBubbleView::TabHoverCardBubbleView(
+     const InitParams& params)
+     : BubbleDialogDelegateView(anchor_target->GetAnchor(),
+                                anchor_target->GetAnchorPosition(),
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++                               // The window server's shadow, as on every other
++                               // bubble: the card's window then ends at the
++                               // card, so it can be the one popup surface, a
++                               // soft pane of the system's blurred material.
++                               // Keep shadows outside this pane.
++                               // A shadow drawn
++                               // in the window leaves margins the material
++                               // would show in.
++                               views::BubbleBorder::DIALOG_SHADOW),
++#else
+                                views::BubbleBorder::STANDARD_SHADOW),
++#endif
+       tab_style_(TabStyle::Get()),
+       bubble_params_(params) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The popover's corner, which the window's own clip follows.
++  corner_radius_ = aux::frame_metrics::PopoverRadius();
++  set_corner_radius(corner_radius_);
++#endif
+   SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+ 
+   // Remove the accessible role so that hover cards are not read when they

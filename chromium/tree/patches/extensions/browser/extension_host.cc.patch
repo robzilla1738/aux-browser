@@ -1,0 +1,27 @@
+diff --git a/extensions/browser/extension_host.cc b/extensions/browser/extension_host.cc
+index bf13a22eb1340e3f7717f90a1223b010e7cd5b39..51fb4e001235c1acc24f1521023edb8880f74242 100644
+--- a/extensions/browser/extension_host.cc
++++ b/extensions/browser/extension_host.cc
+@@ -132,7 +132,8 @@ void EmitDispatchTimeMetrics(const EventDispatchSource& dispatch_source,
+ ExtensionHost::ExtensionHost(const Extension* extension,
+                              content::BrowserContext* browser_context,
+                              const GURL& url,
+-                             mojom::ViewType host_type)
++                             mojom::ViewType host_type,
++                             const content::SessionStorageNamespaceHandleMap& session_storage)
+     : delegate_(ExtensionsBrowserClient::Get()->CreateExtensionHostDelegate()),
+       extension_(extension),
+       extension_id_(extension->id()),
+@@ -148,7 +149,11 @@ ExtensionHost::ExtensionHost(const Extension* extension,
+   create_params.is_never_composited =
+       host_type == mojom::ViewType::kExtensionBackgroundPage ||
+       host_type == mojom::ViewType::kOffscreenDocument;
+-  host_contents_ = WebContents::Create(create_params);
++  // A restored namespace has one owner in the same profile. Callers
++  // must destroy the previous WebContents before constructing its successor.
++  host_contents_ = session_storage.empty()
++      ? WebContents::Create(create_params)
++      : WebContents::CreateWithSessionStorage(create_params, session_storage);
+   host_contents_->SetOwnerLocationForDebug(FROM_HERE);
+   content::WebContentsObserver::Observe(host_contents_.get());
+   host_contents_->SetDelegate(this);

@@ -1,0 +1,92 @@
+diff --git a/third_party/blink/renderer/core/html/media/html_video_element.cc b/third_party/blink/renderer/core/html/media/html_video_element.cc
+index 20356630e6b251a82ddc9776409170ce0878a12a..2263c526c7e1f7d2e70028152255dc5d2d228505 100644
+--- a/third_party/blink/renderer/core/html/media/html_video_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_video_element.cc
+@@ -623,7 +623,7 @@ void HTMLVideoElement::ResetCache(TimerBase*) {
+   cached_draw_info_.reset();
+ }
+ 
+-gfx::Size HTMLVideoElement::GetVisualSizeInDIPs() const {
++gfx::Size HTMLVideoElement::GetVisualSizeInDIPs(bool intersect_viewport) const {
+   auto* layout_video = DynamicTo<LayoutVideo>(GetLayoutObject());
+   LocalFrameView* view = GetDocument().View();
+   gfx::Rect viewport_rect;
+@@ -635,6 +635,9 @@ gfx::Size HTMLVideoElement::GetVisualSizeInDIPs() const {
+     viewport_rect = BoundsInWidget();
+   }
+ 
++  if (intersect_viewport && view) {
++    viewport_rect.Intersect(gfx::Rect(view->Size()));
++  }
+   gfx::Size dip_size = viewport_rect.size();
+   LocalFrame* frame = GetDocument().GetFrame();
+   if (auto* widget = frame ? frame->GetWidgetForLocalRoot() : nullptr) {
+@@ -738,8 +741,12 @@ void HTMLVideoElement::LogPictureInPictureSizeMetrics(
+ 
+ void HTMLVideoElement::RequestEnterPictureInPicture(
+     const std::optional<gfx::Size>& min_size) {
++  const auto current_size = min_size ? AutoPictureInPictureSize() : gfx::Size();
+   bool meets_constraint =
+-      MeetsRequestEnterPictureInPictureSizeConstraint(min_size);
++      MeetsRequestEnterPictureInPictureSizeConstraint(min_size) &&
++      (!min_size || (!current_size.IsEmpty() &&
++                    current_size.width() >= min_size->width() &&
++                    current_size.height() >= min_size->height()));
+ 
+   if (min_size.has_value()) {
+     LogPictureInPictureSizeMetrics(meets_constraint);
+@@ -753,6 +760,54 @@ void HTMLVideoElement::RequestEnterPictureInPicture(
+       .EnterPictureInPicture(this, /*promise=*/nullptr);
+ }
+ 
++void HTMLVideoElement::RequestEnterAutomaticPictureInPicture(
++    const base::UnguessableToken& ticket, const gfx::Size& min_size) {
++  const auto size = AutoPictureInPictureSize();
++  if (ticket.is_empty() || size.IsEmpty() ||
++      size.width() < min_size.width() || size.height() < min_size.height()) return;
++  PictureInPictureController::From(GetDocument())
++      .EnterAutomaticPictureInPicture(this, ticket);
++}
++
++gfx::Size HTMLVideoElement::AutoPictureInPictureSize() const {
++  auto* frame = GetDocument().GetFrame();
++  auto* layout = GetLayoutObject();
++  LocalFrameView* view = GetDocument().View();
++  // A video the browser paused only because its tab was left still counts as
++  // playing: entering picture-in-picture resumes it.
++  if (!frame || !frame->IsMainFrame() || !GetDocument().IsActive() || !view ||
++      !layout || layout->Style().Visibility() != EVisibility::kVisible ||
++      (paused() && !IsPausedBecauseHidden()) || ended() ||
++      getReadyState() < kHaveCurrentData ||
++      PictureInPictureController::From(GetDocument()).IsElementAllowed(*this) !=
++          PictureInPictureController::Status::kEnabled) {
++    return gfx::Size();
++  }
++  // Only a video with a sound track floats: decorative clips have none. One
++  // that has only played muted floats as the page's main video alone: not
++  // looping, and filling at least a quarter of the view, so muted feeds, ads
++  // and backgrounds stay put.
++  if (!GetWebMediaPlayer() || !GetWebMediaPlayer()->HasAudio()) {
++    return gfx::Size();
++  }
++  const gfx::Size size = GetVisualSizeInDIPs(/*intersect_viewport=*/true);
++  if (PlayedOnlyMuted()) {
++    gfx::Size view_size = view->Size();
++    if (auto* widget = frame->GetWidgetForLocalRoot()) {
++      view_size = widget->BlinkSpaceToEnclosedDIPs(gfx::Rect(view_size)).size();
++    }
++    if (Loop() || 4 * size.Area64() < view_size.Area64()) {
++      return gfx::Size();
++    }
++  }
++  return size;
++}
++
++void HTMLVideoElement::RequestAutoPictureInPictureSize(
++    RequestAutoPictureInPictureSizeCallback callback) {
++  std::move(callback).Run(AutoPictureInPictureSize());
++}
++
+ void HTMLVideoElement::RequestMediaRemoting() {
+   GetWebMediaPlayer()->RequestMediaRemoting();
+ }

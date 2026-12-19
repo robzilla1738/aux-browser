@@ -1,0 +1,42 @@
+diff --git a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+index e793577883336eb80e76a4b08436bbff9b98ec3c..44bb9dd477d7b4a86511d04b87dac86a02de5c1a 100644
+--- a/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
++++ b/chrome/browser/ui/views/profiles/avatar_toolbar_button.cc
+@@ -99,7 +99,26 @@ AvatarToolbarButton::AvatarToolbarButton(BrowserWindowInterface* browser)
+   slide_animation_.SetSlideDuration(base::Milliseconds(200));
+ }
+ 
+-AvatarToolbarButton::~AvatarToolbarButton() = default;
++AvatarToolbarButton::~AvatarToolbarButton() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  state_manager_.NotifyAuxSourceInvalidated();
++#endif
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool AvatarToolbarButton::CanRebindForAuxProfileSwitch() const {
++  return state_manager_.CanRebindForAuxProfileSwitch();
++}
++
++void AvatarToolbarButton::PrepareForAuxProfileSwitch() {
++  state_manager_.NotifyAuxSourceInvalidated();
++  state_manager_.PrepareForAuxProfileSwitch();
++}
++
++void AvatarToolbarButton::RebindForAuxProfileSwitch(Profile* target_profile) {
++  state_manager_.RebindForAuxProfileSwitch(target_profile);
++}
++#endif
+ 
+ void AvatarToolbarButton::UpdateIcon() {
+   // If the widget is not set yet, the button doesn't have access to the theme
+@@ -280,6 +299,9 @@ void AvatarToolbarButton::UpdateText() {
+   // take over.
+   SizeToPreferredSize();
+   InvalidateLayout();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  state_manager_.NotifyAuxTextUpdated();
++#endif
+ }
+ 
+ void AvatarToolbarButton::SetAnnounceCallbackForTesting(

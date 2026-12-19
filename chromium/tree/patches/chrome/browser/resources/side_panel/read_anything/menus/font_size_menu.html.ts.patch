@@ -1,0 +1,183 @@
+diff --git a/chrome/browser/resources/side_panel/read_anything/menus/font_size_menu.html.ts b/chrome/browser/resources/side_panel/read_anything/menus/font_size_menu.html.ts
+index 94e002abd035d7c007c5adb6d5f92ee036f184bb..db922b0a260fb83f66b28270f1139c40c5b66555 100644
+--- a/chrome/browser/resources/side_panel/read_anything/menus/font_size_menu.html.ts
++++ b/chrome/browser/resources/side_panel/read_anything/menus/font_size_menu.html.ts
+@@ -10,34 +10,153 @@ export function getHtml(this: FontSizeMenuElement) {
+   return html`<!--_html_template_start_-->
+ <cr-lazy-render-lit id="lazyMenu"
+     .template="${() => html`
+-      <cr-action-menu @keydown="${this.onKeydown_}"
+-          accessibility-label="$i18n{fontSizeTitle}"
+-          role-description="$i18n{menu}">
+-        <cr-icon-button class="font-size" role="menuitem"
+-            id="font-size-decrease" ?disabled="${this.isFontSizeMin_()}"
+-            aria-label="$i18n{decreaseFontSizeLabel}"
+-            title="$i18n{decreaseFontSizeLabel}"
+-            iron-icon="${this.webuiRoundedIconsEnabled_ ?
+-                'read-anything:remove' :
+-                'read-anything:font-size-decrease-old'}"
+-            @click="${this.onDecreaseClick_}">
+-        </cr-icon-button>
+-        <cr-icon-button class="font-size" role="menuitem"
+-            id="font-size-increase" ?disabled="${this.isFontSizeMax_()}"
+-            aria-label="$i18n{increaseFontSizeLabel}"
+-            title="$i18n{increaseFontSizeLabel}" iron-icon="cr:add"
+-            @click="${this.onIncreaseClick_}">
+-        </cr-icon-button>
+-        <cr-button role="menuitem" id="font-size-reset"
+-            ?disabled="${this.isFontSizeDefault_()}"
+-            aria-label="$i18n{fontResetTooltip}" title="$i18n{fontResetTooltip}"
+-            @click="${this.onResetClick_}">
+-          $i18n{fontResetTitle}
+-        </cr-button>
++      <dialog id="aaDialog" class="aa-dialog"
++          aria-label="${this.getPopoverAriaLabel_()}"
++          @click="${this.onDialogClick_}"
++          @cancel="${this.onDialogCancel_}"
++          @close="${this.onDialogClose_}"
++          @keydown="${this.onKeydown_}">
++        <div class="aa-panel">
++          <div id="theme-section" class="aa-section">
++            <div class="aa-theme-label">${this.getThemeHeaderLabel_()}</div>
++            <div class="theme-grid" role="radiogroup"
++                aria-label="$i18n{themeTitle}"
++                @keydown="${this.onThemeGridKeydown_}">
++              ${this.themeOptions_.map((swatch, index) => html`
++                <button type="button" class="theme-swatch" role="radio"
++                    data-index="${index}"
++                    aria-label="${swatch.title}"
++                    aria-checked="${this.theme === swatch.data ? 'true' : 'false'}"
++                    tabindex="${this.getSwatchTabIndex_(index)}"
++                    style="background:${swatch.bg};color:${swatch.fg};"
++                    @click="${this.onThemeSwatchClick_}"
++                    @pointerenter="${this.onSwatchPointerenter_}"
++                    @pointerleave="${this.onSwatchPointerleave_}"
++                    @focus="${this.onSwatchFocus_}"
++                    @blur="${this.onSwatchBlur_}">
++                  Aa
++                  ${this.tooltipThemeIndex_ === index ? html`
++                    <span class="swatch-tooltip" role="tooltip">
++                      ${swatch.title}
++                    </span>
++                  ` : ''}
++                </button>
++              `)}
++            </div>
++          </div>
++
++          <div class="aa-section">
++            <div class="aa-label">$i18n{fontSizeTitle}</div>
++            <div class="size-row">
++              <div class="size-stepper">
++                <cr-icon-button class="font-size"
++                    id="font-size-decrease" ?disabled="${this.isFontSizeMin_()}"
++                    aria-label="$i18n{decreaseFontSizeLabel}"
++                    title="$i18n{decreaseFontSizeLabel}"
++                    iron-icon="${this.webuiRoundedIconsEnabled_ ?
++                        'read-anything:remove' :
++                        'read-anything:font-size-decrease-old'}"
++                    @click="${this.onDecreaseClick_}">
++                </cr-icon-button>
++                <span class="size-value" aria-hidden="true">
++                  ${this.getFontSizePercentLabel_()}
++                </span>
++                <cr-icon-button class="font-size"
++                    id="font-size-increase" ?disabled="${this.isFontSizeMax_()}"
++                    aria-label="$i18n{increaseFontSizeLabel}"
++                    title="$i18n{increaseFontSizeLabel}" iron-icon="cr:add"
++                    @click="${this.onIncreaseClick_}">
++                </cr-icon-button>
++              </div>
++              <cr-button id="font-size-reset"
++                  ?disabled="${this.isFontSizeDefault_()}"
++                  aria-label="$i18n{fontResetTooltip}"
++                  title="$i18n{fontResetTooltip}"
++                  @click="${this.onResetClick_}">
++                $i18n{fontResetTitle}
++              </cr-button>
++            </div>
++          </div>
++
++          <div class="aa-section">
++            <label class="aa-label" for="font-select">$i18n{fontNameTitle}</label>
++            <div class="select-wrap">
++              <select id="font-select" aria-label="$i18n{fontNameTitle}"
++                  @change="${this.onFontSelectChange_}">
++                ${this.fontOptions_.map(fontName => html`
++                  <option value="${fontName}"
++                      ?selected="${this.selectedFont_() === fontName}">
++                    ${fontName}
++                  </option>
++                `)}
++              </select>
++              <cr-icon class="select-chevron" icon="read-anything-20:chevron-down"
++                  aria-hidden="true">
++              </cr-icon>
++            </div>
++          </div>
++
++          <div class="aa-section">
++            <div class="aa-label">$i18n{lineSpacingTitle}</div>
++            <div class="segmented-track" role="radiogroup"
++                aria-label="$i18n{lineSpacingTitle}"
++                data-group="line-spacing"
++                @keydown="${this.onSegmentedKeydown_}">
++              ${this.lineSpacingOptions_.map((item, index) => html`
++                <button type="button" class="segment-btn" role="radio"
++                    data-value="${item.data}" data-index="${index}"
++                    aria-checked="${this.lineSpacing === item.data ? 'true' : 'false'}"
++                    tabindex="${this.getSegmentTabIndex_(
++                        this.lineSpacingOptions_, this.lineSpacing, index)}"
++                    @click="${this.onLineSpacingClick_}">
++                  ${item.title}
++                </button>
++              `)}
++            </div>
++          </div>
++
++          <div class="aa-section">
++            <div class="aa-label">$i18n{letterSpacingTitle}</div>
++            <div class="segmented-track" role="radiogroup"
++                aria-label="$i18n{letterSpacingTitle}"
++                data-group="letter-spacing"
++                @keydown="${this.onSegmentedKeydown_}">
++              ${this.letterSpacingOptions_.map((item, index) => html`
++                <button type="button" class="segment-btn" role="radio"
++                    data-value="${item.data}" data-index="${index}"
++                    aria-checked="${this.letterSpacing === item.data ? 'true' : 'false'}"
++                    tabindex="${this.getSegmentTabIndex_(
++                        this.letterSpacingOptions_, this.letterSpacing, index)}"
++                    @click="${this.onLetterSpacingClick_}">
++                  ${item.title}
++                </button>
++              `)}
++            </div>
++          </div>
++
++          <div class="aa-section">
++            <div class="aa-label">$i18n{columnWidthLabel}</div>
++            <div class="segmented-track" role="radiogroup"
++                aria-label="$i18n{columnWidthLabel}"
++                data-group="column-width"
++                @keydown="${this.onSegmentedKeydown_}">
++              ${this.columnWidthOptions_.map((item, index) => html`
++                <button type="button" class="segment-btn" role="radio"
++                    data-value="${item.data}" data-index="${index}"
++                    aria-checked="${this.columnWidth === item.data ? 'true' : 'false'}"
++                    tabindex="${this.getSegmentTabIndex_(
++                        this.columnWidthOptions_, this.columnWidth, index)}"
++                    @click="${this.onColumnWidthClick_}">
++                  ${item.title}
++                </button>
++              `)}
++            </div>
++          </div>
++        </div>
+         <div id="size-announce" class="announce-block" aria-live="polite"
+             aria-relevant="additions">
+         </div>
+-      </cr-action-menu>
++      </dialog>
+     `}">
+ </cr-lazy-render-lit>
+ <!--_html_template_end_-->`;

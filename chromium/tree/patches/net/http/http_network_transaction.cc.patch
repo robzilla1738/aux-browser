@@ -1,0 +1,46 @@
+diff --git a/net/http/http_network_transaction.cc b/net/http/http_network_transaction.cc
+index 5c1d4358986890e626d02dcf0fc18860ed634835..96f979159844c95750cf5b3672895b1f77aafa7d 100644
+--- a/net/http/http_network_transaction.cc
++++ b/net/http/http_network_transaction.cc
+@@ -1301,6 +1301,13 @@ int HttpNetworkTransaction::DoConnectedCallback() {
+     return HandleIOError(result);
+   }
+ 
++  response_.dns_canonical_name_receipt.reset();
++  const auto& native_receipt = stream_->GetDnsCanonicalNameReceipt();
++  if (proxy_info_.is_direct() && native_receipt &&
++      DnsCanonicalReceiptMatches(*native_receipt, request_->url.host(),
++                                 remote_endpoint_.address())) {
++    response_.dns_canonical_name_receipt = native_receipt;
++  }
+   if (connected_callback_.is_null()) {
+     return OK;
+   }
+@@ -1324,13 +1331,21 @@ int HttpNetworkTransaction::DoConnectedCallback() {
+   // case that `DoConnectedCallback` is called multiple times.
+   connected_callback_end_time_ = base::TimeTicks();
+ 
++  TransportInfo info(type, remote_endpoint_,
++                     std::string{stream_->GetAcceptChViaAlps()},
++                     is_issued_by_known_root,
++                     NextProtoFromString(response_.alpn_negotiated_protocol));
++  response_.dns_canonical_name_receipt.reset();
++  const auto& receipt = stream_->GetDnsCanonicalNameReceipt();
++  if (type == TransportType::kDirect && receipt &&
++      DnsCanonicalReceiptMatches(*receipt, request_->url.host(),
++                                 remote_endpoint_.address())) {
++    response_.dns_canonical_name_receipt = receipt;
++    info.dns_canonical_name_receipt = receipt;
++  }
+   return connected_callback_.Run(
+-      TransportInfo(type, remote_endpoint_,
+-                    std::string{stream_->GetAcceptChViaAlps()},
+-                    is_issued_by_known_root,
+-                    NextProtoFromString(response_.alpn_negotiated_protocol)),
+-      base::BindOnce(&HttpNetworkTransaction::ResumeAfterConnected,
+-                     base::Unretained(this)));
++      info, base::BindOnce(&HttpNetworkTransaction::ResumeAfterConnected,
++                           base::Unretained(this)));
+ }
+ 
+ int HttpNetworkTransaction::DoConnectedCallbackComplete(int result) {

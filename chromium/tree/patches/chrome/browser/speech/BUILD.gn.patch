@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/speech/BUILD.gn b/chrome/browser/speech/BUILD.gn
+index c38c2be3e1662cdf1ca08f4eaf66509e53cc8d16..9eda226523f1910a6f9ba1e870d68371b519d874 100644
+--- a/chrome/browser/speech/BUILD.gn
++++ b/chrome/browser/speech/BUILD.gn
+@@ -3,10 +3,25 @@
+ # found in the LICENSE file.
+ 
+ import("//build/config/features.gni")
++import("//chrome/browser/buildflags.gni")
+ import("//chrome/services/speech/buildflags/buildflags.gni")
+ import("//components/soda/buildflags.gni")
+ import("//extensions/buildflags/buildflags.gni")
+ 
++if (is_mac && enable_aux_browser) {
++  # Shared on-device Apple Speech stream used by Live Caption and Audio Brain.
++  source_set("aux_apple_speech") {
++    public = [ "aux_apple_speech_stream.h" ]
++    sources = [ "aux_apple_speech_stream.mm" ]
++    public_deps = [ "//base" ]
++    frameworks = [
++      "AVFAudio.framework",
++      "AppKit.framework",
++      "Speech.framework",
++    ]
++  }
++}
++
+ source_set("speech") {
+   public = [
+     "chrome_speech_recognition_manager_delegate.h",
+@@ -99,6 +114,7 @@ source_set("impl") {
+     ":speech",
+     "//base",
+     "//chrome/browser:browser_process",
++    "//chrome/browser:buildflags",
+     "//chrome/browser/component_updater",
+     "//chrome/browser/optimization_guide",
+     "//chrome/browser/profiles:profile_manager",
+@@ -147,6 +163,15 @@ source_set("impl") {
+     ]
+   }
+ 
++  if (is_mac && enable_aux_browser) {
++    # Live Caption on Apple's on-device Speech framework (Aux ships no SODA).
++    sources += [
++      "aux_apple_live_caption_recognizer.h",
++      "aux_apple_live_caption_recognizer.mm",
++    ]
++    deps += [ ":aux_apple_speech" ]
++  }
++
+   if (is_chromeos) {
+     sources += [
+       "cros_speech_recognition_service.cc",

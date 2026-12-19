@@ -1,0 +1,26 @@
+diff --git a/chrome/browser/actor/tools/observation_delay_controller.cc b/chrome/browser/actor/tools/observation_delay_controller.cc
+index 28ba7f2af0157b6184b7d90ec9112570aa96bd14..0334742a2d2bd0a44bb41f1aa5d23739a459a300 100644
+--- a/chrome/browser/actor/tools/observation_delay_controller.cc
++++ b/chrome/browser/actor/tools/observation_delay_controller.cc
+@@ -328,6 +328,12 @@ void ObservationDelayController::MoveToState(State new_state) {
+     case State::kWaitForAutofillPredictions: {
+       CHECK(resume_callback_);
+ 
++      const base::TimeDelta autofill_timeout = GetAutofillPredictionsTimeout();
++      if (!autofill_timeout.is_positive()) {
++        std::move(resume_callback_).Run();
++        break;
++      }
++
+       inner_journal_entry_ = journal_->CreatePendingAsyncEntry(
+           GURL::EmptyGURL(), task_id_, MakeBrowserTrackUUID(task_id_),
+           "WaitForAutofillPredictions", {});
+@@ -348,7 +354,7 @@ void ObservationDelayController::MoveToState(State new_state) {
+           base::BindOnce(
+               &ObservationDelayController::OnAutofillPredictionsFinished,
+               weak_ptr_factory_.GetWeakPtr(), std::move(resume_callback_)),
+-          GetAutofillPredictionsTimeout());
++          autofill_timeout);
+       break;
+     }
+     case State::kPageNavigated: {

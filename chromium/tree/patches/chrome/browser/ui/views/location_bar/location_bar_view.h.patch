@@ -1,0 +1,187 @@
+diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.h b/chrome/browser/ui/views/location_bar/location_bar_view.h
+index c79755aa4707f6634a617df98bdfe52217641426..850a5c0a7b7f6d89698ea4aa9e73763a71b91593 100644
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.h
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
+@@ -8,6 +8,7 @@
+ #include <stddef.h>
+ 
+ #include <memory>
++#include <cstdint>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -30,6 +31,7 @@
+ #include "components/prefs/pref_change_registrar.h"
+ #include "components/security_state/core/security_state.h"
+ #include "services/device/public/cpp/geolocation/buildflags.h"
++#include "chrome/browser/buildflags.h"
+ #include "third_party/metrics_proto/omnibox_event.pb.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+@@ -54,6 +56,7 @@
+ 
+ class BrowserWindowInterface;
+ class CommandUpdater;
++class ExpandOnHoverLock;
+ class ContentSettingBubbleModelDelegate;
+ class OmniboxController;
+ class OmniboxContextMenu;
+@@ -63,10 +66,12 @@ class OmniboxPopupFileSelector;
+ class OmniboxPopupPresenterBase;
+ class OmniboxPopupUI;
+ class OmniboxPopupView;
++class OmniboxPopupViewWebUI;
+ class OmniboxViewViews;
+ class PermissionDashboardView;
+ class Profile;
+ class SelectedKeywordView;
++class ToolbarActionView;
+ class PrefChangeRegistrar;
+ 
+ namespace page_actions {
+@@ -77,8 +82,15 @@ class PageActionController;
+ namespace views {
+ class ImageButton;
+ class Label;
++class LabelButton;
+ }  // namespace views
+ 
++namespace aux {
++class DeveloperBar;
++class AuxAudioBrainPill;
++class AuxSinceVisitPill;
++}  // namespace aux
++
+ /////////////////////////////////////////////////////////////////////////////
+ //
+ // LocationBarView class
+@@ -132,6 +144,14 @@ class LocationBarView
+   LocationBarView& operator=(const LocationBarView&) = delete;
+   ~LocationBarView() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool CanPrepareForAuxProfileSwitch(Profile* target) const;
++  uint64_t BeginAuxProfileSwitch(Profile* target);
++  void RebindAuxProfileSwitch(uint64_t generation);
++  void EndAuxProfileSwitch(uint64_t generation);
++  void AbortAuxProfileSwitch(uint64_t generation);
++#endif
++
+   // Returns the location bar border radius in DIPs.
+   int GetBorderRadius() const;
+   static int ComputeBorderRadius(gfx::Size size);
+@@ -310,6 +330,27 @@ class LocationBarView
+   void OnLocationIconPressed(const ui::MouseEvent& event) override;
+   void OnLocationIconDragged(const ui::MouseEvent& event) override;
+   bool ShowPageInfoDialog() override;
++  void ShowAuxSitePanel();
++  // Reads the page's favicon, or the page glyph when it has none, into the
++  // resting field's leading icon.
++  void UpdateAuxRestingFavicon(content::WebContents* contents);
++  bool IsAuxSidebarNavigation() const override;
++  bool IsAuxSoftField() const override;
++  // Every field but a high-contrast one is Aux's rounded fill (RefreshBackground).
++  bool IsAuxField() const;
++  // The address field of an Aux browser window, hosted in the sidebar or on
++  // the toolbar: one design. It always shows as a soft field and ends with
++  // copy link and the site panel's button, which holds the page's controls
++  // and the extensions; a click on the resting site edits the address. Only
++  // what the sidebar's narrow width asks for (no page title beside the site)
++  // still follows IsAuxSidebarNavigation().
++  bool IsAuxWindowField() const;
++  // What extension popups hang from in the sidebar: the sliders button, or the
++  // field itself while it has no button.
++  views::View* GetAuxExtensionAnchor();
++  void set_aux_sidebar_navigation(bool enabled) {
++    aux_sidebar_navigation_ = enabled;
++  }
+   SkColor GetSecurityChipColor(
+       security_state::SecurityLevel security_level) const override;
+   ui::ImageModel GetLocationIcon(
+@@ -568,7 +609,21 @@ class LocationBarView
+   const raw_ptr<BrowserWindowInterface> browser_;
+ 
+   // May be nullptr in tests.
+-  const raw_ptr<Profile> profile_;
++  raw_ptr<Profile> profile_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool aux_profile_switch_paused_ = false;
++  uint64_t aux_profile_switch_generation_ = 0;
++  base::WeakPtr<Profile> aux_profile_switch_source_;
++  base::WeakPtr<content::WebContents> aux_profile_switch_contents_;
++  bool aux_profile_switch_had_contents_ = false;
++  bool aux_profile_switch_saved_contents_ = false;
++  // Set only by the exact classic-dropdown constructor branch; full/browser
++  // WebUI variants remain unsupported by this dormant-owner transaction.
++  raw_ptr<OmniboxPopupViewWebUI> aux_classic_webui_popup_ = nullptr;
++  bool aux_profile_switch_had_aim_presenter_ = false;
++  bool aux_profile_switch_had_file_selector_ = false;
++  void BindPrefsForAuxProfileSwitch();
++#endif
+ 
+   // The omnibox controller.
+   std::unique_ptr<OmniboxController> omnibox_controller_;
+@@ -616,6 +671,35 @@ class LocationBarView
+   // feature flag is disabled.
+   raw_ptr<views::Label> omnibox_additional_text_view_ = nullptr;
+ 
++  // Noneditable page title shown beside the real URL only while at rest.
++  raw_ptr<views::Label> aux_page_title_view_ = nullptr;
++  raw_ptr<views::LabelButton> aux_resting_origin_view_ = nullptr;
++  // Beside the sidebar address: copy link, and the site panel's sliders.
++  raw_ptr<views::ImageButton> aux_copy_link_button_ = nullptr;
++  raw_ptr<views::ImageButton> aux_site_button_ = nullptr;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  raw_ptr<aux::DeveloperBar> aux_developer_bar_ = nullptr;
++#endif
++  // "Updated" when a tracked page changed since the last visit.
++  raw_ptr<aux::AuxSinceVisitPill> aux_since_visit_pill_ = nullptr;
++  // Silent Audio Brain meeting nudge and live listening pill.
++  raw_ptr<aux::AuxAudioBrainPill> aux_audio_brain_pill_ = nullptr;
++  // Little Aux's search glyph, where the page icon sits elsewhere.
++  raw_ptr<views::ImageView> aux_quick_search_icon_ = nullptr;
++  // What leads the resting field in the location icon's place: a site's
++  // favicon, or the Aux mark on Aux's own pages.
++  raw_ptr<views::ImageView> aux_resting_favicon_ = nullptr;
++  // The page and site the favicon showing belongs to: a page of the same site
++  // that is still fetching its icon keeps it.
++  base::WeakPtr<content::WebContents> aux_favicon_contents_;
++  std::string aux_favicon_host_;
++  std::unique_ptr<ExpandOnHoverLock> aux_site_panel_lock_;
++  // The Site panel, from its press until it closes, including the moment it
++  // waits hidden for the page's feeds.
++  base::WeakPtr<views::Widget> aux_site_panel_;
++  // Keeps a popped-out sidebar out while the page info opened beside it shows.
++  std::unique_ptr<ExpandOnHoverLock> aux_page_info_lock_;
++
+   // The following views are used to provide hints and remind the user as to
+   // what is going in the edit. They are all added a children of the
+   // LocationBarView. At most one is visible at a time. These autocollapse when
+@@ -642,6 +726,18 @@ class LocationBarView
+   // Animation to change whole location bar background color on hover.
+   gfx::SlideAnimation hover_animation_{this};
+ 
++  // Aux: the sidebar's field, while edited, grows to show a long address whole
++  // and returns to one line when editing ends.
++  void UpdateAuxExpansion();
++  // How much taller than one line the field is drawn now.
++  int AuxExtraHeight() const;
++  gfx::SlideAnimation aux_expand_{this};
++  int aux_extra_from_ = 0;
++  int aux_extra_to_ = 0;
++  // The shown height of the wrapped text, and the text width it was fitted to.
++  int aux_text_height_ = 0;
++  int aux_fitted_width_ = 0;
++
+   // Whether we're in popup mode (i.e. location bar is situated within a popup
+   // window). This value also controls whether the location bar is read-only.
+   const bool is_popup_mode_;
+@@ -700,6 +796,8 @@ class LocationBarView
+ 
+   base::CallbackListSubscription tab_dragging_status_subscription_;
+ 
++  bool aux_sidebar_navigation_ = false;
++
+   base::WeakPtrFactory<LocationBarView> weak_factory_{this};
+ };
+ 

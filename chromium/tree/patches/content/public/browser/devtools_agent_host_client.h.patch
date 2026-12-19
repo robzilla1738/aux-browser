@@ -1,0 +1,48 @@
+diff --git a/content/public/browser/devtools_agent_host_client.h b/content/public/browser/devtools_agent_host_client.h
+index 058178b317f3406998eba2fb62536a949ab0ada6..7f9d61ad188b21f404ac4c46f9dca772c8a16b17 100644
+--- a/content/public/browser/devtools_agent_host_client.h
++++ b/content/public/browser/devtools_agent_host_client.h
+@@ -18,6 +18,7 @@ namespace content {
+ 
+ class DevToolsAgentHost;
+ class RenderFrameHost;
++class NavigationHandle;
+ 
+ // DevToolsAgentHostClient can attach to a DevToolsAgentHost and start
+ // debugging it.
+@@ -42,10 +43,20 @@ class CONTENT_EXPORT DevToolsAgentHostClient {
+   // This method is called when attached agent host is closed.
+   virtual void AgentHostClosed(DevToolsAgentHost* agent_host) = 0;
+ 
++  // Reports the exact request created by this client's Page.navigate before
++  // Navigator starts it. This is not a notification for unrelated navigations.
++  // Implementations must only record identity, without starting other work.
++  virtual void DidStartProtocolNavigation(NavigationHandle* navigation_handle) {}
++
+   // Returns true if the client is allowed to attach to the given URL.
+   // Note: this method may be called before navigation commits.
+   virtual bool MayAttachToURL(const GURL& url, bool is_webui);
+ 
++  // Returns true if an ancestor frame session may stay attached when a child
++  // subframe navigates to `url` even though `MayAttachToURL(url, ...)` is
++  // false. The child subframe itself remains unattachable and uninterceptable.
++  virtual bool MayStayAttachedForSubframeNavigation(const GURL& url);
++
+   // Returns true if the client is allowed to attach to the given
+   // RenderFrameHost.
+   virtual bool MayAttachToRenderFrameHost(RenderFrameHost* render_frame_host);
+@@ -57,6 +68,14 @@ class CONTENT_EXPORT DevToolsAgentHostClient {
+   // manipulate browser altogether.
+   virtual bool IsTrusted();
+ 
++  // True only for a WS connection admitted by the configured HTTP filter.
++  // The default does not grant profile-window automation to other clients.
++  virtual bool IsAuthenticatedRemoteDebuggingSession();
++
++  // Opt-in only to the existing selected-document guard. This is not browser
++  // authentication, trust, target discovery or local-file authority.
++  virtual bool MayUseAuxDocumentCapabilities();
++
+   // Returns true if the client is allowed to read local files over the
+   // protocol. Example would be exposing file content to the page under debug.
+   virtual bool MayReadLocalFiles();

@@ -1,0 +1,102 @@
+diff --git a/content/browser/download/download_item_utils.cc b/content/browser/download/download_item_utils.cc
+index 113e6a13c72d7cc939260a905d5048df4d1e9b0f..f376ea4c8341e5ef1cb2f275de0cd3f87d448848 100644
+--- a/content/browser/download/download_item_utils.cc
++++ b/content/browser/download/download_item_utils.cc
+@@ -21,19 +21,22 @@ class DownloadItemData : public base::SupportsUserData::Data,
+  public:
+   DownloadItemData(BrowserContext* browser_context,
+                    WebContents* web_contents,
+-                   GlobalRenderFrameHostId id);
++                   GlobalRenderFrameHostId id,
++                   std::optional<int64_t> navigation_id);
+   ~DownloadItemData() override = default;
+ 
+   static void Attach(download::DownloadItem* download_item,
+                      BrowserContext* browser_context,
+                      WebContents* web_contents,
+-                     GlobalRenderFrameHostId id);
++                     GlobalRenderFrameHostId id,
++                     std::optional<int64_t> navigation_id);
+ 
+   static DownloadItemData* Get(const download::DownloadItem* download_item);
+   static void Detach(download::DownloadItem* download_item);
+ 
+   BrowserContext* browser_context() const { return browser_context_; }
+   GlobalRenderFrameHostId id() const { return id_; }
++  std::optional<int64_t> navigation_id() const { return navigation_id_; }
+ 
+  private:
+   // WebContentsObserver methods.
+@@ -43,6 +46,7 @@ class DownloadItemData : public base::SupportsUserData::Data,
+   static const char kKey[];
+   raw_ptr<BrowserContext, DanglingUntriaged> browser_context_;
+   GlobalRenderFrameHostId id_;
++  std::optional<int64_t> navigation_id_;
+ };
+ 
+ // static
+@@ -50,18 +54,21 @@ const char DownloadItemData::kKey[] = "DownloadItemUtils DownloadItemData";
+ 
+ DownloadItemData::DownloadItemData(BrowserContext* browser_context,
+                                    WebContents* web_contents,
+-                                   GlobalRenderFrameHostId id)
++                                   GlobalRenderFrameHostId id,
++                                   std::optional<int64_t> navigation_id)
+     : WebContentsObserver(web_contents),
+       browser_context_(browser_context),
+-      id_(id) {}
++      id_(id),
++      navigation_id_(navigation_id) {}
+ 
+ // static
+ void DownloadItemData::Attach(download::DownloadItem* download_item,
+                               BrowserContext* browser_context,
+                               WebContents* web_contents,
+-                              GlobalRenderFrameHostId id) {
+-  auto data =
+-      std::make_unique<DownloadItemData>(browser_context, web_contents, id);
++                              GlobalRenderFrameHostId id,
++                              std::optional<int64_t> navigation_id) {
++  auto data = std::make_unique<DownloadItemData>(browser_context, web_contents,
++                                                 id, navigation_id);
+   download_item->SetUserData(&kKey, std::move(data));
+ }
+ 
+@@ -81,11 +88,13 @@ void DownloadItemData::PrimaryPageChanged(Page& page) {
+   // DownloadItemUtils::GetWebContents() will return null after the primary page
+   // changed.
+   id_ = GlobalRenderFrameHostId();
++  navigation_id_.reset();
+ }
+ 
+ void DownloadItemData::WebContentsDestroyed() {
+   Observe(nullptr);
+   id_ = GlobalRenderFrameHostId();
++  navigation_id_.reset();
+ }
+ 
+ }  // namespace
+@@ -138,12 +147,21 @@ WebContents* DownloadItemUtils::GetOriginalWebContents(
+   return data->web_contents();
+ }
+ 
++// static
++std::optional<int64_t> DownloadItemUtils::GetNavigationId(
++    const download::DownloadItem* download_item) {
++  DownloadItemData* data = DownloadItemData::Get(download_item);
++  return data && data->id() ? data->navigation_id() : std::nullopt;
++}
++
+ // static
+ void DownloadItemUtils::AttachInfo(download::DownloadItem* download_item,
+                                    BrowserContext* browser_context,
+                                    WebContents* web_contents,
+-                                   GlobalRenderFrameHostId id) {
+-  DownloadItemData::Attach(download_item, browser_context, web_contents, id);
++                                   GlobalRenderFrameHostId id,
++                                   std::optional<int64_t> navigation_id) {
++  DownloadItemData::Attach(download_item, browser_context, web_contents, id,
++                           navigation_id);
+ }
+ 
+ // static

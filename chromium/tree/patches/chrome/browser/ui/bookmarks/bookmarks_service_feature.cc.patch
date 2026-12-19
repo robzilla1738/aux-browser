@@ -1,0 +1,55 @@
+diff --git a/chrome/browser/ui/bookmarks/bookmarks_service_feature.cc b/chrome/browser/ui/bookmarks/bookmarks_service_feature.cc
+index 4db609253be18d7f56fe8e1cd7f8d81d62e4764c..25f62ac926a343cadc927b92672fa0b57515330d 100644
+--- a/chrome/browser/ui/bookmarks/bookmarks_service_feature.cc
++++ b/chrome/browser/ui/bookmarks/bookmarks_service_feature.cc
+@@ -3,9 +3,12 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/bookmarks/bookmarks_service_feature.h"
++#include "base/check_op.h"
+ 
+ #include "chrome/browser/bookmarks/bookmark_merged_surface_service.h"
++#include "chrome/browser/bookmarks/bookmark_merged_surface_service_factory.h"
+ #include "chrome/browser/bookmarks/combined_bookmarks_view.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "components/bookmarks/browser/bookmark_model.h"
+ #include "components/browser_apis/bookmarks/bookmarks_service_impl.h"
+@@ -33,6 +36,37 @@ BookmarksServiceFeature::BookmarksServiceFeature(
+ 
+ BookmarksServiceFeature::~BookmarksServiceFeature() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void BookmarksServiceFeature::PrepareForAuxProfileSwitch() {
++  CHECK(!aux_profile_switch_paused_);
++  aux_profile_switch_paused_ = true;
++  // Existing shutdown actually destroys the service/active receivers and
++  // pending receivers and removes its old model observation.
++  ShutdownService();
++}
++
++void BookmarksServiceFeature::RebindForAuxProfileSwitch(
++    BrowserWindowInterface& browser) {
++  CHECK(aux_profile_switch_paused_);
++  CHECK_EQ(From(&browser), this);
++  CHECK(browser.GetProfile()->IsRegularProfile());
++  CHECK(!observation_.IsObserving());
++  CHECK(!bookmarks_service_);
++  CHECK(queued_receivers_.empty());
++  merged_service_ = BookmarkMergedSurfaceServiceFactory::GetForProfile(
++      browser.GetProfile());
++  aux_profile_switch_paused_ = false;
++  // Match genuine service absence: Accept closes a receiver instead of
++  // presenting empty successful bookmarks from another or invented profile.
++  if (merged_service_) {
++    observation_.Observe(merged_service_);
++    if (merged_service_->loaded()) {
++      InitializeService();
++    }
++  }
++}
++#endif
++
+ void BookmarksServiceFeature::Accept(
+     mojo::PendingReceiver<bookmarks_api::mojom::BookmarksService> receiver) {
+   if (bookmarks_service_) {

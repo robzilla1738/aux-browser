@@ -1,0 +1,73 @@
+diff --git a/components/input/render_widget_targeter.cc b/components/input/render_widget_targeter.cc
+index 08102e8178deccb5fa1a2e54fba0ee4fd46b491f..26e7280982765bd37f9f689c6932071b4b615661 100644
+--- a/components/input/render_widget_targeter.cc
++++ b/components/input/render_widget_targeter.cc
+@@ -70,7 +70,9 @@ RenderWidgetTargetResult::~RenderWidgetTargetResult() = default;
+ RenderWidgetTargeter::TargetingRequest::TargetingRequest(
+     base::WeakPtr<RenderWidgetHostViewInput> root_view,
+     const blink::WebInputEvent& event,
+-    const ui::LatencyInfo& latency) {
++    const ui::LatencyInfo& latency,
++    BeforeDispatchCallback before_dispatch) {
++  this->before_dispatch = std::move(before_dispatch);
+   this->root_view = std::move(root_view);
+   this->location = ComputeEventLocation(event);
+   this->event = event.Clone();
+@@ -104,11 +106,16 @@ void RenderWidgetTargeter::TargetingRequest::RunCallback(
+ }
+ 
+ bool RenderWidgetTargeter::TargetingRequest::MergeEventIfPossible(
+-    const blink::WebInputEvent& new_event) {
++    const blink::WebInputEvent& new_event,
++    BeforeDispatchCallback& new_before_dispatch) {
++  if (before_dispatch.is_null() != new_before_dispatch.is_null()) {
++    return false;
++  }
+   if (event && !blink::WebInputEvent::IsTouchEventType(new_event.GetType()) &&
+       !blink::WebInputEvent::IsGestureEventType(new_event.GetType()) &&
+       event->CanCoalesce(new_event)) {
+     event->Coalesce(new_event);
++    before_dispatch = std::move(new_before_dispatch);
+     return true;
+   }
+   return false;
+@@ -148,7 +155,8 @@ RenderWidgetTargeter::~RenderWidgetTargeter() = default;
+ void RenderWidgetTargeter::FindTargetAndDispatch(
+     RenderWidgetHostViewInput* root_view,
+     const blink::WebInputEvent& event,
+-    const ui::LatencyInfo& latency) {
++    const ui::LatencyInfo& latency,
++    BeforeDispatchCallback before_dispatch) {
+   DCHECK(blink::WebInputEvent::IsMouseEventType(event.GetType()) ||
+          event.GetType() == blink::WebInputEvent::Type::kMouseWheel ||
+          blink::WebInputEvent::IsTouchEventType(event.GetType()) ||
+@@ -160,11 +168,14 @@ void RenderWidgetTargeter::FindTargetAndDispatch(
+ 
+   if (!requests_.empty()) {
+     auto& request = requests_.back();
+-    if (request.MergeEventIfPossible(event))
++    if ((!before_dispatch || request.GetRootView() == root_view) &&
++        request.MergeEventIfPossible(event, before_dispatch)) {
+       return;
++    }
+   }
+ 
+-  TargetingRequest request(root_view->GetInputWeakPtr(), event, latency);
++  TargetingRequest request(root_view->GetInputWeakPtr(), event, latency,
++                           std::move(before_dispatch));
+ 
+   ResolveTargetingRequest(std::move(request));
+ }
+@@ -494,9 +505,9 @@ void RenderWidgetTargeter::FoundTarget(
+   base::WeakPtr<RenderWidgetTargeter> weak_this =
+       weak_ptr_factory_.GetWeakPtr();
+   if (request->IsWebInputEventRequest()) {
+-    delegate_->DispatchEventToTarget(request->GetRootView(), target,
+-                                     request->GetEvent(), request->GetLatency(),
+-                                     target_location);
++    delegate_->DispatchEventToTarget(
++        request->GetRootView(), target, request->GetEvent(),
++        request->GetLatency(), target_location, request->TakeBeforeDispatch());
+   } else {
+     request->RunCallback(target, target_location);
+   }

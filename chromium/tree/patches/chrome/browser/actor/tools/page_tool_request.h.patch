@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/actor/tools/page_tool_request.h b/chrome/browser/actor/tools/page_tool_request.h
+index 552f412d2d3a742432fdeade4448e88d136f2a63..79b13d7bde7d9631e9b17581c80ce13100296fa4 100644
+--- a/chrome/browser/actor/tools/page_tool_request.h
++++ b/chrome/browser/actor/tools/page_tool_request.h
+@@ -8,8 +8,10 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <utility>
+ #include <variant>
+ 
++#include "base/functional/callback.h"
+ #include "chrome/browser/actor/actor_surface_handle.h"
+ #include "chrome/browser/actor/tools/tool_request.h"
+ #include "chrome/common/actor.mojom-forward.h"
+@@ -58,6 +60,19 @@ class PageToolRequest : public TabToolRequest {
+   // Returns what in the page the tool should act upon.
+   const PageTarget& GetTarget() const;
+ 
++  // Called with the most specific document resolved at time of use, including
++  // same-process child frames which share the renderer invocation widget.
++  void SetTargetFrameResolvedCallback(
++      base::RepeatingCallback<void(content::RenderFrameHost&)> callback) {
++    target_frame_resolved_ = std::move(callback);
++  }
++
++  void NotifyTargetFrameResolved(content::RenderFrameHost& frame) const {
++    if (target_frame_resolved_) {
++      target_frame_resolved_.Run(frame);
++    }
++  }
++
+   // Returns whether a non-root DOM target must appear in the last APC.
+   virtual bool RequiresTargetInLastApc() const;
+ 
+@@ -76,6 +91,7 @@ class PageToolRequest : public TabToolRequest {
+   bool HasApcNodeTarget() const;
+ 
+   PageTarget target_;
++  base::RepeatingCallback<void(content::RenderFrameHost&)> target_frame_resolved_;
+ };
+ 
+ }  // namespace actor

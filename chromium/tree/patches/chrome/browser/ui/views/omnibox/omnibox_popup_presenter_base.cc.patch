@@ -1,0 +1,249 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.cc
+index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b63093a9b0b6d 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.cc
+@@ -8,6 +8,7 @@
+ #include <optional>
+ #include <utility>
+ 
++#include "base/logging.h"
+ #include "base/auto_reset.h"
+ #include "base/check_is_test.h"
+ #include "base/check_op.h"
+@@ -25,6 +26,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
+ #include "chrome/browser/ui/omnibox/omnibox_popup_webui_creation.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_presenter_delegate.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_webui_content.h"
+@@ -40,6 +42,8 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/compositor/compositor.h"
++#include "ui/display/display.h"
++#include "ui/display/screen.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/views/metadata/view_factory.h"
+ #include "ui/views/view_class_properties.h"
+@@ -115,8 +119,53 @@ OmniboxPopupPresenterBase::~OmniboxPopupPresenterBase() {
+   widgets_pending_deletion_.clear();
+ }
+ 
++bool OmniboxPopupPresenterBase::CanRetireUnusedForAuxProfileSwitch() const {
++  if (aux_ever_invoked_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.presenter-invoked";
++    return false;
++  }
++  return CanRetireIdleClassicForAuxProfileSwitch();
++}
++
++bool OmniboxPopupPresenterBase::CanRetireIdleClassicForAuxProfileSwitch() const {
++  if (IsShown()) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.presenter-visible";
++    return false;
++  }
++  if (is_destroying_widget_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.presenter-destroying";
++    return false;
++  }
++  if (!(widgets_pending_deletion_.empty())) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.presenter-pending-widget";
++    return false;
++  }
++  if (permission_observation_.IsObserving()) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.presenter-permission-observer";
++    return false;
++  }
++  if (is_prompt_showing_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.presenter-permission-prompt";
++    return false;
++  }
++  if (is_handling_prompt_dismissal_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.presenter-permission-dismissal";
++    return false;
++  }
++  if (!(deactivation_blockers_count_ == 0)) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.presenter-blockers";
++    return false;
++  }
++  if (focus_requested_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.presenter-focus";
++    return false;
++  }
++  return true;
++}
++
+ void OmniboxPopupPresenterBase::Show() {
+   GetOrCreateWebUIContent(CreationReason::kShow);
++  aux_ever_invoked_ = true;
+   if (IsShown()) {
+     // If a re-entrant `Show()` occurs while the widget is still visible but
+     // WebContents was set to hidden by a preceding `Hide()`, ensure it is woken
+@@ -131,6 +180,8 @@ void OmniboxPopupPresenterBase::Show() {
+     return;
+   }
+ 
++  list_revealed_ = false;
++  list_visible_.reset();
+   if (GetWebUIContent()) {
+     auto* permission_manager =
+         permissions::PermissionRequestManager::FromWebContents(
+@@ -238,7 +289,9 @@ void OmniboxPopupPresenterBase::ShowWidget(base::TimeTicks show_request_time) {
+   }
+   // If the derived class requests hiding for the initial layout pass, make the
+   // widget transparent until we receive a valid content height.
+-  if (ShouldHideForInitialLayout() && content_height_ == 1) {
++  if (ShouldUseListPane()) {
++    RevealListIfReady();
++  } else if (ShouldHideForInitialLayout() && content_height_ == 1) {
+     widget_->SetOpacity(0.0f);
+   }
+   widget_->GetCompositor()->RequestPresentationTimeForNextFrame(base::BindOnce(
+@@ -255,6 +308,7 @@ void OmniboxPopupPresenterBase::ShowWidget(base::TimeTicks show_request_time) {
+ }
+ 
+ void OmniboxPopupPresenterBase::RequestFocus() {
++  aux_ever_invoked_ = true;
+   if (ShouldPreserveRequestedFocus()) {
+     focus_requested_ = true;
+   }
+@@ -385,12 +439,24 @@ void OmniboxPopupPresenterBase::OnContentHeightChanged(int content_height) {
+   }
+   content_height_ = content_height;
+   // Restore opacity once we receive a valid content height.
+-  if (ShouldHideForInitialLayout() && content_height_ > 1 && widget_) {
++  if (!ShouldUseListPane() && ShouldHideForInitialLayout() && content_height_ > 1 && widget_) {
+     widget_->SetOpacity(1.0f);
+   }
+   SynchronizePopupBounds();
+ }
+ 
++void OmniboxPopupPresenterBase::RevealListIfReady() {
++  const bool visible = content_height_ > 1;
++  if (visible != list_visible_) {
++    widget_->SetOpacity(visible ? 1.0f : 0.0f);
++    list_visible_ = visible;
++  }
++  if (!visible || !is_open_ || !widget_->IsVisible() || list_revealed_) return;
++  list_revealed_ = true;
++  if (auto* field = presenter_delegate_->GetLocationBarFocusRestoreView())
++    aux::RevealFromAnchor(*field, *widget_);
++}
++
+ void OmniboxPopupPresenterBase::SynchronizePopupBounds() {
+   if (widget_) {
+     // In unit tests, `location_bar_` may be null.
+@@ -404,6 +470,26 @@ void OmniboxPopupPresenterBase::SynchronizePopupBounds() {
+       return;
+     }
+ 
++    if (ShouldUseListPane()) {
++      // Keep the editor stationary as asynchronous suggestions arrive.
++      gfx::Rect pane = ListPaneBounds();
++      pane.set_width(std::max(minimum_size_.width(), pane.width()));
++      pane.set_height(std::max(1, content_height_));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      auto* field = presenter_delegate_->GetLocationBarFocusRestoreView();
++      for (; field; field = field->parent()) {
++        if (auto* bar = views::AsViewClass<LocationBarView>(field)) {
++          if (bar->IsAuxSidebarNavigation()) GetResultsFrame()->AttachEditor(*bar, pane);
++          break;
++        }
++      }
++#endif
++      if (widget_->GetWindowBoundsInScreen() != pane)
++        widget_->SetBounds(pane);
++      RevealListIfReady();
++      return;
++    }
++
+     // The width is known, and is the basis for consistent web content rendering
+     // so width is specified exactly; then only height adjusts dynamically.
+     gfx::Rect widget_bounds = location_bar_->BoundsInScreen();
+@@ -761,6 +847,9 @@ void OmniboxPopupPresenterBase::EnsureWidgetCreated() {
+   params.context = parent_widget->GetNativeWindow();
+ 
+   RoundedOmniboxResultsFrame::OnBeforeWidgetInit(&params, widget_.get());
++  if (ShouldUseListPane()) {
++    RoundedOmniboxResultsFrame::OnBeforeListPaneWidgetInit(&params);
++  }
+ #if BUILDFLAG(IS_MAC)
+   // Makes window managers move the browser window, not the popup.
+   if (delegate().is_full_webui_omnibox()) {
+@@ -784,6 +873,9 @@ void OmniboxPopupPresenterBase::EnsureWidgetCreated() {
+   widget_->SetVisibilityChangedAnimationsEnabled(false);
+ 
+   GetResultsFrame()->SetCutoutVisibility(ShouldShowLocationBarCutout());
++  if (ShouldUseListPane()) {
++    GetResultsFrame()->SetListPane();
++  }
+ }
+ 
+ std::unique_ptr<RoundedOmniboxResultsFrame>
+@@ -813,6 +905,21 @@ void OmniboxPopupPresenterBase::
+   delegate().OnPopupFirstVisuallyNonEmptyPaint();
+ }
+ 
++bool OmniboxPopupPresenterBase::ShouldUseListPane() const {
++  return false;
++}
++
++gfx::Rect OmniboxPopupPresenterBase::ListPaneBounds() const {
++  const views::Widget* window =
++      presenter_delegate_->GetLocationBarWidget()->GetTopLevelWidget();
++  const gfx::Rect field = location_bar_->BoundsInScreen();
++  // The display the field is on: a window across two displays keeps the
++  // pane on the field's.
++  return RoundedOmniboxResultsFrame::ListPaneBounds(
++      field, window->GetWindowBoundsInScreen(),
++      display::Screen::Get()->GetDisplayMatching(field).work_area());
++}
++
+ bool OmniboxPopupPresenterBase::ShouldReceiveFocus() const {
+   return true;
+ }
+@@ -965,6 +1072,7 @@ OmniboxPopupPresenterBase::CreateDeactivationBlocker() {
+ }
+ 
+ void OmniboxPopupPresenterBase::RegisterBlocker() {
++  aux_ever_invoked_ = true;
+   deactivation_blockers_count_++;
+ }
+ 
+@@ -981,7 +1089,9 @@ void OmniboxPopupPresenterBase::UnregisterBlocker() {
+   }
+ }
+ 
+-void OmniboxPopupPresenterBase::OnFileSelectionClosed() {}
++void OmniboxPopupPresenterBase::OnFileSelectionClosed() {
++  aux_ever_invoked_ = true;
++}
+ 
+ std::optional<OmniboxPopupHost::FocusStateToRestore>
+ OmniboxPopupPresenterBase::TakeFocusStateToRestoreAfterModalDialog() {
+@@ -1011,6 +1121,7 @@ void OmniboxPopupPresenterBase::ResetPermissionPromptShowingState() {
+ }
+ 
+ void OmniboxPopupPresenterBase::HandlePermissionPromptDismissal() {
++  aux_ever_invoked_ = true;
+   SetPermissionPromptShowing(false);
+   // If the prompt was removed because the popup widget itself was hidden (e.g.
+   // during browser window teardown), do not enter dismissal mode or refocus the
+@@ -1026,6 +1137,7 @@ void OmniboxPopupPresenterBase::HandlePermissionPromptDismissal() {
+ }
+ 
+ void OmniboxPopupPresenterBase::OnPromptAdded() {
++  aux_ever_invoked_ = true;
+   SetPermissionPromptShowing(true);
+ }
+ 
+@@ -1052,6 +1164,7 @@ void OmniboxPopupPresenterBase::OnPermissionRequestManagerDestructed() {
+ }
+ 
+ void OmniboxPopupPresenterBase::OnWidgetActivated() {
++  aux_ever_invoked_ = true;
+   is_handling_prompt_dismissal_ = false;
+ }
+ 

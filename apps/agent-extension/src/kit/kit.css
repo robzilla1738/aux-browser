@@ -1,0 +1,1143 @@
+@import "./menu-surface.css";
+@import "../widgets/card.css";
+@import "../widgets/shelf.css";
+
+/* Bind each edge to its own vertical scroll offset. A short scroll produces a short fade,
+   and a pane that fits has an inactive timeline and zero-length edges. */
+@property --aux-edge-above {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --aux-edge-below {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes aux-reveal-scroll-top {
+  from { --aux-edge-above: 0px; }
+  to { --aux-edge-above: var(--aux-edge-depth); }
+}
+@keyframes aux-reveal-scroll-bottom {
+  from { --aux-edge-below: var(--aux-edge-depth); }
+  to { --aux-edge-below: 0px; }
+}
+
+@media (forced-colors: none) and (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-reduced-motion: no-preference) {
+  :where(.chat-list, .chat-card__output, .chat-command__line, .chat-diff__lines, .chat-source-excerpt__body,
+    .chat-markdown [data-streamdown='code-block-body'], .code-well, .code-panel, .code-review-guide__content,
+    .app-preview__body, .app-subagents, .app-panel__home, .app-card__body--scroll,
+    .settings-skill-page__body, .settings-panes__scroll, .settings-agent-file__body,
+    .settings__scroll:not(:has(> [data-page='archived-chats'])), .setup-step__scroll,
+    .continue-folders, .continue-sessions, .continue-setup, .settings-chat-details__choices, .shortcut-sheet) {
+    --aux-edge-depth: 16px;
+    --aux-clear-bottom: 0px;
+    animation-name: aux-reveal-scroll-top;
+    animation-duration: auto;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: scroll(self block);
+    animation-range: 0px var(--aux-edge-depth);
+    mask-image: linear-gradient(to bottom, transparent, black min(var(--aux-edge-above), 15%),
+      black calc(100% - var(--aux-clear-bottom) - min(var(--aux-edge-below), 15%)),
+      transparent calc(100% - var(--aux-clear-bottom)));
+    scroll-padding-block-start: var(--aux-edge-depth);
+  }
+
+  .chat-list { --aux-edge-depth: var(--aux-scroll-fade); }
+
+  /* Settings and setup indicate overflow at both ends of their page column; the lists of a sheet (Continue in Aux, the
+     shortcut sheet) do too, above their footer, at the default depth. */
+  .settings__scroll:not(:has(> [data-page='archived-chats'])), .setup-step__scroll,
+  .continue-folders, .continue-sessions, .continue-setup, .settings-chat-details__choices, .shortcut-sheet {
+    animation-name: aux-reveal-scroll-top, aux-reveal-scroll-bottom;
+    animation-range: 0px var(--aux-edge-depth), calc(100% - var(--aux-edge-depth)) 100%;
+    scroll-padding-block-end: var(--aux-edge-depth);
+  }
+
+  .settings__scroll:not(:has(> [data-page='archived-chats'])), .setup-step__scroll {
+    --aux-edge-depth: 32px;
+  }
+}
+
+.kit-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  background: none;
+  /* The fill stops inside the border, as today's buttons draw it: 30 tall within the 32 box. */
+  background-clip: padding-box;
+  color: inherit;
+  font: var(--aux-weight-medium) 14px / 20px var(--aux-font);
+  /* A link drawn as a button (an install guide, a provider's page) reads as one. */
+  text-decoration: none;
+  cursor: default;
+  transition:
+    background-color var(--aux-duration) var(--aux-ease),
+    color var(--aux-duration) var(--aux-ease),
+    opacity var(--aux-duration) var(--aux-ease);
+}
+
+.kit-button:disabled {
+  opacity: 0.5;
+}
+
+.kit-button:focus-visible {
+  outline: var(--aux-focus-outline);
+  outline-offset: 0;
+}
+
+/* Menu shortcuts leave focus on the opener. Keep its focus visible without
+   drawing a second outline around the menu's active surface. */
+.kit-button--ghost[aria-haspopup="menu"]:focus-visible:not([data-quiet-hover]) {
+  outline: none;
+  background-color: var(--aux-accent);
+  color: var(--aux-text);
+}
+
+.kit-button--default {
+  background-color: var(--aux-primary);
+  color: var(--aux-primary-text);
+}
+
+.kit-button--default:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--aux-primary) 90%, transparent);
+}
+
+.kit-button--secondary {
+  background-color: var(--aux-secondary);
+  color: var(--aux-surface-text-1);
+}
+
+.kit-button--secondary:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--aux-secondary) 80%, transparent);
+}
+
+.kit-button--outline {
+  border-color: var(--aux-border);
+  color: var(--aux-text);
+  background-color: light-dark(var(--aux-page), rgb(255 255 255 / 6.5%));
+}
+
+.kit-button--outline:hover:not(:disabled) {
+  background-color: light-dark(var(--aux-muted), rgb(255 255 255 / 11%));
+  color: var(--aux-text);
+}
+
+/* Keep the translucent fill and its text on the same paint timeline. Reversing a
+   composited background-color transition can flash the old fill for a frame. */
+@property --aux-ghost-fill {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: transparent;
+}
+
+.kit-button--ghost {
+  background-color: var(--aux-ghost-fill);
+  transition-property: --aux-ghost-fill, color, opacity;
+}
+
+/* The live toggle inside an anchored menu owns its hover. Lighting the
+   covered button as well shows a second pill through translucent glass. */
+.kit-button--ghost:where(:not([data-quiet-hover])):is(:hover:not(:disabled), [aria-expanded='true'], :has(+ .kit-menu:popover-open)):where(:not(:has(+ .kit-menu[data-trigger-edge]:popover-open))) {
+  /* The dark value is muted's 15% halved, written out. */
+  --aux-ghost-fill: light-dark(var(--aux-muted), oklch(98.5% 0 0 / 7.5%));
+  background-color: var(--aux-ghost-fill);
+  color: var(--aux-text);
+}
+
+.kit-button--destructive {
+  background-color: color-mix(in oklab, var(--aux-destructive) 10%, transparent);
+  color: var(--aux-destructive);
+}
+
+.kit-button--destructive:hover:not(:disabled) {
+  background-color: color-mix(in oklab, var(--aux-destructive) 20%, transparent);
+}
+
+.kit-button--xs {
+  gap: 4px;
+  height: 24px;
+  padding-inline: 8px;
+  font-size: 12px;
+}
+
+.kit-button--sm {
+  gap: 4px;
+  height: 28px;
+  font-size: 12.8px;
+}
+
+.kit-button--icon,
+.kit-button--icon-sm,
+.kit-button--icon-xs {
+  padding: 0;
+}
+
+.kit-button--icon {
+  width: 32px;
+}
+
+.kit-button--icon-sm {
+  width: 28px;
+  height: 28px;
+}
+
+.kit-button--icon-xs {
+  width: 24px;
+  height: 24px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+}
+
+.kit-button--pill {
+  border-radius: 999px;
+  corner-shape: round;
+}
+
+.kit-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  corner-shape: round;
+  animation: kit-spin 1s linear infinite;
+}
+
+@keyframes kit-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.kit-menu__label {
+  padding: 4px 10px;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-text-caption);
+  font-weight: var(--aux-weight-medium);
+  letter-spacing: 0.025em;
+}
+
+.kit-menu__label--split {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.kit-menu__item--two-line {
+  align-items: flex-start;
+}
+
+.kit-menu__hint {
+  display: block;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-text-caption);
+}
+
+/* A row with a line of help under its name: its icon and check stay at their size, level with the name. */
+.kit-menu__item:has(> span > .kit-menu__hint) {
+  align-items: flex-start;
+}
+
+.kit-menu__item:has(> span > .kit-menu__hint) > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.kit-menu__row {
+  display: flex;
+  align-items: center;
+}
+
+/* A menu drawn in a window of its own: what takes its arrow keys, and lays nothing out. */
+.kit-menu__keys {
+  display: contents;
+}
+
+.kit-menu__item, .kit-menu__toggle {
+  display: flex;
+  /* As a direct child of a scrolling column a wrapped item needs its full height, even in a short menu. */
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  /* A button does not stretch on its own: a row fills the menu, so what it ends with sits at the right. */
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: calc(var(--aux-pane-row-radius) * var(--aux-corner-extent));
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.kit-menu__item > svg { flex: none; }
+
+/* A row under the pointer or the keyboard, then one being pressed: the pane's two row fills, its ink unchanged. */
+.kit-menu__toggle:focus-visible,
+:where(:not([data-quiet-hover])) > .kit-menu__toggle:hover,
+.kit-menu__item:hover,
+.kit-menu__item:focus-visible,
+.kit-menu__item[aria-selected='true'],
+.kit-menu__item[data-active] {
+  outline: 0;
+  background: var(--aux-pane-row);
+}
+
+.kit-menu__item:active:not(:disabled, [data-disabled='true']) {
+  background: var(--aux-pane-row-pressed);
+}
+
+.kit-menu__item[data-disabled='true'] {
+  opacity: 0.5;
+}
+
+.kit-menu__item--small {
+  min-height: 28px;
+  padding: 6px;
+}
+
+.kit-menu__check,
+.kit-switch {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+/* A row's name takes the room there is and is cut where it is long; a count after it is second ink at the row's right
+   (a Project's chats, as the Library's Projects view shows them), a check after a count 8 on. */
+.kit-menu__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-menu__count {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.kit-menu__count + .kit-menu__check {
+  margin-inline-start: 0;
+}
+
+/* Single-letter menu shortcut hint at the row's inline-end, in the chevron's 16 px slot so letters and chevrons share one
+   column down the menu. It takes the row's line height, so a one-line row centres it and a two-line row keeps it level
+   with the name's first line. Second ink on every row, a destructive one included, as the letter is a hint, not the act. */
+.kit-menu__shortcut {
+  flex: none;
+  box-sizing: content-box;
+  min-width: 16px;
+  margin-inline-start: auto;
+  padding-inline-start: 8px;
+  color: var(--aux-pane-ink-2);
+  font-family: var(--aux-font);
+  font-size: 12px;
+  font-weight: var(--aux-weight-medium);
+  font-variant-numeric: tabular-nums;
+  line-height: inherit;
+  text-align: center;
+  text-transform: uppercase;
+  direction: ltr;
+  unicode-bidi: isolate;
+  pointer-events: none;
+  user-select: none;
+}
+
+.kit-menu__check + .kit-menu__shortcut,
+.kit-switch + .kit-menu__shortcut,
+.kit-menu__count + .kit-menu__shortcut,
+.kit-menu__value + .kit-menu__shortcut {
+  margin-inline-start: 0;
+  padding-inline-start: 0;
+}
+
+.kit-menu__shortcut + .kit-menu__check,
+.kit-menu__shortcut + .kit-menu__chevron {
+  margin-inline-start: 0;
+}
+
+/* What a menu's own action could not do, said in the menu. */
+.kit-menu__failure {
+  color: var(--aux-destructive);
+  font: var(--aux-text-caption);
+}
+
+.kit-menu__action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(calc(var(--aux-pane-row-radius) - 2px) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-pane-ink-2);
+}
+
+.kit-menu__action:hover,
+.kit-menu__action[aria-pressed='true'] {
+  background: var(--aux-pane-row);
+  color: var(--aux-pane-ink);
+}
+
+/* A row's actions show on hover or focus. */
+.kit-menu__row .kit-menu__action:not([aria-pressed='true']) {
+  opacity: 0;
+}
+
+.kit-menu__row:hover .kit-menu__action,
+.kit-menu__row:focus-within .kit-menu__action {
+  opacity: 1;
+}
+
+/* A model's row is one row: the fill runs its whole width, its check sits where a provider's chevron does, and its
+   star and hide buttons take room only under the pointer or the keyboard, so a long name keeps the row at rest. */
+.kit-menu__row--model {
+  border-radius: calc(var(--aux-pane-row-radius) * var(--aux-corner-extent));
+}
+
+.kit-menu__row--model:hover,
+.kit-menu__row--model:focus-within {
+  background: var(--aux-pane-row);
+}
+
+.kit-menu__row--model > .kit-menu__item {
+  background: none;
+}
+
+.kit-menu__row--model > .kit-menu__check {
+  margin-block: 0;
+  margin-inline: 2px 6px;
+  pointer-events: none;
+}
+
+.kit-menu__row--model > .kit-menu__action {
+  display: none;
+  margin-inline-end: 2px;
+  background: none;
+  color: var(--aux-pane-ink-2);
+}
+
+.kit-menu__row--model:hover > .kit-menu__action,
+.kit-menu__row--model:focus-within > .kit-menu__action,
+.kit-menu__row--model > .kit-menu__action[data-rests] {
+  display: grid;
+}
+
+.kit-menu__row--model > .kit-menu__action:hover,
+.kit-menu__row--model > .kit-menu__action:focus-visible {
+  background: var(--aux-pane-row-pressed);
+  color: var(--aux-pane-ink);
+}
+
+/* A hidden model brought back by "Show hidden models". */
+.kit-menu__row[data-hidden='true'] > .kit-menu__item {
+  opacity: 0.5;
+}
+
+/* The line between a pane's groups runs edge to edge, under the hairline's own colour rule (--aux-pane-line). */
+.kit-menu__separator {
+  height: var(--aux-hairline);
+  margin: 4px calc(1px - var(--aux-pane-inset));
+  border: 0;
+  background: var(--aux-pane-line);
+}
+
+.kit-menu__search {
+  width: 100%;
+  height: 36px;
+  padding: 4px 10px;
+  border: 0;
+  outline: 0;
+  background: none;
+}
+
+.kit-menu__list {
+  min-height: 0;
+  flex-shrink: 1;
+  max-height: 288px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.kit-menu--model .kit-menu__body > .kit-menu__list {
+  min-height: 48px;
+  max-height: 336px;
+  scroll-padding-block: 8px;
+  mask-image: linear-gradient(to bottom, transparent, black 8px, black calc(100% - 8px), transparent);
+  padding-block: 8px;
+}
+
+.kit-menu__effort .kit-menu__value { white-space: nowrap; }
+
+/* The model menus' chevrons are second ink, as every pane's icons. */
+.kit-menu--model .kit-menu__chevron {
+  color: var(--aux-pane-ink-2);
+}
+
+/* A provider's model menu sits beside its row. Its list stays scrollable under the search field. */
+.kit-menu--side {
+  top: calc(anchor(top) - var(--aux-pane-inset));
+  inset-inline-start: calc(anchor(end) + 8px);
+  width: 216px;
+  max-width: 216px;
+}
+
+.kit-menu__list--side {
+  max-height: 256px;
+}
+
+.kit-menu__search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-start: 8px;
+  color: var(--aux-pane-ink-2);
+}
+
+.kit-menu__search-row .kit-menu__search {
+  padding-inline-start: 0;
+  color: var(--aux-pane-ink);
+}
+
+.kit-menu__search::placeholder {
+  color: var(--aux-pane-ink-2);
+}
+
+.kit-menu__provider {
+  gap: 8px;
+}
+
+.kit-menu__provider > svg:first-child {
+  flex: none;
+  color: var(--aux-pane-ink-2);
+}
+
+.kit-menu__provider > span,
+.kit-menu__model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A short word after a model's name (Deprecated): it keeps its size while the name gives way. */
+.kit-menu__model-tag {
+  flex: none;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-text-caption);
+}
+
+/* While searching: each provider's heading with its tile. */
+.kit-menu__label--provider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kit-menu__empty {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--aux-pane-ink-2);
+}
+
+.kit-menu--end {
+  inset-inline-start: auto;
+  inset-inline-end: anchor(end);
+}
+
+.kit-menu__item--destructive {
+  color: var(--aux-destructive);
+}
+
+.kit-menu__item:disabled {
+  opacity: 0.5;
+}
+
+.kit-switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 40px;
+  height: 20px;
+  /* A checkbox brings the browser's own margins, which would move the switch off its row's edge. */
+  margin-block: 0;
+  margin-inline-end: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: light-dark(rgb(0 0 0 / 20%), var(--aux-muted));
+  transition: background-color 200ms var(--aux-ease);
+}
+
+.kit-switch::after {
+  position: absolute;
+  top: 2px;
+  inset-inline-start: 2px;
+  /* The knob is a pill, as today's (24 × 16), and travels 12. */
+  width: 24px;
+  height: 16px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  corner-shape: round;
+  /* A lens (tokens.css, Liquid Glass) on the knob's own fill, which keeps it legible on the track: a sheen from the
+     top, the lit rim and the lens's shadow. */
+  border: 0.5px solid transparent;
+  --aux-knob: white;
+  background:
+    linear-gradient(light-dark(rgb(255 255 255 / 0%), rgb(255 255 255 / 10%)), transparent 70%) padding-box,
+    linear-gradient(var(--aux-knob), var(--aux-knob)) padding-box,
+    var(--aux-lens-rim) border-box;
+  box-shadow: var(--aux-lens-shadow);
+  content: '';
+  transition: translate 200ms var(--aux-ease);
+}
+
+.kit-switch:checked {
+  background: var(--aux-brand);
+}
+
+.kit-switch:checked::after {
+  --aux-knob: contrast-color(var(--aux-brand));
+  translate: 12px 0;
+}
+
+.kit-switch:checked:dir(rtl)::after {
+  translate: -12px 0;
+}
+
+.kit-switch:disabled {
+  opacity: 0.5;
+}
+
+.kit-switch:focus-visible {
+  outline: var(--aux-focus-outline);
+  outline-offset: 2px;
+}
+
+/* ---- Dialog */
+
+.kit-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(384px, calc(100% - 32px));
+  height: fit-content;
+  margin: auto;
+  padding: 16px 20px;
+  border-radius: calc(var(--aux-radius-xl) * var(--aux-corner-extent));
+  background: var(--aux-popover);
+  box-shadow: 0 0 0 var(--aux-hairline) var(--aux-border-strong), 0 25px 50px -12px rgb(0 0 0 / 25%);
+}
+
+.kit-dialog h2 {
+  margin: 0;
+  font: var(--aux-weight-medium) 18px / 1.25 var(--aux-font);
+}
+
+.kit-dialog p {
+  margin: 0;
+  color: var(--aux-muted-text);
+}
+
+/* A dialog's own action failed: said over its buttons, in the dialog, where it stays until the next try. */
+.kit-dialog .kit-dialog__error,
+dialog > .kit-dialog__error {
+  color: var(--aux-destructive);
+  font: var(--aux-text-caption);
+  overflow-wrap: anywhere;
+}
+
+/* What a disabled action still needs (Kit's Why): muted, over the buttons it explains. Empty, it stays for a screen
+   reader to hear its next text but takes no room, as .kit-visually-hidden. */
+.kit-why,
+.kit-dialog p.kit-why {
+  margin: 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  overflow-wrap: anywhere;
+}
+
+.kit-why:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.kit-dialog__buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* ---- Select: the native control, drawn like the app. Its keyboard and its list stay the browser's. */
+
+.kit-select,
+.kit-select::picker(select) {
+  appearance: base-select;
+}
+
+.kit-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--aux-border-input);
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  /* Dark: the input colour at 30% over whatever is under it, as today's selects. */
+  background: light-dark(var(--aux-surface-1), color-mix(in oklab, var(--aux-border-input) 30%, transparent));
+  color: var(--aux-text);
+  font: var(--aux-weight-medium) 14px / 20px var(--aux-font);
+  box-shadow: var(--aux-shadow-xs);
+}
+
+.kit-select selectedcontent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The chosen label ends in an ellipsis where the trigger is narrower than it (a flex box's own text-overflow reaches no
+   text of its items). */
+.kit-select selectedcontent .kit-select__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kit-select--sm {
+  height: 28px;
+  font-size: 12.8px;
+}
+
+.kit-select:disabled {
+  opacity: 0.5;
+}
+
+.kit-checkbox {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--aux-border-input);
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: light-dark(transparent, color-mix(in oklab, var(--aux-border-input) 30%, transparent));
+  appearance: none;
+}
+
+.kit-checkbox:checked,
+.kit-checkbox:indeterminate {
+  border-color: var(--aux-primary);
+  background: var(--aux-primary);
+}
+
+.kit-checkbox:checked::after,
+.kit-checkbox:indeterminate::after {
+  width: 14px;
+  height: 14px;
+  background: var(--aux-primary-text);
+  content: '';
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.kit-checkbox:indeterminate::after {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 12h12'/%3E%3C/svg%3E");
+}
+
+/* Off limits, it fades as the kit's button and switch do. */
+.kit-checkbox:disabled {
+  opacity: 0.5;
+}
+
+.kit-checkbox:focus-visible {
+  outline: var(--aux-focus-outline);
+  outline-offset: 1px;
+}
+
+.kit-input:focus-visible,
+.kit-select:focus-visible {
+  border-color: var(--aux-focus-border);
+  outline: 0;
+}
+
+.kit-select::picker-icon {
+  flex: none;
+  /* The up-and-down chevron (Lucide chevrons-up-down), as today's selects show it, at 16. */
+  width: 16px;
+  height: 16px;
+  background: var(--aux-muted-text);
+  content: '';
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 15 5 5 5-5'/%3E%3Cpath d='m7 9 5-5 5 5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* Keep long lists within the window and scroll them, including when a model near the end is selected. */
+.kit-select::picker(select) {
+  min-width: min(calc(anchor-size(width) + 2 * var(--aux-pane-inset)), calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  height: fit-content;
+  max-height: min(420px, calc(100dvh - 16px));
+  overflow-y: auto;
+  margin-block: 4px 0;
+  margin-inline: calc(-1 * var(--aux-pane-inset)) 0;
+  /* The pane (tokens.css), spelt out: a pseudo-element cannot join the shared list there. */
+  padding: calc(var(--aux-pane-inset) - 1px);
+  border: 1px solid var(--aux-pane-edge);
+  border-radius: calc(var(--aux-pane-radius) * var(--aux-corner-extent));
+  background: var(--aux-pane-background-solid);
+  color: var(--aux-pane-ink);
+  box-shadow: var(--aux-pane-shadow);
+  --aux-muted-text: var(--aux-pane-ink-2);
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline, --kit-menu-scroll-below, --kit-menu-scroll-above;
+}
+
+/* An option is a pane's row: no fill of its own, checked or not (the check says which is chosen); the row fill under
+   the pointer or the keyboard, the pressed one while it is held. */
+.kit-select option {
+  min-height: 32px;
+  overflow-wrap: anywhere;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: calc(var(--aux-pane-row-radius) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-pane-ink);
+  font: var(--aux-text-small);
+}
+
+.kit-select option:hover,
+.kit-select option:focus-visible {
+  outline: 0;
+  background: var(--aux-pane-row);
+}
+
+.kit-select option:active:not(:disabled) {
+  background: var(--aux-pane-row-pressed);
+}
+
+.kit-select option::checkmark {
+  color: var(--aux-pane-ink-2);
+}
+
+.kit-select option:disabled {
+  opacity: 0.5;
+}
+
+/* ---- Input, keycap, badge, skeleton, tooltip, toast */
+
+.kit-input {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--aux-border-input);
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  background: var(--aux-surface-1);
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+}
+
+input.kit-input::placeholder {
+  color: var(--aux-muted-text);
+}
+
+/* A keycap (conformance E13): one key, its Mac glyph or its name, in the system font, which draws ⌃ ⌥ ⇧ ⌘ apart. */
+.kit-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: var(--aux-muted);
+  color: var(--aux-primary);
+  font: var(--aux-weight-medium) 11px / 1 system-ui;
+  white-space: nowrap;
+}
+
+/* A shortcut's keycaps (Keycaps.tsx), one per key. Kept LTR so modifier order (⌃ ⇧ ⌘ K) never reverses in RTL. */
+.kit-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* The shortcut rows' keycaps (Settings › Shortcuts and Mini popup, conformance V9). */
+.kit-keys--large .kit-keycap {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+}
+
+/* Read by a screen reader, not drawn. */
+.kit-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The tooltip (Tooltip.tsx, conformance E6): a pane (tokens.css) centred over its control and 4 above it, under it when
+   there is no room above. It shows at once and slides in. */
+.kit-tooltip {
+  position: fixed;
+  inset: auto;
+  position-area: top;
+  position-try-fallbacks: flip-block;
+  max-width: min(320px, calc(100vw - 16px));
+  margin: 4px;
+  padding: 4px 10px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+  pointer-events: none;
+}
+
+/* A control's shortcut after its name in its tooltip. */
+.kit-tooltip .kit-keys {
+  margin-inline-start: 6px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .kit-tooltip:popover-open {
+    transition:
+      opacity 120ms var(--aux-ease),
+      translate 120ms var(--aux-ease);
+  }
+
+  @starting-style {
+    .kit-tooltip:popover-open {
+      opacity: 0;
+      translate: 0 2px;
+    }
+  }
+}
+
+.kit-badge {
+  padding: 1px 6px;
+  white-space: nowrap;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in oklab, var(--aux-brand) 10%, transparent);
+  color: var(--aux-brand-content);
+  font: var(--aux-weight-medium) 11px / 16px var(--aux-font);
+}
+
+.kit-skeleton {
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: var(--aux-muted);
+}
+
+/* One reveal per continuous load. Startup, the route chunk and the actual
+   data can replace each other's placeholders in a single frame. Keeping
+   the clock on the document preserves progress through those replacements. */
+@property --aux-placeholder-ink {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+:root:has(.kit-skeleton, .code-file-skeleton__row, .chat-draft__skeleton, .composer-suggestions__skeleton) {
+  animation: aux-placeholder-in 130ms ease-out 95ms backwards;
+}
+@keyframes aux-placeholder-in {
+  from { --aux-placeholder-ink: 0; }
+  to { --aux-placeholder-ink: 1; }
+}
+.kit-skeleton, .widget-card.widget-placeholder, .code-file-skeleton__row,
+.chat-draft__skeleton, .composer-suggestions__skeleton {
+  opacity: var(--aux-placeholder-ink, 1);
+}
+.widget-placeholder > .kit-skeleton {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:has(.kit-skeleton, .code-file-skeleton__row, .chat-draft__skeleton, .composer-suggestions__skeleton) {
+    animation-duration: 0s;
+  }
+}
+
+@keyframes kit-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kit-spinner {
+    animation: none;
+  }
+}
+
+/* The toasts are a popover in the top layer, over every dialog and its backdrop; the popover draws nothing of its own. */
+.kit-toasts {
+  position: fixed;
+  inset: 16px auto auto 50%;
+  z-index: 60;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: none;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  translate: -50% 0;
+}
+
+.kit-toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 384px;
+  padding: 8px 20px;
+  border-radius: calc(24px * var(--aux-corner-extent));
+  font: var(--aux-text-small);
+  font-family: var(--aux-font-display);
+}
+
+/* A toast settles into place from just above it rather than appearing at once; still under Reduce Motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .kit-toast {
+    transition:
+      opacity 180ms var(--aux-ease),
+      translate 180ms var(--aux-ease);
+  }
+
+  @starting-style {
+    .kit-toast {
+      opacity: 0;
+      translate: 0 -8px;
+    }
+  }
+}
+
+.kit-toast__icon {
+  flex: none;
+}
+
+.kit-toast[data-kind='success'] .kit-toast__icon {
+  color: oklch(69.6% 0.17 162.48);
+}
+
+.kit-toast[data-kind='error'] .kit-toast__icon {
+  color: oklch(64.5% 0.246 16.439);
+}
+
+.kit-toast[data-kind='warning'] .kit-toast__icon {
+  color: oklch(76.9% 0.188 70.08);
+}
+
+.kit-toast__text {
+  min-width: 0;
+}
+
+/* Two classes each: inside an open dialog its `p` rule must not reach a toast's words. */
+.kit-toast .kit-toast__title {
+  margin: 0;
+  color: inherit;
+  font-size: 14px;
+  font-weight: var(--aux-weight-medium);
+}
+
+.kit-toast .kit-toast__description {
+  margin: 2px 0 0;
+  color: var(--aux-pane-ink-2);
+  font: var(--aux-text-caption);
+}
+
+.kit-toast__action {
+  margin-inline-end: -10px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--aux-pane-row);
+}
+
+.kit-dialog--modal {
+  border: 0;
+  outline: 0;
+  color: var(--aux-popover-text);
+}
+
+.kit-dialog--modal::backdrop {
+  background: rgb(0 0 0 / 15%);
+  backdrop-filter: blur(4px);
+  animation: kit-scrim-in 100ms ease-out;
+}
+
+.kit-dialog--modal[open] {
+  animation: kit-dialog-in 100ms ease-out;
+}
+
+@keyframes kit-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes kit-dialog-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kit-dialog--modal[open],
+  .kit-dialog--modal::backdrop {
+    animation: none;
+  }
+}
+
+.kit-dialog--modal:not([open]) {
+  display: none;
+}
+
+.kit-select option::checkmark {
+  order: 1;
+  margin-inline-start: auto;
+  padding-inline-start: 12px;
+}
+
+/* A row's ⋯ as one masked span (Lucide's ellipsis at 16, 1.75): the same mark in the text colour without an svg and its
+   three circles, which every row of a long list carried (the page-performance pass). */
+.kit-ellipsis {
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='1'/%3E%3Ccircle cx='19' cy='12' r='1'/%3E%3Ccircle cx='5' cy='12' r='1'/%3E%3C/svg%3E") center / contain no-repeat;
+}

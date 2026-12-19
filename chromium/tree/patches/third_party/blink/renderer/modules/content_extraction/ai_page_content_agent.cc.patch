@@ -1,0 +1,46 @@
+diff --git a/third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc b/third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc
+index c4046838e50c99e9c91182e7d1882833e6924475..b93e67da63459d508afe74f3f5e05c721c71802d 100644
+--- a/third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc
++++ b/third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc
+@@ -890,6 +890,26 @@ Vector<int32_t> GetAriaActionTargetNodeIds(Element& element) {
+   return dom_node_ids;
+ }
+ 
++// An ARIA state attribute the element sets: "true", "mixed" (when
++// `mixed_allowed`) or anything else as false.
++std::optional<mojom::blink::AIPageContentAriaState> AriaState(
++    const Element& element,
++    const QualifiedName& attribute,
++    bool mixed_allowed) {
++  using State = mojom::blink::AIPageContentAriaState;
++  const AtomicString& value = AXObject::AriaAttribute(element, attribute);
++  if (value.empty() || EqualIgnoringAsciiCase(value, "undefined")) {
++    return std::nullopt;
++  }
++  if (EqualIgnoringAsciiCase(value, "true")) {
++    return State::kTrue;
++  }
++  if (mixed_allowed && EqualIgnoringAsciiCase(value, "mixed")) {
++    return State::kMixed;
++  }
++  return State::kFalse;
++}
++
+ void AddClickabilityReasons(
+     const Element& element,
+     const ax::mojom::Role role,
+@@ -961,6 +981,14 @@ void AddClickabilityReasons(
+     interaction_info.clickability_reasons.push_back(Reason::kAriaSelectable);
+   }
+ 
++  // And the states themselves, so a toggle's result reads back.
++  interaction_info.aria_checked =
++      AriaState(element, html_names::kAriaCheckedAttr, /*mixed_allowed=*/true);
++  interaction_info.aria_pressed =
++      AriaState(element, html_names::kAriaPressedAttr, /*mixed_allowed=*/true);
++  interaction_info.aria_selected = AriaState(
++      element, html_names::kAriaSelectedAttr, /*mixed_allowed=*/false);
++
+   bool aria_expanded = false;
+   if (AXObject::AriaBooleanAttribute(element, html_names::kAriaExpandedAttr,
+                                      &aria_expanded)) {

@@ -1,0 +1,62 @@
+diff --git a/chrome/browser/download/download_target_determiner.cc b/chrome/browser/download/download_target_determiner.cc
+index 9888bad818c6d1b8f22bf42c99da7d96e3aa7e83..58f96e60d22ad773c8d623e71a5285319abe269b 100644
+--- a/chrome/browser/download/download_target_determiner.cc
++++ b/chrome/browser/download/download_target_determiner.cc
+@@ -20,6 +20,7 @@
+ #include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/download/chrome_download_manager_delegate.h"
+ #include "chrome/browser/download/download_confirmation_reason.h"
+ #include "chrome/browser/download/download_crx_util.h"
+@@ -61,6 +62,12 @@
+ #include "extensions/common/feature_switch.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/actor/actor_keyed_service.h"
++#include "chrome/browser/actor/actor_task.h"
++#include "content/public/browser/web_contents.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_PLUGINS)
+ #include "chrome/browser/plugins/plugin_prefs.h"
+ #include "content/public/browser/plugin_service.h"
+@@ -103,6 +110,20 @@ namespace {
+ const base::FilePath::CharType kCrdownloadSuffix[] =
+     FILE_PATH_LITERAL(".crdownload");
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Whether an AuxActor task is acting on the tab `download` came from.
++bool IsAuxAgentDownload(download::DownloadItem* download) {
++  content::WebContents* contents =
++      content::DownloadItemUtils::GetWebContents(download);
++  actor::ActorKeyedService* actor =
++      contents ? actor::ActorKeyedService::Get(contents->GetBrowserContext())
++               : nullptr;
++  const actor::ActorTask* task =
++      actor ? actor->GetActingActorTaskForWebContents(contents) : nullptr;
++  return task && actor::ActorKeyedService::IsAuxAgentTask(*task);
++}
++#endif
++
+ // Condenses the results from HistoryService::GetVisibleVisitCountToHost() to a
+ // single bool. A host is considered visited before if prior visible visits were
+ // found in history and the first such visit was earlier than the most recent
+@@ -1283,6 +1304,15 @@ DownloadConfirmationReason DownloadTargetDeterminer::NeedsConfirmation(
+   if (download_prefs_->IsDownloadPathManaged() && !isDefaultPathDlpBlocked)
+     return DownloadConfirmationReason::NONE;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An AuxActor task saves to the download location: no "Save as" picker and
++  // no hand-over to the owner (kGlicDeferDownloadFilePickerToUserTakeover). A
++  // location DLP blocks, or one that can't take the file, still asks.
++  if (IsAuxAgentDownload(download_) && !isDefaultPathDlpBlocked) {
++    return DownloadConfirmationReason::NONE;
++  }
++#endif
++
+   // Prompt if this is a 'Save As' download.
+   if (download_->GetTargetDisposition() ==
+       DownloadItem::TARGET_DISPOSITION_PROMPT)

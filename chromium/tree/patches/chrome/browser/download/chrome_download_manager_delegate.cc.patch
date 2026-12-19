@@ -1,0 +1,30 @@
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
+index d652fd1930d9f7401a068f6177829ede61fdd3c6..3bf7e44095d7328fcae947c322e07a96594acdd1 100644
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/download/chrome_download_manager_delegate.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_preview/aux_preview_ingress.h"
++#endif
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -2533,6 +2538,13 @@ void ChromeDownloadManagerDelegate::CheckDownloadAllowed(
+     const std::string& mime_type,
+     std::optional<ui::PageTransition> page_transition,
+     content::CheckDownloadAllowedCallback check_download_allowed_cb) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (request_method == "GET" && aux::preview::MaybePeekDownload(web_contents_getter.Run(), url)) {
++    OnCheckDownloadAllowedFailed(std::move(check_download_allowed_cb));
++    return;
++  }
++#endif
++
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+     BUILDFLAG(IS_MAC)

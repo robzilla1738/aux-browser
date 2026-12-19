@@ -1,0 +1,38 @@
+diff --git a/chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.h b/chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.h
+index 0bdfbfddff0c29f885c41fd5e26262c617eb4a1f..b1add0c88fc3b29250f35693c4f2315e09743f8d 100644
+--- a/chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.h
++++ b/chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_impl.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_TABS_TAB_STRIP_API_CONTROLLERS_TAB_STRIP_UI_CONTROLLER_IMPL_H_
+ #define CHROME_BROWSER_UI_TABS_TAB_STRIP_API_CONTROLLERS_TAB_STRIP_UI_CONTROLLER_IMPL_H_
+ 
++#include "base/memory/weak_ptr.h"
+ #include <memory>
+ 
+ #include "chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller.h"
+@@ -35,18 +36,25 @@ class TabStripUIControllerImpl : public TabStripUIController {
+ 
+   void Bind(mojo::PendingReceiver<mojom::TabStripUIController> receiver);
+ 
++  bool HasClientsOrActiveCommand() const;
++
+   // mojom::TabStripUIControllerDirectReturnStub:
+   mojom::TabStripUIController::ShowTabContextMenuResult ShowTabContextMenu(
+       const tabs_api::NodeId& id,
+       const gfx::Point& location) override;
+ 
+  private:
++  void LeaveAuxMutation();
++
+   std::unique_ptr<TabStripUIControllerInjector> injector_;
+ 
+   mojom::TabStripUIControllerBridge bridge_{this};
+   mojo::ReceiverSet<mojom::TabStripUIController> receivers_;
++  int active_command_depth_ = 0;
+ 
+   ui::ScopedUnownedUserData<TabStripUIControllerImpl> scoped_unowned_user_data_;
++
++  base::WeakPtrFactory<TabStripUIControllerImpl> aux_mutation_weak_factory_{this};
+ };
+ 
+ }  // namespace tabs_api

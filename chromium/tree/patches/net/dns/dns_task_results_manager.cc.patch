@@ -1,0 +1,41 @@
+diff --git a/net/dns/dns_task_results_manager.cc b/net/dns/dns_task_results_manager.cc
+index d9f7ca954f76094fe002750e20f62607ea921c18..a70c13605e68c2fbecfb8ded84e019c07acb8d3a 100644
+--- a/net/dns/dns_task_results_manager.cc
++++ b/net/dns/dns_task_results_manager.cc
+@@ -99,6 +99,7 @@ struct DnsTaskResultsManager::PerDomainResult {
+   PerDomainResult(const PerDomainResult&) = delete;
+   PerDomainResult& operator=(const PerDomainResult&) = delete;
+ 
++  DnsCanonicalNamesByAddress dns_canonical_names;
+   std::vector<IPEndPoint> ipv4_endpoints;
+   std::vector<IPEndPoint> ipv6_endpoints;
+ 
+@@ -185,6 +186,19 @@ void DnsTaskResultsManager::ProcessDnsTransactionResults(
+             GetOrCreatePerDomainResult(result->domain_name());
+         for (const auto& ip_endpoint : result->AsData().endpoints()) {
+           CHECK_EQ(ip_endpoint.port(), 0);
++          if (result->source() == HostResolverInternalResult::Source::kDns &&
++              ((result->query_type() == DnsQueryType::A &&
++                ip_endpoint.address().IsIPv4()) ||
++               (result->query_type() == DnsQueryType::AAAA &&
++                ip_endpoint.address().IsIPv6()))) {
++            if (const auto owner =
++                    CanonicalReceiptHost(result->domain_name())) {
++              per_domain_result.dns_canonical_names[ip_endpoint.address()]
++                  .insert(*owner);
++            }
++          }
++          // TODO(crbug.com/41493696): This will eventually need to handle
++          // DnsQueryType::HTTPS to support getting ipv{4,6}hints.
+           if (ip_endpoint.address().IsIPv4()) {
+             per_domain_result.ipv4_endpoints.emplace_back(ip_endpoint.address(),
+                                                           host_.GetPort());
+@@ -421,6 +435,8 @@ void DnsTaskResultsManager::UpdateEndpoints() {
+       // the current logic doesn't do that. To handle it correctly we need to
+       // go though an alias tree for the domain name.
+       endpoint.metadata = metadata;
++      endpoint.metadata.dns_canonical_names =
++          per_domain_result->dns_canonical_names;
+       new_endpoints.push_back(
+           {std::move(endpoint), ipv4_from_hints, ipv6_from_hints});
+     }

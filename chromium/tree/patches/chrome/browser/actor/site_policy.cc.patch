@@ -1,0 +1,62 @@
+diff --git a/chrome/browser/actor/site_policy.cc b/chrome/browser/actor/site_policy.cc
+index 493b0675d138b81f418b4f79ef9129c9373776b8..ab8275f0502de6637edc1a548f408064af031e93 100644
+--- a/chrome/browser/actor/site_policy.cc
++++ b/chrome/browser/actor/site_policy.cc
+@@ -7,6 +7,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/types/expected.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -22,6 +23,7 @@ namespace actor {
+ 
+ namespace {
+ 
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
+ // Whether to continue with the action or navigation based on the optimization
+ // guide decision. Since we want to not block navigation in case the service has
+ // an issue, we only stop the actor when the decision is kFalse, explicitly
+@@ -30,21 +32,33 @@ bool ShouldContinueFromOptimizationGuideDecision(
+     optimization_guide::OptimizationGuideDecision decision) {
+   return decision != optimization_guide::OptimizationGuideDecision::kFalse;
+ }
++#endif  // !BUILDFLAG(ENABLE_AUX_BROWSER)
+ 
+ }  // namespace
+ 
+ void InitActionBlocklist(Profile* profile) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux registers nothing with Optimization Guide: its GLIC_ACTION_PAGE_BLOCK
++  // list is Google's. Aux's policy is the AuxActor origin scope, the local
++  // sensitive-site checks in the execution engine, and the daemon's guard.
++#else
+   if (auto* optimization_guide_decider =
+           OptimizationGuideKeyedServiceFactory::GetForProfile(profile)) {
+     optimization_guide_decider->RegisterOptimizationTypes(
+         {optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK});
+   }
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER)
+ }
+ 
+ base::expected<void, DecisionCallback>
+ MaybeCheckOptimizationGuideForSensitiveUrl(const GURL& url,
+                                            Profile* profile,
+                                            DecisionCallback callback) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // No verdict, as when the hints component is missing: callers treat the
++  // URL as not sensitive and apply their other checks.
++  return base::unexpected(std::move(callback));
++#else
+   // Check that the optimization guide component has loaded. It could be
+   // missing, for example, if the user has very recently installed chrome and
+   // the component updater has not yet run. We don't want to reject every URL,
+@@ -69,6 +83,7 @@ MaybeCheckOptimizationGuideForSensitiveUrl(const GURL& url,
+         return ShouldContinueFromOptimizationGuideDecision(decision);
+       }).Then(std::move(callback)));
+   return base::ok();
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER)
+ }
+ 
+ mojom::ActionResultCode BlockReasonToResultCode(MayActOnUrlBlockReason reason,

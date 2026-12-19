@@ -1,0 +1,340 @@
+// Check the signature, leaf certificate and CDHash against the native parent policy.
+#include "AuxCliSealedImages.h"
+#include "AuxCliPeerCache.h"
+#include "chrome/browser/aux/aux_development_build.h"
+#include <CommonCrypto/CommonDigest.h>
+#include <bsm/libbsm.h>
+#include <libproc.h>
+#include <sys/proc_info.h>
+#include <unistd.h>
+#include <array>
+#include <climits>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <optional>
+#include <algorithm>
+#include <span>
+#include <string_view>
+#include <thread>
+#include <fcntl.h>
+#include <sys/acl.h>
+#include <sys/stat.h>
+namespace aux::cli {
+namespace {
+template<class T> class Cf {
+ public:
+  Cf()=default; explicit Cf(T value):value_(value){}
+  ~Cf(){if(value_)CFRelease(value_);}
+  Cf(Cf&& other)noexcept:value_(other.value_){other.value_=nullptr;}
+  Cf& operator=(Cf&& other)noexcept{if(this!=&other){if(value_)CFRelease(value_);value_=other.value_;other.value_=nullptr;}return *this;}
+  Cf(const Cf&)=delete;Cf& operator=(const Cf&)=delete;
+  T get()const{return value_;}explicit operator bool()const{return value_!=nullptr;}
+  T* InitializeInto(){return &value_;}
+ private:T value_=nullptr;
+};
+constexpr char kTeam[] = "@SIGNING_TEAM@";
+constexpr std::array<uint8_t, 32> kCertificate = {
+    0xff,0x02,0x93,0xa0,0x6f,0x20,0x70,0x4a,0x1f,0x3b,0x3f,0x25,0x71,0xb3,0x36,0x2e,
+    0xf4,0x39,0xa2,0xdf,0xb3,0xb0,0xbc,0x90,0xbc,0xf3,0xd5,0xde,0xbf,0xc7,0x3a,0x1c};
+// The release signer has a separate certificate pin.
+constexpr std::array<uint8_t, 32> kReleaseCertificate = {
+    0xf3,0xee,0x55,0x20,0x83,0xb7,0x02,0x30,0xa4,0xd6,0xe9,0x8a,0x5c,0x2d,0xcb,0x29,
+    0x57,0xd7,0xd6,0x35,0xb0,0x34,0xc0,0x03,0x3f,0x7a,0x45,0x56,0xf0,0x11,0xc2,0xf6};
+constexpr char kDaemonSuffix[] = "/Contents/Resources/aux/apps/daemon/Aux Daemon.app";
+// The outer image's signature and identity. The walk of its files is the
+// browser's strict startup pass; every CLI call doing it again took seconds.
+constexpr SecCSFlags kOuterIdentity = kSecCSStrictValidate | kSecCSCheckAllArchitectures |
+    kSecCSDoNotValidateResources | (1U << 29);
+constexpr SecCSFlags kStrict = kSecCSStrictValidate | kSecCSCheckAllArchitectures |
+    kSecCSCheckNestedCode | kSecCSRestrictSymlinks | (1U << 29);
+CFTypeRef Value(CFDictionaryRef dictionary, CFStringRef key, CFTypeID type) {
+  auto* const value = CFDictionaryGetValue(dictionary, key);
+  return value && CFGetTypeID(value) == type ? value : nullptr;
+}
+std::optional<std::string> Text(CFTypeRef value) {
+  if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return std::nullopt;
+  std::array<char, PATH_MAX> text{};
+  if (!CFStringGetCString(static_cast<CFStringRef>(value), text.data(), text.size(), kCFStringEncodingUTF8))
+    return std::nullopt;
+  return std::string(text.data());
+}
+std::optional<std::string> Path(CFURLRef url) {
+  std::array<UInt8, PATH_MAX> bytes{};
+  if (!CFURLGetFileSystemRepresentation(url, true, bytes.data(), bytes.size())) return std::nullopt;
+  const auto path = std::string(reinterpret_cast<char*>(bytes.data()));
+  // Physical up to the last component only. Chromium's code sign clone hard-links
+  // the main executable, and a file's realpath can come back as any of its links.
+  const auto slash = path.rfind('/');
+  std::array<char, PATH_MAX> physical{};
+  struct stat entry{};
+  if (slash == std::string::npos || slash == 0 ||
+      !realpath(path.substr(0, slash).c_str(), physical.data()) ||
+      path.compare(0, slash, physical.data()) != 0 ||
+      lstat(path.c_str(), &entry) != 0 || S_ISLNK(entry.st_mode)) return std::nullopt;
+  return path;
+}
+Cf<SecRequirementRef> Requirement(const char* identifier) {
+  const auto text = development::Requirement(identifier, kTeam);
+  Cf<CFStringRef> string(CFStringCreateWithCString(
+      kCFAllocatorDefault, text.c_str(), kCFStringEncodingUTF8));
+  Cf<SecRequirementRef> requirement;
+  if (!string || SecRequirementCreateWithString(string.get(), kSecCSDefaultFlags,
+                                                requirement.InitializeInto()) != errSecSuccess)
+    return Cf<SecRequirementRef>();
+  return requirement;
+}
+struct Image {
+  std::string bundle;
+  std::string executable;
+  std::vector<uint8_t> cd_hash;
+};
+std::optional<Image> InspectImage(SecStaticCodeRef code, SecCSFlags validation, SecRequirementRef requirement,
+                                  const char* identifier, const char* executable) {
+  if (SecStaticCodeCheckValidity(code, validation, requirement) != errSecSuccess) return std::nullopt;
+  Cf<CFDictionaryRef> info;
+  if (SecCodeCopySigningInformation(code, kSecCSSigningInformation,
+                                    info.InitializeInto()) != errSecSuccess || !info) return std::nullopt;
+  if (Text(Value(info.get(), kSecCodeInfoIdentifier, CFStringGetTypeID())) != identifier) return std::nullopt;
+  // A development build runs under a local signature, ad hoc or personal: the
+  // requirement names the identifier and the code directory hash pins the image.
+  if constexpr (!development::kBuild) {
+    if (Text(Value(info.get(), kSecCodeInfoTeamIdentifier, CFStringGetTypeID())) != kTeam) return std::nullopt;
+    auto certificates = static_cast<CFArrayRef>(Value(info.get(), kSecCodeInfoCertificates, CFArrayGetTypeID()));
+    if (!certificates || CFArrayGetCount(certificates) < 1) return std::nullopt;
+    auto leaf = static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(certificates, 0)));
+    if (!leaf || CFGetTypeID(leaf) != SecCertificateGetTypeID()) return std::nullopt;
+    Cf<CFDataRef> certificate(SecCertificateCopyData(leaf));
+    if (!certificate || CFDataGetLength(certificate.get()) <= 0 || CFDataGetLength(certificate.get()) > 65'536)
+      return std::nullopt;
+    std::array<uint8_t, 32> digest{};
+    CC_SHA256(CFDataGetBytePtr(certificate.get()), static_cast<CC_LONG>(CFDataGetLength(certificate.get())), digest.data());
+    if (digest != kCertificate && digest != kReleaseCertificate) return std::nullopt;
+    auto flags = static_cast<CFNumberRef>(Value(info.get(), kSecCodeInfoFlags, CFNumberGetTypeID()));
+    uint32_t flag_bits = 0;
+    if (!flags || !CFNumberGetValue(flags, kCFNumberSInt32Type, &flag_bits) || (flag_bits & 0x2)) return std::nullopt;
+  }
+  auto plist = static_cast<CFDictionaryRef>(Value(info.get(), kSecCodeInfoPList, CFDictionaryGetTypeID()));
+  if (!plist || Text(Value(plist, CFSTR("CFBundlePackageType"), CFStringGetTypeID())) != "APPL" ||
+      Text(Value(plist, CFSTR("CFBundleIdentifier"), CFStringGetTypeID())) != identifier) return std::nullopt;
+  const auto leaf_name = Text(Value(plist, CFSTR("CFBundleExecutable"), CFStringGetTypeID()));
+  if (!leaf_name || leaf_name->empty() || leaf_name->find('/') != std::string::npos ||
+      *leaf_name == "." || *leaf_name == ".." || (executable && *leaf_name != executable)) return std::nullopt;
+  Cf<CFURLRef> location;
+  if (SecCodeCopyPath(code, kSecCSDefaultFlags, location.InitializeInto()) != errSecSuccess || !location) return std::nullopt;
+  auto bundle = Path(location.get());
+  auto main = static_cast<CFURLRef>(Value(info.get(), kSecCodeInfoMainExecutable, CFURLGetTypeID()));
+  auto main_path = main ? Path(main) : std::nullopt;
+  auto hash = static_cast<CFDataRef>(Value(info.get(), kSecCodeInfoUnique, CFDataGetTypeID()));
+  if (!bundle || !bundle->ends_with(".app") || !main_path ||
+      *main_path != *bundle + "/Contents/MacOS/" + *leaf_name || !hash ||
+      (CFDataGetLength(hash) != 20 && CFDataGetLength(hash) != 32)) return std::nullopt;
+  // The preceding guard permits only20/32bytes; the copy range and owned
+  // destination have exactly that verified CFData length.
+  std::vector<uint8_t> captured_hash(static_cast<size_t>(CFDataGetLength(hash)));
+  CFDataGetBytes(hash, CFRangeMake(0, CFDataGetLength(hash)), captured_hash.data());
+  return Image{*bundle, *main_path, std::move(captured_hash)};
+}
+
+std::optional<PeerBirth> Birth(audit_token_t token) {
+  if(audit_token_to_euid(token)!=geteuid())return{};
+  const auto pid=audit_token_to_pid(token),version=audit_token_to_pidversion(token);
+  proc_bsdinfo info{};
+  if(pid<=1||version<0||proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info))!=sizeof(info)||info.pbi_pid!=static_cast<uint32_t>(pid)||!info.pbi_start_tvsec)return{};
+  return PeerBirth{pid,version,info.pbi_start_tvsec,info.pbi_start_tvusec};
+}
+bool SameCapturedHash(CFDataRef captured,std::span<const uint8_t> expected){
+ if(!captured||expected.empty()||expected.size()>32||
+    CFDataGetLength(captured)!=static_cast<CFIndex>(expected.size()))return false;
+ std::array<uint8_t,32> copied{};
+ // CoreFoundation owns the input and guarantees the validated range; this
+ // fixed destination is larger than the exact already-checked hash length.
+ CFDataGetBytes(captured,CFRangeMake(0,expected.size()),copied.data());
+ return std::ranges::equal(std::span(copied).first(expected.size()),expected);
+}
+bool ValidateGuestHandle(SecCodeRef guest,SecRequirementRef requirement,const std::vector<uint8_t>& hash){
+  if(!guest||SecCodeCheckValidity(guest,kSecCSStrictValidate|(1U<<29),requirement)!=errSecSuccess)return false;
+  Cf<CFDictionaryRef> info;
+  if(SecCodeCopySigningInformation(guest,kSecCSSigningInformation,info.InitializeInto())!=errSecSuccess||!info)return false;
+  const auto unique=static_cast<CFDataRef>(Value(info.get(),kSecCodeInfoUnique,CFDataGetTypeID()));
+  return SameCapturedHash(unique,hash);
+}
+Cf<SecCodeRef> AcquireGuest(audit_token_t token,SecRequirementRef requirement,const std::vector<uint8_t>& hash){
+  Cf<CFDataRef> audit(CFDataCreate(kCFAllocatorDefault,reinterpret_cast<const UInt8*>(&token),sizeof(token)));
+  if(!audit)return{};
+  const void* key=kSecGuestAttributeAudit;const void* value=audit.get();
+  Cf<CFDictionaryRef> attributes(CFDictionaryCreate(kCFAllocatorDefault,&key,&value,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks));
+  Cf<SecCodeRef> guest;
+  if(!attributes||SecCodeCopyGuestWithAttributes(nullptr,attributes.get(),kSecCSDefaultFlags,guest.InitializeInto())!=errSecSuccess||
+     !ValidateGuestHandle(guest.get(),requirement,hash))return{};
+  return guest;
+}
+}
+struct SealedImages::Data {
+  const pid_t process=getpid();int role=0;Image own,browser,cli;
+  Cf<SecRequirementRef> browser_requirement,cli_requirement,daemon_requirement;
+  mutable std::mutex self_mutex;
+  Cf<SecCodeRef> own_dynamic;
+  mutable VerifiedPeerCache<Cf<SecCodeRef>> peer_cache{process};
+  std::string locator;
+  SecRequirementRef OwnRequirement()const{
+    return role==0?browser_requirement.get():role==1?cli_requirement.get():daemon_requirement.get();
+  }
+};
+SealedImages::SealedImages(std::unique_ptr<Data> data):data_(std::move(data)){}
+SealedImages::~SealedImages()=default;
+std::shared_ptr<const SealedImages> SealedImages::Capture(int role){
+  if(role<0||role>2)return{};auto data=std::make_unique<Data>();data->role=role;
+  data->browser_requirement=Requirement("dev.aux.browser");
+  data->cli_requirement=Requirement("dev.aux.browser.cli");
+  if(role==2)data->daemon_requirement=Requirement("dev.aux.browser.daemon");
+  if(!data->browser_requirement||!data->cli_requirement||!data->OwnRequirement())return{};
+  Cf<SecCodeRef> dynamic;Cf<SecStaticCodeRef> own;
+  if(SecCodeCopySelf(kSecCSDefaultFlags,dynamic.InitializeInto())!=errSecSuccess||!dynamic||
+     SecCodeCopyStaticCode(dynamic.get(),kSecCSDefaultFlags,own.InitializeInto())!=errSecSuccess||!own)return{};
+  Cf<CFURLRef> own_location;
+  if(SecCodeCopyPath(own.get(),kSecCSDefaultFlags,own_location.InitializeInto())!=errSecSuccess||!own_location)return{};
+  const auto own_bundle=Path(own_location.get());
+  if(!own_bundle||!own_bundle->ends_with(".app"))return{};
+  constexpr char cli_suffix[]="/Contents/Resources/aux/apps/cli/Aux CLI.app";
+  std::string outer=*own_bundle;
+  if(role!=0){const std::string_view suffix=role==1?std::string_view(cli_suffix):std::string_view(kDaemonSuffix);if(!outer.ends_with(suffix))return{};outer.resize(outer.size()-suffix.size());}
+  auto read=[](const std::string& path,SecCSFlags validation,SecRequirementRef requirement,const char* identifier,const char* executable)->std::optional<Image>{
+    Cf<CFURLRef> url(CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault,reinterpret_cast<const UInt8*>(path.data()),path.size(),true));Cf<SecStaticCodeRef> code;
+    if(!url||SecStaticCodeCreateWithPath(url.get(),kSecCSDefaultFlags,code.InitializeInto())!=errSecSuccess)return{};
+    auto value=InspectImage(code.get(),validation,requirement,identifier,executable);return value&&value->bundle==path?value:std::nullopt;
+  };
+  // Verify the companion bundle concurrently with our own dynamic + static check:
+  // each thread validates independent SecStaticCodeRef and SecRequirementRef objects.
+  std::optional<Image> browser,cli;
+  std::thread peer_worker;
+  if(role==0){
+    const std::string cli_path=outer+cli_suffix;
+    SecRequirementRef cli_req=data->cli_requirement.get();
+    peer_worker=std::thread([&,cli_path,cli_req](){cli=read(cli_path,kStrict,cli_req,"dev.aux.browser.cli","aux-cli");});
+  }else if(role==1){
+    SecRequirementRef browser_req=data->browser_requirement.get();
+    peer_worker=std::thread([&,browser_req](){browser=read(outer,kOuterIdentity,browser_req,"dev.aux.browser",nullptr);});
+  }else{
+    const std::string cli_path=outer+cli_suffix;
+    SecRequirementRef browser_req=data->browser_requirement.get();
+    SecRequirementRef cli_req=data->cli_requirement.get();
+    peer_worker=std::thread([&,cli_path,browser_req,cli_req](){
+      browser=read(outer,kOuterIdentity,browser_req,"dev.aux.browser",nullptr);
+      if(browser)cli=read(cli_path,kStrict,cli_req,"dev.aux.browser.cli","aux-cli");
+    });
+  }
+  const char* own_id=role==0?"dev.aux.browser":role==1?"dev.aux.browser.cli":"dev.aux.browser.daemon";
+  const char* own_exec=role==0?nullptr:role==1?"aux-cli":"aux-daemon";
+  const bool dynamic_ok=SecCodeCheckValidity(dynamic.get(),kSecCSStrictValidate|(1U<<29),data->OwnRequirement())==errSecSuccess;
+  auto image=dynamic_ok?InspectImage(own.get(),role==0?kOuterIdentity:kStrict,data->OwnRequirement(),own_id,own_exec):std::nullopt;
+  bool self_hash_ok=false;
+  if(image&&image->bundle==*own_bundle){
+    Cf<CFDictionaryRef> info;
+    if(SecCodeCopySigningInformation(dynamic.get(),kSecCSSigningInformation,info.InitializeInto())==errSecSuccess&&info){
+      const auto unique=static_cast<CFDataRef>(Value(info.get(),kSecCodeInfoUnique,CFDataGetTypeID()));
+      self_hash_ok=SameCapturedHash(unique,image->cd_hash);
+    }
+  }
+  peer_worker.join();
+  if(!self_hash_ok||!image)return{};
+  data->own=*image;
+  data->own_dynamic=std::move(dynamic);
+  if(role==0)browser=data->own;
+  else if(role==1)cli=data->own;
+  if(!browser||!cli)return{};data->browser=std::move(*browser);data->cli=std::move(*cli);
+  std::string locator=outer;locator.push_back('\0');locator.append(reinterpret_cast<const char*>(data->browser.cd_hash.data()),data->browser.cd_hash.size());locator.append(reinterpret_cast<const char*>(data->cli.cd_hash.data()),data->cli.cd_hash.size());locator+=std::to_string(geteuid());
+  std::array<uint8_t,32> digest{};CC_SHA256(locator.data(),static_cast<CC_LONG>(locator.size()),digest.data());
+  data->locator="dev.aux.browser.cli.";constexpr std::string_view hex="0123456789abcdef";for(const auto byte:digest){data->locator+=hex[byte>>4];data->locator+=hex[byte&15];}
+  return std::shared_ptr<const SealedImages>(new SealedImages(std::move(data)));
+}
+std::shared_ptr<const SealedImages> SealedImages::ForCurrentBrowser(){return Capture(0);}
+std::shared_ptr<const SealedImages> SealedImages::ForCurrentCli(){
+  // Retain the verified CLI + outer-browser image policy for long-lived CLI
+  // processes (aux mcp, aux repl) while still checking getpid() and live
+  // dynamic self-validity on every reuse.
+  struct CliCache{
+    std::mutex init_mutex;
+    std::mutex mutex;
+    pid_t process=-1;
+    std::shared_ptr<const SealedImages> images;
+  };
+  static auto* cache=new CliCache;
+  auto lookup=[&]()->std::shared_ptr<const SealedImages>{
+    std::lock_guard<std::mutex> lock(cache->mutex);
+    return cache->images&&cache->process==getpid()?cache->images:nullptr;
+  };
+  auto validate_cached=[&](std::shared_ptr<const SealedImages> existing)->std::shared_ptr<const SealedImages>{
+    if(existing->RevalidateSelf())return existing;
+    std::lock_guard<std::mutex> lock(cache->mutex);
+    if(cache->images==existing){cache->images.reset();cache->process=-1;}
+    return nullptr;
+  };
+  if(auto existing=lookup())return validate_cached(std::move(existing));
+  std::lock_guard<std::mutex> init_lock(cache->init_mutex);
+  if(auto existing=lookup())return validate_cached(std::move(existing));
+  auto captured=Capture(1);
+  if(!captured)return nullptr;
+  std::lock_guard<std::mutex> lock(cache->mutex);
+  cache->process=getpid();
+  cache->images=captured;
+  return captured;
+}
+std::shared_ptr<const SealedImages> SealedImages::ForCurrentDaemon(){return Capture(2);}
+bool SealedImages::RevalidateSelf()const{
+  if(getpid()!=data_->process)return false;
+  std::lock_guard<std::mutex> lock(data_->self_mutex);
+  return ValidateGuestHandle(data_->own_dynamic.get(),data_->OwnRequirement(),data_->own.cd_hash);
+}
+bool SealedImages::ValidateCliLaunchResources()const{
+  if(!RevalidateSelf())return false;
+  struct Cleanup{std::vector<int> values;~Cleanup(){for(auto it=values.rbegin();it!=values.rend();++it)close(*it);}}cleanup;
+  auto& held=cleanup.values;
+  auto metadata=[](int fd,bool directory,struct stat* out){
+    if(fstat(fd,out)!=0||out->st_uid!=0||(out->st_mode&0022)|| (directory?!S_ISDIR(out->st_mode):(!S_ISREG(out->st_mode)||out->st_nlink!=1||out->st_size<=0||out->st_size>32*1024*1024)))return false;
+    errno=0;acl_t acl=acl_get_fd_np(fd,ACL_TYPE_EXTENDED);if(!acl)return errno==ENOENT;acl_entry_t entry=nullptr;errno=0;const bool empty=acl_valid(acl)==0&&acl_get_entry(acl,ACL_FIRST_ENTRY,&entry)==-1&&errno==EINVAL&&entry==nullptr;acl_free(acl);return empty;
+  };
+  int parent=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC);if(parent<0)return false;held.push_back(parent);struct stat ignored{};if(!metadata(parent,true,&ignored))return false;
+  const std::string path=data_->cli.bundle+"/Contents/Resources/node-development/aux-native-cli-entry.mjs";
+  size_t at=1;struct stat initial{};int entry=-1;
+  while(at<path.size()){
+    const auto end=path.find('/',at);const bool directory=end!=std::string::npos;const auto leaf=path.substr(at,directory?end-at:std::string::npos);
+    if(leaf.empty()||leaf=="."||leaf=="..")return false;const int next=openat(parent,leaf.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK|(directory?O_DIRECTORY:0));
+    if(next<0)return false;held.push_back(next);struct stat observed{};if(!metadata(next,directory,&observed))return false;
+    if(!directory){entry=next;initial=observed;break;}parent=next;at=end+1;
+  }
+  if(entry<0)return false;std::vector<UInt8> bytes(static_cast<size_t>(initial.st_size));size_t offset=0;
+  while(offset<bytes.size()){auto remaining=std::span(bytes).subspan(offset);const auto count=pread(entry,remaining.data(),remaining.size(),offset);if(count<0&&errno==EINTR)continue;if(count<=0||static_cast<size_t>(count)>remaining.size())return false;offset+=static_cast<size_t>(count);}
+  constexpr std::string_view prefix="#!/usr/bin/env node\n/* aux-owned-cli-entry-v1 */\n";
+  if(bytes.size()<prefix.size()||!std::ranges::equal(std::span(bytes).first(prefix.size()),prefix))return false;
+  Cf<CFURLRef> url(CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault,reinterpret_cast<const UInt8*>(data_->cli.bundle.data()),data_->cli.bundle.size(),true));Cf<SecStaticCodeRef> code;
+  if(!url||SecStaticCodeCreateWithPath(url.get(),kSecCSDefaultFlags,code.InitializeInto())!=errSecSuccess||SecStaticCodeCheckValidity(code.get(),kStrict,data_->cli_requirement.get())!=errSecSuccess)return false;
+  Cf<CFDataRef> content(CFDataCreate(kCFAllocatorDefault,bytes.data(),bytes.size()));
+  if(!content||SecCodeValidateFileResource(code.get(),CFSTR("Resources/node-development/aux-native-cli-entry.mjs"),content.get(),kSecCSDefaultFlags)!=errSecSuccess)return false;
+  struct stat after{},named{};const bool same=metadata(entry,false,&after)&&fstatat(parent,"aux-native-cli-entry.mjs",&named,AT_SYMLINK_NOFOLLOW)==0&&initial.st_dev==after.st_dev&&initial.st_ino==after.st_ino&&initial.st_size==after.st_size&&initial.st_mtimespec.tv_sec==after.st_mtimespec.tv_sec&&initial.st_mtimespec.tv_nsec==after.st_mtimespec.tv_nsec&&initial.st_ctimespec.tv_sec==after.st_ctimespec.tv_sec&&initial.st_ctimespec.tv_nsec==after.st_ctimespec.tv_nsec&&named.st_dev==after.st_dev&&named.st_ino==after.st_ino;
+  return same&&RevalidateSelf();
+}
+bool SealedImages::SamePeer(audit_token_t token,const PeerBirth& birth,int target_role)const{
+  if(getpid()!=data_->process)return false;
+  const auto before=Birth(token);
+  if(!before||!SamePeerBirth(*before,birth)||!RevalidateSelf())return false;
+  SecRequirementRef requirement=target_role==0?data_->browser_requirement.get():data_->cli_requirement.get();
+  const auto& hash=target_role==0?data_->browser.cd_hash:data_->cli.cd_hash;
+  const bool valid=data_->peer_cache.Verify(
+      target_role,token,*before,
+      [&](const Cf<SecCodeRef>& guest){return ValidateGuestHandle(guest.get(),requirement,hash);},
+      [&](){return AcquireGuest(token,requirement,hash);},
+      [&](){const auto mid=Birth(token);return mid&&SamePeerBirth(*mid,*before);});
+  if(!valid)return false;
+  const auto after=Birth(token);
+  return after&&SamePeerBirth(*before,*after)&&RevalidateSelf();
+}
+bool SealedImages::SameCli(audit_token_t token,const PeerBirth& birth)const{return SamePeer(token,birth,1);}
+bool SealedImages::CaptureCli(audit_token_t token,PeerBirth* birth)const{const auto current=Birth(token);if(!birth||!current||!SameCli(token,*current))return false;*birth=*current;return true;}
+bool SealedImages::SameBrowser(audit_token_t token,const PeerBirth& birth)const{return SamePeer(token,birth,0);}
+bool SealedImages::CaptureBrowser(audit_token_t token,PeerBirth* birth)const{const auto current=Birth(token);if(!birth||!current||!SameBrowser(token,*current))return false;*birth=*current;return true;}
+const std::string& SealedImages::service()const{return data_->locator;}
+const std::string& SealedImages::cli_executable()const{return data_->cli.executable;}
+SecRequirementRef SealedImages::cli_requirement()const{return data_->cli_requirement.get();}
+const std::vector<uint8_t>& SealedImages::cli_hash()const{return data_->cli.cd_hash;}
+}

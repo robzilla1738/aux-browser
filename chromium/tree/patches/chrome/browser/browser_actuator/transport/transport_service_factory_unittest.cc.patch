@@ -1,0 +1,55 @@
+diff --git a/chrome/browser/browser_actuator/transport/transport_service_factory_unittest.cc b/chrome/browser/browser_actuator/transport/transport_service_factory_unittest.cc
+index cef2d4351fe032350bbf616ceb5d59e32db15367..01463b899743601f0473790eaf0566f3ed6ccd07 100644
+--- a/chrome/browser/browser_actuator/transport/transport_service_factory_unittest.cc
++++ b/chrome/browser/browser_actuator/transport/transport_service_factory_unittest.cc
+@@ -23,11 +23,14 @@ class TransportServiceFactoryTest : public testing::Test {
+   content::BrowserTaskEnvironment task_environment_;
+ };
+ 
+-TEST_F(TransportServiceFactoryTest, CreatesServiceForRegularProfile) {
+-  feature_list_.InitAndEnableFeature(kBrowserActuator);
++// Aux: the cloud transport stays off even when its features are enabled.
++TEST_F(TransportServiceFactoryTest, AuxReturnsNullWithFeaturesEnabled) {
++  feature_list_.InitWithFeatures(
++      /*enabled_features=*/{kBrowserActuator, kBrowserActuatorInternals},
++      /*disabled_features=*/{});
+   std::unique_ptr<TestingProfile> profile = TestingProfile::Builder().Build();
+ 
+-  EXPECT_NE(TransportServiceFactory::GetForProfile(profile.get()), nullptr);
++  EXPECT_EQ(TransportServiceFactory::GetForProfile(profile.get()), nullptr);
+ }
+ 
+ TEST_F(TransportServiceFactoryTest, ReturnsNullWhenBrowserActuatorIsDisabled) {
+@@ -55,32 +58,5 @@ TEST_F(TransportServiceFactoryTest, ReturnsNullForGuestProfile) {
+   EXPECT_EQ(TransportServiceFactory::GetForProfile(profile.get()), nullptr);
+ }
+ 
+-TEST_F(TransportServiceFactoryTest, RecordsSessionsWhenInternalsPageIsEnabled) {
+-  feature_list_.InitWithFeatures(
+-      /*enabled_features=*/{kBrowserActuator, kBrowserActuatorInternals},
+-      /*disabled_features=*/{});
+-  std::unique_ptr<TestingProfile> profile = TestingProfile::Builder().Build();
+-
+-  TransportService* service =
+-      TransportServiceFactory::GetForProfile(profile.get());
+-  ASSERT_NE(service, nullptr);
+-  EXPECT_NE(service->GetStreamRecorderFactory(), nullptr)
+-      << "kBrowserActuatorInternals should turn session recording on.";
+-}
+-
+-TEST_F(TransportServiceFactoryTest,
+-       DoesNotRecordSessionsWhenInternalsPageIsDisabled) {
+-  feature_list_.InitWithFeatures(
+-      /*enabled_features=*/{kBrowserActuator},
+-      /*disabled_features=*/{kBrowserActuatorInternals});
+-  std::unique_ptr<TestingProfile> profile = TestingProfile::Builder().Build();
+-
+-  TransportService* service =
+-      TransportServiceFactory::GetForProfile(profile.get());
+-  ASSERT_NE(service, nullptr);
+-  EXPECT_EQ(service->GetStreamRecorderFactory(), nullptr)
+-      << "Recording costs memory and should be off without the internals page.";
+-}
+-
+ }  // namespace
+ }  // namespace browser_actuator::transport

@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/ui/profiles/profile_picker.cc b/chrome/browser/ui/profiles/profile_picker.cc
+index 9a073cd1c16a412a93d10199c1d0c4075b9a71d5..5d032b71c447f677d88ddd20ddc34d5c9b2f4e37 100644
+--- a/chrome/browser/ui/profiles/profile_picker.cc
++++ b/chrome/browser/ui/profiles/profile_picker.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/profiles/profile_picker.h"
+ 
+ #include <string>
+@@ -32,7 +33,8 @@ namespace {
+ 
+ bool g_open_command_line_urls_in_next_profile_opened = false;
+ 
+-ProfilePicker::AvailabilityOnStartup GetAvailabilityOnStartup() {
++// Aux never asks it (GetStartupMode); the policy still reads it elsewhere.
++[[maybe_unused]] ProfilePicker::AvailabilityOnStartup GetAvailabilityOnStartup() {
+   int availability_on_startup = g_browser_process->local_state()->GetInteger(
+       prefs::kBrowserProfilePickerAvailabilityOnStartup);
+   switch (availability_on_startup) {
+@@ -188,6 +190,10 @@ bool ProfilePicker::Shown() {
+ 
+ // static
+ StartupProfileMode ProfilePicker::GetStartupMode() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Spaces replace profiles: Aux starts in its last Space, never a picker.
++  return StartupProfileMode::kBrowserWindow;
++#else
+   AvailabilityOnStartup availability_on_startup = GetAvailabilityOnStartup();
+ 
+   if (availability_on_startup == AvailabilityOnStartup::kDisabled) {
+@@ -233,6 +239,7 @@ StartupProfileMode ProfilePicker::GetStartupMode() {
+     return StartupProfileMode::kProfilePicker;
+   }
+   return StartupProfileMode::kBrowserWindow;
++#endif
+ }
+ 
+ // static

@@ -1,0 +1,42 @@
+diff --git a/services/network/websocket.h b/services/network/websocket.h
+index dc15bf76e49efbe29b96a14a8cbc78a0f1c4d023..2766aae0c1b6f54abb62191673b8b8c2db2e6963 100644
+--- a/services/network/websocket.h
++++ b/services/network/websocket.h
+@@ -47,6 +47,7 @@ class Location;
+ namespace net {
+ class HttpTransactionFactoryHandle;
+ class IOBuffer;
++class IPEndPoint;
+ class IsolationInfo;
+ class SSLInfo;
+ class WebSocketChannel;
+@@ -105,12 +106,14 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WebSocket : public mojom::WebSocket {
+   // These methods are called by the network delegate to forward these events to
+   // the |header_client_|.
+   int OnBeforeStartTransaction(
++      net::URLRequest* original_request,
+       const net::HttpRequestHeaders& headers,
+       net::NetworkDelegate::OnBeforeStartTransactionCallback callback);
+   int OnHeadersReceived(
+       net::CompletionOnceCallback callback,
+       const net::HttpResponseHeaders* original_response_headers,
+       scoped_refptr<net::HttpResponseHeaders>* override_response_headers,
++      const net::IPEndPoint& endpoint,
+       std::optional<GURL>* preserve_fragment_on_redirect_url,
+       const std::optional<net::SSLInfo>& ssl_info);
+ 
+@@ -177,10 +180,13 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WebSocket : public mojom::WebSocket {
+       base::OnceCallback<void(const net::AuthCredentials*)> callback,
+       const std::optional<net::AuthCredentials>& credential);
+   void OnBeforeSendHeadersComplete(
++      base::WeakPtr<net::URLRequest> original_request,
++      GURL original_url,
+       net::NetworkDelegate::OnBeforeStartTransactionCallback callback,
+       int result,
+       const std::optional<net::HttpRequestHeaders>& headers,
+-      std::optional<base::DictValue> extended_net_log_events);
++      std::optional<base::DictValue> extended_net_log_events,
++      const std::optional<GURL>& native_policy_redirect);
+   void OnHeadersReceivedComplete(
+       net::CompletionOnceCallback callback,
+       scoped_refptr<net::HttpResponseHeaders>* out_headers,

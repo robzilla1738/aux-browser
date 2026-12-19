@@ -1,0 +1,101 @@
+diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
+index 91501be296e23050499d3cdc332e6164c357b522..7d3f7dd2b69be1a721a4d9da76620b72ba2c431b 100644
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -69,6 +69,13 @@
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include <string_view>
++
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/android/tab_model/tab_model.h"
+ #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
+@@ -279,6 +286,7 @@ api::tabs::MutedInfo CreateMutedInfo(content::WebContents* contents) {
+     case TabMutedReason::kAudioIndicator:
+     case TabMutedReason::kContentSetting:
+     case TabMutedReason::kContentSettingChrome:
++    case TabMutedReason::kAgentGroup:
+       info.reason = api::tabs::MutedInfoReason::kUser;
+       break;
+     case TabMutedReason::kExtension:
+@@ -620,7 +628,8 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
+                                   bool include_incognito,
+                                   WindowController** out_window,
+                                   WebContents** out_contents,
+-                                  int* out_tab_index) {
++                                  int* out_tab_index,
++                                  bool allow_ghost_split_pane) {
+   // Zero the output parameters so they have predictable values on failure.
+   if (out_window) {
+     *out_window = nullptr;
+@@ -656,6 +665,17 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
+     }
+     for (int i = 0; i < window->GetTabCount(); ++i) {
+       WebContents* target_contents = window->GetWebContentsAt(i);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // Fail closed for all callers by default: a Ghost is found only by a
++      // caller allowed to see Incognito tabs, or (when explicitly opted in for
++      // kAuxAgentExtensionId at agent-checked callers) an active Ghost split
++      // pane. Standalone Ghost tabs are never exposed here without Incognito.
++      if (!include_incognito && aux::ghost::IsGhost(target_contents) &&
++          !(allow_ghost_split_pane &&
++            aux::ghost::IsGhostSplitPane(target_contents))) {
++        continue;
++      }
++#endif
+       if (sessions::SessionTabHelper::IdForTab(target_contents).id() ==
+           tab_id) {
+         if (out_window) {
+@@ -691,6 +711,11 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
+         !(include_incognito && profile->IsSameOrParent(process_profile))) {
+       continue;
+     }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (!include_incognito && aux::ghost::IsGhost(rph)) {
++      continue;
++    }
++#endif
+ 
+     content::WebContents* found_prerender_contents = nullptr;
+     rph->ForEachRenderFrameHost([&found_prerender_contents,
+@@ -724,10 +749,32 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
+ bool ExtensionTabUtil::GetTabById(int tab_id,
+                                   content::BrowserContext* browser_context,
+                                   bool include_incognito,
+-                                  WebContents** contents) {
++                                  WebContents** contents,
++                                  bool allow_ghost_split_pane) {
+   return GetTabById(tab_id, browser_context, include_incognito, nullptr,
+-                    contents, nullptr);
++                    contents, nullptr, allow_ghost_split_pane);
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++static_assert(std::string_view(aux::kAgentExtensionId) ==
++              util::kAuxAgentExtensionId);
++
++// static
++bool ExtensionTabUtil::IsGhostHiddenFrom(
++    content::WebContents* contents,
++    const Extension* extension,
++    content::BrowserContext* browser_context) {
++  if (!aux::ghost::IsGhost(contents)) {
++    return false;
++  }
++  if (extension && extension->id() == util::kAuxAgentExtensionId &&
++      aux::ghost::IsGhostSplitPane(contents)) {
++    return false;
++  }
++  return !extension ||
++         util::IsGhostHiddenFromExtension(extension->id(), browser_context);
+ }
++#endif
+ 
+ // static
+ int ExtensionTabUtil::GetGroupId(const tab_groups::TabGroupId& id) {

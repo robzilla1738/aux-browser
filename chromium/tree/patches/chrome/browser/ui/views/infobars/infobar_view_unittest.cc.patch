@@ -1,0 +1,62 @@
+diff --git a/chrome/browser/ui/views/infobars/infobar_view_unittest.cc b/chrome/browser/ui/views/infobars/infobar_view_unittest.cc
+index 3034e93289932a4d22435d61ccc7b1be0cfe3157..e8e6f3695a67a7bab3a3fe5f3a3e349d048e8f57 100644
+--- a/chrome/browser/ui/views/infobars/infobar_view_unittest.cc
++++ b/chrome/browser/ui/views/infobars/infobar_view_unittest.cc
+@@ -106,6 +106,18 @@ class TestConfirmInfoBarDelegateWithLink : public TestConfirmInfoBarDelegate {
+   std::u16string GetLinkText() const override { return u"Test link"; }
+ };
+ 
++class TestRestoreDelegate : public TestConfirmInfoBarDelegateWithLink {
++ public:
++  InfoBarIdentifier GetIdentifier() const override {
++    return SESSION_RESTORE_INFOBAR_DELEGATE;
++  }
++  const gfx::VectorIcon& GetVectorIcon() const override {
++    return vector_icons::kWarningFilledIcon;
++  }
++  int GetButtons() const override { return BUTTON_NONE; }
++  bool ShouldShowLinkBeforeButton() const override { return true; }
++};
++
+ }  // namespace
+ 
+ class InfoBarViewUnitTest : public views::ViewsTestBase {
+@@ -323,6 +335,38 @@ TEST_F(InfoBarViewUnitTest, CustomInfoBarButtonStyle) {
+             infobar_view->cancel_button_for_testing()->GetStyle());
+ }
+ 
++TEST_F(InfoBarViewUnitTest, AuxRestoreBannerFitsItsInlineLinkAndDismissButton) {
++  auto bar = ConfirmInfoBar::Create(
++      ConfirmInfoBarCreationAllowlist::GetPassKeyForTesting(),
++      std::make_unique<TestRestoreDelegate>());
++  auto widget = std::make_unique<views::Widget>();
++  widget->Init(CreateParams(views::Widget::InitParams::CLIENT_OWNS_WIDGET,
++                            views::Widget::InitParams::TYPE_WINDOW_FRAMELESS));
++  widget->SetContentsView(bar.get());
++  widget->Show();
++  ASSERT_EQ(44, bar->target_height());
++  ASSERT_TRUE(bar->icon());
++  EXPECT_EQ(gfx::Size(20, 20), bar->icon()->GetPreferredSize());
++  ASSERT_TRUE(bar->label_for_testing());
++  ASSERT_TRUE(bar->link_for_testing());
++  EXPECT_EQ(views::style::CONTEXT_LABEL,
++            bar->label_for_testing()->GetTextContext());
++  EXPECT_EQ(views::style::CONTEXT_LABEL,
++            bar->link_for_testing()->GetTextContext());
++  for (const int width : {320, 1440}) {
++    widget->SetBounds(gfx::Rect(0, 0, width, bar->target_height()));
++    widget->LayoutRootViewIfNecessary();
++    const auto link = bar->link_for_testing()->GetBoundsInScreen();
++    const auto close = bar->close_button()->GetBoundsInScreen();
++    EXPECT_GE(link.width(), bar->link_for_testing()->GetPreferredSize().width());
++    EXPECT_FALSE(close.Intersects(link));
++    EXPECT_NEAR(link.CenterPoint().y(), close.CenterPoint().y(), 1);
++    EXPECT_NEAR(link.CenterPoint().y(),
++                bar->icon()->GetBoundsInScreen().CenterPoint().y(), 1);
++  }
++  widget->CloseNow();
++}
++
+ TEST_F(InfoBarViewUnitTest, IconSizeForInfobarRefresh) {
+   auto delegate = std::make_unique<TestInfoBarDelegateWithIcon>();
+   auto infobar_view =

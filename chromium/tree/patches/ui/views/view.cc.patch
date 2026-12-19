@@ -1,0 +1,72 @@
+diff --git a/ui/views/view.cc b/ui/views/view.cc
+index 04fbac748a3a02a3b4dae496d97576f04f086f30..0a9a12ae1f85446637744a5443c53861be303837 100644
+--- a/ui/views/view.cc
++++ b/ui/views/view.cc
+@@ -119,6 +119,27 @@ namespace views {
+ 
+ namespace {
+ 
++// The translation `view`'s layer scroll offset gives its contents. Offsets for
++// layer-based scrolling are never negative, but the horizontal scroll
++// direction is reversed in RTL via canvas flipping.
++gfx::Transform LayerScrollTransform(const View& view) {
++  const gfx::PointF scroll_offset = view.layer()->CurrentScrollOffset();
++  gfx::Transform transform;
++  transform.Translate((view.GetMirrored() ? 1 : -1) * scroll_offset.x(),
++                      -scroll_offset.y());
++  return transform;
++}
++
++// The transform geometry places `view` by: GetTransform(), less the layer's
++// own transform when that only moves how the view is drawn
++// (kLayerTransformIsPresentationKey).
++gfx::Transform GeometryTransform(const View& view) {
++  if (view.layer() && view.GetProperty(kLayerTransformIsPresentationKey)) {
++    return LayerScrollTransform(view);
++  }
++  return view.GetTransform();
++}
++
+ // Returns true if `view` or any of its descendants owns a layer.
+ bool SubtreeHasLayer(const View* view) {
+   if (view->layer()) {
+@@ -588,7 +609,7 @@ gfx::Rect View::GetVisibleBounds() const {
+   gfx::Transform transform;
+ 
+   while (view != nullptr && !vis_bounds.IsEmpty()) {
+-    transform.PostConcat(view->GetTransform());
++    transform.PostConcat(GeometryTransform(*view));
+     gfx::Transform translation;
+     translation.Translate(static_cast<float>(view->GetMirroredX()),
+                           static_cast<float>(view->y()));
+@@ -785,11 +806,7 @@ gfx::Transform View::GetTransform() const {
+   }
+ 
+   gfx::Transform transform = layer()->transform();
+-  gfx::PointF scroll_offset = layer()->CurrentScrollOffset();
+-  // Offsets for layer-based scrolling are never negative, but the horizontal
+-  // scroll direction is reversed in RTL via canvas flipping.
+-  transform.Translate((GetMirrored() ? 1 : -1) * scroll_offset.x(),
+-                      -scroll_offset.y());
++  transform.PreConcat(LayerScrollTransform(*this));
+   return transform;
+ }
+ 
+@@ -1393,7 +1410,7 @@ gfx::Rect View::ConvertRectFromScreen(const View* dst, const gfx::Rect& rect) {
+ gfx::Rect View::ConvertRectToParent(const gfx::Rect& rect) const {
+   // This mapping returns the enclosing rect, which is good because pixels that
+   // partially occupy in the parent should be included.
+-  gfx::Rect x_rect = GetTransform().MapRect(rect);
++  gfx::Rect x_rect = GeometryTransform(*this).MapRect(rect);
+   x_rect.Offset(GetMirroredPosition().OffsetFromOrigin());
+   return x_rect;
+ }
+@@ -3739,7 +3756,7 @@ bool View::GetTransformRelativeTo(const View* ancestor,
+   const View* p = this;
+ 
+   while (p && p != ancestor) {
+-    transform->PostConcat(p->GetTransform());
++    transform->PostConcat(GeometryTransform(*p));
+     gfx::Transform translation;
+     translation.Translate(static_cast<float>(p->GetMirroredX()),
+                           static_cast<float>(p->y()));

@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/ui/views/incognito_clear_browsing_data_dialog_coordinator.cc b/chrome/browser/ui/views/incognito_clear_browsing_data_dialog_coordinator.cc
+index a25ab3f48090fa03837f18dc22d2914a43d300ae..4e0294dbb3aa36c566b765dab9a10e8588885dff 100644
+--- a/chrome/browser/ui/views/incognito_clear_browsing_data_dialog_coordinator.cc
++++ b/chrome/browser/ui/views/incognito_clear_browsing_data_dialog_coordinator.cc
+@@ -6,6 +6,9 @@
+ 
+ #include <memory>
+ 
++#include "base/check_op.h"
++#include "chrome/browser/profiles/profile.h"
++
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/views/incognito_clear_browsing_data_dialog.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+@@ -38,6 +41,21 @@ void IncognitoClearBrowsingDataDialogCoordinator::Show(
+   widget->Show();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool IncognitoClearBrowsingDataDialogCoordinator::
++    CanRebindForAuxProfileSwitch() const {
++  return profile_->IsRegularProfile() && !IsShowing();
++}
++
++void IncognitoClearBrowsingDataDialogCoordinator::RebindForAuxProfileSwitch(
++    BrowserWindowInterface& browser) {
++  CHECK(CanRebindForAuxProfileSwitch());
++  CHECK_EQ(From(&browser), this);
++  CHECK(browser.GetProfile()->IsRegularProfile());
++  profile_ = browser.GetProfile();
++}
++#endif
++
+ bool IncognitoClearBrowsingDataDialogCoordinator::IsShowing() const {
+   return bubble_tracker_.view() != nullptr;
+ }

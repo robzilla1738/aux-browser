@@ -1,0 +1,44 @@
+diff --git a/chrome/browser/net/websocket_browsertest.cc b/chrome/browser/net/websocket_browsertest.cc
+index f38ffa2786b874af1b500dbd8250cf8df6117094..864169ec0c3d57ca79ac6ffbec90829d534fa0d3 100644
+--- a/chrome/browser/net/websocket_browsertest.cc
++++ b/chrome/browser/net/websocket_browsertest.cc
+@@ -1213,10 +1213,15 @@ class TestTrustedHeaderClient : public network::mojom::TrustedHeaderClient {
+       : quit_(std::move(quit)) {}
+ 
+   // network::mojom::TrustedHeaderClient:
++  void OnConnected(const GURL& request_url,
++                   network::mojom::TrustedConnectionInfoPtr connection,
++                   OnConnectedCallback callback) override {
++    std::move(callback).Run(net::OK, std::nullopt);
++  }
+   void OnBeforeSendHeaders(const GURL& request_url,
+                            const net::HttpRequestHeaders& headers,
+                            OnBeforeSendHeadersCallback callback) override {
+-    std::move(callback).Run(net::OK, std::nullopt, std::nullopt);
++    std::move(callback).Run(net::OK, std::nullopt, std::nullopt, std::nullopt);
+   }
+ 
+   // network::mojom::TrustedHeaderClient:
+@@ -1225,10 +1230,12 @@ class TestTrustedHeaderClient : public network::mojom::TrustedHeaderClient {
+                          const std::optional<net::SSLInfo>& ssl_info,
+                          OnHeadersReceivedCallback callback) override {
+     on_headers_received_ssl_info_ = ssl_info;
++    on_headers_received_endpoint_ = endpoint;
+     std::move(callback).Run(net::OK, std::nullopt, std::nullopt);
+     std::move(quit_).Run();
+   }
+ 
++  net::IPEndPoint on_headers_received_endpoint_;
+   std::optional<net::SSLInfo> on_headers_received_ssl_info_;
+   base::OnceClosure quit_;
+ };
+@@ -1257,6 +1264,9 @@ IN_PROC_BROWSER_TEST_F(WebSocketBrowserTest, TrustedHeaderClientSSLInfo) {
+   std::optional<net::SSLInfo> ssl_info =
+       header_client_impl->on_headers_received_ssl_info_;
+ 
++  ASSERT_TRUE(
++      header_client_impl->on_headers_received_endpoint_.address().IsLoopback());
++  ASSERT_GT(header_client_impl->on_headers_received_endpoint_.port(), 0);
+   ASSERT_TRUE(ssl_info.has_value());
+   ASSERT_TRUE(ssl_info->is_valid());
+   ASSERT_FALSE(net::IsCertStatusError(ssl_info->cert_status));

@@ -1,0 +1,42 @@
+diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+index f07ad0e7c39d2d25ea8404eaa25027d926636213..5a517e0825cc6bb40db389fefa4521307ec79c11 100644
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h"
+ 
+ #include <set>
+@@ -319,7 +320,8 @@ PictureInPictureResult VideoPictureInPictureWindowControllerImpl::StartSession(
+     const gfx::Rect& source_bounds,
+     std::optional<content::ImmersiveOptions> immersive_options,
+     mojo::PendingRemote<blink::mojom::PictureInPictureSession>* session_remote,
+-    gfx::Size* window_size) {
++    gfx::Size* window_size,
++    base::OnceCallback<bool()> automatic_authority) {
+   if (window_) {
+     // We shouldn't be switching between standard and immersive
+     // Picture-in-Picture modes if a window already exists. Immersive mode is
+@@ -338,6 +340,19 @@ PictureInPictureResult VideoPictureInPictureWindowControllerImpl::StartSession(
+   WebContentsDelegate* delegate = web_contents()->GetDelegate();
+   if (delegate && (IsImmersive() ? delegate->IsImmersivePlaybackEnabled()
+                                  : delegate->IsPictureInPictureEnabled())) {
++    // The native effect occurs only after the one-use automatic ticket has
++    // rechecked document, selected player and current owner/site policy.
++    if (automatic_authority) {
++      auto document = web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
++      const bool authorized = std::move(automatic_authority).Run();
++      // The authority callback may retire its document/owner synchronously.
++      if (!document.AsRenderFrameHostIfValid())
++        return PictureInPictureResult::kNotSupported;
++      if (!authorized) {
++        is_immersive_ = false;
++        return PictureInPictureResult::kNotSupported;
++      }
++    }
+     base::WeakPtr<WebContents> weak_web_contents = web_contents()->GetWeakPtr();
+     result = GetWebContentsImpl()->EnterPictureInPicture();
+     if (!weak_web_contents) {

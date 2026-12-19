@@ -1,0 +1,591 @@
+diff --git a/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc b/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc
+index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d282538f49e 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc
+@@ -4,23 +4,48 @@
+ 
+ #include "chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.h"
+ 
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "extensions/common/constants.h"
++#include "components/tabs/public/split_tab_data.h"
++#include "ui/display/screen.h"
++#include "ui/gfx/animation/animation.h"
++#include "ui/views/animation/animation_builder.h"
++#include "ui/views/animation/ink_drop.h"
++#include "ui/views/event_monitor.h"
++#include "ui/views/widget/widget.h"
++#include "ui/base/cursor/cursor.h"
++#include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
++
+ #include <optional>
+ 
+ #include "base/functional/bind.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
++#include "base/strings/string_split.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/favicon/favicon_utils.h"
+ #include "chrome/browser/search/search.h"
++#include "chrome/browser/profiles/profile.h"
++#include "components/omnibox/browser/omnibox_prefs.h"
++#include "components/prefs/pref_service.h"
+ #include "chrome/browser/ui/tab_ui_helper.h"
+ #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
+ #include "chrome/browser/ui/tabs/alert/tab_alert_icon.h"
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/contents_container_outline.h"
++#include "chrome/browser/ui/views/frame/aux_element_pick.h"
++#include "chrome/browser/ui/views/frame/aux_split_commands.h"
++#include "chrome/browser/ui/aux_preview/aux_ghost.h"
++#include "components/vector_icons/vector_icons.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#include "chrome/browser/ui/views/frame/contents_container_view.h"
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+ #include "chrome/browser/ui/views/frame/themed_background.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -36,9 +61,12 @@
+ #include "ui/compositor/layer.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/image/image_skia_operations.h"
++#include "ui/gfx/vector_icon_types.h"
+ #include "ui/views/background.h"
++#include "ui/views/border.h"
+ #include "ui/views/controls/button/image_button.h"
+ #include "ui/views/controls/button/image_button_factory.h"
++#include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/controls/image_view.h"
+ #include "ui/views/controls/label.h"
+@@ -48,7 +76,12 @@
+ #include "url/url_constants.h"
+ 
+ namespace {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_ghost_icons.inc"
++#endif
++#if !(BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC))
+ constexpr int kMiniToolbarContentPadding = 4;
++#endif
+ constexpr int kMiniToolbarDomainMaxWidth = 140;
+ 
+ tabs::TabInterface* GetTabInterface(content::WebContents* web_contents) {
+@@ -100,6 +133,9 @@ MultiContentsViewMiniToolbar::MultiContentsViewMiniToolbar(
+           .WithOrder(4));
+   domain_label_->SetMaximumWidthSingleLine(kMiniToolbarDomainMaxWidth);
+   domain_label_->SetElideBehavior(gfx::ELIDE_HEAD);
++  // The label and favicon are the pane grip. Leave all action buttons live.
++  domain_label_->SetCanProcessEventsWithinSubtree(false);
++  favicon_->SetCanProcessEventsWithinSubtree(false);
+   domain_label_->SetSubpixelRenderingEnabled(false);
+   domain_label_->SetEnabledColor(kColorMultiContentsViewMiniToolbarForeground);
+   domain_label_->SetBackgroundColor(kColorToolbar);
+@@ -121,6 +157,113 @@ MultiContentsViewMiniToolbar::MultiContentsViewMiniToolbar(
+                                views::MaximumFlexSizeRule::kPreferred)
+           .WithOrder(1));
+   views::InstallCircleHighlightPathGenerator(close_button_);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Whisper-minimal monochrome Ghost mark at the leading edge of Ghost split
++  // panes; stays visible as a compact 24x24 pill when the pointer isn't near
++  // the top so the Ghost pane is always recognizable without visual clutter.
++  aux_ghost_badge_ = AddChildViewAt(
++      std::make_unique<views::ImageView>(ui::ImageModel::FromVectorIcon(
++          kGhostIcon, kColorMultiContentsViewMiniToolbarForeground, 14)),
++      0);
++  aux_ghost_badge_->SetPreferredSize(gfx::Size(24, 24));
++  aux_ghost_badge_->SetImageSize(gfx::Size(14, 14));
++  SetAccessibleNameAndTooltip(aux_ghost_badge_, IDS_AUX_GHOST_PANE_BADGE);
++  aux_ghost_badge_->SetVisible(false);
++
++  // "Open normally" promotion action shown on hover on Ghost split panes.
++  aux_open_normally_button_ = AddChildViewAt(
++      std::make_unique<views::LabelButton>(
++          base::BindRepeating(
++              [](MultiContentsViewMiniToolbar* toolbar) {
++                if (auto* tab = GetTabInterface(toolbar->web_contents_)) {
++                  aux::preview::OpenGhostNormally(tab);
++                }
++              },
++              base::Unretained(this)),
++          l10n_util::GetStringUTF16(IDS_AUX_GHOST_OPEN_NORMALLY)),
++      GetIndexOf(close_button_).value());
++  aux_open_normally_button_->SetMinSize(gfx::Size(0, 24));
++  aux_open_normally_button_->SetMaxSize(gfx::Size(0, 24));
++  aux_open_normally_button_->SetBorder(
++      views::CreateEmptyBorder(gfx::Insets::VH(0, 6)));
++  aux_open_normally_button_->SetTextColor(
++      views::Button::STATE_NORMAL, kColorMultiContentsViewMiniToolbarForeground);
++  aux_open_normally_button_->SetTextColor(
++      views::Button::STATE_HOVERED, kColorMultiContentsViewMiniToolbarForeground);
++  aux_open_normally_button_->SetTextColor(
++      views::Button::STATE_PRESSED, kColorMultiContentsViewMiniToolbarForeground);
++  aux_open_normally_button_->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
++                               views::MaximumFlexSizeRule::kPreferred)
++          .WithOrder(1));
++  views::InstallRoundRectHighlightPathGenerator(aux_open_normally_button_,
++                                                gfx::Insets(), 6);
++  views::InkDrop::Get(aux_open_normally_button_)
++      ->SetMode(views::InkDropHost::InkDropMode::ON);
++  aux_open_normally_button_->SetHasInkDropActionOnClick(true);
++  views::InkDrop::Get(aux_open_normally_button_)
++      ->SetBaseColor(kColorMultiContentsViewMiniToolbarForeground);
++  aux_open_normally_button_->SetVisible(false);
++
++  // Pick an element on the page for the chat beside it, before the close button.
++  aux_pick_button_ = AddChildViewAt(
++      views::CreateVectorImageButtonWithNativeTheme(
++          base::BindRepeating(
++              [](MultiContentsViewMiniToolbar* toolbar) {
++                if (toolbar->web_contents_) aux::PickElementIn(*toolbar->web_contents_);
++              },
++              base::Unretained(this)),
++          vector_icons::kAdsClickIcon, 14, kColorMultiContentsViewMiniToolbarForeground),
++      GetIndexOf(close_button_).value());
++  SetAccessibleNameAndTooltip(aux_pick_button_, IDS_AUX_PICK_ELEMENT);
++  aux_pick_button_->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
++                               views::MaximumFlexSizeRule::kPreferred)
++          .WithOrder(1));
++  views::InstallCircleHighlightPathGenerator(aux_pick_button_);
++  aux_pick_button_->SetVisible(false);
++  // Undo split: the pane's tab and its partner go back to two tabs.
++  aux_unsplit_button_ = AddChildViewAt(
++      views::CreateVectorImageButtonWithNativeTheme(
++          base::BindRepeating(
++              [](MultiContentsViewMiniToolbar* toolbar) {
++                auto* tab = toolbar->web_contents_
++                                ? tabs::TabInterface::MaybeGetFromContents(toolbar->web_contents_.get())
++                                : nullptr;
++                if (tab && tab->IsSplit())
++                  toolbar->browser_view_->browser()->GetTabStripModel()->RemoveSplit(*tab->GetSplit());
++              },
++              base::Unretained(this)),
++          kSplitSceneIcon, 14, kColorMultiContentsViewMiniToolbarForeground),
++      GetIndexOf(close_button_).value());
++  SetAccessibleNameAndTooltip(aux_unsplit_button_, IDS_AUX_ORG_UNDO_SPLIT);
++  aux_unsplit_button_->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
++                               views::MaximumFlexSizeRule::kPreferred)
++          .WithOrder(1));
++  views::InstallCircleHighlightPathGenerator(aux_unsplit_button_);
++  // Give each glyph the same slot, including the favicon when there is no domain.
++  constexpr gfx::Size kControlSize(24, 24);
++  favicon_->SetPreferredSize(kControlSize);
++  // The favicon is drawn at one size whatever the page supplies. An image
++  // view centers its image when its bounds change, by the size it then has:
++  // left to the image's own size, a slot laid out before the favicon arrived
++  // kept the empty image's origin, the slot's center, and the favicon drew
++  // from there, down and right over the start of the domain.
++  favicon_->SetImageSize(gfx::Size(16, 16));
++  alert_state_indicator_->SetPreferredSize(kControlSize);
++  for (auto* button : {close_button_.get(), aux_pick_button_.get(), aux_unsplit_button_.get()}) {
++    button->SetPreferredSize(kControlSize);
++    // The same button the address field holds: a 24pt slot, rounded 6.
++    views::InstallRoundRectHighlightPathGenerator(button, gfx::Insets(), 6);
++  }
++  static_cast<views::FlexLayout*>(GetLayoutManager())
++      ->SetDefault(views::kMarginsKey, gfx::Insets::VH(0, 2))
++      .SetInteriorMargin(gfx::Insets(4));
++#endif
+ 
+   web_contents_attached_subscription_ =
+       web_view->AddWebContentsAttachedCallback(
+@@ -138,19 +281,25 @@ MultiContentsViewMiniToolbar::~MultiContentsViewMiniToolbar() = default;
+ 
+ void MultiContentsViewMiniToolbar::UpdateState(bool is_active,
+                                                bool is_highlighted) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Group the pane's favicon, domain and close button in the floating control.
++  aux_in_split_ = true;
++  UpdateAuxGhostControls();
++  UpdateAuxReveal();
++#else
+   const int contents_container_outline_thickness =
+       ContentsContainerOutline::GetThickness(is_highlighted);
+ 
+   gfx::Insets kInactiveInteriorMargins = gfx::Insets::TLBR(
+-      ContentsContainerOutline::kCornerRadius + kMiniToolbarContentPadding,
+-      ContentsContainerOutline::kCornerRadius * 2,
++      ContentsContainerOutline::CornerRadius() + kMiniToolbarContentPadding,
++      ContentsContainerOutline::CornerRadius() * 2,
+       contents_container_outline_thickness,
+       contents_container_outline_thickness);
+ 
+   // Reduce the margins in the case of showing only the close button.
+   gfx::Insets kActiveInteriorMargins = gfx::Insets::TLBR(
+-      ContentsContainerOutline::kCornerRadius + kMiniToolbarContentPadding,
+-      ContentsContainerOutline::kCornerRadius + kMiniToolbarContentPadding,
++      ContentsContainerOutline::CornerRadius() + kMiniToolbarContentPadding,
++      ContentsContainerOutline::CornerRadius() + kMiniToolbarContentPadding,
+       contents_container_outline_thickness,
+       contents_container_outline_thickness);
+ 
+@@ -163,8 +312,253 @@ void MultiContentsViewMiniToolbar::UpdateState(bool is_active,
+   favicon_->SetVisible(!is_active);
+   domain_label_->SetVisible(!is_active);
+   alert_state_indicator_->SetVisible(!is_active);
++#endif
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void MultiContentsViewMiniToolbar::AddedToWidget() {
++  aux_pointer_monitor_ = views::EventMonitor::CreateWindowMonitor(
++      this, GetWidget()->GetNativeWindow(),
++      {ui::EventType::kMouseMoved, ui::EventType::kMouseExited,
++       ui::EventType::kMouseDragged});
++}
++
++void MultiContentsViewMiniToolbar::RemovedFromWidget() {
++  aux_press_.reset();
++  aux_pane_drag_ = false;
++  aux_drop_preview_.reset();
++  aux_pointer_monitor_.reset();
++}
++
++void MultiContentsViewMiniToolbar::LeaveAuxSplit() {
++  aux_press_.reset();
++  aux_pane_drag_ = false;
++  aux_drop_preview_.reset();
++  aux_in_split_ = false;
++  aux_revealed_ = false;
++  if (layer()) layer()->SetOpacity(1.f);
++  SetVisible(false);
++}
++
++void MultiContentsViewMiniToolbar::OnEvent(const ui::Event& event) {
++  UpdateAuxReveal(&event);
++}
++
++void MultiContentsViewMiniToolbar::UpdateAuxReveal(const ui::Event* event) {
++  // The window monitor sees the drag before the view does. Hold the grip
++  // from mouse down, even when the first drag event clears the reveal band.
++  if (aux_press_) return;
++  auto* pane = parent();
++  const bool ghost = IsAuxGhostPane();
++  bool reveal = false;
++  if (aux_in_split_ && pane && pane->GetWidget()) {
++    gfx::Point point;
++    if (event && event->IsLocatedEvent()) {
++      point = event->AsLocatedEvent()->root_location();
++      views::View::ConvertPointToTarget(pane->GetWidget()->GetRootView(), pane, &point);
++    } else {
++      point = display::Screen::Get()->GetCursorScreenPoint();
++      views::View::ConvertPointFromScreen(pane, &point);
++    }
++    const int band = std::max(kAuxRevealHeight, bounds().bottom() + 4);
++    reveal = pane->GetLocalBounds().Contains(point) && point.y() < band;
++  }
++  if (aux_revealed_ == reveal && (!reveal || GetVisible())) {
++    if (ghost && aux_in_split_ && !GetVisible()) {
++      UpdateAuxGhostControls();
++      if (layer()) layer()->SetOpacity(1.f);
++      SetVisible(true);
++      if (pane) pane->InvalidateLayout();
++    }
++    return;
++  }
++  aux_revealed_ = reveal;
++  UpdateAuxGhostControls();
++  if (reveal) {
++    // Whether an agent took the page over is read as the pill appears.
++    UpdateAuxPick();
++    SetVisible(true);
++  }
++  if (pane)
++    pane->InvalidateLayout();
++  if (ghost && aux_in_split_) {
++    // Ghost panes stay visible as a quiet 24x24 icon at rest and expand on
++    // hover — never fade out completely.
++    if (layer()) layer()->SetOpacity(1.f);
++    SetVisible(true);
++    return;
++  }
++  if (!gfx::Animation::ShouldRenderRichAnimation() ||
++      gfx::Animation::PrefersReducedMotion()) {
++    layer()->SetOpacity(1.f);
++    SetVisible(reveal);
++    return;
++  }
++  views::AnimationBuilder()
++      .SetPreemptionStrategy(ui::LayerAnimator::IMMEDIATELY_ANIMATE_TO_NEW_TARGET)
++      .OnEnded(base::BindOnce(
++          [](MultiContentsViewMiniToolbar* toolbar) {
++            if (!toolbar->aux_revealed_ &&
++                !(toolbar->aux_in_split_ && toolbar->IsAuxGhostPane())) {
++              toolbar->SetVisible(false);
++            }
++          },
++          base::Unretained(this)))
++      .Once()
++      .SetDuration(base::Milliseconds(120))
++      .SetOpacity(this, reveal ? 1.f : 0.f);
++}
++
++bool MultiContentsViewMiniToolbar::IsAuxGhostPane() const {
++  return web_contents_ && aux::ghost::IsGhost(web_contents_);
+ }
+ 
++void MultiContentsViewMiniToolbar::UpdateAuxGhostControls() {
++  const bool ghost = IsAuxGhostPane();
++  const bool expanded = !ghost || aux_revealed_;
++  if (aux_ghost_badge_) {
++    aux_ghost_badge_->SetVisible(ghost && aux_in_split_);
++  }
++  if (aux_open_normally_button_) {
++    auto* tab = GetTabInterface(web_contents_);
++    aux_open_normally_button_->SetVisible(
++        ghost && aux_in_split_ && aux_revealed_ && tab &&
++        aux::preview::CanOpenGhostNormally(*tab));
++  }
++  favicon_->SetVisible(expanded);
++  domain_label_->SetVisible(expanded && !domain_label_->GetText().empty());
++  if (alert_state_indicator_) {
++    alert_state_indicator_->SetVisible(aux_has_alert_ && expanded);
++  }
++  if (aux_pick_button_ && !expanded) {
++    aux_pick_button_->SetVisible(false);
++  }
++  if (aux_unsplit_button_) {
++    aux_unsplit_button_->SetVisible(expanded);
++  }
++  close_button_->SetVisible(expanded);
++  InvalidateLayout();
++}
++
++bool MultiContentsViewMiniToolbar::OnMousePressed(const ui::MouseEvent& event) {
++  if (!aux_in_split_ || !event.IsOnlyLeftMouseButton())
++    return false;
++  aux_press_ = event.location();
++  aux_pane_drag_ = false;
++  return true;
++}
++
++void MultiContentsViewMiniToolbar::UpdateAuxPick() {
++  const bool pick = web_contents_ && aux::CanPickElementIn(*web_contents_);
++  if (aux_pick_button_->GetVisible() == pick)
++    return;
++  aux_pick_button_->SetVisible(pick);
++  InvalidateLayout();
++}
++
++bool MultiContentsViewMiniToolbar::OnMouseDragged(const ui::MouseEvent& event) {
++  if (!aux_press_) return false;
++  aux_pane_drag_ |= (event.location() - *aux_press_).LengthSquared() >=
++      aux::frame_metrics::kDragThreshold * aux::frame_metrics::kDragThreshold;
++  if (aux_pane_drag_) UpdatePaneDrop(event, false);
++  return true;
++}
++
++void MultiContentsViewMiniToolbar::OnMouseReleased(const ui::MouseEvent& event) {
++  aux_press_.reset();
++  const bool drop = std::exchange(aux_pane_drag_, false);
++  aux_drop_preview_.reset();
++  UpdateAuxReveal();
++  if (drop) UpdatePaneDrop(event, true);
++}
++
++void MultiContentsViewMiniToolbar::OnMouseCaptureLost() {
++  aux_press_.reset();
++  aux_pane_drag_ = false;
++  aux_drop_preview_.reset();
++  UpdateAuxReveal();
++}
++
++ui::Cursor MultiContentsViewMiniToolbar::GetCursor(const ui::MouseEvent& event) {
++  return ui::Cursor(aux_pane_drag_ ? ui::mojom::CursorType::kGrabbing : ui::mojom::CursorType::kGrab);
++}
++
++void MultiContentsViewMiniToolbar::UpdatePaneDrop(const ui::MouseEvent& event, bool commit) {
++  auto* panes = browser_view_->multi_contents_view();
++  auto* source = GetTabInterface(web_contents_);
++  if (!panes || !source || !source->IsSplit()) {
++    aux_drop_preview_.reset();
++    return;
++  }
++  auto point = event.location();
++  views::View::ConvertPointToTarget(this, panes, &point);
++  auto* target = GetTabInterface(panes->GetAuxSplitDropContents(point));
++  auto* browser = source->GetBrowserWindowInterface();
++  if (!browser || !target || source == target || source->GetSplit() != target->GetSplit()) {
++    aux_drop_preview_.reset();
++    return;
++  }
++  gfx::Rect bounds = panes->GetAuxSplitDropTarget(point);
++  const auto drop = aux::SplitDropAt(bounds, point, true);
++  if (commit) {
++    aux::PlaceSplitPane(*browser, source, target, drop);
++    return;
++  }
++  if (!drop.swap)
++    bounds = panes->GetAuxSplitDropBounds(drop.before, point, drop.stacked);
++  bounds.Inset(6);
++  if (bounds.IsEmpty() || !GetWidget()) return;
++  views::View::ConvertRectToScreen(panes, &bounds);
++  if (!aux_drop_preview_) {
++    const bool dark = GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++    const SkColor accent = aux::SplitDropAccent(*browser, dark);
++    views::Widget::InitParams params(views::Widget::InitParams::CLIENT_OWNS_WIDGET,
++                                     views::Widget::InitParams::TYPE_POPUP);
++    params.parent = GetWidget()->GetNativeView();
++    params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
++    params.activatable = views::Widget::InitParams::Activatable::kNo;
++    params.accept_events = false;
++    params.shadow_type = views::Widget::InitParams::ShadowType::kNone;
++    params.name = "AuxPanePlacement";
++    params.bounds = bounds;
++    aux_drop_preview_ = std::make_unique<views::Widget>();
++    aux_drop_preview_->Init(std::move(params));
++    auto* zone = aux_drop_preview_->SetContentsView(std::make_unique<views::View>());
++    zone->SetBackground(views::CreateRoundedRectBackground(SkColorSetA(accent, 0x39), 12));
++    zone->SetBorder(views::CreateRoundedRectBorder(2, 12, SkColorSetA(accent, 0xdc)));
++    if (!gfx::Animation::PrefersReducedMotion()) {
++      zone->SetPaintToLayer();
++      zone->layer()->SetFillsBoundsOpaquely(false);
++      zone->layer()->SetOpacity(0);
++      views::AnimationBuilder().Once().SetDuration(base::Milliseconds(110))
++          .SetOpacity(zone, 1.f, gfx::Tween::EASE_OUT);
++    }
++    aux_drop_preview_->ShowInactive();
++  }
++  if (aux_drop_preview_->GetWindowBoundsInScreen() != bounds)
++    aux_drop_preview_->SetBounds(bounds);
++}
++#else
++void MultiContentsViewMiniToolbar::AddedToWidget() {}
++void MultiContentsViewMiniToolbar::RemovedFromWidget() {}
++void MultiContentsViewMiniToolbar::OnEvent(const ui::Event& event) {}
++void MultiContentsViewMiniToolbar::UpdateAuxReveal(const ui::Event*) {}
++void MultiContentsViewMiniToolbar::UpdateAuxPick() {}
++void MultiContentsViewMiniToolbar::UpdateAuxGhostControls() {}
++bool MultiContentsViewMiniToolbar::IsAuxGhostPane() const { return false; }
++bool MultiContentsViewMiniToolbar::OnMousePressed(const ui::MouseEvent& event) {
++  return false;
++}
++bool MultiContentsViewMiniToolbar::OnMouseDragged(const ui::MouseEvent& event) {
++  return false;
++}
++void MultiContentsViewMiniToolbar::OnMouseReleased(const ui::MouseEvent& event) {}
++void MultiContentsViewMiniToolbar::OnMouseCaptureLost() {}
++ui::Cursor MultiContentsViewMiniToolbar::GetCursor(const ui::MouseEvent& event) {
++  return views::View::GetCursor(event);
++}
++#endif
++
+ void MultiContentsViewMiniToolbar::UpdateContents() {
+   auto* const interface = GetTabInterface(web_contents_);
+   if (!interface) {
+@@ -178,10 +572,24 @@ void MultiContentsViewMiniToolbar::UpdateContents() {
+     domain_url = tab_ui_helper->GetLastCommittedURL();
+   }
+ 
+-  // Create the formatted domain, this will match the hover card domain.
++  // Display the domain as the pane label and keep the full address accessible.
+   std::u16string domain;
+   if (IsNTP(domain_url)) {
+     domain = u"";
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  } else if (domain_url.SchemeIs(extensions::kExtensionScheme) &&
++             domain_url.host() == aux::kAgentExtensionId) {
++    // Show the localized terminal title on its grip. Keep other Aux
++    // panes compact and avoid exposing private chat names on hover.
++    const auto parts = base::SplitStringPiece(
++        domain_url.ref(), "/", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
++    const bool terminal = domain_url.path() == "/aux-app.html" &&
++                          parts.size() == 4 && parts[0] == "u" &&
++                          parts[2] == "terminal";
++    domain = terminal && !web_contents_->GetTitle().empty()
++                 ? web_contents_->GetTitle()
++                 : u"Aux";
++#endif
+   } else if (domain_url.SchemeIsFile()) {
+     domain = l10n_util::GetStringUTF16(IDS_HOVER_CARD_FILE_URL_SOURCE);
+   } else if (domain_url.SchemeIsBlob()) {
+@@ -200,12 +608,23 @@ void MultiContentsViewMiniToolbar::UpdateContents() {
+         base::UnescapeRule::SPACES, nullptr, nullptr, nullptr);
+   }
+   domain_label_->SetText(domain);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  domain_label_->SetVisible(!domain.empty());
++#endif
+   domain_label_->SetElideBehavior(domain_url.IsStandard() &&
+                                           !domain_url.SchemeIsFile() &&
+                                           !domain_url.SchemeIsFileSystem()
+                                       ? gfx::ELIDE_HEAD
+                                       : gfx::ELIDE_TAIL);
+-  domain_label_->SetCustomTooltipText(base::ASCIIToUTF16(domain_url.spec()));
++  // The native tooltip reveals the complete address, without credentials;
++  // activating this pane exposes its real omnibox.
++  domain_label_->SetCustomTooltipText(url_formatter::FormatUrl(domain_url,
++      url_formatter::kFormatUrlOmitUsernamePassword,
++      base::UnescapeRule::SPACES, nullptr, nullptr, nullptr));
++  UpdateAuxPick();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  UpdateAuxGhostControls();
++#endif
+ 
+   UpdateFavicon(tab_ui_helper);
+ }
+@@ -218,6 +637,8 @@ void MultiContentsViewMiniToolbar::UpdateWebContents(views::WebView* web_view) {
+ }
+ 
+ void MultiContentsViewMiniToolbar::ClearWebContents(views::WebView*) {
++  full_url_preferences_.Reset();
++  tab_ui_updated_subscription_.reset();
+   tab_alert_status_subscription_.reset();
+   OnAlertStatusIndicatorChanged(std::nullopt);
+   web_contents_ = nullptr;
+@@ -244,6 +665,17 @@ void MultiContentsViewMiniToolbar::OnThemeChanged() {
+ }
+ 
+ void MultiContentsViewMiniToolbar::RegisterTabSubscriptions() {
++  full_url_preferences_.Reset();
++  if (web_contents_) {
++    auto* profile = Profile::FromBrowserContext(web_contents_->GetBrowserContext());
++    auto* preferences = profile ? profile->GetPrefs() : nullptr;
++    if (preferences && preferences->FindPreference(omnibox::kPreventUrlElisionsInOmnibox)) {
++      full_url_preferences_.Init(preferences);
++      full_url_preferences_.Add(omnibox::kPreventUrlElisionsInOmnibox,
++          base::BindRepeating(&MultiContentsViewMiniToolbar::UpdateContents,
++                              base::Unretained(this)));
++    }
++  }
+   if (auto* interface = GetTabInterface(web_contents_)) {
+     auto* tab_alert_controller = tabs::TabAlertController::From(interface);
+     OnAlertStatusIndicatorChanged(tab_alert_controller->GetAlertToShow());
+@@ -261,12 +693,23 @@ void MultiContentsViewMiniToolbar::RegisterTabSubscriptions() {
+ 
+ void MultiContentsViewMiniToolbar::OnAlertStatusIndicatorChanged(
+     std::optional<tabs::TabAlert> new_alert) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux_has_alert_ = new_alert.has_value();
++  alert_state_indicator_->SetVisible(aux_has_alert_ &&
++                                     (!IsAuxGhostPane() || aux_revealed_));
++#endif
+   if (new_alert.has_value()) {
+     ui::ColorId color = GetColorProvider() ? tabs::GetAlertIndicatorColor(
+                                                  new_alert.value(), true, true)
+                                            : gfx::kPlaceholderColor;
+-    alert_state_indicator_->SetImage(
+-        tabs::GetAlertImageModel(new_alert.value(), color));
++    const ui::ImageModel alert_image =
++        tabs::GetAlertImageModel(new_alert.value(), color);
++    alert_state_indicator_->SetImage(alert_image);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // Its slot keeps one size, so the glyph is centered again for each alert
++    // (the favicon's note in the constructor says why it isn't otherwise).
++    alert_state_indicator_->SetImageSize(alert_image.Size());
++#endif
+     alert_state_indicator_->SetTooltipText(
+         tabs::TabAlertController::GetTabAlertStateText(new_alert.value()));
+   } else {

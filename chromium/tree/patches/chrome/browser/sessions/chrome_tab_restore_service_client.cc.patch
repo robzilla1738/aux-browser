@@ -1,0 +1,69 @@
+diff --git a/chrome/browser/sessions/chrome_tab_restore_service_client.cc b/chrome/browser/sessions/chrome_tab_restore_service_client.cc
+index 70e4f616b80ed419998f05740689509cdda13e04..b3cbd53bb9eab4787e29807c668265ccaece1d8a 100644
+--- a/chrome/browser/sessions/chrome_tab_restore_service_client.cc
++++ b/chrome/browser/sessions/chrome_tab_restore_service_client.cc
+@@ -6,6 +6,11 @@
+ 
+ #include "base/functional/bind.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#include "content/public/browser/web_contents.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/session_common_utils.h"
+ #include "chrome/common/url_constants.h"
+@@ -65,8 +70,16 @@ ChromeTabRestoreServiceClient::FindLiveTabContextForTab(
+   return AndroidLiveTabContext::FindContextForWebContents(
+       &static_cast<const sessions::ContentLiveTab*>(tab)->GetWebContents());
+ #else
+-  return BrowserLiveTabContext::FindContextForWebContents(
+-      &static_cast<const sessions::ContentLiveTab*>(tab)->GetWebContents());
++  auto& contents =
++      static_cast<const sessions::ContentLiveTab*>(tab)->GetWebContents();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The LiveTab interface exposes const WebContents; Chromium's context query
++  // lacks a const overload. This query does not mutate the tab or its context.
++  if (const_cast<content::WebContents&>(contents).GetBrowserContext() != profile_) {
++    return nullptr;
++  }
++#endif
++  return BrowserLiveTabContext::FindContextForWebContents(&contents);
+ #endif
+ }
+ 
+@@ -74,9 +87,14 @@ sessions::LiveTabContext*
+ ChromeTabRestoreServiceClient::FindLiveTabContextWithID(SessionID desired_id) {
+ #if BUILDFLAG(IS_ANDROID)
+   return AndroidLiveTabContext::FindContextWithID(desired_id, profile_);
++#else
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return BrowserLiveTabContext::FindContextWithIDForAuxProfile(desired_id,
++                                                            profile_);
+ #else
+   return BrowserLiveTabContext::FindContextWithID(desired_id);
+ #endif
++#endif
+ }
+ 
+ sessions::LiveTabContext*
+@@ -105,6 +123,18 @@ std::string ChromeTabRestoreServiceClient::GetExtensionAppIDForTab(
+   return app_id;
+ }
+ 
++bool ChromeTabRestoreServiceClient::ShouldTrackLiveTab(sessions::LiveTab* tab) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is never recorded in Recently Closed: reopened, it would come back
++  // on its Space's own partition, signed in.
++  if (aux::ghost::IsGhost(
++          &static_cast<sessions::ContentLiveTab*>(tab)->GetWebContents())) {
++    return false;
++  }
++#endif
++  return true;
++}
++
+ base::FilePath ChromeTabRestoreServiceClient::GetPathToSaveTo() {
+   return profile_->GetPath();
+ }

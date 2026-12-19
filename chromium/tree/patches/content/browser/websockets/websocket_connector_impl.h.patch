@@ -1,0 +1,35 @@
+diff --git a/content/browser/websockets/websocket_connector_impl.h b/content/browser/websockets/websocket_connector_impl.h
+index 96bd51aaa9d8e731f4e72a822fe32c502cd2eed4..801457757e4074cb4cd6cb280e20ab5b859c77f9 100644
+--- a/content/browser/websockets/websocket_connector_impl.h
++++ b/content/browser/websockets/websocket_connector_impl.h
+@@ -9,6 +9,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/memory/weak_ptr.h"
+ #include "base/unguessable_token.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/global_routing_id.h"
+@@ -59,6 +60,14 @@ class WebSocketConnectorImpl final : public blink::mojom::WebSocketConnector {
+       network::mojom::IPAddressSpace target_address_space) override;
+ 
+  private:
++  void ConnectAfterCheck(
++      const GURL& url,
++      const std::vector<std::string>& requested_protocols,
++      const std::optional<std::string>& user_agent,
++      mojo::PendingRemote<network::mojom::WebSocketHandshakeClient> handshake_client,
++      const std::optional<base::UnguessableToken>& throttling_profile_id,
++      network::mojom::IPAddressSpace target_address_space,
++      content::ContentBrowserClient::WebSocketOptions options);
+   static void ConnectCalledByContentBrowserClient(
+       const std::vector<std::string>& requested_protocols,
+       net::StorageAccessApiStatus storage_access_api_status,
+@@ -89,6 +98,7 @@ class WebSocketConnectorImpl final : public blink::mojom::WebSocketConnector {
+   const net::StorageAccessApiStatus storage_access_api_status_;
+   const base::UnguessableToken network_restrictions_id_;
+   const std::optional<base::UnguessableToken> devtools_worker_token_;
++  base::WeakPtrFactory<WebSocketConnectorImpl> weak_factory_{this};
+ };
+ 
+ }  // namespace content

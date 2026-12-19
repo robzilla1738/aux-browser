@@ -1,0 +1,49 @@
+diff --git a/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm b/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
+index 34b52a6fd0401a21886f5f6a8d00b1fc98522b67..dc151048d1e27d35d50472dd0d3261786aef0a4d 100644
+--- a/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
++++ b/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
+@@ -13,6 +13,7 @@
+ #include "base/auto_reset.h"
+ #include "base/check.h"
+ #include "base/feature_list.h"
++#include "build/build_config.h"
+ #include "chrome/browser/glic/widget/glic_widget.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -361,6 +362,16 @@ void ImmersiveModeControllerMac::OnViewBoundsChanged(
+     views::View* observed_view) {
+   gfx::Rect bounds = observed_view->bounds();
+   if (bounds.IsEmpty()) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // With navigation in the sidebar, a zero-height top container is a
++    // real layout. Send it so AppKit can release the old toolbar height.
++    if (bounds.width() > 0 && browser_view_->IsAuxSidebarNavigationHosted()) {
++      overlay_height_ = 0;
++      if (auto* window = GetNSWindowMojo()) {
++        window->OnTopContainerViewBoundsChanged(bounds);
++      }
++    }
++#endif
+     return;
+   }
+   overlay_height_ = bounds.height();
+@@ -377,7 +388,18 @@ void ImmersiveModeControllerMac::OnViewBoundsChanged(
+         new_size.width(), browser_view_->tab_strip_view()->height())));
+     overlay_height_ += tab_widget_height_;
+   }
+-  browser_view_->overlay_widget()->SetSize(bounds.size());
++  gfx::Size overlay_size = bounds.size();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (browser_view_->ShouldDrawVerticalTabStrip() &&
++      browser_view_->top_container()->parent() != browser_view_.get() &&
++      bounds.x() > 0) {
++    // An externally hosted top container keeps its horizontal sidebar inset.
++    // The overlay has no layout manager to adjust the origin, so its
++    // compositor must cover the child all the way to its right edge.
++    overlay_size.set_width(bounds.right());
++  }
++#endif
++  browser_view_->overlay_widget()->SetSize(overlay_size);
+   if (auto* window = GetNSWindowMojo()) {
+     window->OnTopContainerViewBoundsChanged(bounds);
+   }

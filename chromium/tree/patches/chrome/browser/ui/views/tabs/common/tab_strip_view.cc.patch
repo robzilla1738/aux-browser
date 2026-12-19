@@ -1,0 +1,394 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
+index 389a8bc29f9917bbdb638bbc579d5d2f3a9a5700..dabf979ae22088615bd96d271572759ed04bbe03 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
+@@ -37,6 +37,7 @@
+ #include "chrome/browser/ui/views/tabs/horizontal/tab_scroll_button_container.h"
+ #include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h"
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_scroll_bar.h"
++#include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_scroll_view.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/tabs/public/tab_collection_types.h"
+@@ -60,6 +61,31 @@
+ #include "ui/views/view_targeter_delegate.h"
+ #include "ui/views/view_utils.h"
+ 
++namespace {
++
++// In external scroll mode the strip's own scroll views stay hidden and inert;
++// the enclosing sidebar scroll view scrolls the tabs instead.
++void HideForExternalScroll(views::ScrollView* scroll_view) {
++  scroll_view->SetVerticalScrollBarMode(
++      views::ScrollView::ScrollBarMode::kDisabled);
++  scroll_view->SetHorizontalScrollBarMode(
++      views::ScrollView::ScrollBarMode::kDisabled);
++  scroll_view->SetVisible(false);
++}
++
++// Returns the nearest scroll view whose contents contain `view`.
++views::ScrollView* GetEnclosingScrollView(views::View* view) {
++  for (views::View* v = view; v; v = v->parent()) {
++    if (views::ScrollView* scroll_view =
++            views::ScrollView::GetScrollViewForContents(v)) {
++      return scroll_view;
++    }
++  }
++  return nullptr;
++}
++
++}  // namespace
++
+ // Excludes visible leading and seam overflow indicator opaque regions from
+ // scroll view hit-testing so events pass through to the overlapping view.
+ class TabStripView::ScrollViewTargeter : public views::ViewTargeterDelegate {
+@@ -224,9 +250,11 @@ class TabStripView::TargetViewsTracker : public views::ViewObserver {
+       observations_{this};
+ };
+ 
+-TabStripView::TabStripView(TabCollectionNode* collection_node)
++TabStripView::TabStripView(TabCollectionNode* collection_node,
++                           bool external_scroll)
+     : orientation_(collection_node->orientation()),
+       collection_node_(collection_node),
++      external_scroll_mode_(external_scroll),
+       are_separators_hidden_(ShouldHideSeparators()),
+       target_views_tracker_(
+           std::make_unique<TargetViewsTracker>(orientation_)) {
+@@ -252,10 +280,21 @@ TabStripView::TabStripView(TabCollectionNode* collection_node)
+   tabs_separator->SetInactiveColorId(kColorTabDividerFrameInactive);
+   tabs_separator_ = tabs_separator;
+ 
+-  unpinned_tabs_scroll_view_ = AddChildView(std::make_unique<views::ScrollView>(
+-      views::ScrollView::ScrollWithLayers::kEnabled));
++  if (orientation_ == TabStripOrientation::kVertical) {
++    unpinned_tabs_scroll_view_ =
++        AddChildView(std::make_unique<VerticalTabStripScrollView>());
++  } else {
++    unpinned_tabs_scroll_view_ =
++        AddChildView(std::make_unique<views::ScrollView>(
++            views::ScrollView::ScrollWithLayers::kEnabled));
++  }
+   SetScrollViewProperties(unpinned_tabs_scroll_view_);
+ 
++  if (external_scroll_mode_) {
++    HideForExternalScroll(pinned_tabs_scroll_view_);
++    HideForExternalScroll(unpinned_tabs_scroll_view_);
++  }
++
+   if (orientation_ == TabStripOrientation::kHorizontal) {
+     unpinned_tab_scroll_type_recorder_ =
+         std::make_unique<tabs::UnpinnedTabScrollTypeRecorder>(
+@@ -316,6 +355,69 @@ const TabStripCollectionController* TabStripView::GetController() const {
+   return collection_node_ ? collection_node_->GetController() : nullptr;
+ }
+ 
++void TabStripView::SetExternalScrollMode(bool external) {
++  if (external == external_scroll_mode_) {
++    return;
++  }
++  external_scroll_mode_ = external;
++  for (views::ScrollView* scroll_view :
++       {pinned_tabs_scroll_view_.get(), unpinned_tabs_scroll_view_.get()}) {
++    if (external) {
++      HideForExternalScroll(scroll_view);
++    } else {
++      // Back in charge of scrolling: show the scroll view with its normal
++      // overflow visuals and drop any request it was still serving.
++      scroll_view->SetVisible(true);
++      EnableOverflowVisuals(scroll_view);
++    }
++  }
++  InvalidateLayout();
++}
++
++void TabStripView::SetExternalParents(views::View* pinned_parent,
++                                      views::ScrollView* outer_scroll) {
++  external_pinned_parent_ = pinned_parent;
++  external_scroll_view_ = outer_scroll;
++
++  // Without a pinned parent the pinned container comes back to this view.
++  if (external_scroll_mode_ && pinned_tabs_container_view_) {
++    views::View* const pinned = pinned_tabs_container_view_;
++    views::View* const old_parent = pinned->parent();
++    views::View* const new_parent = pinned_parent ? pinned_parent : this;
++    if (old_parent != new_parent) {
++      new_parent->AddChildView(old_parent->RemoveChildViewT(pinned));
++    }
++    OrderExternalPinnedContainer();
++    new_parent->InvalidateLayout();
++  }
++  InvalidateLayout();
++}
++
++bool TabStripView::ContainsRepresentedTabView(const views::View* view) const {
++  // In external scroll mode the pinned container may live outside this view.
++  return view && (Contains(view) ||
++                  (external_scroll_mode_ && pinned_tabs_container_view_ &&
++                   pinned_tabs_container_view_->Contains(view)));
++}
++
++void TabStripView::OrderExternalPinnedContainer() {
++  if (!pinned_tabs_container_view_ || !external_pinned_parent_ ||
++      !external_scroll_view_ ||
++      pinned_tabs_container_view_->parent() != external_pinned_parent_) {
++    return;
++  }
++  // When the pinned container shares a parent with the scroll body, keep it
++  // ahead of the body.
++  const std::optional<size_t> scroll_index =
++      external_pinned_parent_->GetIndexOf(external_scroll_view_);
++  const std::optional<size_t> pinned_index =
++      external_pinned_parent_->GetIndexOf(pinned_tabs_container_view_);
++  if (scroll_index && pinned_index && *pinned_index > *scroll_index) {
++    external_pinned_parent_->ReorderChildView(pinned_tabs_container_view_,
++                                              *scroll_index);
++  }
++}
++
+ void TabStripView::Layout(PassKey) {
+   LayoutSuperclass<views::View>(this);
+   UpdateScrollViewLayers();
+@@ -435,7 +537,9 @@ void TabStripView::OnChildrenAdded(const tabs::TabCollectionNodes& handles) {
+     }
+   }
+ 
+-  if (last_new_tab) {
++  // A tab opened in the background of a shared sidebar leaves the reader's
++  // place alone; activating a tab still reveals it.
++  if (last_new_tab && !external_scroll_mode_) {
+     ScrollToFitTabs(active_tab, last_new_tab);
+   }
+ }
+@@ -560,12 +664,52 @@ void TabStripView::ScrollToFitTabs(const tabs::TabInterface* active_tab,
+ }
+ 
+ void TabStripView::ScrollToFitViews(views::View* view1, views::View* view2) {
+-  views::View* primary_view = (view1 && Contains(view1)) ? view1 : nullptr;
+-  views::View* secondary_view = (view2 && Contains(view2)) ? view2 : nullptr;
++  views::View* primary_view =
++      ContainsRepresentedTabView(view1) ? view1 : nullptr;
++  views::View* secondary_view =
++      ContainsRepresentedTabView(view2) ? view2 : nullptr;
+   if (!primary_view && !secondary_view) {
+     return;
+   }
+ 
++  if (external_scroll_mode_) {
++    // Each target scrolls in the scroll view that holds it: the sidebar body
++    // for tabs, and whatever scrolls the pinned tiles for those. A target with
++    // no scroll view around it is always in view and is dropped.
++    if (!target_views_tracker_->empty()) {
++      views::ScrollView* const old_first =
++          GetEnclosingScrollView(target_views_tracker_->primary_view());
++      views::ScrollView* const old_second =
++          GetEnclosingScrollView(target_views_tracker_->secondary_view());
++      if (old_first) {
++        EnableOverflowVisuals(old_first);
++      }
++      if (old_second && old_second != old_first) {
++        EnableOverflowVisuals(old_second);
++      }
++    }
++    target_views_tracker_->SetViews(primary_view, secondary_view);
++    views::ScrollView* const first = GetEnclosingScrollView(primary_view);
++    views::ScrollView* const second = GetEnclosingScrollView(secondary_view);
++    if (primary_view && !first) {
++      target_views_tracker_->RemoveView(primary_view);
++    }
++    if (secondary_view && !second) {
++      target_views_tracker_->RemoveView(secondary_view);
++    }
++    if (first) {
++      first->RegisterPostLayoutCallback(base::BindRepeating(
++          &TabStripView::EnsureViewsVisibleInViewportPostLayout,
++          weak_factory_.GetWeakPtr()));
++    }
++    if (second && second != first) {
++      second->RegisterPostLayoutCallback(base::BindRepeating(
++          &TabStripView::EnsureViewsVisibleInViewportPostLayout,
++          weak_factory_.GetWeakPtr()));
++    }
++    return;
++  }
++
+   // If a scroll request is active, restore normal overflow visuals and clear
+   // pending callbacks before servicing the new target views.
+   if (!target_views_tracker_->empty()) {
+@@ -595,12 +739,12 @@ void TabStripView::ScrollToFitViews(views::View* view1, views::View* view2) {
+   if (has_pinned) {
+     pinned_tabs_scroll_view_->RegisterPostLayoutCallback(base::BindRepeating(
+         &TabStripView::EnsureViewsVisibleInViewportPostLayout,
+-        base::Unretained(this)));
++        weak_factory_.GetWeakPtr()));
+   }
+   if (has_unpinned) {
+     unpinned_tabs_scroll_view_->RegisterPostLayoutCallback(base::BindRepeating(
+         &TabStripView::EnsureViewsVisibleInViewportPostLayout,
+-        base::Unretained(this)));
++        weak_factory_.GetWeakPtr()));
+   }
+ }
+ 
+@@ -621,7 +765,8 @@ void TabStripView::RecordMousePressedInTab() {
+ }
+ 
+ bool TabStripView::IsFocusInTabStrip() {
+-  return GetFocusManager() && Contains(GetFocusManager()->GetFocusedView());
++  return GetFocusManager() &&
++         ContainsRepresentedTabView(GetFocusManager()->GetFocusedView());
+ }
+ 
+ views::View* TabStripView::GetPrimaryScrollTargetForTesting() const {
+@@ -717,6 +862,42 @@ void TabStripView::SetIsAnimatingSize(bool is_animating) {
+ }
+ 
+ bool TabStripView::IsPositionInWindowCaption(const gfx::Point& point) {
++  // In external scroll mode the tab containers sit directly in this view (the
++  // pinned one may sit in the external pinned parent) rather than in scroll
++  // views, so hit them here first.
++  if (external_scroll_mode_) {
++    const auto hits = [this, &point](const views::View* view) {
++      if (!view || !view->GetVisible()) {
++        return false;
++      }
++      gfx::Point point_in_view = point;
++      ConvertPointToTarget(this, view, &point_in_view);
++      return view->HitTestPoint(point_in_view);
++    };
++    if (pinned_tabs_container_view_ &&
++        (pinned_tabs_container_view_->parent() == this ||
++         (external_pinned_parent_ && external_pinned_parent_->Contains(this) &&
++          pinned_tabs_container_view_->parent() == external_pinned_parent_)) &&
++        hits(pinned_tabs_container_view_)) {
++      return false;
++    }
++    // Tabs scrolled out of the external scroll body's viewport don't count,
++    // so a point over the header never lands on a hidden tab.
++    bool in_viewport = true;
++    if (external_scroll_view_) {
++      in_viewport =
++          external_scroll_view_->Contains(this) && hits(external_scroll_view_);
++      if (in_viewport && hits(external_scroll_view_->vertical_scroll_bar())) {
++        return false;
++      }
++    }
++    if (in_viewport && unpinned_tabs_container_view_ &&
++        unpinned_tabs_container_view_->parent() == this &&
++        hits(unpinned_tabs_container_view_)) {
++      return false;
++    }
++  }
++
+   for (views::View* child : children()) {
+     if (!child->GetVisible()) {
+       continue;
+@@ -774,6 +955,9 @@ views::View* TabStripView::AddScrollViewContents(
+                   &TabStripView::SchedulePaintPinnedTrailingSeparator,
+                   base::Unretained(this)));
+     }
++    if (external_scroll_mode_) {
++      return AddChildView(std::move(view));
++    }
+     return unpinned_tabs_scroll_view_->SetContents(std::move(view));
+   }
+   // `view` should only ever be UnpinnedTabContainerView or
+@@ -782,7 +966,15 @@ views::View* TabStripView::AddScrollViewContents(
+   CHECK(container);
+   CHECK(!pinned_tabs_container_view_);
+   pinned_tabs_container_view_ = container;
+-  return pinned_tabs_scroll_view_->SetContents(std::move(view));
++  container->SetTabStripViewOwner(this);
++  if (!external_scroll_mode_) {
++    return pinned_tabs_scroll_view_->SetContents(std::move(view));
++  }
++  views::View* const parent =
++      external_pinned_parent_ ? external_pinned_parent_.get() : this;
++  views::View* const added = parent->AddChildView(std::move(view));
++  OrderExternalPinnedContainer();
++  return added;
+ }
+ 
+ void TabStripView::RemoveScrollViewContents(views::View* view) {
+@@ -790,12 +982,24 @@ void TabStripView::RemoveScrollViewContents(views::View* view) {
+     CHECK_EQ(view, unpinned_tabs_container_view_);
+     unpinned_leading_edge_paint_scheduled_subscription_ = {};
+     unpinned_tabs_container_view_ = nullptr;
++    // In external scroll mode the container sits directly in this view.
++    if (external_scroll_mode_ && view->parent() == this) {
++      RemoveChildViewT(view);
++      return;
++    }
+     unpinned_tabs_scroll_view_->SetContents(nullptr);
+     return;
+   }
+   if (views::IsViewClass<PinnedTabContainerView>(view)) {
+     CHECK_EQ(view, pinned_tabs_container_view_);
++    pinned_tabs_container_view_->SetTabStripViewOwner(nullptr);
+     pinned_tabs_container_view_ = nullptr;
++    // In external scroll mode the container sits in this view or in the
++    // external pinned parent.
++    if (external_scroll_mode_ && view->parent()) {
++      view->parent()->RemoveChildViewT(view);
++      return;
++    }
+     pinned_tabs_scroll_view_->SetContents(nullptr);
+     return;
+   }
+@@ -876,6 +1080,8 @@ void TabStripView::SetScrollViewProperties(views::ScrollView* scroll_view) {
+ void TabStripView::ResetCollectionNode() {
+   unpinned_leading_edge_paint_scheduled_subscription_ = {};
+   collection_node_ = nullptr;
++  // Drop scroll requests still pending on a scroll view.
++  weak_factory_.InvalidateWeakPtrs();
+   if (tab_scroll_button_container_) {
+     tab_scroll_button_container_->SetScrollView(nullptr);
+   }
+@@ -912,7 +1118,11 @@ void TabStripView::EnsureViewsVisibleInViewportPostLayout(
+ 
+   for (views::View* view : {target_views_tracker_->primary_view(),
+                             target_views_tracker_->secondary_view()}) {
+-    if (view && Contains(view) && scroll_view->contents()->Contains(view)) {
++    // In a shared sidebar a Space's row can stand in for a hidden native tab;
++    // only a drawn view has bounds worth scrolling to.
++    if (ContainsRepresentedTabView(view) && scroll_view->contents() &&
++        scroll_view->contents()->Contains(view) &&
++        (!external_scroll_mode_ || view->IsDrawn())) {
+       gfx::Rect view_bounds = GetBoundsInScrollViewContents(view, scroll_view);
+       if (!has_valid_views) {
+         combined_bounds = view_bounds;
+@@ -930,6 +1140,16 @@ void TabStripView::EnsureViewsVisibleInViewportPostLayout(
+ 
+   const bool is_vertical = orientation_ == TabStripOrientation::kVertical;
+ 
++  // In a shared sidebar a new tab can be activated before its first layout.
++  // Its empty bounds would scroll to the top of the Tabs section, so wait for
++  // the next layout instead of scrolling or dropping the target.
++  if (external_scroll_mode_ && is_vertical && combined_bounds.IsEmpty()) {
++    scroll_view->RegisterPostLayoutCallback(base::BindRepeating(
++        &TabStripView::EnsureViewsVisibleInViewportPostLayout,
++        weak_factory_.GetWeakPtr()));
++    return;
++  }
++
+   // Handle the case where the scroll view is currently not in an overflow
+   // state. In such a case the tracked views will be visible in the scroll
+   // view's viewport without scrolling.
+@@ -945,7 +1165,7 @@ void TabStripView::EnsureViewsVisibleInViewportPostLayout(
+       DisableOverflowVisuals(scroll_view);
+       target_views_tracker_->SetOnReachedTargetSizeCallback(
+           base::BindOnce(&TabStripView::EnsureViewsVisibleInViewportPostLayout,
+-                         base::Unretained(this), scroll_view));
++                         weak_factory_.GetWeakPtr(), scroll_view));
+     } else {
+       // Always exit with overflow visuals enabled.
+       EnableOverflowVisuals(scroll_view);
+@@ -1008,7 +1228,7 @@ void TabStripView::EnsureViewsVisibleInViewportPostLayout(
+     scroll_view->ScrollByOffset(scroll_offset);
+     scroll_view->RegisterPostLayoutCallback(base::BindRepeating(
+         &TabStripView::EnsureViewsVisibleInViewportPostLayout,
+-        base::Unretained(this)));
++        weak_factory_.GetWeakPtr()));
+     scroll_view->InvalidateLayout();
+   } else {
+     // Request a final scroll to ensure the tracked views are moved beyond the

@@ -1,0 +1,284 @@
+diff --git a/chrome/browser/skills/skills_ui_window_controller.cc b/chrome/browser/skills/skills_ui_window_controller.cc
+index 8df5247805226ceecacd1e475da2714552ba81d6..7e2ba89796c8e8723b32782a3e422c4ed28b2ce6 100644
+--- a/chrome/browser/skills/skills_ui_window_controller.cc
++++ b/chrome/browser/skills/skills_ui_window_controller.cc
+@@ -2,8 +2,11 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/functional/callback_helpers.h"
+ #include "chrome/browser/skills/skills_ui_window_controller.h"
+ 
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/functional/bind.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+@@ -32,7 +35,12 @@ SkillsUiWindowController::SkillsUiWindowController(
+     : browser_window_interface_(browser_window_interface),
+       scoped_data_holder_(browser_window_interface->GetUnownedUserDataHost(),
+                           *this) {
+-  Profile* profile = browser_window_interface_->GetProfile();
++  BindProfileSources(browser_window_interface_->GetProfile());
++}
++
++void SkillsUiWindowController::BindProfileSources(Profile* profile) {
++  CHECK(pref_registrar_.IsEmpty());
++  CHECK(!identity_manager_observation_.IsObserving());
+   if (profile) {
+     pref_registrar_.Init(profile->GetPrefs());
+     pref_registrar_.Add(
+@@ -47,6 +55,91 @@ SkillsUiWindowController::SkillsUiWindowController(
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void SkillsUiWindowController::LeaveAuxMutation() {
++  CHECK(aux_callback_depth_ > 0);
++  --aux_callback_depth_;
++}
++
++bool SkillsUiWindowController::CanRebindForAuxProfileSwitch() const {
++  if (aux_profile_switch_prepared_ || aux_callback_depth_ ||
++      !pending_deletions_.empty() || !skills_v2_delete_callbacks_.empty() ||
++      From(browser_window_interface_) != this ||
++      browser_window_interface_->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
++      !browser_window_interface_->GetProfile()->IsRegularProfile()) {
++    return false;
++  }
++  if (auto* toast = ToastController::From(browser_window_interface_);
++      toast && toast->HasPendingToastWork()) {
++    return false;
++  }
++  auto* model = browser_window_interface_->GetTabStripModel();
++  if (!model) {
++    return false;
++  }
++  for (int i = 0; i < model->count(); ++i) {
++    if (auto* controller = SkillsUiTabControllerInterface::From(
++            model->GetTabAtIndex(i));
++        controller && controller->IsShowing()) {
++      return false;
++    }
++  }
++  return true;
++}
++
++void SkillsUiWindowController::PrepareForAuxProfileSwitch() {
++  CHECK(CanRebindForAuxProfileSwitch());
++  aux_switch_source_profile_ = browser_window_interface_->GetProfile();
++  aux_profile_switch_prepared_ = true;
++  identity_manager_observation_.Reset();
++  pref_registrar_.Reset();
++  // Cold boundary proves no live toast/deletion callback is being discarded.
++  // Only this controller's now-detached pref/identity private tasks are retired.
++  weak_factory_.InvalidateWeakPtrs();
++}
++
++void SkillsUiWindowController::RebindForAuxProfileSwitch(Profile* target_profile) {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(aux_switch_source_profile_);
++  CHECK(!aux_callback_depth_);
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  CHECK_EQ(browser_window_interface_->GetProfile(), target_profile);
++  CHECK(browser_window_interface_->GetTabStripModel()->empty());
++  CHECK(pending_deletions_.empty());
++  CHECK(skills_v2_delete_callbacks_.empty());
++  // These are UI action metadata, not saved Skill objects. A source toast must
++  // never later invoke/delete a same-ID object through target profile services.
++  last_saved_skill_id_.clear();
++  last_saved_skill_name_.clear();
++  last_saved_skill_icon_.clear();
++  last_deleted_skill_id_.clear();
++  action_clicked_ = false;
++  BindProfileSources(target_profile);
++  aux_switch_source_profile_ = nullptr;
++  aux_profile_switch_prepared_ = false;
++}
++
++void SkillsUiWindowController::AbortForAuxProfileSwitch(Profile* source_profile) {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(!aux_callback_depth_);
++  CHECK(aux_switch_source_profile_);
++  CHECK_EQ(source_profile, aux_switch_source_profile_);
++  CHECK_EQ(browser_window_interface_->GetProfile(), source_profile);
++  CHECK(pending_deletions_.empty());
++  CHECK(skills_v2_delete_callbacks_.empty());
++  auto* model = browser_window_interface_->GetTabStripModel();
++  CHECK(model);
++  for (int i = 0; i < model->count(); ++i) {
++    CHECK_EQ(model->GetWebContentsAt(i)->GetBrowserContext(), source_profile);
++  }
++  // Real source action metadata survives a failed pre-identity transfer.
++  BindProfileSources(source_profile);
++  aux_switch_source_profile_ = nullptr;
++  aux_profile_switch_prepared_ = false;
++}
++#endif
++
+ SkillsUiWindowController::~SkillsUiWindowController() {
+   if (!pending_deletions_.empty()) {
+     skills::SkillsService* skills_service = SkillsServiceFactory::GetForProfile(
+@@ -67,6 +160,13 @@ SkillsUiWindowController* SkillsUiWindowController::From(
+ 
+ void SkillsUiWindowController::OnPrimaryAccountChanged(
+     const signin::PrimaryAccountChangeEvent& event_details) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   CloseDialogsAndReloadSkillsPages();
+ }
+ 
+@@ -74,10 +174,24 @@ void SkillsUiWindowController::OnErrorStateOfRefreshTokenUpdatedForAccount(
+     const CoreAccountInfo& account_info,
+     const GoogleServiceAuthError& error,
+     signin_metrics::SourceForRefreshTokenOperation token_operation_source) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   CloseDialogsAndReloadSkillsPages();
+ }
+ 
+ void SkillsUiWindowController::CloseDialogsAndReloadSkillsPages() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   TabStripModel* tab_strip_model =
+       browser_window_interface_->GetTabStripModel();
+   if (!tab_strip_model) {
+@@ -107,12 +221,26 @@ void SkillsUiWindowController::CloseDialogsAndReloadSkillsPages() {
+ 
+ void SkillsUiWindowController::OnSkillSaved(std::string_view skill_id,
+                                             bool hide_toast_button) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   StoreLastSavedSkillMetadata(skill_id, "", "");
+   ShowToast(hide_toast_button ? ToastId::kSkillSavedWithoutInvokeButton
+                               : ToastId::kSkillSaved);
+ }
+ 
+ void SkillsUiWindowController::OnSkillDeleted(std::string_view skill_id) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   last_deleted_skill_id_ = skill_id;
+   pending_deletions_.insert(last_deleted_skill_id_);
+   skills::SkillsService* skills_service = SkillsServiceFactory::GetForProfile(
+@@ -132,6 +260,13 @@ void SkillsUiWindowController::ShowToast(
+     ToastId toast_id,
+     const std::string& skill_id,
+     base::OnceCallback<void(bool)> callback) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   action_clicked_ = false;
+ 
+   ToastParams params(toast_id);
+@@ -150,6 +285,13 @@ void SkillsUiWindowController::ShowToast(
+ }
+ 
+ void SkillsUiWindowController::UndoLastSkillRemoval() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   action_clicked_ = true;
+   if (last_deleted_skill_id_.empty()) {
+     return;
+@@ -173,6 +315,13 @@ void SkillsUiWindowController::UndoLastSkillRemoval() {
+ }
+ 
+ void SkillsUiWindowController::OnToastClosed(const std::string& skill_id) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   auto it = skills_v2_delete_callbacks_.find(skill_id);
+   if (it != skills_v2_delete_callbacks_.end()) {
+     std::move(it->second).Run(action_clicked_);
+@@ -194,11 +343,25 @@ void SkillsUiWindowController::OnToastClosed(const std::string& skill_id) {
+ }
+ 
+ void SkillsUiWindowController::ShowSkillToast(ToastParams params) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   ToastController::From(browser_window_interface_)
+       ->MaybeShowToast(std::move(params));
+ }
+ 
+ void SkillsUiWindowController::InvokeLastSavedSkill() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   InvokeSkill(last_saved_skill_id_, last_saved_skill_name_,
+               last_saved_skill_icon_);
+ }
+@@ -206,6 +369,13 @@ void SkillsUiWindowController::InvokeLastSavedSkill() {
+ void SkillsUiWindowController::InvokeSkill(std::string_view skill_id,
+                                            std::string_view skill_name,
+                                            std::string_view skill_icon) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (skill_id.empty()) {
+     return;
+   }
+@@ -227,6 +397,13 @@ void SkillsUiWindowController::StoreLastSavedSkillMetadata(
+     std::string_view skill_id,
+     std::string_view skill_name,
+     std::string_view skill_icon) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Transfer is synchronous and must not reenter profile-sensitive user work.
++  CHECK(!aux_profile_switch_prepared_);
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &SkillsUiWindowController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   last_saved_skill_id_ = skill_id;
+   last_saved_skill_name_ = skill_name;
+   last_saved_skill_icon_ = skill_icon;

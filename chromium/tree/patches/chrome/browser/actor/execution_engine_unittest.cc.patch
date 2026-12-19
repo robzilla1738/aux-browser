@@ -1,0 +1,205 @@
+diff --git a/chrome/browser/actor/execution_engine_unittest.cc b/chrome/browser/actor/execution_engine_unittest.cc
+index ef080830d9818427fdd6410d8446dd24d3f7af41..3ffcb2f87b886296f32fd806dcd7a4ae7a8d3809 100644
+--- a/chrome/browser/actor/execution_engine_unittest.cc
++++ b/chrome/browser/actor/execution_engine_unittest.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/actor/execution_engine.h"
++#include "chrome/browser/buildflags.h"
+ 
+ #include <algorithm>
+ #include <initializer_list>
+@@ -163,6 +164,18 @@ class FakeChromeRenderFrame : public chrome::mojom::ChromeRenderFrame {
+   }
+ 
+   // chrome::mojom::ChromeRenderFrame:
++  // Aux's zap stylesheet: this fake has none to apply.
++  void SetAuxZapStylesheet(const std::string& origin,
++                           uint64_t sequence,
++                           const std::string& stylesheet,
++                           SetAuxZapStylesheetCallback callback) override {
++    std::move(callback).Run(/*accepted=*/false, /*applied=*/false);
++  }
++  // Smart Copy: this fake has no page to read.
++  void AuxReadForCopy(chrome::mojom::AuxCopySource source,
++                      AuxReadForCopyCallback callback) override {
++    std::move(callback).Run(std::string());
++  }
+   void SetWindowFeatures(
+       blink::mojom::WindowFeaturesPtr window_features) override {}
+   void RequestReloadImageForContextNode() override {}
+@@ -247,7 +260,12 @@ class ExecutionEngineTest : public ChromeRenderViewHostTestHarness {
+   ExecutionEngineTest()
+       : ChromeRenderViewHostTestHarness(
+             content::BrowserTaskEnvironment::TimeSource::MOCK_TIME) {
+-    scoped_feature_list_.InitAndEnableFeature(features::kGlicActor);
++    // Aux turns time-of-use validation on by default. These tests cover
++    // dispatch and UI events against a fake renderer that has no observation,
++    // as upstream's default (off) assumes; validation has its own tests
++    // (tools/click_tool_request_unittest.cc and the tool browser tests).
++    scoped_feature_list_.InitWithFeatures(
++        {features::kGlicActor}, {features::kGlicActorToctouValidation});
+   }
+   ~ExecutionEngineTest() override = default;
+ 
+@@ -1747,9 +1765,14 @@ class ExecutionEngineUrlGatingTest : public ChromeRenderViewHostTestHarness {
+   }
+ 
+  protected:
++  // Aux never consults Optimization Guide (site_policy.cc): there the
++  // decision a test sets is ignored, and the guide must not be asked.
+   void SetExpectedOptimizationGuideCall(
+       const GURL& url,
+       optimization_guide::OptimizationGuideDecision result) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    ExpectNoOptimizationGuideCall(url);
++#else
+     EXPECT_CALL(
+         *mock_optimization_guide_keyed_service_,
+         CanApplyOptimization(
+@@ -1758,6 +1781,17 @@ class ExecutionEngineUrlGatingTest : public ChromeRenderViewHostTestHarness {
+                 optimization_guide::OptimizationGuideDecisionCallback>()))
+         .WillOnce(base::test::RunOnceCallback<2>(
+             result, optimization_guide::OptimizationMetadata{}));
++#endif
++  }
++
++  void ExpectNoOptimizationGuideCall(const GURL& url) {
++    EXPECT_CALL(
++        *mock_optimization_guide_keyed_service_,
++        CanApplyOptimization(
++            url, optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK,
++            testing::An<
++                optimization_guide::OptimizationGuideDecisionCallback>()))
++        .Times(0);
+   }
+ 
+   ActorTask& GetTask() {
+@@ -1935,7 +1969,12 @@ TEST_F(ExecutionEngineUrlGatingTest, BlockIfInBlocklist) {
+   const GURL url("https://c.test/");
+   SetExpectedOptimizationGuideCall(
+       url, optimization_guide::OptimizationGuideDecision::kFalse);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Google's list doesn't apply in Aux: the action goes ahead.
++  CheckUrl(url, true);
++#else
+   CheckUrl(url, false);
++#endif
+ }
+ 
+ TEST_F(ExecutionEngineUrlGatingTest, AllowIfNotBlockedForOriginGating) {
+@@ -1943,10 +1982,18 @@ TEST_F(ExecutionEngineUrlGatingTest, AllowIfNotBlockedForOriginGating) {
+   SetExpectedOptimizationGuideCall(
+       url, optimization_guide::OptimizationGuideDecision::kTrue);
+   base::test::TestFuture<bool> got_may_act;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // No verdict: the callback comes back unrun for the caller to decide.
++  EXPECT_FALSE(MaybeCheckOptimizationGuideForSensitiveUrl(
++                   url, profile(), got_may_act.GetCallback())
++                   .has_value());
++  EXPECT_FALSE(got_may_act.IsReady());
++#else
+   EXPECT_THAT(MaybeCheckOptimizationGuideForSensitiveUrl(
+                   url, profile(), got_may_act.GetCallback()),
+               base::test::HasValue());
+   EXPECT_TRUE(got_may_act.Get());
++#endif
+ }
+ 
+ TEST_F(ExecutionEngineUrlGatingTest, BlockIfInBlocklistForOriginGating) {
+@@ -1954,15 +2001,33 @@ TEST_F(ExecutionEngineUrlGatingTest, BlockIfInBlocklistForOriginGating) {
+   SetExpectedOptimizationGuideCall(
+       url, optimization_guide::OptimizationGuideDecision::kFalse);
+   base::test::TestFuture<bool> got_may_act;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // No verdict: the callback comes back unrun for the caller to decide.
++  EXPECT_FALSE(MaybeCheckOptimizationGuideForSensitiveUrl(
++                   url, profile(), got_may_act.GetCallback())
++                   .has_value());
++  EXPECT_FALSE(got_may_act.IsReady());
++#else
+   EXPECT_THAT(MaybeCheckOptimizationGuideForSensitiveUrl(
+                   url, profile(), got_may_act.GetCallback()),
+               base::test::HasValue());
+   EXPECT_FALSE(got_may_act.Get());
++#endif
+ }
+ 
+ TEST_F(ExecutionEngineUrlGatingTest, AllowedOriginsFromNavigationGating) {
+   const GURL url("https://c.test/");
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // No guide to ask, so the site is allowed with or without the gating.
++  ExpectNoOptimizationGuideCall(url);
++  CheckUrl(url, true);
++  {
++    base::test::ScopedFeatureList scoped_feature_list;
++    scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
++    CheckUrl(url, true);
++  }
++#else
+   EXPECT_CALL(
+       *mock_optimization_guide_keyed_service_,
+       CanApplyOptimization(
+@@ -1983,6 +2048,7 @@ TEST_F(ExecutionEngineUrlGatingTest, AllowedOriginsFromNavigationGating) {
+     scoped_feature_list.InitAndEnableFeature(kGlicCrossOriginNavigationGating);
+     CheckUrl(url, true);
+   }
++#endif
+ }
+ 
+ TEST_F(ExecutionEngineUrlGatingTest, AllowIfDecisionUnknown) {
+@@ -2118,6 +2184,14 @@ TEST_F(ExecutionEngineUrlGatingTest,
+   SetExpectedOptimizationGuideCall(
+       url, optimization_guide::OptimizationGuideDecision::kFalse);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Without Google's list nothing marks c.test sensitive, so nothing prompts.
++  EXPECT_CALL(mock_actor_task_delegate(),
++              RequestToShowUserConfirmationDialog(_, _, _, _))
++      .Times(0);
++  CheckUrl(url, /*expected_allowed=*/true);
++  CheckUrl(GURL("https://sub.c.test/"), /*expected_allowed=*/true);
++#else
+   EXPECT_CALL(
+       mock_actor_task_delegate(),
+       RequestToShowUserConfirmationDialog(_, url::Origin::Create(url),
+@@ -2140,6 +2214,7 @@ TEST_F(ExecutionEngineUrlGatingTest,
+   // without re-prompting.
+   const GURL sub_url("https://sub.c.test/");
+   CheckUrl(sub_url, /*expected_allowed=*/true);
++#endif
+ }
+ 
+ TEST_F(ExecutionEngineUrlGatingTest,
+@@ -2248,6 +2323,17 @@ TEST_F(ExecutionEngineUrlGatingTest,
+ 
+   SetExpectedOptimizationGuideCall(
+       destination_url, optimization_guide::OptimizationGuideDecision::kFalse);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Not sensitive without Google's list: the user confirms the cross-origin
++  // navigation as for any other site.
++  EXPECT_CALL(
++      mock_actor_task_delegate(),
++      RequestToConfirmNavigation(_, url::Origin::Create(destination_url), _))
++      .WillOnce(base::test::RunOnceCallback<2>(
++          webui::mojom::NavigationConfirmationResponse::New(
++              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
++                  true))));
++#endif
+ 
+   content::NavigationSimulator::NavigateAndCommitFromBrowser(web_contents(),
+                                                              source_url);
+@@ -2258,7 +2344,11 @@ TEST_F(ExecutionEngineUrlGatingTest,
+   GetExecutionEngine().ShouldNavigationCommit(navigation_handle,
+                                               future.GetCallback());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  EXPECT_EQ(future.Get(), MayActOnUrlBlockReason::kAllowed);
++#else
+   EXPECT_EQ(future.Get(), MayActOnUrlBlockReason::kOptimizationGuideBlock);
++#endif
+ }
+ 
+ struct MimeTestCase {

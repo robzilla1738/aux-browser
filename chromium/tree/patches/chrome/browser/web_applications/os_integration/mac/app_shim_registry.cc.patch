@@ -1,0 +1,50 @@
+diff --git a/chrome/browser/web_applications/os_integration/mac/app_shim_registry.cc b/chrome/browser/web_applications/os_integration/mac/app_shim_registry.cc
+index 99c67cbac1463d603af259b957dc52ec54764070..373b79adf02be6e3206a749cb754bdaae0714d7b 100644
+--- a/chrome/browser/web_applications/os_integration/mac/app_shim_registry.cc
++++ b/chrome/browser/web_applications/os_integration/mac/app_shim_registry.cc
+@@ -55,6 +55,8 @@ const char kCdHashHmac[] = "cdhash_hmac";
+ const char kNotificationPermissionStatus[] = "notification_permission";
+ const char kNotificationBubbleAutoOpenCount[] =
+     "notification_bubble_auto_open_count";
++const char kAuxShimBookmark[] = "aux_shim_bookmark";
++const char kAuxShimTrashed[] = "aux_shim_trashed";
+ 
+ // LINT.IfChange(NotificationPermissionStatusVariant)
+ std::string_view PermissionStatusToHistogramVariant(
+@@ -542,6 +544,36 @@ void AppShimRegistry::IncrementNotificationBubbleAutoOpenCountForApp(
+   app_info->Set(kNotificationBubbleAutoOpenCount, current + 1);
+ }
+ 
++std::map<std::string, AppShimRegistry::ShimRecord>
++AppShimRegistry::GetShimRecords() const {
++  std::map<std::string, ShimRecord> records;
++  for (const auto [app_id, app_info] : GetPrefService()->GetDict(kAppShims)) {
++    const base::DictValue& info = app_info.GetDict();
++    const std::string* bookmark = info.FindString(kAuxShimBookmark);
++    records[app_id] = {bookmark ? *bookmark : std::string(),
++                       info.FindBool(kAuxShimTrashed).value_or(false)};
++  }
++  return records;
++}
++
++void AppShimRegistry::SaveShimRecord(const std::string& app_id,
++                                     const ShimRecord& record) {
++  const base::DictValue* app_info =
++      GetPrefService()->GetDict(kAppShims).FindDict(app_id);
++  if (!app_info) {
++    return;
++  }
++  const std::string* bookmark = app_info->FindString(kAuxShimBookmark);
++  if ((bookmark ? *bookmark : std::string()) == record.bookmark &&
++      app_info->FindBool(kAuxShimTrashed).value_or(false) == record.trashed) {
++    return;
++  }
++  ScopedDictPrefUpdate update(GetPrefService(), kAppShims);
++  base::DictValue* info = update->FindDict(app_id);
++  info->Set(kAuxShimBookmark, record.bookmark);
++  info->Set(kAuxShimTrashed, record.trashed);
++}
++
+ base::CallbackListSubscription AppShimRegistry::RegisterAppChangedCallback(
+     base::RepeatingCallback<void(const std::string&)> callback) {
+   return app_changed_callbacks_.Add(std::move(callback));

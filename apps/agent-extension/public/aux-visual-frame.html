@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- The sandboxed frame a visual block is drawn in. Listed in the
+     manifest's sandbox.pages, so it has an opaque origin and the sandbox's own policy, which allows this inline
+     script and the visual's own. It accepts one document from the parent. Before writing it, it puts the visual's
+     closed policy on itself (a meta policy outlives document.open), so the model-written document runs what is written
+     in it and loads nothing by address; the browser also serves this page with an empty Connection-Allowlist. MCP Apps,
+     which may reach their declared servers, have their own page (aux-mcp-frame.html). -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        background: transparent;
+      }
+    </style>
+    <script>
+      var CLOSED = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'";
+      addEventListener('message', function write(event) {
+        var data = event.data;
+        if (event.source !== parent || !data || typeof data.html !== 'string' || data.type !== 'aux-visual-document-v2') return;
+        removeEventListener('message', write);
+        var policy = document.createElement('meta');
+        policy.httpEquiv = 'Content-Security-Policy';
+        policy.content = CLOSED;
+        document.head.prepend(policy);
+        document.open();
+        // Only saved custom widgets get a private port to their own storage.
+        if (event.ports?.length) window.auxWidgetPort = event.ports[0];
+        document.write(data.html);
+        document.close();
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

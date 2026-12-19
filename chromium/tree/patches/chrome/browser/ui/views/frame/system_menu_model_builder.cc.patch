@@ -1,0 +1,97 @@
+diff --git a/chrome/browser/ui/views/frame/system_menu_model_builder.cc b/chrome/browser/ui/views/frame/system_menu_model_builder.cc
+index 1c5647608daaf0c9b2111291dbf15206254b863c..3ba9aeb271495b732fabe6fbfd1f4ef52b40918e 100644
+--- a/chrome/browser/ui/views/frame/system_menu_model_builder.cc
++++ b/chrome/browser/ui/views/frame/system_menu_model_builder.cc
+@@ -10,6 +10,10 @@
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_feature_commands.h"
++#endif
+ #include "chrome/browser/glic/public/glic_enabling.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+@@ -169,6 +173,10 @@ void SystemMenuModelBuilder::BuildSystemMenuForBrowserWindow(
+ #endif
+   model->SetElementIdentifierAt(model->GetIndexOfCommandId(IDC_NEW_TAB).value(),
+                                 kSystemMenuNewTabElementId);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // A folder in this Space's bookmarks, as the + menu and Control-Command-G make.
++  model->AddItemWithStringId(aux::kAuxNewFolder, IDS_AUX_NEW_FOLDER);
++#endif
+ #if BUILDFLAG(IS_MAC)
+   model->AddItemWithStringId(IDC_RESTORE_TAB, IDS_REOPEN_CLOSED_TABS_MAC);
+ #else
+@@ -188,8 +196,11 @@ void SystemMenuModelBuilder::BuildSystemMenuForBrowserWindow(
+                        kNameWindowOldIcon);
+ #endif  // BUILDFLAG(IS_MAC)
+   model->AddSeparator(ui::NORMAL_SEPARATOR);
++#if !BUILDFLAG(ENABLE_AUX_BROWSER) || !BUILDFLAG(IS_MAC)
++  // Aux provides tab search in the command bar.
+   model->AddItemWithStringId(IDC_TAB_SEARCH_TOGGLE_PIN,
+                              IDS_TAB_STRIP_PIN_TAB_SEARCH);
++#endif
+ 
+ #if BUILDFLAG(IS_WIN)
+   // On Windows we can not remove an item when showing the menu. So only add
+@@ -205,11 +216,14 @@ void SystemMenuModelBuilder::BuildSystemMenuForBrowserWindow(
+           tabs::VerticalTabStripStateController::From(browser())) {
+     const bool display_vertical_tabs = controller->ShouldDisplayVerticalTabs();
+ 
++#if !BUILDFLAG(ENABLE_AUX_BROWSER) || !BUILDFLAG(IS_MAC)
++    // The Mac sidebar has no unified-strip pin control.
+     if (!display_vertical_tabs &&
+         base::FeatureList::IsEnabled(tabs::kTabStripUnification)) {
+       model->AddItemWithStringId(IDC_TAB_SCROLL_BUTTONS_TOGGLE_PIN,
+                                  IDS_TAB_SCROLL_PIN_BUTTONS_SYSTEM_MENU);
+     }
++#endif
+ 
+     model->AddSeparator(ui::NORMAL_SEPARATOR);
+ 
+@@ -230,10 +244,18 @@ void SystemMenuModelBuilder::BuildSystemMenuForBrowserWindow(
+       model->AddItemWithStringId(IDC_TOGGLE_VERTICAL_TABS,
+                                  switch_to_horizontal_id);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      // Aux has no toggle button, so the window's own menu shows and hides the sidebar.
++      model->AddItemWithStringId(IDC_TOGGLE_VERTICAL_TABS_COLLAPSE,
++                                 controller->IsCollapsed()
++                                     ? IDS_AUX_MENU_SHOW_SIDEBAR
++                                     : IDS_AUX_MENU_HIDE_SIDEBAR);
++#else
+       model->AddItemWithStringId(IDC_TOGGLE_VERTICAL_TABS_COLLAPSE,
+                                  controller->IsCollapsed()
+                                      ? IDS_EXPAND_VERTICAL_TABS
+                                      : IDS_COLLAPSE_VERTICAL_TABS);
++#endif
+       model->SetElementIdentifierAt(
+           model->GetIndexOfCommandId(IDC_TOGGLE_VERTICAL_TABS_COLLAPSE).value(),
+           kToggleVerticalTabsCollapseElementId);
+@@ -247,6 +269,12 @@ void SystemMenuModelBuilder::BuildSystemMenuForBrowserWindow(
+           model->GetIndexOfCommandId(IDC_TOGGLE_VERTICAL_TABS_EXPAND_ON_HOVER)
+               .value(),
+           kToggleVerticalTabsExpandOnHoverElementId);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      // Appearance actions for the current Space.
++      model->AddSeparator(ui::NORMAL_SEPARATOR);
++      model->AddItemWithStringId(aux::kAuxEditSpaceTheme, IDS_AUX_SPACE_EDIT_THEME);
++      model->AddItemWithStringId(IDC_OPTIONS, IDS_AUX_SETTINGS);
++#endif
+     } else {
+       model->AddItemWithStringId(IDC_TOGGLE_VERTICAL_TABS,
+                                  switch_to_vertical_id);
+@@ -261,8 +289,11 @@ void SystemMenuModelBuilder::BuildSystemMenuForBrowserWindow(
+         model->GetIndexOfCommandId(IDC_TOGGLE_VERTICAL_TABS).value(),
+         kToggleVerticalTabsElementId);
+ 
++#if !BUILDFLAG(ENABLE_AUX_BROWSER) || !BUILDFLAG(IS_MAC)
++    // Keep the Task Manager separator directly after this section.
+     model->AddItemWithStringId(IDC_VERTICAL_TABS_SEND_FEEDBACK,
+                                IDS_VERTICAL_TABS_SEND_FEEDBACK);
++#endif
+   }
+ 
+   if (chrome::CanOpenTaskManager()) {

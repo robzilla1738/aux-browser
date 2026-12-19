@@ -1,0 +1,31 @@
+diff --git a/third_party/blink/renderer/core/style/computed_style.cc b/third_party/blink/renderer/core/style/computed_style.cc
+index 36d5557a8316c4b0838533445d76c34e25dc7759..f191b9e260e5c2508cd5caa07467d394a77283cd 100644
+--- a/third_party/blink/renderer/core/style/computed_style.cc
++++ b/third_party/blink/renderer/core/style/computed_style.cc
+@@ -2763,6 +2763,15 @@ blink::Color ComputedStyle::GetCurrentColor(bool* is_current_color) const {
+   return Color().Resolve(blink::Color(), UsedColorScheme());
+ }
+ 
++blink::Color ComputedStyle::GetLightSchemeCurrentColor() const {
++  DCHECK(!Color().IsCurrentColor());
++  if (ColorIsInitialColorScheme()) {
++    return blink::Color::kBlack;
++  }
++  return Color().ResolveForColorScheme(blink::Color(),
++                                       mojom::blink::ColorScheme::kLight);
++}
++
+ blink::Color ComputedStyle::GetInternalVisitedCurrentColor(
+     bool* is_current_color) const {
+   DCHECK(!InternalVisitedColor().IsCurrentColor());
+@@ -3149,6 +3158,10 @@ void ComputedStyleBuilder::PropagateIndependentInheritedProperties(
+     const ComputedStyle& parent_style) {
+   ComputedStyleBuilderBase::PropagateIndependentInheritedProperties(
+       parent_style);
++  if (ColorIsInherited() &&
++      ColorIsInitialColorScheme() != parent_style.ColorIsInitialColorScheme()) {
++    SetColorIsInitialColorScheme(parent_style.ColorIsInitialColorScheme());
++  }
+   if (!HasVariableReference() && !HasVariableDeclaration() &&
+       InheritedVariablesInternal() != parent_style.InheritedVariables()) {
+     SetInheritedVariablesInternal(parent_style.InheritedVariablesInternal());

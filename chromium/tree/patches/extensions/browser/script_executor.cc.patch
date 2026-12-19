@@ -1,0 +1,35 @@
+diff --git a/extensions/browser/script_executor.cc b/extensions/browser/script_executor.cc
+index fbaee3a91b167d2e077fcacae91ba758c8b25bfd..4d558ecd12ec1ffed3a519ee1787acf02179f829 100644
+--- a/extensions/browser/script_executor.cc
++++ b/extensions/browser/script_executor.cc
+@@ -20,6 +20,7 @@
+ #include "base/strings/stringprintf.h"
+ #include "base/types/pass_key.h"
+ #include "components/sessions/content/session_tab_helper.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -30,6 +31,7 @@
+ #include "extensions/browser/browser_frame_context_data.h"
+ #include "extensions/browser/extension_api_frame_id_map.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extension_web_contents_observer.h"
+ #include "extensions/browser/script_injection_tracker.h"
+ #include "extensions/browser/scripting_utils.h"
+@@ -496,6 +498,14 @@ void ScriptExecutor::ExecuteScript(
+     if (!extension) {
+       return;
+     }
++    if (aux::ghost::IsGhost(web_contents_) &&
++        util::IsGhostHiddenFromExtension(host_id.id,
++                                         web_contents_->GetBrowserContext())) {
++      if (callback) {
++        std::move(callback).Run({});
++      }
++      return;
++    }
+   } else {
+     CHECK(process_type == WEB_VIEW_PROCESS);
+   }

@@ -1,0 +1,35 @@
+diff --git a/sql/database.cc b/sql/database.cc
+index b0b351345b736d931929bb74edd17cc7aec104e3..b54622c993c01f27bb3d49c4392d28bda02cad61 100644
+--- a/sql/database.cc
++++ b/sql/database.cc
+@@ -2715,6 +2715,30 @@ bool Database::UseWALMode() const {
+ #endif  // BUILDFLAG(IS_FUCHSIA)
+ }
+ 
++bool Database::SyncOpenFilesForAuxMigration() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!is_open() || in_memory_ || transaction_nesting_ != 0) {
++    return false;
++  }
++  auto sync_file = [this](int operation, bool required) {
++    sqlite3_file* file = nullptr;
++    if (sqlite3_file_control(db_, "main", operation, &file) != SQLITE_OK) {
++      return false;
++    }
++    // A journal can be unopened when no journal writes exist. The main file
++    // is required; an unsupported xSync must never become a successful sync.
++    if (!file || !file->pMethods) {
++      return !required;
++    }
++    return file->pMethods->xSync &&
++           file->pMethods->xSync(file, SQLITE_SYNC_FULL) == SQLITE_OK;
++  };
++  // SQLite's JOURNAL_POINTER returns the WAL file in WAL mode. Use the actual
++  // VFS handles; do not bypass SandboxedVfs or reopen a path from caller data.
++  return sync_file(SQLITE_FCNTL_JOURNAL_POINTER, false) &&
++         sync_file(SQLITE_FCNTL_FILE_POINTER, true);
++}
++
+ bool Database::CheckpointDatabase(bool truncate) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 

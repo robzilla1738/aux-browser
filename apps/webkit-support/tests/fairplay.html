@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Public FairPlay playback test</title>
+  <video crossorigin="anonymous" muted playsinline style="width: 100%; max-height: 95vh"></video>
+  <script>
+    // Bitmovin's documented EZDRM demo stream, certificate and test KSM.
+    const service = 'https://fps.ezdrm.com'
+    const video = document.querySelector('video')
+    let stage = 'capability'
+    const event = (kind) =>
+      new Promise((resolve, reject) => {
+        video.addEventListener(kind, resolve, {once: true})
+        video.addEventListener('error', () => reject(new Error('media ' + video.error.code)), {once: true})
+      })
+    async function bytes(url, options) {
+      const response = await fetch(service + url, options)
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+      return response.arrayBuffer()
+    }
+    async function run() {
+      const keys = new WebKitMediaKeys('com.apple.fps.1_0')
+      stage = 'certificate'
+      const cert = new Uint8Array(await bytes('/demo/video/eleisure.cer'))
+      video.webkitSetMediaKeys(keys)
+      stage = 'playlist'
+      const encrypted = event('webkitneedkey')
+      video.src = service + '/demo/video/ezdrm.m3u8'
+      video.load()
+      const {initData} = await encrypted
+      stage = 'challenge'
+      const asset = '09cc0377-6dd4-40cb-b09d-b582236e70fe'
+      const id = new Uint8Array(Uint16Array.from(asset, (c) => c.charCodeAt(0)).buffer)
+      const data = new Uint8Array(initData.byteLength + 8 + id.byteLength + cert.byteLength)
+      const lengths = new DataView(data.buffer)
+      data.set(initData)
+      let offset = initData.byteLength
+      for (const value of [id, cert]) {
+        lengths.setUint32(offset, value.byteLength, true)
+        data.set(value, offset + 4)
+        offset += value.byteLength + 4
+      }
+      const session = keys.createSession('video/mp4', data)
+      const expect = (name) =>
+        new Promise((resolve, reject) => {
+          session.addEventListener(name, resolve, {once: true})
+          session.addEventListener('webkitkeyerror', () => reject(new Error('key error')), {once: true})
+        })
+      const {message} = await expect('webkitkeymessage')
+      stage = 'license'
+      const license = await bytes('/api/licenses/' + asset, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/octet-stream'},
+        body: message,
+      })
+      stage = 'update'
+      const added = expect('webkitkeyadded')
+      session.update(new Uint8Array(license))
+      await added
+      stage = 'play'
+      video.muted = true
+      await video.play()
+      stage = 'progress'
+      while (video.currentTime < 2) await event('timeupdate')
+      stage = 'seek'
+      video.currentTime = 14
+      await event('seeked')
+      while (video.currentTime < 15) await event('timeupdate')
+      video.pause()
+      await session.close()
+      return {stage: 'played', seconds: video.currentTime, width: video.videoWidth, height: video.videoHeight}
+    }
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 25000))
+    Promise.race([run(), timeout])
+      .catch((error) => ({stage, error: error.name, code: video.error?.code, detail: video.error?.message ?? error.message}))
+      .then((result) => fetch('/protected-result', {method: 'POST', body: JSON.stringify(result)}))
+  </script>
+</html>

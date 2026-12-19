@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- The sandboxed frame an MCP App is drawn in. Listed in the manifest's
+     sandbox.pages, so it has an opaque origin. Unlike the visual frame, the browser serves it without an empty
+     Connection-Allowlist: the app comes from the person's own MCP server, and it may reach the origins its resource
+     declares (MCP Apps `_meta.ui.csp`: `connectDomains` for its calls, `resourceDomains` for its scripts, styles,
+     pictures, fonts and media), and nothing else. This outer document stays trusted: it hosts the app in a second frame
+     and relays only that exact child's JSON-RPC. -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        background: transparent;
+      }
+    </style>
+    <script>
+      // An https origin (or wildcard subdomain), or an own-network http origin, as the daemon passes them (mcp/apps.ts).
+      var ORIGIN = /^https:\/\/(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?::\d{1,5})?$/i;
+      var LOCAL_ORIGIN = /^http:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.local)(?::\d{1,5})?$/i;
+      function origins(list) {
+        return (Array.isArray(list) ? list : []).filter(function valid(entry) { return typeof entry === 'string' && (ORIGIN.test(entry) || LOCAL_ORIGIN.test(entry)); }).slice(0, 128).join(' ');
+      }
+      // The app's policy: inline script and style as before, plus exactly its declared origins. A `srcdoc` child
+      // inherits its parent's policy, so the outer document carries the same sources and only adds the child frame.
+      function policyFor(csp, outer) {
+        var resources = origins(csp && csp.resourceDomains), connects = origins(csp && csp.connectDomains);
+        var plus = function add(base) { return resources ? base + ' ' + resources : base; };
+        return [
+          "default-src 'none'",
+          plus("script-src 'unsafe-inline'"),
+          plus("style-src 'unsafe-inline'"),
+          plus('img-src data: blob:'),
+          plus('media-src data: blob:'),
+          plus('font-src data:'),
+          'connect-src ' + (connects || "'none'"),
+          "form-action 'none'",
+          "base-uri 'none'",
+          outer ? 'frame-src about:' : "frame-src 'none'",
+        ].join('; ');
+      }
+      function startApp(html, csp) {
+        function apply(doc, content) {
+          var policy = doc.createElement('meta');
+          policy.httpEquiv = 'Content-Security-Policy';
+          policy.content = content;
+          doc.head.prepend(policy);
+        }
+        apply(document, policyFor(csp, true));
+        var app = new DOMParser().parseFromString(html, 'text/html');
+        apply(app, policyFor(csp, false));
+        app.querySelectorAll('base,meta[http-equiv="refresh"],link[rel~="dns-prefetch"],link[rel~="preconnect"]').forEach(function drop(node) { node.remove(); });
+        document.body.style.margin = '0';
+        var child = document.createElement('iframe');
+        child.title = 'Interactive MCP result';
+        child.setAttribute('sandbox', 'allow-scripts');
+        child.style.cssText = 'display:block;border:0;width:100%;height:100vh';
+        child.srcdoc = '<!doctype html>' + app.documentElement.outerHTML;
+        var active = true;
+        child.addEventListener('load', function firstLoad() {
+          child.addEventListener('load', function disable() { active = false; }, {once: true});
+        }, {once: true});
+        addEventListener('message', function relay(event) {
+          if (!active || !event.data || event.data.jsonrpc !== '2.0') return;
+          if (event.source === child.contentWindow && event.origin === 'null') parent.postMessage(event.data, '*');
+          else if (event.source === parent) child.contentWindow.postMessage(event.data, '*');
+        });
+        document.body.append(child);
+      }
+      addEventListener('message', function write(event) {
+        var data = event.data;
+        if (event.source !== parent || !data || typeof data.html !== 'string' || data.type !== 'aux-mcp-document-v1') return;
+        removeEventListener('message', write);
+        startApp(data.html, data.csp);
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

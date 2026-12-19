@@ -1,0 +1,29 @@
+diff --git a/components/download/internal/common/resource_downloader.cc b/components/download/internal/common/resource_downloader.cc
+index 82b40fa598b66398a94d10f74ad437e618cf4dc2..21cc056ed0d8ddaf4da5769f69db638331295f56 100644
+--- a/components/download/internal/common/resource_downloader.cc
++++ b/components/download/internal/common/resource_downloader.cc
+@@ -107,13 +107,15 @@ void ResourceDownloader::InterceptNavigationResponse(
+     const URLSecurityPolicy& url_security_policy,
+     mojo::PendingRemote<device::mojom::WakeLockProvider> wake_lock_provider,
+     const scoped_refptr<base::SingleThreadTaskRunner>& task_runner,
+-    bool is_transient) {
++    bool is_transient,
++    std::optional<int64_t> navigation_id) {
+   auto downloader = std::make_unique<ResourceDownloader>(
+       delegate, std::move(resource_request), render_process_id, render_frame_id,
+       serialized_embedder_download_data, tab_url, tab_referrer_url, true,
+       task_runner, std::move(url_loader_factory), url_security_policy,
+       std::move(wake_lock_provider));
+   ResourceDownloader* raw_downloader = downloader.get();
++  raw_downloader->navigation_id_ = navigation_id;
+   task_runner->PostTask(
+       FROM_HERE,
+       base::BindOnce(
+@@ -254,6 +256,7 @@ void ResourceDownloader::OnResponseStarted(
+   download_create_info->tab_referrer_url = tab_referrer_url_;
+   download_create_info->render_process_id = render_process_id_;
+   download_create_info->render_frame_id = render_frame_id_;
++  download_create_info->navigation_id = navigation_id_;
+   download_create_info->has_user_gesture = resource_request_->has_user_gesture;
+   download_create_info->is_content_initiated = is_content_initiated_;
+   download_create_info->transition_type =

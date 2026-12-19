@@ -1,0 +1,129 @@
+diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
+index fae7478dfce82298cce44d81d38e7a0c8beb94e4..da90262e525f0b456a051bccbdbe873092993f48 100644
+--- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
++++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
+@@ -17,10 +17,12 @@
+ #include "base/functional/bind.h"
+ #include "base/json/json_writer.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/types/pass_key.h"
+ #include "base/values.h"
+ #include "chrome/browser/accessibility/phrase_segmentation/dependency_parser_model_loader.h"
+ #include "chrome/browser/accessibility/phrase_segmentation/dependency_parser_model_loader_factory.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/feedback/public/feedback_source.h"
+ #include "chrome/browser/feedback/show_feedback_page.h"
+ #include "chrome/browser/language/language_model_manager_factory.h"
+@@ -29,6 +31,8 @@
+ #include "chrome/browser/screen_ai/screen_ai_service_router.h"
+ #include "chrome/browser/screen_ai/screen_ai_service_router_factory.h"
+ #include "chrome/browser/speech/extension_api/tts_engine_extension_api.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
++#include "chrome/browser/themes/theme_service_factory.h"
+ #include "chrome/browser/translate/chrome_translate_client.h"
+ #include "chrome/browser/ui/read_anything/read_anything_controller.h"
+ #include "chrome/browser/ui/read_anything/read_anything_enums.h"
+@@ -36,6 +40,7 @@
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
+ #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
+ #include "chrome/browser/ui/webui/side_panel/read_anything/read_anything_iph_controller.h"
++#include "chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_ui.h"
+ #include "chrome/common/chrome_isolated_world_ids.h"
+ #include "chrome/common/extensions/extension_constants.h"
+ #include "chrome/common/read_anything/read_anything.mojom-shared.h"
+@@ -53,6 +58,7 @@
+ #include "components/prefs/scoped_user_pref_update.h"
+ #include "components/translate/core/browser/translate_manager.h"
+ #include "components/translate/core/common/translate_features.h"
++#include "components/url_formatter/elide_url.h"
+ #include "components/web_distiller/content/browser/distiller_javascript_utils.h"
+ #include "components/web_distiller/content/browser/distiller_page_web_contents.h"
+ #include "components/web_distiller/core/distiller_page.h"
+@@ -473,6 +479,32 @@ void ReadAnythingUntrustedPageHandler::OnActionsChanged() {
+   MaybeUpdateImmersivePinStatus();
+ }
+ 
++void ReadAnythingUntrustedPageHandler::OnThemeChanged() {
++  SendAuxChromeGeometry();
++}
++
++void ReadAnythingUntrustedPageHandler::SendAuxChromeGeometry() {
++  const auto geometry = ReadAnythingUntrustedUI::GetAuxChromeGeometry();
++  page_->OnAuxChromeGeometryChanged(
++      geometry.window_style, geometry.panel_gutter, geometry.card_radius,
++      geometry.popover_radius, geometry.popover_inset,
++      geometry.popover_row_radius);
++}
++
++void ReadAnythingUntrustedPageHandler::SendDocumentHost(
++    content::WebContents* contents) {
++  std::string formatted_host;
++  if (contents) {
++    const GURL& url = contents->GetLastCommittedURL();
++    if (url.is_valid() && url.SchemeIsHTTPOrHTTPS()) {
++      formatted_host = base::UTF16ToUTF8(
++          url_formatter::FormatUrlForDisplayOmitSchemePathAndTrivialSubdomains(
++              url));
++    }
++  }
++  page_->OnDocumentHostChanged(formatted_host);
++}
++
+ ReadAnythingUntrustedPageHandler::ReadAnythingUntrustedPageHandler(
+     mojo::PendingRemote<UntrustedPage> page,
+     mojo::PendingReceiver<UntrustedPageHandler> receiver,
+@@ -524,6 +556,20 @@ ReadAnythingUntrustedPageHandler::ReadAnythingUntrustedPageHandler(
+   pinned_toolbar_actions_observation_.Observe(pinned_toolbar_);
+   MaybeUpdateImmersivePinStatus();
+ 
++  if (ThemeService* theme_service =
++          ThemeServiceFactory::GetForProfile(profile_)) {
++    theme_service_observation_.Observe(theme_service);
++  }
++  if (g_browser_process && g_browser_process->local_state()) {
++    local_state_pref_registrar_.Init(g_browser_process->local_state());
++    local_state_pref_registrar_.Add(
++        aux_theme::kWindowStylePref,
++        base::BindRepeating(
++            &ReadAnythingUntrustedPageHandler::SendAuxChromeGeometry,
++            base::Unretained(this)));
++  }
++  SendAuxChromeGeometry();
++
+   tab_discard_subscription_ = tab_->RegisterWillDiscardContents(
+       base::BindRepeating(&ReadAnythingUntrustedPageHandler::OnTabDiscarded,
+                           weak_factory_.GetWeakPtr()));
+@@ -1094,6 +1140,13 @@ void ReadAnythingUntrustedPageHandler::OnLetterSpaceChange(
+       prefs::kAccessibilityReadAnythingLetterSpacing,
+       std::to_underlying(letter_spacing));
+ }
++
++void ReadAnythingUntrustedPageHandler::OnColumnWidthChange(
++    read_anything::mojom::ColumnWidth column_width) {
++  profile_->GetPrefs()->SetInteger(prefs::kAccessibilityReadAnythingColumnWidth,
++                                   std::to_underlying(column_width));
++}
++
+ void ReadAnythingUntrustedPageHandler::OnFontChange(const std::string& font) {
+   profile_->GetPrefs()->SetString(prefs::kAccessibilityReadAnythingFontName,
+                                   font);
+@@ -1877,6 +1930,7 @@ void ReadAnythingUntrustedPageHandler::OnActiveAXTreeIDChanged() {
+   is_pdf_with_frame_ = false;
+ 
+   content::WebContents* contents = GetWebContents();
++  SendDocumentHost(contents);
+   if (!contents) {
+     VLOG(1) << "Sending unknown tree because no contents. Used pdf: "
+             << !!pdf_observer_;
+@@ -2369,7 +2423,9 @@ void ReadAnythingUntrustedPageHandler::RestoreSettingsFromPrefs() {
+       prefs->GetList(prefs::kAccessibilityReadAnythingLanguagesEnabled).Clone(),
+       static_cast<read_anything::mojom::HighlightGranularity>(prefs->GetDouble(
+           prefs::kAccessibilityReadAnythingHighlightGranularity)),
+-      last_non_disabled_line_focus, line_focus_enabled);
++      last_non_disabled_line_focus, line_focus_enabled,
++      static_cast<read_anything::mojom::ColumnWidth>(
++          prefs->GetInteger(prefs::kAccessibilityReadAnythingColumnWidth)));
+ }
+ 
+ void ReadAnythingUntrustedPageHandler::

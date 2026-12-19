@@ -1,0 +1,48 @@
+diff --git a/chrome/browser/extensions/extension_action_runner.cc b/chrome/browser/extensions/extension_action_runner.cc
+index 09a4644154c9c0aacbdfeeca47f7b45499575f3c..743467ddb41a29ee8b57a5694d0808f6ee0073e8 100644
+--- a/chrome/browser/extensions/extension_action_runner.cc
++++ b/chrome/browser/extensions/extension_action_runner.cc
+@@ -16,6 +16,7 @@
+ #include "base/location.h"
+ #include "base/notimplemented.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
+ #include "chrome/browser/extensions/extension_action_dispatcher.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -96,6 +97,12 @@ ExtensionActionRunner* ExtensionActionRunner::GetForWebContents(
+ ExtensionAction::ShowAction ExtensionActionRunner::RunAction(
+     const Extension* extension,
+     bool grant_tab_permissions) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (ExtensionTabUtil::IsGhostHiddenFrom(web_contents(), extension,
++                                          browser_context_)) {
++    return ExtensionAction::ShowAction::kNone;
++  }
++#endif
+   int tab_id = sessions::SessionTabHelper::IdForTab(web_contents()).id();
+ 
+   if (grant_tab_permissions && GetBlockedActions(extension->id())) {
+@@ -277,10 +284,22 @@ int ExtensionActionRunner::GetBlockedActions(
+ }
+ 
+ bool ExtensionActionRunner::WantsToRun(const Extension* extension) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (ExtensionTabUtil::IsGhostHiddenFrom(web_contents(), extension,
++                                          browser_context_)) {
++    return false;
++  }
++#endif
+   return GetBlockedActions(extension->id()) != BLOCKED_ACTION_NONE;
+ }
+ 
+ void ExtensionActionRunner::RunForTesting(const Extension* extension) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (ExtensionTabUtil::IsGhostHiddenFrom(web_contents(), extension,
++                                          browser_context_)) {
++    return;
++  }
++#endif
+   if (WantsToRun(extension)) {
+     ActiveTabPermissionGranter::FromWebContents(web_contents())
+         ->GrantIfRequested(extension, base::DoNothing());

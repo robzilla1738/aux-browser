@@ -1,0 +1,227 @@
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_script_runner_test.cc b/third_party/blink/renderer/bindings/core/v8/v8_script_runner_test.cc
+index 2d31a4a8bb91b86b65618a1b6de379f4f5be06a9..0250bcd42ee8db1898d746967ff4a928bdb19bc8 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_script_runner_test.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_script_runner_test.cc
+@@ -11,6 +11,7 @@
+ #include "base/test/tracing/trace_test_utils.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/scheme_registry.h"
+ #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
+ #include "third_party/blink/renderer/bindings/core/v8/referrer_script_info.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_cache_consumer_client.h"
+@@ -862,6 +863,214 @@ TEST_F(V8ScriptRunnerTest, TraceScriptIdAndNestedCallFunctionAttribution) {
+   EXPECT_EQ(*call_fn_name, "myNestedCallback");
+ }
+ 
++class ExtensionSchemeCodeCacheV8ScriptRunnerTest : public V8ScriptRunnerTest {
++ public:
++  void SetUp() override {
++    V8ScriptRunnerTest::SetUp();
++#if DCHECK_IS_ON()
++    SetIsBeforeThreadCreatedForTest();
++#endif
++    was_extension_scheme_ =
++        CommonSchemeRegistry::IsExtensionScheme(kExtensionScheme);
++    if (!was_extension_scheme_) {
++      CommonSchemeRegistry::RegisterURLSchemeAsExtension(kExtensionScheme);
++    }
++    was_hashed_cache_scheme_ =
++        SchemeRegistry::SchemeSupportsCodeCacheWithHashing(kExtensionScheme);
++    if (!was_hashed_cache_scheme_) {
++      SchemeRegistry::RegisterURLSchemeAsCodeCacheWithHashing(kExtensionScheme);
++    }
++    url_ = "chrome-extension://gokkffaiccpmoeodpmeamcjajcagjmkm/aux/chunk";
++  }
++
++  void TearDown() override {
++#if DCHECK_IS_ON()
++    SetIsBeforeThreadCreatedForTest();
++#endif
++    if (!was_extension_scheme_) {
++      CommonSchemeRegistry::RemoveURLSchemeAsExtensionForTest(kExtensionScheme);
++    }
++    if (!was_hashed_cache_scheme_) {
++      SchemeRegistry::RemoveURLSchemeAsCodeCacheWithHashingForTest(
++          kExtensionScheme);
++    }
++    V8ScriptRunnerTest::TearDown();
++  }
++
++ protected:
++  static constexpr char kExtensionScheme[] = "chrome-extension";
++  bool was_extension_scheme_ = false;
++  bool was_hashed_cache_scheme_ = false;
++};
++
++TEST_F(ExtensionSchemeCodeCacheV8ScriptRunnerTest,
++       FirstLoadProducesAndSecondLoadConsumesCodeCache) {
++  V8TestingScope scope;
++
++  ClassicScript* classic_script_1 =
++      CreateScript(CreateResource(scope.GetIsolate(), Utf8Encoding()));
++  auto* cache_handler_1 = static_cast<ScriptCachedMetadataHandlerWithHashing*>(
++      classic_script_1->CacheHandler());
++  ASSERT_NE(cache_handler_1, nullptr);
++  EXPECT_TRUE(cache_handler_1->HashRequired());
++
++  // Load #1 should bypass the 72-hour heat check and immediately schedule
++  // bytecode generation for both classic scripts and ES modules.
++  auto [compile_options_1, produce_options_1, no_cache_reason_1] =
++      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kDefault,
++                                     *classic_script_1);
++  EXPECT_EQ(compile_options_1, v8::ScriptCompiler::kNoCompileOptions);
++  EXPECT_EQ(produce_options_1,
++            V8CodeCache::ProduceCacheOptions::kProduceCodeCache);
++  EXPECT_EQ(no_cache_reason_1,
++            v8::ScriptCompiler::kNoCacheBecauseDeferredProduceCodeCache);
++
++  auto [mod_compile_options, mod_produce_options, mod_no_cache_reason] =
++      V8CodeCache::GetCompileOptions(
++          mojom::blink::V8CacheOptions::kDefault, cache_handler_1,
++          classic_script_1->SourceText().length(),
++          ScriptSourceLocationType::kExternalFile, Url());
++  EXPECT_EQ(mod_compile_options, v8::ScriptCompiler::kNoCompileOptions);
++  EXPECT_EQ(mod_produce_options,
++            V8CodeCache::ProduceCacheOptions::kProduceCodeCache);
++  EXPECT_EQ(mod_no_cache_reason,
++            v8::ScriptCompiler::kNoCacheBecauseDeferredProduceCodeCache);
++
++  EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
++                            *classic_script_1,
++                            mojom::blink::V8CacheOptions::kDefault));
++  EXPECT_FALSE(cache_handler_1->GetCachedMetadata(
++      TagForTimeStamp(cache_handler_1),
++      CachedMetadataHandler::kCrashIfUnchecked));
++  EXPECT_TRUE(cache_handler_1->GetCachedMetadata(
++      TagForCodeCache(cache_handler_1),
++      CachedMetadataHandler::kCrashIfUnchecked));
++
++  // Load #2 with identical source should immediately consume the SHA-256
++  // verified code cache.
++  ClassicScript* classic_script_2 = CreateScript(
++      CreateResource(scope.GetIsolate(), Utf8Encoding(),
++                     cache_handler_1->GetSerializedCachedMetadata()));
++  auto* cache_handler_2 = static_cast<ScriptCachedMetadataHandlerWithHashing*>(
++      classic_script_2->CacheHandler());
++  ASSERT_NE(cache_handler_2, nullptr);
++  cache_handler_2->Check(
++      ExecutionContext::GetCodeCacheHostFromContext(
++          ExecutionContext::From(scope.GetScriptState())),
++      classic_script_2->SourceText());
++  auto [compile_options_2, produce_options_2, no_cache_reason_2] =
++      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kDefault,
++                                     *classic_script_2);
++  EXPECT_EQ(compile_options_2,
++            v8::ScriptCompiler::CompileOptions::kConsumeCodeCache);
++  EXPECT_EQ(produce_options_2,
++            V8CodeCache::ProduceCacheOptions::kNoProduceCache);
++  EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
++                            *classic_script_2, compile_options_2,
++                            no_cache_reason_2, produce_options_2));
++  EXPECT_TRUE(cache_handler_2->GetCachedMetadata(
++      TagForCodeCache(cache_handler_2),
++      CachedMetadataHandler::kCrashIfUnchecked));
++}
++
++TEST_F(ExtensionSchemeCodeCacheV8ScriptRunnerTest,
++       HashMismatchReproducesCodeCacheImmediately) {
++  V8TestingScope scope;
++
++  ClassicScript* classic_script_1 =
++      CreateScript(CreateResource(scope.GetIsolate(), Utf8Encoding()));
++  auto* cache_handler_1 = static_cast<ScriptCachedMetadataHandlerWithHashing*>(
++      classic_script_1->CacheHandler());
++  EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
++                            *classic_script_1,
++                            mojom::blink::V8CacheOptions::kCode));
++  EXPECT_TRUE(cache_handler_1->GetCachedMetadata(
++      TagForCodeCache(cache_handler_1),
++      CachedMetadataHandler::kCrashIfUnchecked));
++
++  // When an extension updates (different source bytes), the SHA-256 check
++  // rejects stale bytecode and immediately produces fresh bytecode on the same
++  // load so the very next open hits the new cache.
++  ClassicScript* classic_script_2 = CreateScript(CreateResource(
++      scope.GetIsolate(), Utf8Encoding(),
++      cache_handler_1->GetSerializedCachedMetadata(), DifferentCode()));
++  auto* cache_handler_2 = static_cast<ScriptCachedMetadataHandlerWithHashing*>(
++      classic_script_2->CacheHandler());
++  EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
++                            *classic_script_2,
++                            mojom::blink::V8CacheOptions::kCode));
++  EXPECT_FALSE(cache_handler_2->GetCachedMetadata(
++      TagForTimeStamp(cache_handler_2),
++      CachedMetadataHandler::kCrashIfUnchecked));
++  EXPECT_TRUE(cache_handler_2->GetCachedMetadata(
++      TagForCodeCache(cache_handler_2),
++      CachedMetadataHandler::kCrashIfUnchecked));
++
++  // Next load of the updated script consumes the freshly generated bytecode.
++  ClassicScript* classic_script_3 = CreateScript(CreateResource(
++      scope.GetIsolate(), Utf8Encoding(),
++      cache_handler_2->GetSerializedCachedMetadata(), DifferentCode()));
++  auto* cache_handler_3 = static_cast<ScriptCachedMetadataHandlerWithHashing*>(
++      classic_script_3->CacheHandler());
++  cache_handler_3->Check(
++      ExecutionContext::GetCodeCacheHostFromContext(
++          ExecutionContext::From(scope.GetScriptState())),
++      classic_script_3->SourceText());
++  v8::ScriptCompiler::CompileOptions compile_options_3;
++  V8CodeCache::ProduceCacheOptions produce_options_3;
++  v8::ScriptCompiler::NoCacheReason no_cache_reason_3;
++  std::tie(compile_options_3, produce_options_3, no_cache_reason_3) =
++      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kCode,
++                                     *classic_script_3);
++  EXPECT_EQ(compile_options_3,
++            v8::ScriptCompiler::CompileOptions::kConsumeCodeCache);
++  EXPECT_EQ(produce_options_3,
++            V8CodeCache::ProduceCacheOptions::kNoProduceCache);
++  EXPECT_TRUE(CompileScript(scope.GetIsolate(), scope.GetScriptState(),
++                            *classic_script_3, compile_options_3,
++                            no_cache_reason_3, produce_options_3));
++}
++
++TEST_F(ExtensionSchemeCodeCacheV8ScriptRunnerTest,
++       RespectsDisabledFullCodeAndMinLengthOptions) {
++  V8TestingScope scope;
++
++  ClassicScript* classic_script =
++      CreateScript(CreateResource(scope.GetIsolate(), Utf8Encoding()));
++  CachedMetadataHandler* cache_handler = classic_script->CacheHandler();
++
++  // Explicit kNone stays disabled.
++  auto [none_compile, none_produce, none_reason] =
++      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kNone,
++                                     *classic_script);
++  EXPECT_EQ(none_compile, v8::ScriptCompiler::kNoCompileOptions);
++  EXPECT_EQ(none_produce, V8CodeCache::ProduceCacheOptions::kNoProduceCache);
++  EXPECT_EQ(none_reason,
++            v8::ScriptCompiler::kNoCacheBecauseCachingDisabled);
++
++  // Explicit kFullCodeWithoutHeatCheck (e.g. Service Worker install) is not
++  // downgraded.
++  auto [full_compile, full_produce, full_reason] =
++      V8CodeCache::GetCompileOptions(
++          mojom::blink::V8CacheOptions::kFullCodeWithoutHeatCheck,
++          *classic_script);
++  EXPECT_EQ(full_compile, v8::ScriptCompiler::kEagerCompile);
++  EXPECT_EQ(full_produce, V8CodeCache::ProduceCacheOptions::kProduceCodeCache);
++  EXPECT_EQ(full_reason,
++            v8::ScriptCompiler::kNoCacheBecauseDeferredProduceCodeCache);
++
++  // Scripts below the 1024-byte threshold remain uncached.
++  auto [short_compile, short_produce, short_reason] =
++      V8CodeCache::GetCompileOptions(mojom::blink::V8CacheOptions::kDefault,
++                                     cache_handler, 512,
++                                     ScriptSourceLocationType::kExternalFile,
++                                     Url());
++  EXPECT_EQ(short_compile, v8::ScriptCompiler::kNoCompileOptions);
++  EXPECT_EQ(short_produce, V8CodeCache::ProduceCacheOptions::kNoProduceCache);
++  EXPECT_EQ(short_reason,
++            v8::ScriptCompiler::kNoCacheBecauseScriptTooSmall);
++}
++
+ }  // namespace
+ 
+ }  // namespace blink

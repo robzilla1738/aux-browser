@@ -1,0 +1,160 @@
+diff --git a/ui/views/bubble/bubble_border.cc b/ui/views/bubble/bubble_border.cc
+index b5db4fbe6e3a4d4271aa26a81de37b6e503ce611..2c1979a5c313cc08a6f9637b2d5467241a96b601 100644
+--- a/ui/views/bubble/bubble_border.cc
++++ b/ui/views/bubble/bubble_border.cc
+@@ -13,6 +13,7 @@
+ #include "base/check_op.h"
+ #include "base/no_destructor.h"
+ #include "cc/paint/paint_flags.h"
++#include "cc/paint/paint_shader.h"
+ #include "third_party/skia/include/core/SkBlendMode.h"
+ #include "third_party/skia/include/core/SkClipOp.h"
+ #include "third_party/skia/include/core/SkColor.h"
+@@ -24,7 +25,9 @@
+ #include "ui/color/color_id.h"
+ #include "ui/color/color_provider.h"
+ #include "ui/color/color_variant.h"
++#include "ui/gfx/aux_continuous_corners.h"
+ #include "ui/gfx/canvas.h"
++#include "ui/gfx/color_utils.h"
+ #include "ui/gfx/color_palette.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/rrect_f.h"
+@@ -479,22 +482,100 @@ gfx::Vector2d BubbleBorder::GetContentsBoundsOffsetToPlaceVisibleArrow(
+ }
+ 
+ void BubbleBorder::Paint(const views::View& view, gfx::Canvas* canvas) {
++  const SkRRect r_rect = GetClientRect(view);
+   if (shadow_ == NO_SHADOW) {
+     PaintNoShadow(view, canvas);
++    PaintRaisedEdge(canvas, r_rect, view.GetColorProvider());
+     return;
+   }
+ 
+-  gfx::ScopedCanvas scoped(canvas);
+-  SkRRect r_rect = GetClientRect(view);
+-  canvas->sk_canvas()->clipRRect(r_rect, SkClipOp::kDifference,
+-                                 true /*doAntiAlias*/);
+-  DrawBorderAndShadowImpl(r_rect, &cc::PaintCanvas::drawRRect, canvas,
+-                          view.GetColorProvider(), ShouldDrawStroke(),
+-                          md_shadow_elevation_, shadow_);
++  {
++    gfx::ScopedCanvas scoped(canvas);
++    // Aux's corners are continuous (aux_continuous_corners.h): the shadow
++    // takes the client shape's curve. It starts at the client's edge: the
++    // raised edge below is the pane's one edge, and upstream's 1 px stroke
++    // outside it would add a second border to a solid bubble.
++    // Keep the existing layout. The stroke's
++    // dip stays in the insets, so bubbles sit where they did.
++    canvas->sk_canvas()->clipPath(
++        gfx::ContinuousRoundRectPath(gfx::RRectF(r_rect)), SkClipOp::kDifference,
++        true /*doAntiAlias*/);
++    canvas->sk_canvas()->drawPath(
++        gfx::ContinuousRoundRectPath(gfx::RRectF(r_rect)),
++        GetBorderAndShadowFlags(view.GetColorProvider(), md_shadow_elevation_,
++                                shadow_));
++
++    if (visible_arrow_) {
++      PaintVisibleArrow(view, canvas);
++    }
++  }
++  PaintRaisedEdge(canvas, r_rect, view.GetColorProvider());
++}
+ 
+-  if (visible_arrow_) {
+-    PaintVisibleArrow(view, canvas);
++// static
++void BubbleBorder::PaintRaisedEdge(gfx::Canvas* canvas,
++                                   const SkRRect& edge,
++                                   const ui::ColorProvider* colors) {
++  if (!colors) {
++    return;
+   }
++  cc::PaintFlags flags;
++  flags.setAntiAlias(true);
++  flags.setStyle(cc::PaintFlags::kStroke_Style);
++  const auto ring = [&](float inset, float width, SkColor color) {
++    SkRRect line;
++    edge.inset(inset, inset, &line);
++    flags.setStrokeWidth(width);
++    flags.setColor(color);
++    canvas->sk_canvas()->drawPath(gfx::ContinuousRoundRectPath(gfx::RRectF(line)),
++                                  flags);
++  };
++  // One soft hairline; the shadow does the lifting, so there's no second,
++  // brighter line inside it. It is the theme's bubble border: the surface's
++  // own ink, faint, so the edge carries the Space's hue on every popup.
++  // On a dark pane it is laid solid over the pane's own shade, so on a glass
++  // popup it covers the glass's rim of light under it (the content sits over
++  // the glass, native_widget_ns_window_bridge.mm): one quiet line, never a
++  // white one. A light pane keeps the glass's rim showing through.
++  const SkColor shade =
++      SkColorSetA(colors->GetColor(ui::kColorBubbleBackground), SK_AlphaOPAQUE);
++  const bool dark = color_utils::IsDark(shade);
++  const SkColor border = colors->GetColor(ui::kColorBubbleBorder);
++  ring(0.5f, 1.f,
++       dark ? color_utils::GetResultingPaintColor(border, shade) : border);
++  // Draw the highlight on the border itself so
++  // the top edge catches the light, fading out a third of the way down, as the
++  // pages' panes and the sidebar's address field do. On the same ring, so the
++  // edge stays one line (a ring just inside it doubled it).
++  SkRRect sheen;
++  edge.inset(0.5f, 0.5f, &sheen);
++  const SkPoint points[2] = {SkPoint::Make(0, sheen.rect().top()),
++                             SkPoint::Make(0, sheen.rect().bottom())};
++  const SkColor4f stops[2] = {
++      SkColor4f::FromColor(SkColorSetA(SK_ColorWHITE, dark ? 0x1a : 0xcc)),
++      SkColor4f::FromColor(SkColorSetA(SK_ColorWHITE, 0))};
++  const float positions[2] = {0, 0.35f};
++  flags.setStrokeWidth(1.f);
++  flags.setColor(SK_ColorWHITE);
++  flags.setShader(cc::PaintShader::MakeLinearGradient(points, stops, positions, 2,
++                                                     SkTileMode::kClamp));
++  canvas->sk_canvas()->drawPath(gfx::ContinuousRoundRectPath(gfx::RRectF(sheen)),
++                                flags);
++}
++
++// static
++SkColor BubbleBorder::GlassPaneFill(const ui::ColorProvider* colors,
++                                    SkColor fill) {
++  if (!colors || SkColorGetA(fill) != SK_AlphaOPAQUE) {
++    return fill;
++  }
++  return SkColorSetA(fill,
++                     SkColorGetA(colors->GetColor(ui::kColorMenuBackground)));
++}
++
++SkColor BubbleBorder::GetFillColor(const ui::ColorProvider* colors) const {
++  const SkColor fill = color().ResolveToSkColor(colors);
++  return glass_pane_ ? GlassPaneFill(colors, fill) : fill;
+ }
+ 
+ // static
+@@ -726,8 +807,9 @@ bool BubbleBorder::ShouldDrawStroke() const {
+ 
+ void BubbleBorder::PaintNoShadow(const View& view, gfx::Canvas* canvas) {
+   gfx::ScopedCanvas scoped(canvas);
+-  canvas->sk_canvas()->clipRRect(GetClientRect(view), SkClipOp::kDifference,
+-                                 true /*doAntiAlias*/);
++  canvas->sk_canvas()->clipPath(
++      gfx::ContinuousRoundRectPath(gfx::RRectF(GetClientRect(view))),
++      SkClipOp::kDifference, true /*doAntiAlias*/);
+   canvas->sk_canvas()->drawColor(SkColors::kTransparent, SkBlendMode::kSrc);
+ }
+ 
+@@ -780,12 +862,12 @@ void BubbleBackground::Paint(gfx::Canvas* canvas, views::View* view) const {
+   cc::PaintFlags flags;
+   flags.setAntiAlias(true);
+   flags.setStyle(cc::PaintFlags::kFill_Style);
+-  flags.setColor(border_->color().ResolveToSkColor(view->GetColorProvider()));
++  flags.setColor(border_->GetFillColor(view->GetColorProvider()));
+   gfx::RectF bounds(view->GetLocalBounds());
+   bounds.Inset(gfx::InsetsF(border_->GetInsets()));
+ 
+-  canvas->sk_canvas()->drawRRect(
+-      SkRRect(gfx::RRectF(bounds, border_->rounded_corners())), flags);
++  canvas->sk_canvas()->drawPath(
++      gfx::ContinuousRoundRectPath(bounds, border_->rounded_corners()), flags);
+ }
+ 
+ }  // namespace views

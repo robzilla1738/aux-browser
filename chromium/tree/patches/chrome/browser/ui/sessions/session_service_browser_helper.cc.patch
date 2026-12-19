@@ -1,0 +1,219 @@
+diff --git a/chrome/browser/ui/sessions/session_service_browser_helper.cc b/chrome/browser/ui/sessions/session_service_browser_helper.cc
+index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e43e7bd13 100644
+--- a/chrome/browser/ui/sessions/session_service_browser_helper.cc
++++ b/chrome/browser/ui/sessions/session_service_browser_helper.cc
+@@ -4,8 +4,10 @@
+ 
+ #include "chrome/browser/ui/sessions/session_service_browser_helper.h"
+ 
++#include "base/check_op.h"
+ #include "base/check_deref.h"
+ #include "base/time/time.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/app_session_service.h"
+ #include "chrome/browser/sessions/app_session_service_factory.h"
+@@ -27,6 +29,10 @@
+ #include "content/public/browser/web_contents.h"
+ #include "ui/gfx/range/range.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ namespace {
+ 
+ void UpdateTabGroupSessionMetadata(Profile& profile,
+@@ -105,6 +111,41 @@ SessionServiceBrowserHelper::SessionServiceBrowserHelper(
+ 
+ SessionServiceBrowserHelper::~SessionServiceBrowserHelper() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++uint64_t SessionServiceBrowserHelper::BeginAuxProfileSwitch() {
++  CHECK_EQ(browser_type_, BrowserWindowInterface::TYPE_NORMAL);
++  CHECK(profile_->IsRegularProfile());
++  CHECK_EQ(tab_strip_model_->profile(), &*profile_);
++  aux_profile_switch_paused_ = true;
++  return ++aux_profile_switch_generation_;
++}
++
++void SessionServiceBrowserHelper::RebindAuxProfileSwitch(
++    Profile* target_profile) {
++  CHECK(aux_profile_switch_paused_);
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  CHECK(tab_strip_model_->empty());
++  CHECK_EQ(tab_strip_model_->profile(), target_profile);
++  profile_ = *target_profile;
++}
++
++void SessionServiceBrowserHelper::EndAuxProfileSwitch(uint64_t generation) {
++  if (generation != aux_profile_switch_generation_) {
++    return;
++  }
++  CHECK(aux_profile_switch_paused_);
++  CHECK_EQ(tab_strip_model_->profile(), &*profile_);
++  for (int index = 0; index < tab_strip_model_->count(); ++index) {
++    CHECK_EQ(tab_strip_model_->GetWebContentsAt(index)->GetBrowserContext(),
++             &*profile_);
++  }
++  aux_profile_switch_paused_ = false;
++  // The original generation-bound 500ms rebuild persists both affected actual
++  // workspaces. Do not create a service or write intermediate detach events.
++}
++#endif
++
+ void SessionServiceBrowserHelper::OnTabStripModelChanged(
+     TabStripModel* tab_strip_model,
+     const TabStripModelChange& change,
+@@ -194,15 +235,25 @@ void SessionServiceBrowserHelper::OnTabStripModelChanged(
+   if (service && !tab_strip_model->closing_all()) {
+     service->SetSelectedTabInWindow(session_id_,
+                                     tab_strip_model->active_index());
+-    service->SetLastActiveTime(
+-        session_id_,
+-        sessions::SessionTabHelper::IdForTab(selection.new_contents),
+-        base::Time::Now());
++    bool record_tab = true;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A Ghost is never written to session restore, not even by its tab id.
++    record_tab = !aux::ghost::IsGhost(selection.new_contents);
++#endif
++    if (record_tab) {
++      service->SetLastActiveTime(
++          session_id_,
++          sessions::SessionTabHelper::IdForTab(selection.new_contents),
++          base::Time::Now());
++    }
+   }
+ }
+ 
+ void SessionServiceBrowserHelper::OnTabGroupPromoted(
+     const tab_groups::TabGroupId& group) {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   // See comment in `OnTabGroupChanged`.
+   CHECK(!IsRelevantToAppSessionService(browser_type_),
+         base::NotFatalUntil::M162);
+@@ -229,6 +280,9 @@ void SessionServiceBrowserHelper::OnTabGroupPromoted(
+ 
+ void SessionServiceBrowserHelper::OnTabGroupChanged(
+     const TabGroupChange& change) {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   // If apps ever get tab grouping, this function needs to be updated to
+   // retrieve AppSessionService from the correct factory. Additionally,
+   // AppSessionService doesn't support SetTabGroupMetadata, so some
+@@ -267,10 +321,19 @@ void SessionServiceBrowserHelper::OnTabGroupChanged(
+ void SessionServiceBrowserHelper::OnTabPinnedStateChanged(
+     tabs::TabInterface* tab,
+     int index) {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   // See comment in `OnTabGroupChanged`.
+   // TODO(crbug.com/575984047): CHECK-exclusion: Convert to a CHECK once we are
+   // confident it won't be triggered.
+   DCHECK(!IsRelevantToAppSessionService(browser_type_));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is never written to session restore, not even by its tab id.
++  if (aux::ghost::IsGhost(tab->GetContents())) {
++    return;
++  }
++#endif
+   SessionService* session_service =
+       SessionServiceFactory::GetForProfileIfExisting(&*profile_);
+   if (session_service) {
+@@ -328,6 +391,9 @@ void SessionServiceBrowserHelper::OnSplitTabChanged(
+ }
+ 
+ void SessionServiceBrowserHelper::SyncHistoryWithTabs(int index) {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   SessionServiceBase* service = GetSessionService();
+ 
+   SessionService* session_service =
+@@ -346,7 +412,12 @@ void SessionServiceBrowserHelper::SyncHistoryWithTabs(int index) {
+            tab_strip_model_->GetTabAtIndex(index));
+        it != tab_strip_model_->end(); ++it) {
+     content::WebContents* web_contents = it->GetContents();
+-    if (web_contents) {
++    bool record_tab = web_contents != nullptr;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A Ghost is never written to session restore, not even by its tab id.
++    record_tab = record_tab && !aux::ghost::IsGhost(web_contents);
++#endif
++    if (record_tab) {
+       SessionID tab_id = sessions::SessionTabHelper::IdForTab(web_contents);
+       if (service) {
+         service->SetPinnedState(session_id_, tab_id, it->IsPinned());
+@@ -368,9 +439,18 @@ void SessionServiceBrowserHelper::SyncHistoryWithTabs(int index) {
+ void SessionServiceBrowserHelper::UpdateTabGroupSessionDataForTab(
+     tabs::TabInterface* tab,
+     std::optional<tab_groups::TabGroupId> group) {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   // See comment in `OnTabGroupChanged`.
+   CHECK(!IsRelevantToAppSessionService(browser_type_),
+         base::NotFatalUntil::M162);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is never written to session restore, not even by its tab id.
++  if (aux::ghost::IsGhost(tab->GetContents())) {
++    return;
++  }
++#endif
+   if (group.has_value() && !tab_strip_model_->IsPersistableTabGroup(*group)) {
+     group = std::nullopt;
+   }
+@@ -388,8 +468,17 @@ void SessionServiceBrowserHelper::UpdateTabGroupSessionDataForTab(
+ void SessionServiceBrowserHelper::UpdateSplitTabSessionData(
+     tabs::TabInterface* tab,
+     std::optional<split_tabs::SplitTabId> split_id) {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   CHECK(!IsRelevantToAppSessionService(browser_type_),
+         base::NotFatalUntil::M162);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is never written to session restore, not even by its tab id.
++  if (aux::ghost::IsGhost(tab->GetContents())) {
++    return;
++  }
++#endif
+   SessionService* const session_service =
+       SessionServiceFactory::GetForProfile(&*profile_);
+   if (!session_service) {
+@@ -403,6 +492,9 @@ void SessionServiceBrowserHelper::UpdateSplitTabSessionData(
+ 
+ void SessionServiceBrowserHelper::UpdateSplitTabSessionVisualData(
+     const split_tabs::SplitTabId& split_id) {
++  if (aux_profile_switch_paused_) {
++    return;
++  }
+   SessionService* const session_service =
+       SessionServiceFactory::GetForProfile(&*profile_);
+   if (!session_service) {
+@@ -415,6 +507,9 @@ void SessionServiceBrowserHelper::UpdateSplitTabSessionVisualData(
+ }
+ 
+ SessionServiceBase* SessionServiceBrowserHelper::GetSessionService() {
++  if (aux_profile_switch_paused_) {
++    return nullptr;
++  }
+   if (IsRelevantToAppSessionService(browser_type_)) {
+     return AppSessionServiceFactory::GetForProfile(&*profile_);
+   }
+@@ -422,6 +517,9 @@ SessionServiceBase* SessionServiceBrowserHelper::GetSessionService() {
+ }
+ 
+ SessionServiceBase* SessionServiceBrowserHelper::GetSessionServiceIfExisting() {
++  if (aux_profile_switch_paused_) {
++    return nullptr;
++  }
+   if (IsRelevantToAppSessionService(browser_type_)) {
+     return AppSessionServiceFactory::GetForProfileIfExisting(&*profile_);
+   }

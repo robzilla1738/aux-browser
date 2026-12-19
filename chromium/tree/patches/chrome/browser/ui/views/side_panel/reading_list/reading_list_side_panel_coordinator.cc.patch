@@ -1,0 +1,73 @@
+diff --git a/chrome/browser/ui/views/side_panel/reading_list/reading_list_side_panel_coordinator.cc b/chrome/browser/ui/views/side_panel/reading_list/reading_list_side_panel_coordinator.cc
+index 154b09e86597e869f58b56d12613ac68669977c8..09c5772cc8903186a2264830d87959c4293c15c2 100644
+--- a/chrome/browser/ui/views/side_panel/reading_list/reading_list_side_panel_coordinator.cc
++++ b/chrome/browser/ui/views/side_panel/reading_list/reading_list_side_panel_coordinator.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/side_panel/reading_list/reading_list_side_panel_coordinator.h"
++#include "base/check_op.h"
+ 
+ #include <memory>
+ 
+@@ -38,10 +39,21 @@ ReadingListSidePanelCoordinator::ReadingListSidePanelCoordinator(
+     BrowserWindowInterface* interface,
+     Profile* profile,
+     TabStripModel* tab_strip_model)
+-    : profile_(CHECK_DEREF(profile)),
++    : browser_(CHECK_DEREF(interface)),
++      profile_(CHECK_DEREF(profile)),
+       tab_strip_model_(CHECK_DEREF(tab_strip_model)),
+       scoped_unowned_user_data_(interface->GetUnownedUserDataHost(), *this) {
+-  SidePanelRegistry::From(interface)->Register(std::make_unique<SidePanelEntry>(
++  CreateAndRegisterEntry(SidePanelRegistry::From(interface));
++}
++
++void ReadingListSidePanelCoordinator::CreateAndRegisterEntry(
++    SidePanelRegistry* global_registry) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_paused_) {
++    return;
++  }
++#endif
++  global_registry->Register(std::make_unique<SidePanelEntry>(
+       SidePanelEntry::Key(SidePanelEntry::Id::kReadingList),
+       base::BindRepeating(&CreateReadingListWebView, &profile_.get(),
+                           &tab_strip_model_.get()),
+@@ -49,3 +61,36 @@ ReadingListSidePanelCoordinator::ReadingListSidePanelCoordinator(
+ }
+ 
+ ReadingListSidePanelCoordinator::~ReadingListSidePanelCoordinator() = default;
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void ReadingListSidePanelCoordinator::PrepareForAuxProfileSwitch() {
++  CHECK(!aux_profile_switch_paused_);
++  auto* browser = &browser_.get();
++  CHECK_EQ(From(browser), this);
++  auto* registry = SidePanelRegistry::From(browser);
++  CHECK(registry);
++  aux_profile_switch_paused_ = true;
++  const SidePanelEntry::Key key(SidePanelEntry::Id::kReadingList);
++  aux_profile_switch_had_entry_ = registry->GetEntryForKey(key) != nullptr;
++  // Real deregistration retires this entry's actual active/cached WebContents
++  // and the old profile captured by its view-creation callback.
++  registry->Deregister(key);
++}
++
++void ReadingListSidePanelCoordinator::RebindForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_paused_);
++  auto* browser = &browser_.get();
++  CHECK_EQ(From(browser), this);
++  CHECK(browser->GetProfile()->IsRegularProfile());
++  auto* registry = SidePanelRegistry::From(browser);
++  CHECK(registry);
++  profile_ = *browser->GetProfile();
++  aux_profile_switch_paused_ = false;
++  if (aux_profile_switch_had_entry_) {
++    // Register the unchanged actual lazy view callback. Never open/navigate
++    // a target panel or preserve an old-profile WebContents as its content.
++    CreateAndRegisterEntry(registry);
++  }
++  aux_profile_switch_had_entry_ = false;
++}
++#endif

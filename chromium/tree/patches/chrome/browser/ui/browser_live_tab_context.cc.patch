@@ -1,0 +1,162 @@
+diff --git a/chrome/browser/ui/browser_live_tab_context.cc b/chrome/browser/ui/browser_live_tab_context.cc
+index cfca5cf1286a82bb4411006bb921009473833fd8..3236c646426b554c93ddad70cf7223237ad2d654 100644
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -2,9 +2,22 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/strings/string_number_conversions.h"
++#include "chrome/browser/ui/views/frame/aux_split_commands.h"
+ #include "chrome/browser/ui/browser_live_tab_context.h"
+ 
+ #include <algorithm>
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/aux/page_identity.h"
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/tabs/aux_bookmark_tab_representation.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#endif
++#include "base/check_op.h"
++
+ #include <memory>
+ #include <numeric>
+ #include <optional>
+@@ -156,6 +169,36 @@ BrowserLiveTabContext::~BrowserLiveTabContext() {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void BrowserLiveTabContext::RebindForAuxProfileSwitch() {
++  CHECK_EQ(Get(browser_->GetUnownedUserDataHost()), this);
++  CHECK_EQ(browser_->GetType(), BrowserWindowInterface::TYPE_NORMAL);
++  CHECK(browser_->GetProfile()->IsRegularProfile());
++  CHECK_EQ(browser_->GetTabStripModel(), &tab_strip_model_.get());
++  CHECK_EQ(browser_->GetSessionID(), session_id_);
++  CHECK(tab_strip_model_->empty());
++  // BrowserClosed only retires the old helper's closing_contexts_ pointer;
++  // it does not manufacture a history entry or close this physical window.
++  if (auto* service =
++          TabRestoreServiceFactory::GetForProfileIfExisting(&profile_.get())) {
++    service->BrowserClosed(this);
++  }
++  profile_ = *browser_->GetProfile();
++}
++
++sessions::LiveTabContext* BrowserLiveTabContext::FindContextWithIDForAuxProfile(
++    SessionID desired_id, Profile* expected_profile) {
++  CHECK(expected_profile);
++  auto* browser =
++      GlobalBrowserCollection::GetInstance()->FindBrowserWithID(desired_id);
++  // The same real SessionID survives the in-place transaction. A stale
++  // source-profile restore ID must not resolve into its new target profile.
++  return browser && browser->GetProfile() == expected_profile
++             ? GetLiveTabContext(browser)
++             : nullptr;
++}
++#endif
++
+ void BrowserLiveTabContext::ShowBrowserWindow() {
+   base_window_->Show();
+ }
+@@ -199,6 +242,20 @@ std::map<std::string, std::string> BrowserLiveTabContext::GetExtraDataForTab(
+     int index) const {
+   std::map<std::string, std::string> extra_data;
+   tabs::TabInterface* const tab = tab_strip_model_->GetTabAtIndex(index);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (const auto* identity = aux::PageIdentity::FromWebContents(
++          tab_strip_model_->GetWebContentsAt(index))) {
++    extra_data["aux.page_id"] = identity->id();
++  }
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::PopulateBookmarkTabRepresentationExtraData(
++      tab_strip_model_->GetWebContentsAt(index), &extra_data);
++  // Its sidebar entry, as session restore keeps it, so Cmd+Shift+T reopens it
++  // in its own Space and place rather than as a new tab in the one shown.
++  if (auto* window = aux::AuxOrganizationWindowController::FromBrowser(&browser_.get()))
++    window->PopulateReopenExtraData(*tab_strip_model_->GetWebContentsAt(index), extra_data);
++#endif
+ 
+   glic::PopulateGlicExtraData(tab, &extra_data);
+   if (auto* contextual_tasks_controller =
+@@ -207,6 +264,16 @@ std::map<std::string, std::string> BrowserLiveTabContext::GetExtraDataForTab(
+     extra_data.merge(contextual_tasks_controller->GetTabRestoreData(tab));
+   }
+ 
++  if (auto split_id = tab_strip_model_->GetSplitForTab(index)) {
++    auto* data = tab_strip_model_->GetSplitData(*split_id);
++    if (data->visual_data()->pane_tree()) {
++      const auto members = data->ListTabs();
++      const auto found = std::ranges::find(members, tab_strip_model_->GetTabAtIndex(index));
++      const size_t offset = std::distance(members.begin(), found);
++      if (offset < data->visual_data()->pane_tree()->pane_slots().size())
++        extra_data["aux_split_slot"] = base::NumberToString(data->visual_data()->pane_tree()->pane_slots()[offset]);
++    }
++  }
+   return extra_data;
+ }
+ 
+@@ -359,6 +426,11 @@ sessions::LiveTab* BrowserLiveTabContext::AddRestoredTab(
+     bool select,
+     bool is_restoring_group_or_window,
+     sessions::tab_restore::Type original_session_type) {
++  const bool restore_pane = !is_restoring_group_or_window && tab.split_id &&
++      tab.split_visual_data && tab.split_visual_data->pane_tree() &&
++      tab.extra_data.contains("aux_split_slot") && tab_strip_model_->ContainsSplit(*tab.split_id);
++  // Inserting inside a surviving split would dissolve it before exact undo admission.
++  if (restore_pane) tab_index = tab_strip_model_->count();
+   tab_groups::TabGroupSyncService* tab_group_service =
+       tab_groups::TabGroupSyncServiceFactory::GetForProfile(&profile_.get());
+   CHECK(tab_group_service);
+@@ -459,6 +531,13 @@ sessions::LiveTab* BrowserLiveTabContext::AddRestoredTab(
+         /*from_session_restore=*/false, /*is_active_browser=*/std::nullopt);
+   }
+ 
++  if (web_contents && restore_pane) {
++    uint32_t slot;
++    const auto& encoded = tab.extra_data.at("aux_split_slot");
++    if (base::StringToUint(encoded, &slot) && slot && base::NumberToString(slot) == encoded)
++      aux::RestoreNativeSplitPane(*browser_, tab_strip_model_->GetTabForWebContents(web_contents),
++          *tab.split_id, *tab.split_visual_data->pane_tree(), slot);
++  }
+   CHECK(web_contents);
+ 
+   if (performance_manager::policies::CanScheduleLoadForRestoredTabs()) {
+@@ -510,6 +589,33 @@ void BrowserLiveTabContext::ReconstructSplit(
+   }
+ }
+ 
++void BrowserLiveTabContext::ReconstructSplit(
++    const std::vector<sessions::LiveTab*>& tabs, split_tabs::SplitTabId id,
++    const split_tabs::SplitTabVisualData& visual_data) {
++  if (tabs.size() < 2 || tabs.size() > split_tabs::SplitPaneTree::kMaxPanes ||
++      (visual_data.pane_tree() ? visual_data.pane_tree()->pane_slots().size() != tabs.size()
++                              : tabs.size() != 2)) return;
++  std::vector<std::pair<int, uint32_t>> mapped;
++  for (size_t i = 0; i < tabs.size(); ++i) {
++    if (!tabs[i]) return;
++    auto* live = static_cast<sessions::ContentLiveTab*>(tabs[i]);
++    const int index = tab_strip_model_->GetIndexOfWebContents(&live->GetWebContents());
++    if (index < 0 || tab_strip_model_->GetTabAtIndex(index)->IsSplit()) return;
++    mapped.emplace_back(index, visual_data.pane_tree() ? visual_data.pane_tree()->pane_slots()[i] : 0);
++  }
++  std::ranges::sort(mapped);
++  std::vector<int> indices;
++  std::vector<uint32_t> slots;
++  for (auto [index, slot] : mapped) { indices.push_back(index); slots.push_back(slot); }
++  auto visual = visual_data;
++  if (visual.pane_tree()) {
++    auto tree = *visual.pane_tree();
++    if (!tree.SetPaneOrder(std::move(slots))) return;
++    visual.SetPaneTree(std::move(tree));
++  }
++  tab_strip_model_->RestoreSplit(id, indices, visual);
++}
++
+ void BrowserLiveTabContext::CloseTab() {
+   chrome::CloseTab(&*browser_);
+ }

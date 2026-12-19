@@ -1,0 +1,49 @@
+diff --git a/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc b/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc
+index 3fbe5d66a541f8c43c751e2cb00bc584cdc5fb85..94aa4ea1eb8bfd2f85aad36537e145c45d1a63b0 100644
+--- a/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc
++++ b/chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.cc
+@@ -39,6 +39,7 @@
+ #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_config.h"
+ #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
+ #include "chrome/browser/ui/webui/top_chrome/webui_contents_preload_state.h"
++#include "chrome/common/buildflags.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/crash/core/common/crash_key.h"
+@@ -361,9 +362,20 @@ void WebUIContentsPreloadManager::WarmupForBrowser(
+ 
+ std::optional<GURL> WebUIContentsPreloadManager::GetNextWebUIURLToPreload(
+     content::BrowserContext* browser_context) const {
+-  return preload_candidate_selector_->GetURLToPreload(
++  auto candidate = preload_candidate_selector_->GetURLToPreload(
+       webui::PreloadContext::From(
+           Profile::FromBrowserContext(browser_context)));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux opens the native search surface and skips this stock WebUI.
++  // A speculative TabSearch WebUI still installs a profile-scoped tab-service
++  // observer. Do not create that unused owner behind the native surface.
++  // Explicit navigation/Request() remains available and retains its guards.
++  if (candidate &&
++      candidate->GetWithEmptyPath() == GURL(chrome::kChromeUITabSearchURL)) {
++    return std::nullopt;
++  }
++#endif
++  return candidate;
+ }
+ 
+ std::vector<GURL> WebUIContentsPreloadManager::GetAllPreloadableWebUIURLs() {
+@@ -372,6 +384,14 @@ std::vector<GURL> WebUIContentsPreloadManager::GetAllPreloadableWebUIURLs() {
+   std::vector<GURL> preloadable_urls;
+   TopChromeWebUIConfig::ForEachConfig([&preloadable_urls](
+                                           TopChromeWebUIConfig* config) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // Also omit it from smart selectors, allowing other eligible candidates
++    // to win rather than selecting an unused surface and skipping preload.
++    if (config->scheme() == "chrome" &&
++        config->host() == chrome::kChromeUITabSearchHost) {
++      return;
++    }
++#endif
+     if (config->IsPreloadable()) {
+       preloadable_urls.emplace_back(base::StrCat(
+           {config->scheme(), url::kStandardSchemeSeparator, config->host()}));

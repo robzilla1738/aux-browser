@@ -1,0 +1,68 @@
+diff --git a/chrome/browser/resources/settings/about_page/about_page.ts b/chrome/browser/resources/settings/about_page/about_page.ts
+index 0390827104e8db8f2cb9591900bc7fe507f4080f..76d3fa4b4c0fc48414b042cf493d61c8be972524 100644
+--- a/chrome/browser/resources/settings/about_page/about_page.ts
++++ b/chrome/browser/resources/settings/about_page/about_page.ts
+@@ -87,9 +87,11 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+ 
+       // <if expr="not is_chromeos">
+       obsoleteSystemInfo_: {type: Object},
++      isAux_: {type: Boolean},
+       showUpdateStatus_: {type: Boolean},
+       showButtonContainer_: {type: Boolean},
+       showRelaunch_: {type: Boolean},
++      showReviewUpdate_: {type: Boolean},
+       // </if>
+ 
+       // <if expr="_google_chrome">
+@@ -125,8 +127,11 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+   protected accessor showUpdateStatus_: boolean = false;
+   protected accessor showButtonContainer_: boolean = false;
+   protected accessor showRelaunch_: boolean = false;
++  protected accessor showReviewUpdate_: boolean = false;
+   // </if>
+ 
++  protected accessor isAux_: boolean = loadTimeData.getBoolean('isAux');
++
+   // <if expr="_google_chrome">
+   protected accessor feedbackAllowedPref_:
+       chrome.settingsPrivate.PrefObject<boolean>|undefined;
+@@ -163,12 +168,10 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+ 
+     if (changedPrivateProperties.has('currentUpdateStatusEvent_')) {
+       this.showRelaunch_ = this.checkStatus_(UpdateStatus.NEARLY_UPDATED);
+-    }
+-
+-    if (changedPrivateProperties.has('showRelaunch_')) {
+-      // Hide the button container if all buttons are hidden, otherwise the
+-      // container displays an unwanted border (see separator class).
+-      this.showButtonContainer_ = this.showRelaunch_;
++      this.showReviewUpdate_ = this.isAux_ &&
++          this.checkStatus_(UpdateStatus.NEED_PERMISSION_TO_UPDATE);
++      // A hidden button container also hides its separator.
++      this.showButtonContainer_ = this.showRelaunch_ || this.showReviewUpdate_;
+     }
+   }
+   // </if>
+@@ -233,6 +236,10 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+   }
+ 
+   // <if expr="not is_chromeos">
++  protected onReviewUpdateClick_() {
++    this.aboutBrowserProxy_.refreshUpdateStatus(true);
++  }
++
+   private updateShowUpdateStatus_() {
+     if (this.obsoleteSystemInfo_.endOfLine) {
+       this.showUpdateStatus_ = false;
+@@ -249,7 +256,11 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+   protected getUpdateStatusMessage_(): TrustedHTML {
+     switch (this.currentUpdateStatusEvent_!.status) {
+       case UpdateStatus.CHECKING:
++        return this.i18nAdvanced('aboutUpgradeCheckStarted');
+       case UpdateStatus.NEED_PERMISSION_TO_UPDATE:
++        if (this.isAux_) {
++          return sanitizeInnerHtml(this.currentUpdateStatusEvent_!.message || '');
++        }
+         return this.i18nAdvanced('aboutUpgradeCheckStarted');
+       case UpdateStatus.NEARLY_UPDATED:
+         return this.i18nAdvanced('aboutUpgradeRelaunch');

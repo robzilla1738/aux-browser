@@ -1,0 +1,203 @@
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_action_view.cc b/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
+index a40e1ad51b53d6106718c826dd79927c050afc52..b2cfe78b100680cd52f60fb74db14558b8f7d4f9 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_action_view.cc
+@@ -4,6 +4,20 @@
+ 
+ #include "chrome/browser/ui/views/toolbar/toolbar_action_view.h"
+ 
++#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "chrome/browser/ui/views/frame/aux_agent_identity.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
++#include "ui/color/color_provider.h"
++#include "ui/gfx/color_utils.h"
++#include "ui/views/background.h"
++#include "ui/views/controls/highlight_path_generator.h"
++#endif
++
+ #include <string>
+ 
+ #include "base/feature_list.h"
+@@ -23,13 +37,16 @@
+ #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_icon_container_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
++#include "chrome/grit/generated_resources.h"
+ #include "components/sessions/content/session_tab_helper.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/common/extension_features.h"
+ #include "ui/accessibility/ax_node_data.h"
++#include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/models/image_model.h"
++#include "ui/gfx/vector_icon_types.h"
+ #include "ui/base/models/image_model_utils.h"
+ #include "ui/base/mojom/menu_source_type.mojom.h"
+ #include "ui/base/resource/resource_bundle.h"
+@@ -101,6 +118,16 @@ ToolbarActionView::ToolbarActionView(ToolbarActionViewModel* view_model,
+       extensions::ExtensionContextMenuModel::ContextMenuSource::kToolbarAction);
+   set_context_menu_controller(context_menu_controller_.get());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (view_model_->GetId() == aux::kAgentExtensionId) {
++    SetText(l10n_util::GetStringUTF16(IDS_AUX_ASK_AUX));
++    label()->SetFontList(label()->font_list()
++                            .DeriveWithSizeDelta(14 - label()->font_list().GetFontSize())
++                            .DeriveWithWeight(gfx::Font::Weight::MEDIUM));
++    SetBorder(CreateDefaultBorder());
++    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), 999);
++  }
++#endif
+   UpdateState();
+ }
+ 
+@@ -122,6 +149,12 @@ std::unique_ptr<LabelButtonBorder> ToolbarActionView::CreateDefaultBorder()
+   // Toolbar action buttons have no insets because the badges are drawn right at
+   // the edge of the view's area. Other padding (such as centering the icon) is
+   // handled directly by the Image.
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (view_model_->GetId() == aux::kAgentExtensionId) {
++    border->set_insets(gfx::Insets::VH(4, 10));
++    return border;
++  }
++#endif
+   border->set_insets(gfx::Insets());
+   return border;
+ }
+@@ -195,11 +228,62 @@ void ToolbarActionView::MaybeUpdateHoverCardStatus(
+   delegate_->UpdateHoverCard(this, ToolbarActionHoverCardUpdateType::kHover);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++namespace {
++// In the sidebar address row "Ask Aux" is an icon button, so the address
++// field keeps its width.
++bool InAuxSidebarToolbar(const views::View* view) {
++  for (const views::View* v = view->parent(); v; v = v->parent()) {
++    if (const auto* toolbar = views::AsViewClass<ToolbarView>(v))
++      return toolbar->IsAuxSidebarNavigationLayout();
++  }
++  return false;
++}
++}  // namespace
++#endif
++
+ void ToolbarActionView::UpdateState() {
+   content::WebContents* web_contents = delegate_->GetCurrentWebContents();
+   const bool had_web_contents = web_contents != nullptr;
+   base::WeakPtr<content::WebContents> weak_contents =
+       web_contents ? web_contents->GetWeakPtr() : nullptr;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  const bool supplied_agent = view_model_->GetId() == aux::kAgentExtensionId;
++  const auto* agent = supplied_agent ? aux::AuxAgentIdentity::FromView(this) : nullptr;
++  if (supplied_agent) {
++    const std::u16string name = aux::AskAgentText(agent);
++    const bool compact = InAuxSidebarToolbar(this);
++    // The pill shows the Agent's picture beside its name, and only the
++    // picture (or the Aux mark) when compact.
++    const bool picture = agent && !agent->avatar().isNull();
++    SetText(compact ? std::u16string() : name);
++    SetTextColor(views::Button::STATE_NORMAL, kColorToolbarButtonIcon);
++    SetTextColor(views::Button::STATE_HOVERED, kColorToolbarButtonIconHovered);
++    SetTextColor(views::Button::STATE_PRESSED, kColorToolbarButtonIconPressed);
++    SetTextColor(views::Button::STATE_DISABLED, kColorToolbarButtonIconInactive);
++    for (auto state : {views::Button::STATE_NORMAL, views::Button::STATE_HOVERED,
++                       views::Button::STATE_PRESSED, views::Button::STATE_DISABLED}) {
++      SetImageModel(state, compact || picture
++                               ? aux::AgentIcon(agent, 16)
++                               : ui::ImageModel());
++    }
++    if (const auto* colors = GetColorProvider()) {
++      // Blend the toolbar icon color into the background at 26/255 opacity.
++      SetBackground(views::CreateRoundedRectBackground(
++          color_utils::AlphaBlend(colors->GetColor(kColorToolbarButtonIcon),
++                                  colors->GetColor(kColorToolbar), 26.0f / 255.0f),
++          999));
++    }
++    SchedulePaint();
++    base::WeakPtr<ToolbarActionView> weak_this = weak_factory_.GetWeakPtr();
++    SetTooltipText(name);
++    if (weak_this && (!had_web_contents || weak_contents) &&
++        delegate_->GetCurrentWebContents() == weak_contents.get()) {
++      GetViewAccessibility().SetName(name);
++    }
++    return;
++  }
++#endif
+   std::u16string accessible_name = view_model_->GetAccessibleName(web_contents);
+   if (sessions::SessionTabHelper::IdForTab(web_contents).is_valid()) {
+     ui::ImageModel icon =
+@@ -236,9 +320,23 @@ int ToolbarActionView::GetDragOperationsForTest(const gfx::Point& point) {
+ 
+ gfx::Size ToolbarActionView::CalculatePreferredSize(
+     const views::SizeBounds& available_size) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (view_model_->GetId() == aux::kAgentExtensionId) {
++    return LabelButton::CalculatePreferredSize(available_size);
++  }
++#endif
+   return delegate_->GetToolbarActionSize();
+ }
+ 
++void ToolbarActionView::OnThemeChanged() {
++  MenuButton::OnThemeChanged();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (view_model_->GetId() == aux::kAgentExtensionId) {
++    UpdateState();
++  }
++#endif
++}
++
+ bool ToolbarActionView::OnMousePressed(const ui::MouseEvent& event) {
+   delegate_->UpdateHoverCard(nullptr, ToolbarActionHoverCardUpdateType::kEvent);
+   if (event.IsOnlyLeftMouseButton()) {
+@@ -301,16 +399,43 @@ void ToolbarActionView::AddedToWidget() {
+   // This cannot happen until there's a focus controller, which lives on the
+   // widget.
+   view_model_->RegisterCommand();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (view_model_->GetId() != aux::kAgentExtensionId) return;
++  if (auto* identity = aux::AuxAgentIdentity::FromView(this)) {
++    aux_agent_identity_subscription_ = identity->RegisterChanged(base::BindRepeating(
++        &ToolbarActionView::AuxAgentIdentityChanged, base::Unretained(this)));
++    aux_announced_status_ = static_cast<int>(identity->identity().status);
++  }
++  UpdateState();
++#endif
+ }
+ 
+ void ToolbarActionView::RemovedFromWidget() {
+   // This must happen before the focus controller, which lives on the widget,
+   // becomes unreachable.
+   view_model_->UnregisterCommand();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux_agent_identity_subscription_ = {};
++#endif
+ 
+   MenuButton::RemovedFromWidget();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void ToolbarActionView::AuxAgentIdentityChanged() {
++  const auto* identity = aux::AuxAgentIdentity::FromView(this);
++  if (!identity) return;
++  // In the sidebar the address field's agent button speaks for the Agent.
++  if (IsDrawn() && !InAuxSidebarToolbar(this)) {
++    const auto text = aux::AgentStatusAnnouncement(
++        static_cast<aux::ChatStatus>(aux_announced_status_), identity->identity());
++    if (!text.empty()) GetViewAccessibility().AnnounceText(text);
++  }
++  aux_announced_status_ = static_cast<int>(identity->identity().status);
++  UpdateState();
++}
++#endif
++
+ void ToolbarActionView::OnContextMenuShown() {
+   delegate_->OnContextMenuShown(view_model_->GetId());
+ }

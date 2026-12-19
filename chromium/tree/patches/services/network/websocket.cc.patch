@@ -1,0 +1,151 @@
+diff --git a/services/network/websocket.cc b/services/network/websocket.cc
+index 016192d3ec088b6003add5dc03071ba68163ba8b..ab34b7a377742b2f3333469019332a142635592e 100644
+--- a/services/network/websocket.cc
++++ b/services/network/websocket.cc
+@@ -26,6 +26,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "net/base/auth.h"
+ #include "net/base/io_buffer.h"
+ #include "net/base/ip_endpoint.h"
+@@ -53,6 +54,7 @@
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/ip_address_space_util.h"
+ #include "services/network/public/cpp/local_network_access_check_result.h"
++#include "services/network/public/cpp/trusted_connection_info.h"
+ #include "services/network/public/mojom/url_loader_network_service_observer.mojom.h"
+ #include "services/network/throttling/throttling_controller.h"
+ #include "services/network/throttling/throttling_network_interceptor.h"
+@@ -186,7 +188,11 @@ class WebSocket::WebSocketEventHandler final
+       std::optional<net::AuthCredentials>* credentials) override;
+ 
+  private:
++  int CheckLocalNetworkOnConnected(net::URLRequest* request,
++                                   const net::TransportInfo& info,
++                                   net::CompletionOnceCallback callback);
+   const raw_ptr<WebSocket> impl_;
++  base::WeakPtrFactory<WebSocketEventHandler> weak_factory_{this};
+ };
+ 
+ WebSocket::WebSocketEventHandler::WebSocketEventHandler(WebSocket* impl)
+@@ -280,6 +286,56 @@ int WebSocket::WebSocketEventHandler::OnURLRequestConnected(
+     net::URLRequest* request,
+     const net::TransportInfo& info,
+     net::CompletionOnceCallback callback) {
++  if (impl_->header_client_) {
++    const GURL original_url = request->url();
++    impl_->header_client_->OnConnected(
++        original_url, CaptureTrustedConnectionInfo(info, original_url),
++        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++            base::BindOnce(
++                [](base::WeakPtr<WebSocketEventHandler> self,
++                   base::WeakPtr<net::URLRequest> request, GURL original_url,
++                   net::TransportInfo info,
++                   net::CompletionOnceCallback callback, int32_t result,
++                   const std::optional<GURL>& native_policy_redirect) {
++                  // Both owning channel and exact request must still exist; the
++                  // continuation belongs to that request's network transaction.
++                  if (!self || !request) {
++                    return;
++                  }
++                  if (native_policy_redirect) {
++                    const bool retained =
++                        result == net::ERR_BLOCKED_BY_CLIENT &&
++                        request->SetPendingConnectionPolicyRedirect(
++                            original_url, *native_policy_redirect);
++                    std::move(callback).Run(retained
++                                                ? net::ERR_BLOCKED_BY_CLIENT
++                                                : net::ERR_ABORTED);
++                    return;
++                  }
++                  if (result != net::OK || request->url() != original_url) {
++                    std::move(callback).Run(result == net::OK ? net::ERR_ABORTED
++                                                              : result);
++                    return;
++                  }
++                  auto split = base::SplitOnceCallback(std::move(callback));
++                  result = self->CheckLocalNetworkOnConnected(
++                      request.get(), info, std::move(split.first));
++                  if (result != net::ERR_IO_PENDING) {
++                    std::move(split.second).Run(result);
++                  }
++                },
++                weak_factory_.GetWeakPtr(), request->GetWeakPtr(), original_url,
++                info, std::move(callback)),
++            net::ERR_FAILED, std::nullopt));
++    return net::ERR_IO_PENDING;
++  }
++  return CheckLocalNetworkOnConnected(request, info, std::move(callback));
++}
++
++int WebSocket::WebSocketEventHandler::CheckLocalNetworkOnConnected(
++    net::URLRequest* request,
++    const net::TransportInfo& info,
++    net::CompletionOnceCallback callback) {
+   // Grab Metrics first, then do actual LNA checks.
+   if (impl_->url_loader_network_observer_ &&
+       impl_->required_ip_address_space_ == mojom::IPAddressSpace::kUnknown) {
+@@ -734,13 +790,16 @@ bool WebSocket::AllowCookies(const GURL& url) const {
+ }
+ 
+ int WebSocket::OnBeforeStartTransaction(
++    net::URLRequest* original_request,
+     const net::HttpRequestHeaders& headers,
+     net::NetworkDelegate::OnBeforeStartTransactionCallback callback) {
+   if (header_client_) {
+     header_client_->OnBeforeSendHeaders(
+-        url_, headers,
++        original_request->url(), headers,
+         base::BindOnce(&WebSocket::OnBeforeSendHeadersComplete,
+-                       weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
++                       weak_ptr_factory_.GetWeakPtr(),
++                       original_request->GetWeakPtr(), original_request->url(),
++                       std::move(callback)));
+     return net::ERR_IO_PENDING;
+   }
+   return net::OK;
+@@ -750,11 +809,12 @@ int WebSocket::OnHeadersReceived(
+     net::CompletionOnceCallback callback,
+     const net::HttpResponseHeaders* original_response_headers,
+     scoped_refptr<net::HttpResponseHeaders>* override_response_headers,
++    const net::IPEndPoint& endpoint,
+     std::optional<GURL>* preserve_fragment_on_redirect_url,
+     const std::optional<net::SSLInfo>& ssl_info) {
+   if (header_client_) {
+     header_client_->OnHeadersReceived(
+-        original_response_headers->raw_headers(), net::IPEndPoint(), ssl_info,
++        original_response_headers->raw_headers(), endpoint, ssl_info,
+         base::BindOnce(&WebSocket::OnHeadersReceivedComplete,
+                        weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+                        override_response_headers,
+@@ -1087,14 +1147,26 @@ void WebSocket::OnAuthRequiredComplete(
+ }
+ 
+ void WebSocket::OnBeforeSendHeadersComplete(
++    base::WeakPtr<net::URLRequest> original_request,
++    GURL original_url,
+     net::NetworkDelegate::OnBeforeStartTransactionCallback callback,
+     int result,
+     const std::optional<net::HttpRequestHeaders>& headers,
+-    std::optional<base::DictValue> extended_net_log_events) {
+-  if (!channel_) {
++    std::optional<base::DictValue> extended_net_log_events,
++    const std::optional<GURL>& native_policy_redirect) {
++  if (!channel_ || !original_request ||
++      original_request->url() != original_url) {
+     // Something happened before the OnBeforeSendHeaders response arrives.
+     return;
+   }
++  if (native_policy_redirect) {
++    const bool retained = result == net::ERR_BLOCKED_BY_CLIENT &&
++                          original_request->SetPendingConnectionPolicyRedirect(
++                              original_url, *native_policy_redirect);
++    std::move(callback).Run(
++        retained ? net::ERR_BLOCKED_BY_CLIENT : net::ERR_ABORTED, std::nullopt);
++    return;
++  }
+   std::move(callback).Run(result, headers);
+ }
+ 

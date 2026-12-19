@@ -1,0 +1,1001 @@
+#include "AuxNativeParentColdLaunch.h"
+#include "AuxBenignAcl.h"
+#include "chrome/browser/aux/aux_development_build.h"
+#include "chrome/browser/aux/aux_namespace_root_recovery.h"
+#include "chrome/browser/aux/aux_startup_marks.h"
+#include "chrome/browser/aux/aux_startup_progress_deadline.h"
+#include "AuxOwnedNativePeerChild.h"
+#include "base/apple/scoped_cftyperef.h"
+#include "base/command_line.h"
+#include "base/files/file_path.h"
+#include "base/environment.h"
+#include "base/process/process_handle.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/time/time.h"
+#include <CommonCrypto/CommonDigest.h>
+#include <Security/Security.h>
+#include <array>
+#include <algorithm>
+#include <cerrno>
+#include <dirent.h>
+#include <dispatch/dispatch.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <time.h>
+#include <pwd.h>
+#include <set>
+#include <sys/acl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include "base/containers/span.h"
+#include "base/files/scoped_file.h"
+#include "base/logging.h"
+#include <climits>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <atomic>
+#include <optional>
+#include <mutex>
+#include <unistd.h>
+#include <string>
+#include <string_view>
+#include <vector>
+
+extern "C" int32_t AuxValidateEmbeddedNativeDaemonLaunchPolicy(
+    const void*, const void*, const uint8_t*, uintptr_t);
+extern "C" int32_t AuxGetValidatedEmbeddedNativeDaemonLaunchLocationMode(
+    const void*, const void*, const uint8_t*, uintptr_t);
+
+namespace aux::peer {
+
+void ShowPolicyDowngradeAlert();
+void ShowStartupRefusalAlert(const char* stage, const char* detail);
+
+namespace {
+// This pre-home status is reserved by AuxNativeDaemonMain.cc. Use the exact
+// child wait result so a log file or unrelated process cannot signal it.
+constexpr int kPolicyDowngradeExit = 79;
+constexpr char kPolicyDowngradeStage[] = "policy-downgrade";
+constexpr char kTeam[] = "@SIGNING_TEAM@";
+constexpr std::array<uint8_t, 32> kCertificate = {
+    0xff,0x02,0x93,0xa0,0x6f,0x20,0x70,0x4a,0x1f,0x3b,0x3f,0x25,0x71,0xb3,0x36,0x2e,
+    0xf4,0x39,0xa2,0xdf,0xb3,0xb0,0xbc,0x90,0xbc,0xf3,0xd5,0xde,0xbf,0xc7,0x3a,0x1c};
+// The release signer has a separate certificate pin.
+constexpr std::array<uint8_t, 32> kReleaseCertificate = {
+    0xf3,0xee,0x55,0x20,0x83,0xb7,0x02,0x30,0xa4,0xd6,0xe9,0x8a,0x5c,0x2d,0xcb,0x29,
+    0x57,0xd7,0xd6,0x35,0xb0,0x34,0xc0,0x03,0x3f,0x7a,0x45,0x56,0xf0,0x11,0xc2,0xf6};
+constexpr char kChildSuffix[] = "/Contents/Resources/aux/apps/daemon/Aux Daemon.app";
+constexpr SecCSFlags kStrict = kSecCSStrictValidate | kSecCSCheckAllArchitectures |
+    kSecCSCheckNestedCode | kSecCSRestrictSymlinks | (1U << 29);
+// Signature, requirement and main executable; no walk of the bundle's files.
+constexpr SecCSFlags kIdentity = kSecCSStrictValidate | kSecCSCheckAllArchitectures |
+    kSecCSDoNotValidateResources | (1U << 29);
+struct LocationPreflight {
+  int mode = -1;
+  std::string browser_bundle;
+  std::vector<uint8_t> browser_hash, child_hash;
+};
+// Why startup stopped, for ReportPairedDaemonRefusal(). Static text only.
+// Written from the startup thread, a relaunch worker and the strict pass, so
+// every field is atomic (NC-29).
+std::atomic<const char*> g_refusal_stage{"not-started"};
+std::atomic<const char*> g_user_dir_refusal_detail{"private-path-selection"};
+std::atomic<bool> g_refusal_alert_shown{false};
+// How far the wait got, for the same line; -1 before it starts.
+std::atomic<int64_t> g_refusal_elapsed_ms{-1}, g_refusal_since_progress_ms{-1};
+std::atomic<uint64_t> g_refusal_progress{0};
+struct StartupAttempt {
+  const pid_t process = getpid();
+  std::mutex mutex;
+  bool attempted = false;
+  base::TimeTicks deadline;
+  std::optional<LocationPreflight> location;
+  std::thread early_waiter;
+  bool early_spawned = false;
+  bool early_fresh_home = false;
+  bool early_authorized = false;
+};
+StartupAttempt& CurrentAttempt() {
+  static auto* attempt = new StartupAttempt;
+  return *attempt;
+}
+
+CFTypeRef Value(CFDictionaryRef dictionary, CFStringRef key, CFTypeID type) {
+  auto* const value = CFDictionaryGetValue(dictionary, key);
+  return value && CFGetTypeID(value) == type ? value : nullptr;
+}
+std::optional<std::string> Text(CFTypeRef value) {
+  if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return std::nullopt;
+  std::array<char, PATH_MAX> text{};
+  if (!CFStringGetCString(static_cast<CFStringRef>(value), text.data(), text.size(), kCFStringEncodingUTF8))
+    return std::nullopt;
+  return std::string(text.data());
+}
+std::optional<std::string> Path(CFURLRef url) {
+  std::array<UInt8, PATH_MAX> bytes{};
+  if (!CFURLGetFileSystemRepresentation(url, true, bytes.data(), bytes.size())) return std::nullopt;
+  const auto path = std::string(reinterpret_cast<char*>(bytes.data()));
+  // Physical up to the last component only. Chromium's code sign clone hard-links
+  // the main executable, and a file's realpath can come back as any of its links.
+  const auto slash = path.rfind('/');
+  std::array<char, PATH_MAX> physical{};
+  struct stat entry{};
+  if (slash == std::string::npos || slash == 0 ||
+      !realpath(path.substr(0, slash).c_str(), physical.data()) ||
+      path.compare(0, slash, physical.data()) != 0 ||
+      lstat(path.c_str(), &entry) != 0 || S_ISLNK(entry.st_mode)) return std::nullopt;
+  return path;
+}
+base::apple::ScopedCFTypeRef<SecRequirementRef> Requirement(const char* identifier) {
+  const auto text = development::Requirement(identifier, kTeam);
+  base::apple::ScopedCFTypeRef<CFStringRef> string(CFStringCreateWithCString(
+      kCFAllocatorDefault, text.c_str(), kCFStringEncodingUTF8));
+  base::apple::ScopedCFTypeRef<SecRequirementRef> requirement;
+  if (!string || SecRequirementCreateWithString(string.get(), kSecCSDefaultFlags,
+                                                requirement.InitializeInto()) != errSecSuccess)
+    return base::apple::ScopedCFTypeRef<SecRequirementRef>();
+  return requirement;
+}
+struct Image {
+  std::string bundle;
+  base::FilePath executable;
+  std::vector<uint8_t> cd_hash;
+};
+void AuxRefusedImage(const char* identifier, int step) {
+  // Names the check that refused a sealed image; no paths or hashes are logged.
+  VLOG(1) << "Aux sealed image refused: " << identifier << " check " << step;
+}
+std::optional<Image> InspectImage(SecStaticCodeRef code, SecCSFlags validation,
+                                  SecRequirementRef requirement,
+                                  const char* identifier, const char* executable) {
+  if (SecStaticCodeCheckValidity(code, validation, requirement) != errSecSuccess) { AuxRefusedImage(identifier, 1); return std::nullopt; }
+  base::apple::ScopedCFTypeRef<CFDictionaryRef> info;
+  if (SecCodeCopySigningInformation(code, kSecCSSigningInformation,
+                                    info.InitializeInto()) != errSecSuccess || !info) { AuxRefusedImage(identifier, 2); return std::nullopt; }
+  if (Text(Value(info.get(), kSecCodeInfoIdentifier, CFStringGetTypeID())) != identifier) { AuxRefusedImage(identifier, 3); return std::nullopt; }
+  // A development build runs under a local signature, ad hoc or personal: the
+  // requirement names the identifier and the code directory hash pins the image.
+  if constexpr (!development::kBuild) {
+    if (Text(Value(info.get(), kSecCodeInfoTeamIdentifier, CFStringGetTypeID())) != kTeam) { AuxRefusedImage(identifier, 3); return std::nullopt; }
+    auto certificates = static_cast<CFArrayRef>(Value(info.get(), kSecCodeInfoCertificates, CFArrayGetTypeID()));
+    if (!certificates || CFArrayGetCount(certificates) < 1) { AuxRefusedImage(identifier, 4); return std::nullopt; }
+    auto leaf = static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(certificates, 0)));
+    if (!leaf || CFGetTypeID(leaf) != SecCertificateGetTypeID()) { AuxRefusedImage(identifier, 5); return std::nullopt; }
+    base::apple::ScopedCFTypeRef<CFDataRef> certificate(SecCertificateCopyData(leaf));
+    if (!certificate || CFDataGetLength(certificate.get()) <= 0 || CFDataGetLength(certificate.get()) > 65'536)
+      { AuxRefusedImage(identifier, 6); return std::nullopt; }
+    std::array<uint8_t, 32> digest{};
+    CC_SHA256(CFDataGetBytePtr(certificate.get()), static_cast<CC_LONG>(CFDataGetLength(certificate.get())), digest.data());
+    if (digest != kCertificate && digest != kReleaseCertificate) { AuxRefusedImage(identifier, 7); return std::nullopt; }
+    auto flags = static_cast<CFNumberRef>(Value(info.get(), kSecCodeInfoFlags, CFNumberGetTypeID()));
+    uint32_t flag_bits = 0;
+    if (!flags || !CFNumberGetValue(flags, kCFNumberSInt32Type, &flag_bits) || (flag_bits & 0x2)) { AuxRefusedImage(identifier, 8); return std::nullopt; }
+  }
+  auto plist = static_cast<CFDictionaryRef>(Value(info.get(), kSecCodeInfoPList, CFDictionaryGetTypeID()));
+  if (!plist || Text(Value(plist, CFSTR("CFBundlePackageType"), CFStringGetTypeID())) != "APPL" ||
+      Text(Value(plist, CFSTR("CFBundleIdentifier"), CFStringGetTypeID())) != identifier) { AuxRefusedImage(identifier, 9); return std::nullopt; }
+  const auto leaf_name = Text(Value(plist, CFSTR("CFBundleExecutable"), CFStringGetTypeID()));
+  if (!leaf_name || leaf_name->empty() || leaf_name->find('/') != std::string::npos ||
+      *leaf_name == "." || *leaf_name == ".." || (executable && *leaf_name != executable)) { AuxRefusedImage(identifier, 10); return std::nullopt; }
+  base::apple::ScopedCFTypeRef<CFURLRef> location;
+  if (SecCodeCopyPath(code, kSecCSDefaultFlags, location.InitializeInto()) != errSecSuccess || !location) { AuxRefusedImage(identifier, 11); return std::nullopt; }
+  auto bundle = Path(location.get());
+  auto main = static_cast<CFURLRef>(Value(info.get(), kSecCodeInfoMainExecutable, CFURLGetTypeID()));
+  auto main_path = main ? Path(main) : std::nullopt;
+  auto hash = static_cast<CFDataRef>(Value(info.get(), kSecCodeInfoUnique, CFDataGetTypeID()));
+  if (!bundle || !bundle->ends_with(".app") || !main_path ||
+      *main_path != *bundle + "/Contents/MacOS/" + *leaf_name || !hash ||
+      (CFDataGetLength(hash) != 20 && CFDataGetLength(hash) != 32)) { AuxRefusedImage(identifier, 12); return std::nullopt; }
+  // The preceding guard permits only20/32bytes; the copy range and owned
+  // destination have exactly that verified CFData length.
+  std::vector<uint8_t> captured_hash(static_cast<size_t>(CFDataGetLength(hash)));
+  CFDataGetBytes(hash, CFRangeMake(0, CFDataGetLength(hash)), captured_hash.data());
+  return Image{*bundle, base::FilePath(*main_path), std::move(captured_hash)};
+}
+// Factual retained native directory selection only. This is not startup
+// admission; the daemon/root/generation receipt remains mandatory.
+struct HeldUserDirectory {
+  base::ScopedFD fd;
+  base::FilePath path;
+  std::optional<size_t> parent;
+  std::string leaf;
+  bool private_directory = false;
+};
+struct PreparedUserDirectories {
+  const pid_t process = getpid();
+  const uid_t uid = geteuid();
+  NativeUserStartupPaths paths;
+  std::vector<HeldUserDirectory> held;
+  std::chrono::steady_clock::time_point validated_at;
+};
+std::unique_ptr<PreparedUserDirectories>& PreparedDirectories() {
+  static auto* value = new std::unique_ptr<PreparedUserDirectories>;
+  return *value;
+}
+bool& DirectoryPreparationAttempted() { static bool attempted = false; return attempted; }
+bool ValidUserDirectory(int fd, bool private_directory) {
+  struct stat value{};
+  if (fd < 0 || fstat(fd, &value) != 0 || !S_ISDIR(value.st_mode) ||
+      value.st_uid != geteuid() || (value.st_mode & (private_directory ? 0077 : 0022)))
+    return false;
+  if (!private_directory) return true;
+  return AuxDescriptorAclDenyOnly(fd);
+}
+bool SameHeldUserDirectory(const PreparedUserDirectories& state, size_t index) {
+  const auto& held = state.held.at(index);
+  if (!ValidUserDirectory(held.fd.get(), held.private_directory)) return false;
+  base::ScopedFD current(held.parent
+      ? openat(state.held.at(*held.parent).fd.get(), held.leaf.c_str(),
+          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+      : open(held.path.value().c_str(),
+          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+  struct stat before{}, after{};
+  return current.is_valid() && ValidUserDirectory(current.get(), held.private_directory) &&
+      fstat(held.fd.get(), &before) == 0 && fstat(current.get(), &after) == 0 &&
+      before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
+      before.st_uid == after.st_uid && before.st_mode == after.st_mode;
+}
+bool HoldUserDirectory(PreparedUserDirectories& state, const base::FilePath& path,
+                      std::optional<size_t> parent, const char* leaf,
+                      bool private_directory) {
+  base::ScopedFD fd(parent
+      ? openat(state.held.at(*parent).fd.get(), leaf,
+          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+      : open(path.value().c_str(),
+          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+  if (!fd.is_valid() || !ValidUserDirectory(fd.get(), private_directory)) return false;
+  state.held.push_back({std::move(fd), path, parent, leaf, private_directory});
+  return SameHeldUserDirectory(state, state.held.size() - 1);
+}
+bool SupportInventory(int support, const char** failure_reason = nullptr) {
+  return InspectAuxSupportNamespace(support, failure_reason);
+}
+std::optional<NativeUserStartupPaths> DeriveCurrentOsUserPaths() {
+  const uid_t uid = getuid();
+  const uid_t euid = geteuid();
+  if (uid == 0 || uid != euid) return std::nullopt;
+  struct CachedPaths {
+    std::mutex mutex;
+    pid_t pid = -1;
+    uid_t uid = 0;
+    std::optional<NativeUserStartupPaths> paths;
+  };
+  static auto* cache = new CachedPaths;
+  const pid_t self = getpid();
+  {
+    std::lock_guard<std::mutex> lock(cache->mutex);
+    if (cache->paths && cache->pid == self && cache->uid == uid) {
+      return cache->paths;
+    }
+  }
+#if !defined(OFFICIAL_BUILD)
+  // A development build keeps everything under its development home and
+  // never falls back to the account's.
+  const auto development_home = development::Home();
+  if (!development_home) {
+    g_user_dir_refusal_detail = "development-home";
+    return std::nullopt;
+  }
+  const std::string named = *development_home;
+#else
+  const long configured = sysconf(_SC_GETPW_R_SIZE_MAX);
+  size_t size = configured > 0 ? static_cast<size_t>(configured) : size_t{16384};
+  if (size > 65536) return std::nullopt;
+  std::vector<char> storage(size);
+  passwd record{}; passwd* result = nullptr;
+  for (;;) {
+    const int status = getpwuid_r(euid, &record, storage.data(), storage.size(), &result);
+    if (status == ERANGE && storage.size() < 65536) {
+      storage.resize(std::min(size_t{65536}, storage.size() * 2));
+      continue;
+    }
+    if (status != 0 || result != &record || record.pw_uid != euid || !record.pw_dir)
+      return std::nullopt;
+    break;
+  }
+  // getpwuid_r's strings belong to its actual bounded caller buffer. Verify
+  // the returned field lies within it before constructing an owned path.
+  const uintptr_t begin = reinterpret_cast<uintptr_t>(storage.data());
+  const uintptr_t field = reinterpret_cast<uintptr_t>(record.pw_dir);
+  if (field < begin || field - begin >= storage.size()) return std::nullopt;
+  const auto tail = base::span(storage).subspan(static_cast<size_t>(field - begin));
+  const auto end = std::ranges::find(tail, '\0');
+  if (end == tail.end()) return std::nullopt;
+  const std::string named(tail.begin(), end);
+#endif
+  if (named.empty() || named.size() >= PATH_MAX) return std::nullopt;
+  std::array<char, PATH_MAX> canonical{};
+  if (!realpath(named.c_str(), canonical.data())) return std::nullopt;
+  const base::FilePath home(canonical.data());
+  if (home.empty() || !home.IsAbsolute() || home.ReferencesParent() || home.value() == "/")
+    return std::nullopt;
+  const auto support = home.AppendASCII("Library/Application Support/Aux");
+  NativeUserStartupPaths resolved{home, support.AppendASCII("User Data"),
+                                  home.AppendASCII("Library/Caches/Aux")};
+  {
+    std::lock_guard<std::mutex> lock(cache->mutex);
+    cache->pid = self;
+    cache->uid = uid;
+    cache->paths = resolved;
+  }
+  return resolved;
+}
+bool SameUserPaths(const NativeUserStartupPaths& a, const NativeUserStartupPaths& b) {
+  return a.home == b.home && a.data == b.data && a.cache == b.cache;
+}
+// Startup calls preparation, revalidation, and pre-spawn checks back-to-back
+// within tens of milliseconds; collapse redundant 7-dir + ACL + readdir walks
+// inside this brief window while forcing a full walk on initial setup and relaunch.
+constexpr auto kPreparedDirRevalidationWindow = std::chrono::milliseconds(500);
+bool RevalidatePreparedDirectories(PreparedUserDirectories& state, bool force = false) {
+  if (state.process != getpid() || state.uid == 0 || state.uid != getuid() ||
+      state.uid != geteuid() || state.held.size() != 7) return false;
+  const auto now = std::chrono::steady_clock::now();
+  if (!force && state.validated_at != std::chrono::steady_clock::time_point{} &&
+      now >= state.validated_at &&
+      now - state.validated_at < kPreparedDirRevalidationWindow) {
+    return true;
+  }
+  for (size_t i = 0; i < state.held.size(); ++i)
+    if (!SameHeldUserDirectory(state, i)) return false;
+  if (!SupportInventory(state.held.at(4).fd.get())) return false;
+  state.validated_at = std::chrono::steady_clock::now();
+  return true;
+}
+bool PrepareCurrentUserDirectories(const NativeUserStartupPaths& paths) {
+  auto fail = [](const char* detail, const char* log_message) {
+    g_user_dir_refusal_detail = detail;
+    RAW_LOG(ERROR, log_message);
+    return false;
+  };
+  g_user_dir_refusal_detail = "private-path-selection";
+  auto current = DeriveCurrentOsUserPaths();
+  if (!current || !SameUserPaths(*current, paths)) {
+    g_user_dir_refusal_detail = "derived-paths-mismatch";
+    return false;
+  }
+  if (const auto& prepared = PreparedDirectories()) {
+    if (SameUserPaths(prepared->paths, paths) && RevalidatePreparedDirectories(*prepared)) {
+      return true;
+    }
+    g_user_dir_refusal_detail = "prepared-revalidation-failed";
+    return false;
+  }
+  if (DirectoryPreparationAttempted()) {
+    g_user_dir_refusal_detail = "preparation-already-attempted";
+    return false;
+  }
+  DirectoryPreparationAttempted() = true;
+  auto state = std::make_unique<PreparedUserDirectories>();
+  state->paths = paths;
+  if (!HoldUserDirectory(*state, paths.home, std::nullopt, "", false)) {
+    return fail("ancestor-home-unavailable",
+                "Aux OS-user startup refused: native OS ancestor chain unavailable (home)");
+  }
+  if (!HoldUserDirectory(*state, paths.home.AppendASCII("Library"), size_t{0}, "Library", false)) {
+    return fail("ancestor-library-unavailable",
+                "Aux OS-user startup refused: native OS ancestor chain unavailable (Library)");
+  }
+  if (!HoldUserDirectory(*state, paths.home.AppendASCII("Library/Application Support"),
+                         size_t{1}, "Application Support", false)) {
+    return fail("ancestor-support-unavailable",
+                "Aux OS-user startup refused: native OS ancestor chain unavailable (Application Support)");
+  }
+  if (!HoldUserDirectory(*state, paths.home.AppendASCII("Library/Caches"), size_t{1}, "Caches", false)) {
+    return fail("ancestor-caches-unavailable",
+                "Aux OS-user startup refused: native OS ancestor chain unavailable (Caches)");
+  }
+  bool support_exists = false, cache_exists = false;
+  const char* child_reason = nullptr;
+  if (!InspectPrivateChildDirectory(state->held.at(2).fd.get(), "Aux", &support_exists, &child_reason)) {
+    g_user_dir_refusal_detail = child_reason ? child_reason : "support-root-invalid";
+    RAW_LOG(ERROR, "Aux OS-user startup refused: invalid Aux support namespace root");
+    return false;
+  }
+  if (!InspectPrivateChildDirectory(state->held.at(3).fd.get(), "Aux", &cache_exists, &child_reason)) {
+    g_user_dir_refusal_detail = child_reason ? child_reason : "cache-root-invalid";
+    RAW_LOG(ERROR, "Aux OS-user startup refused: invalid Aux cache namespace root");
+    return false;
+  }
+  // If Support/Aux is absent (fresh start or user moved Support aside) while an
+  // unlocked private Caches/Aux remains from a prior install, move the orphaned
+  // cache folder aside intact and start cleanly instead of refusing startup.
+  if (!support_exists && cache_exists) {
+    const char* quarantine_reason = nullptr;
+    if (!QuarantineOrphanedAuxCacheRoot(state->held.at(3).fd.get(), &quarantine_reason)) {
+      g_user_dir_refusal_detail =
+          quarantine_reason ? quarantine_reason : "orphaned-cache-root";
+      RAW_LOG(ERROR, "Aux OS-user startup refused: partial or invalid Aux namespace roots");
+      return false;
+    }
+    cache_exists = false;
+  }
+  // A missing cache is recoverable. The daemon still authenticates the
+  // existing profile before admitting it, and never replaces User Data.
+  if (support_exists) {
+    const char* support_reason = nullptr;
+    if (!HoldUserDirectory(*state, paths.data.DirName(), size_t{2}, "Aux", true)) {
+      return fail("support-root-hold-failed",
+                  "Aux OS-user startup refused: unknown or partial Aux support namespace (hold)");
+    }
+    if (!SupportInventory(state->held.at(4).fd.get(), &support_reason)) {
+      g_user_dir_refusal_detail =
+          support_reason ? support_reason : "support-namespace-invalid";
+      RAW_LOG(ERROR, "Aux OS-user startup refused: unknown or partial Aux support namespace");
+      return false;
+    }
+  } else {
+    if (mkdirat(state->held.at(2).fd.get(), "Aux", 0700) != 0 ||
+        !HoldUserDirectory(*state, paths.data.DirName(), size_t{2}, "Aux", true) ||
+        mkdirat(state->held.at(4).fd.get(), "User Data", 0700) != 0) {
+      return fail("fresh-directory-creation-incomplete",
+                  "Aux OS-user startup refused: fresh directory creation incomplete");
+    }
+  }
+  if (!HoldUserDirectory(*state, paths.data, size_t{4}, "User Data", true)) {
+    return fail("user-data-hold-failed",
+                "Aux OS-user startup refused: native directory revalidation failed (User Data)");
+  }
+  if (!cache_exists && mkdirat(state->held.at(3).fd.get(), "Aux", 0700) != 0 &&
+      errno != EEXIST) {
+    return fail("cache-directory-creation-failed",
+                "Aux OS-user startup refused: cache directory creation failed");
+  }
+  if (!HoldUserDirectory(*state, paths.cache, size_t{3}, "Aux", true) ||
+      !RevalidatePreparedDirectories(*state, /*force=*/true)) {
+    return fail("cache-revalidation-failed",
+                "Aux OS-user startup refused: native directory revalidation failed (Caches)");
+  }
+  PreparedDirectories() = std::move(state);
+  return true;
+}
+
+struct SealedStartupPair {
+  base::apple::ScopedCFTypeRef<SecCodeRef> current;
+  base::apple::ScopedCFTypeRef<SecStaticCodeRef> browser, child;
+  base::apple::ScopedCFTypeRef<SecRequirementRef> browser_requirement, child_requirement;
+  Image outer, selected;
+  int mode = -1;
+  SecCSFlags outer_flags = kStrict;
+};
+// The daemon's image is always checked in full: it is small and it holds the
+// keys. `outer_flags` says how much of the browser bundle around it is walked.
+std::unique_ptr<SealedStartupPair> InspectCurrentSealedPair(SecCSFlags outer_flags) {
+  if (CurrentAttempt().process != getpid()) { VLOG(1) << "Aux sealed pair refused: step 1"; return {}; }
+  auto browser_requirement = Requirement("dev.aux.browser");
+  auto child_requirement = Requirement("dev.aux.browser.daemon");
+  base::apple::ScopedCFTypeRef<SecCodeRef> current;
+  base::apple::ScopedCFTypeRef<SecStaticCodeRef> browser;
+  if (!browser_requirement || !child_requirement ||
+      SecCodeCopySelf(kSecCSDefaultFlags, current.InitializeInto()) != errSecSuccess ||
+      SecCodeCheckValidity(current.get(), kSecCSStrictValidate | (1U << 29), browser_requirement.get()) != errSecSuccess ||
+      SecCodeCopyStaticCode(current.get(), kSecCSDefaultFlags, browser.InitializeInto()) != errSecSuccess) { VLOG(1) << "Aux sealed pair refused: step 2"; return {}; }
+  const auto outer = InspectImage(browser.get(), outer_flags, browser_requirement.get(), "dev.aux.browser", nullptr);
+  if (!outer) { VLOG(1) << "Aux sealed pair refused: step 3"; return {}; }
+  const auto child_path = outer->bundle + kChildSuffix;
+  base::apple::ScopedCFTypeRef<CFURLRef> child_url(CFURLCreateFromFileSystemRepresentation(
+      kCFAllocatorDefault, reinterpret_cast<const UInt8*>(child_path.data()), child_path.size(), true));
+  base::apple::ScopedCFTypeRef<SecStaticCodeRef> child;
+  if (!child_url || SecStaticCodeCreateWithPath(child_url.get(), kSecCSDefaultFlags,
+                                               child.InitializeInto()) != errSecSuccess) { VLOG(1) << "Aux sealed pair refused: step 4"; return {}; }
+  const auto selected = InspectImage(child.get(), kStrict, child_requirement.get(), "dev.aux.browser.daemon", "aux-daemon");
+  if (!selected || selected->bundle != child_path) { VLOG(1) << "Aux sealed pair refused: step 5"; return {}; }
+  const int mode = AuxGetValidatedEmbeddedNativeDaemonLaunchLocationMode(
+      child.get(), child_requirement.get(), selected->cd_hash.data(), selected->cd_hash.size());
+  if (mode != 9) { VLOG(1) << "Aux sealed pair refused: step 6"; return {}; }
+  auto result = std::make_unique<SealedStartupPair>();
+  result->current = std::move(current);
+  result->browser = std::move(browser);
+  result->child = std::move(child);
+  result->browser_requirement = std::move(browser_requirement);
+  result->child_requirement = std::move(child_requirement);
+  result->outer = *outer;
+  result->selected = *selected;
+  result->mode = mode;
+  result->outer_flags = outer_flags;
+  return result;
+}
+// Names exactly what a strict pass saw: a re-signed or replaced bundle misses.
+std::optional<std::string> SealKey(const SealedStartupPair& pair) {
+  auto key = pair.outer.bundle + "\n" + base::HexEncode(pair.outer.cd_hash) + "\n" +
+      base::HexEncode(pair.selected.cd_hash);
+  for (const auto& path : {pair.outer.bundle, pair.outer.bundle + "/Contents/_CodeSignature/CodeResources",
+                           pair.outer.executable.value(), pair.selected.executable.value()}) {
+    struct stat value{};
+    if (lstat(path.c_str(), &value) != 0) return std::nullopt;
+    key += "\n" + base::NumberToString(value.st_ino) + " " +
+        base::NumberToString(value.st_mtimespec.tv_sec) + "." +
+        base::NumberToString(value.st_mtimespec.tv_nsec);
+  }
+  return key;
+}
+bool SealMarkerMatches(const base::FilePath& marker, const std::string& key) {
+  std::array<char, 4096> stored{};
+  base::ScopedFD fd(open(marker.value().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+  const auto length = fd.is_valid() ? read(fd.get(), stored.data(), stored.size()) : -1;
+  return length == static_cast<ssize_t>(key.size()) &&
+      key.compare(0, key.size(), stored.data(), key.size()) == 0;
+}
+void WriteSealMarker(const base::FilePath& marker, const std::string& key) {
+  const auto temporary = marker.AddExtensionASCII("tmp");
+  base::ScopedFD fd(open(temporary.value().c_str(),
+      O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600));
+  if (fd.is_valid() && write(fd.get(), key.data(), key.size()) == static_cast<ssize_t>(key.size()))
+    rename(temporary.value().c_str(), marker.value().c_str());
+}
+struct StrictPass {
+  std::vector<uint8_t> browser_hash;
+  base::FilePath marker;
+  std::optional<std::string> key;
+  dispatch_semaphore_t done;
+  // A bundle that passed before runs its pass late (StartDeferredSealedStrictPass).
+  bool deferred = false;
+  std::atomic_bool started{false};
+  std::atomic_bool completed{false};
+  std::atomic_bool daemon_ready{false};
+  std::atomic_bool marker_published{false};
+};
+void MaybeWriteSealMarker(StrictPass* pass) {
+  // Fresh-root admission must finish before this optional cache adds a file.
+  if (!pass->completed.load() || !pass->daemon_ready.load() ||
+      pass->marker_published.exchange(true)) return;
+  if (pass->key && !pass->marker.empty()) WriteSealMarker(pass->marker, *pass->key);
+}
+void RunStrictPass(void* context) {
+  auto* pass = static_cast<StrictPass*>(context);
+  // The policy is per thread and GCD reuses this worker: hand it back with the
+  // policy it came with, or later work on it stays throttled. A failed read
+  // restores IOPOL_DEFAULT, which follows the process policy.
+  struct IoPolicyRestorer {
+    std::optional<int> previous;
+    ~IoPolicyRestorer() {
+      if (previous)
+        setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD,
+                       *previous >= 0 ? *previous : IOPOL_DEFAULT);
+    }
+  } io_policy;
+  if (pass->deferred) {
+    io_policy.previous = getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD);
+    setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
+  }
+  auto pair = InspectCurrentSealedPair(kStrict);
+  if (!pair || pair->outer.cd_hash != pass->browser_hash || SealKey(*pair) != pass->key) {
+    RAW_LOG(ERROR, "Aux fresh startup refused: sealed bundle");
+    // The deferred pass ends a running browser: it leaves its line too (NC-32).
+    g_refusal_stage = pass->deferred ? "deferred-strict-pass" : "strict-pass";
+    ReportPairedDaemonRefusal();
+    _exit(1);
+  }
+  pass->completed.store(true);
+  MaybeWriteSealMarker(pass);
+  dispatch_semaphore_signal(pass->done);
+}
+void DispatchStrictPass(StrictPass* pass, dispatch_qos_class_t qos) {
+  if (pass->started.exchange(true)) return;
+  dispatch_async_f(dispatch_get_global_queue(qos, 0), pass, RunStrictPass);
+}
+// Longest a bundle that passed before goes unchecked if the daemon never
+// becomes ready.
+constexpr int64_t kDeferredPassLimitSeconds = 60;
+StrictPass*& CurrentStrictPass() {
+  static StrictPass* pass = nullptr;
+  return pass;
+}
+// The strict pass walks every file in the bundle, so one pass stands for this
+// process. On a bundle that has not passed before it finishes before the
+// daemon launches, avoiding competing cold signature walks without consuming
+// the daemon's progress deadline. Local State still requires its success. On a bundle that passed before it waits until startup is
+// done. On any bundle, a failed pass ends the process.
+SealedStartupPair* StartupSealedPair() {
+  static SealedStartupPair* const pair = [] {
+    auto identified = InspectCurrentSealedPair(kIdentity);
+    if (!identified) return identified.release();
+    const auto paths = DeriveCurrentOsUserPaths();
+    auto* pass = new StrictPass{identified->outer.cd_hash,
+        paths ? paths->cache.AppendASCII("sealed-pass.v1") : base::FilePath(),
+        SealKey(*identified), dispatch_semaphore_create(0)};
+    pass->deferred = pass->key && !pass->marker.empty() &&
+        SealMarkerMatches(pass->marker, *pass->key);
+    CurrentStrictPass() = pass;
+    if (pass->deferred) {
+      dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, kDeferredPassLimitSeconds * NSEC_PER_SEC),
+          dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), pass,
+          [](void* context) { DispatchStrictPass(static_cast<StrictPass*>(context), QOS_CLASS_UTILITY); });
+    }
+    // A fresh bundle's strict pass is awaited before the daemon launches.
+    // Local State also checks its successful result.
+    return identified.release();
+  }();
+  return pair;
+}
+bool MatchesLocationPreflight(const SealedStartupPair& pair) {
+  auto& attempt = CurrentAttempt();
+  if (attempt.process != getpid()) return false;
+  std::lock_guard<std::mutex> lock(attempt.mutex);
+  if (!attempt.location) return false;
+  return attempt.location->mode == pair.mode &&
+      attempt.location->browser_bundle == pair.outer.bundle &&
+      attempt.location->browser_hash == pair.outer.cd_hash &&
+      attempt.location->child_hash == pair.selected.cd_hash;
+}
+std::unique_ptr<OwnedNativePeerChild> PrepareCurrentSealedChild(SealedStartupPair* pair,
+                                                                bool force_revalidate = false) {
+  if (!pair || !MatchesLocationPreflight(*pair)) return {};
+  if (pair->mode == 9) {
+    const auto& prepared = PreparedDirectories();
+    if (!prepared || !RevalidatePreparedDirectories(*prepared, force_revalidate)) return {};
+  }
+  const auto* outer = &pair->outer;
+  const auto* selected = &pair->selected;
+  auto& child_requirement = pair->child_requirement;
+  // Capture the exact reviewed child code, not a Boolean claiming admission.
+  // The browser's own SecCodeCheckValidity(current) already ran in
+  // InspectCurrentSealedPair(), and live audit/birth/CDHash + sealed policy are
+  // checked again by both peer endpoints.
+  auto policy = ExactCodePolicy::CopyNativePolicy(
+      child_requirement.get(), selected->cd_hash, pair->child.get());
+  if (!policy) return {};
+  base::LaunchOptions options;
+  options.clear_environment = true;
+  // Configuration values are fixed to the paired native browser route. None
+  // of these strings establishes selected-home or installation authority.
+  const auto daemon_port = base::NumberToString(development::kDaemonPort);
+  options.environment["AUX_PORT"] = daemon_port;
+  options.environment["AUX_HOST"] = "127.0.0.1";
+  options.environment["AUX_BROWSER_CDP_HOST"] =
+      "127.0.0.1:" + base::NumberToString(development::kBrowserCdpPort);
+  options.environment["DAEMON_BASE_URL"] = "http://127.0.0.1:" + daemon_port;
+#if !defined(OFFICIAL_BUILD)
+  // The daemon, its helpers and the agent tools it runs take the development
+  // home as theirs, as the official daemon takes the account's.
+  if (const auto paths = DeriveCurrentOsUserPaths()) {
+    const auto& home = paths->home.value();
+    options.environment[development::kHomeVariable] = home;
+    options.environment["HOME"] = home;
+    options.environment["CFFIXED_USER_HOME"] = home;
+  } else {
+    return {};
+  }
+#endif
+  options.environment["AUX_BROWSER_PID"] = base::NumberToString(base::GetCurrentProcId());
+  const auto resources = base::FilePath(outer->bundle).AppendASCII("Contents/Resources/aux");
+  const auto computer_use = resources.AppendASCII("apps/computer-use/Aux Computer Use.app");
+  options.environment["AUX_HELPER_PATH"] = computer_use.AppendASCII("Contents/MacOS/aux-computer-use").value();
+  options.environment["AUX_COMPUTER_USE_SOURCE_APP"] = computer_use.value();
+  options.current_directory = resources;
+  auto environment = base::Environment::Create();
+  for (const auto* name : {"PATH", "TMPDIR", "TZ", "LANG", "LC_CTYPE", "LC_MESSAGES"}) {
+    if (auto value = environment->GetVar(std::string(name))) options.environment[name] = *value;
+  }
+  if (!options.environment.contains("PATH")) options.environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
+  return OwnedNativePeerChild::PrepareBeforeSpawn(base::CommandLine(selected->executable),
+                                                 std::move(options), std::move(policy));
+}
+}  // namespace
+
+void AwaitSealedStrictPass() {
+  auto* pass = CurrentStrictPass();
+  if (!pass || pass->deferred || pass->completed.load()) return;
+  DispatchStrictPass(pass, QOS_CLASS_USER_INITIATED);
+  dispatch_semaphore_wait(pass->done, DISPATCH_TIME_FOREVER);
+  dispatch_semaphore_signal(pass->done);  // For any later waiter.
+}
+void StartDeferredSealedStrictPass() {
+  if (auto* pass = CurrentStrictPass()) {
+    pass->daemon_ready.store(true);
+    MaybeWriteSealMarker(pass);
+    // Run the full 1 GB bundle walk at background QoS after initial browsing settles.
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
+        dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), pass,
+        [](void* context) { DispatchStrictPass(static_cast<StrictPass*>(context), QOS_CLASS_BACKGROUND); });
+  }
+}
+
+int InspectSealedNativeDaemonLaunchLocationMode() {
+  const auto* pair = StartupSealedPair();
+  if (!pair) return -1;
+  auto& attempt = CurrentAttempt();
+  if (attempt.process != getpid()) return -1;
+  std::lock_guard<std::mutex> lock(attempt.mutex);
+  if (attempt.location) {
+    const auto& previous = *attempt.location;
+    if (previous.mode != pair->mode || previous.browser_bundle != pair->outer.bundle ||
+        previous.browser_hash != pair->outer.cd_hash || previous.child_hash != pair->selected.cd_hash)
+      return -1;
+  } else {
+    attempt.location = LocationPreflight{pair->mode, pair->outer.bundle,
+        pair->outer.cd_hash, pair->selected.cd_hash};
+  }
+  return pair->mode;
+}
+std::optional<NativeUserStartupPaths> DeriveOrdinaryUserStartupPaths() {
+  if (InspectSealedNativeDaemonLaunchLocationMode() != 9) return std::nullopt;
+  return DeriveCurrentOsUserPaths();
+}
+bool PrepareOrdinaryUserStartupPaths(const NativeUserStartupPaths& paths) {
+  return InspectSealedNativeDaemonLaunchLocationMode() == 9 && PrepareCurrentUserDirectories(paths);
+}
+bool RevalidateOrdinaryUserStartupPaths(const NativeUserStartupPaths& paths) {
+  const auto& prepared = PreparedDirectories();
+  return prepared && SameUserPaths(prepared->paths, paths) && RevalidatePreparedDirectories(*prepared);
+}
+
+base::TimeTicks NativeBrowserStartupDeadline() {
+  auto& attempt = CurrentAttempt();
+  if (getpid() != attempt.process) return {};
+  std::lock_guard<std::mutex> lock(attempt.mutex);
+  return attempt.deadline;
+}
+namespace {
+
+// Startup runs while the daemon makes progress (R8): a busy Mac is slow, not
+// stuck. Before Node the daemon's main thread is its only peer sender (no
+// pulse or authority thread exists yet), so each authenticated exchange is a
+// step of its startup. The deadline is the idle limit after the last one,
+// within an overall cap; later startup work reads it through
+// NativeBrowserStartupDeadline().
+// Serves the peer until the child publishes its home, then hands it to `install`.
+// `cancelled` ends the wait early: a relaunch stops once Quit refuses it (NC-03).
+// Only startup records why it stopped; a relaunch never rewrites that line.
+template <typename Install, typename Cancelled>
+SelectedStateHomeResolution RunSealedChildToHome(OwnedNativePeerChild& child, Install install,
+                                                 Cancelled cancelled, bool startup) {
+  StartupProgressDeadline progress(base::TimeTicks::Now());
+  auto& attempt = CurrentAttempt();
+  auto publish = [&] {
+    std::lock_guard<std::mutex> lock(attempt.mutex);
+    attempt.deadline = progress.Deadline();
+  };
+  auto stage = [&](const char* value) {
+    if (startup) g_refusal_stage = value;
+  };
+  auto note = [&] {
+    if (!startup) return;
+    const auto now = base::TimeTicks::Now();
+    g_refusal_elapsed_ms = progress.Elapsed(now).InMilliseconds();
+    g_refusal_since_progress_ms = progress.SinceProgress(now).InMilliseconds();
+    g_refusal_progress = progress.count();
+  };
+  publish();
+  stage("startup-limit");
+  uint64_t exchanges = 0;
+  while (!progress.Expired(base::TimeTicks::Now())) {
+    if (cancelled()) {
+      stage("cancelled");
+      break;
+    }
+    const auto status = child.ServicePeerOnce(250);
+    const bool peer_available = status == ExchangeStatus::authenticated ||
+                                status == ExchangeStatus::timedOut;
+    if (status == ExchangeStatus::authenticated) {
+      progress.Observe(++exchanges, base::TimeTicks::Now());
+      publish();
+    }
+    if (auto home = peer_available ? child.TakeSelectedHome() : nullptr) {
+      // The home is progress too: the browser's own startup gets a fresh window.
+      progress.Observe(++exchanges, base::TimeTicks::Now());
+      publish();
+      install(std::move(home));
+      if (startup) aux::RecordStartupMark(aux::StartupStage::kHomeExportReceived);
+      return ReadNativeSelectedStateHome();
+    }
+    const auto observed = child.ObserveAndReapExitedChild();
+    if (observed.exit_observed_and_reaped && !observed.exit_ownership_unknown &&
+        WIFEXITED(observed.wait_status) &&
+        WEXITSTATUS(observed.wait_status) == kPolicyDowngradeExit) {
+      stage(kPolicyDowngradeStage);
+      break;
+    }
+    if (!peer_available) {
+      stage("peer-exchange");
+      break;
+    }
+    if (observed.closed || observed.child_binding_failed || observed.exit_observed_and_reaped ||
+        observed.exit_ownership_unknown) {
+      stage(observed.exit_observed_and_reaped ? "daemon-exited" : "daemon-lost");
+      break;
+    }
+  }
+  note();
+  // Destruction retains the exact unresolved child; never kill/restart it or
+  // fall back to compatibility startup. No empty queue proves writer custody.
+  return {SelectedStateHomeRoute::unavailable, {}};
+}
+}  // namespace
+SelectedStateHomeResolution RelaunchSealedNativeDaemon() {
+  if (!NativeSelectedChildLost()) return {SelectedStateHomeRoute::unavailable, {}};
+  // This process's strict pass stands for the bundle around the daemon (it
+  // ends the process if it fails); the daemon's own image is checked in full.
+  auto pair = InspectCurrentSealedPair(kIdentity);
+  auto child = PrepareCurrentSealedChild(pair.get(), /*force_revalidate=*/true);
+  if (!child || !NativeSelectedChildLost() || !child->LaunchOnce())
+    return {SelectedStateHomeRoute::unavailable, {}};
+  bool replaced = false;
+  // Quit refuses the relaunch, and the browser's shutdown ends it: either way
+  // NativeSelectedChildLost() turns false and the wait stops at once.
+  auto selected = RunSealedChildToHome(*child, [&](std::unique_ptr<SelectedNativeHome> home) {
+    replaced = ReplaceNativeSelectedStateHome(std::move(home));
+  }, [] { return !NativeSelectedChildLost(); }, /*startup=*/false);
+  if (!replaced) return {SelectedStateHomeRoute::unavailable, {}};
+  if (!AuthorizeNativeBrowserStartupBeforeLocalState()) {
+    DiscardReplacementNativeSelectedStateHome();
+    return {SelectedStateHomeRoute::unavailable, {}};
+  }
+  return selected;
+}
+SelectedStateHomeResolution StartSealedNativeDaemonBeforeProfiles() {
+  auto selected = ReadNativeSelectedStateHome();
+  if (selected.route != SelectedStateHomeRoute::unselected) return selected;
+  auto& attempt = CurrentAttempt();
+  if (getpid() != attempt.process) return {SelectedStateHomeRoute::wrongProcess, {}};
+  {
+    std::lock_guard<std::mutex> lock(attempt.mutex);
+    if (attempt.early_spawned) {
+      // Join the overlapped waiter started in BasicStartupComplete.
+    } else if (attempt.attempted) {
+      return {SelectedStateHomeRoute::unavailable, {}};
+    }
+  }
+  if (attempt.early_spawned) {
+    if (!AwaitSealedNativeDaemonBeforeLocalState())
+      return {SelectedStateHomeRoute::unavailable, {}};
+    return ReadNativeSelectedStateHome();
+  }
+  {
+    std::lock_guard<std::mutex> lock(attempt.mutex);
+    if (attempt.attempted) return {SelectedStateHomeRoute::unavailable, {}};
+    attempt.attempted = true;
+  }
+  g_refusal_stage = "prepare";
+  auto child = PrepareCurrentSealedChild(StartupSealedPair());
+  if (!child || ReadNativeSelectedStateHome().route != SelectedStateHomeRoute::unselected) {
+    return {SelectedStateHomeRoute::unavailable, {}};
+  }
+  g_refusal_stage = "sealed-bundle";
+  AwaitSealedStrictPass();
+  g_refusal_stage = "launch";
+  if (!child->LaunchOnce()) return {SelectedStateHomeRoute::unavailable, {}};
+  aux::RecordStartupMark(aux::StartupStage::kDaemonSpawn);
+  return RunSealedChildToHome(*child, [](std::unique_ptr<SelectedNativeHome> home) {
+    InstallNativeSelectedStateHome(std::move(home));
+  }, [] { return false; }, /*startup=*/true);
+}
+bool SpawnSealedNativeDaemonEarly() {
+  auto selected = ReadNativeSelectedStateHome();
+  if (selected.route == SelectedStateHomeRoute::current) return true;
+  if (selected.route != SelectedStateHomeRoute::unselected) return false;
+  auto& attempt = CurrentAttempt();
+  if (getpid() != attempt.process) return false;
+  {
+    std::lock_guard<std::mutex> lock(attempt.mutex);
+    if (attempt.attempted) return false;
+    attempt.attempted = true;
+  }
+  g_refusal_stage = "prepare";
+  auto child = PrepareCurrentSealedChild(StartupSealedPair());
+  if (!child || ReadNativeSelectedStateHome().route != SelectedStateHomeRoute::unselected) {
+    return false;
+  }
+  g_refusal_stage = "sealed-bundle";
+  AwaitSealedStrictPass();
+  g_refusal_stage = "launch";
+  if (!child->LaunchOnce()) return false;
+  aux::RecordStartupMark(aux::StartupStage::kDaemonSpawn);
+  // Overlap daemon readiness with Chromium early init only on a warm home
+  // where BOTH User Data and Caches/Aux already hold ordinary lease markers.
+  // When either lease is missing (fresh install or cache recovery), overlap
+  // read-only early init here and join before Crashpad/cache writes in
+  // AwaitSealedNativeDaemonBeforeFreshStateWrites().
+  bool warm_home = false;
+  if (const auto paths = DeriveCurrentOsUserPaths()) {
+    warm_home = HasBothOrdinaryLeaseMarkers(paths->data, paths->cache);
+  }
+  {
+    std::lock_guard<std::mutex> lock(attempt.mutex);
+    attempt.early_fresh_home = !warm_home;
+    attempt.early_spawned = true;
+  }
+  attempt.early_waiter = std::thread([owned = std::move(child)]() mutable {
+    auto resolved = RunSealedChildToHome(*owned, [](std::unique_ptr<SelectedNativeHome> home) {
+      InstallNativeSelectedStateHome(std::move(home));
+    }, [] { return false; }, /*startup=*/true);
+    const bool ok = resolved.route == SelectedStateHomeRoute::current &&
+                    AuthorizeNativeBrowserStartupBeforeLocalState();
+    auto& state = CurrentAttempt();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.early_authorized = ok;
+  });
+  return true;
+}
+bool AwaitSealedNativeDaemonBeforeFreshStateWrites() {
+  auto& attempt = CurrentAttempt();
+  if (getpid() != attempt.process) return false;
+  bool needs_wait = false;
+  {
+    std::lock_guard<std::mutex> lock(attempt.mutex);
+    needs_wait = attempt.early_spawned && attempt.early_fresh_home;
+  }
+  return needs_wait ? AwaitSealedNativeDaemonBeforeLocalState() : true;
+}
+bool AwaitSealedNativeDaemonBeforeLocalState() {
+  auto& attempt = CurrentAttempt();
+  if (getpid() != attempt.process) return false;
+  if (attempt.early_waiter.joinable()) {
+    attempt.early_waiter.join();
+  }
+  std::lock_guard<std::mutex> lock(attempt.mutex);
+  if (attempt.early_authorized) return true;
+  if (!attempt.early_spawned &&
+      ReadNativeSelectedStateHome().route == SelectedStateHomeRoute::current) {
+    attempt.early_authorized = AuthorizeNativeBrowserStartupBeforeLocalState();
+    return attempt.early_authorized;
+  }
+  return false;
+}
+namespace {
+void AppendStartupRefusalLine(const std::string& line) {
+#if defined(OFFICIAL_BUILD)
+  const char* home = getenv("HOME");
+  if (!home) return;
+#else
+  // Refusals of a development build stay in its home. Without one, nothing
+  // is written: the account's logs belong to an installed Aux.
+  const auto development_home = development::Home();
+  if (!development_home) return;
+  const char* home = development_home->c_str();
+#endif
+  // A first launch can be refused before anything has made the log folder.
+  const std::string folder = std::string(home) + "/Library/Logs/Aux";
+  (void)mkdir(folder.c_str(), 0700);
+  const std::string file = folder + "/startup-refusal.log";
+  const int fd = open(file.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) return;
+  (void)!write(fd, line.data(), line.size());
+  close(fd);
+}
+bool ShouldShowStartupRefusalAlert() {
+  const auto& command = *base::CommandLine::ForCurrentProcess();
+  if (command.HasSwitch("headless") || command.HasSwitch("test-type")) {
+    return false;
+  }
+  const char* suppress = getenv("AUX_NO_STARTUP_ALERT");
+  if (suppress && std::string_view(suppress) == "1") {
+    return false;
+  }
+  return !g_refusal_alert_shown.exchange(true);
+}
+}  // namespace
+void ReportPairedDaemonRefusal() {
+  // Beside what the daemon writes for its own refusals, which this one never reaches.
+  const char* const stage = g_refusal_stage.load();
+  AppendStartupRefusalLine(StartupRefusalLine(time(nullptr), stage, getpid(),
+      g_refusal_elapsed_ms.load(), g_refusal_since_progress_ms.load(), g_refusal_progress.load()));
+  const std::string_view stage_view(stage ? stage : "");
+  // RunStrictPass() reports on a GCD worker thread right before _exit(1);
+  // never touch AppKit off-main or consume the one-shot alert flag for it.
+  if (stage_view == "cancelled" || stage_view == "strict-pass" ||
+      stage_view == "deferred-strict-pass") {
+    return;
+  }
+  if (!ShouldShowStartupRefusalAlert()) {
+    return;
+  }
+  if (stage_view == kPolicyDowngradeStage) {
+    ShowPolicyDowngradeAlert();
+  } else {
+    ShowStartupRefusalAlert(stage, nullptr);
+  }
+}
+void ReportUserDirectoryRefusal() {
+  const char* const detail = g_user_dir_refusal_detail.load();
+  AppendStartupRefusalLine(std::to_string(static_cast<long long>(time(nullptr))) +
+      " Aux browser startup refused: stage=user-directories pid=" + std::to_string(getpid()) +
+      " reason=private-path-selection detail=" + (detail ? detail : "unknown") + "\n");
+  if (ShouldShowStartupRefusalAlert()) {
+    ShowStartupRefusalAlert("user-directories", detail);
+  }
+}
+}  // namespace aux::peer

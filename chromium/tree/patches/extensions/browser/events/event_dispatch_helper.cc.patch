@@ -1,0 +1,19 @@
+diff --git a/extensions/browser/events/event_dispatch_helper.cc b/extensions/browser/events/event_dispatch_helper.cc
+index 657f24bd8ff15385688c7c3fbb20dfa6d247de25..c6c5b63aa1debdca63861fa2be704ff1e6819932 100644
+--- a/extensions/browser/events/event_dispatch_helper.cc
++++ b/extensions/browser/events/event_dispatch_helper.cc
+@@ -103,6 +103,14 @@ bool CheckPermissions(const Extension* extension,
+     if (!CanDispatchEventToBrowserContext(listener_context, extension, event)) {
+       return false;
+     }
++    // Likewise, an event about a Ghost goes only to an extension that may see
++    // the Ghost (with Aux's agent permitted only on paired Split-with-Ghost panes).
++    if (event.is_ghost &&
++        !(event.is_ghost_split_pane &&
++          extension->id() == util::kAuxAgentExtensionId) &&
++        util::IsGhostHiddenFromExtension(extension->id(), &listener_context)) {
++      return false;
++    }
+   } else {
+     // Non-extension (e.g. WebUI and web pages) checks. In general we don't
+     // allow context-bound events to cross the incognito barrier.

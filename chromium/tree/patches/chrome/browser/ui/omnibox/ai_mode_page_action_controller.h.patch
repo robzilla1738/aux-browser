@@ -1,0 +1,75 @@
+diff --git a/chrome/browser/ui/omnibox/ai_mode_page_action_controller.h b/chrome/browser/ui/omnibox/ai_mode_page_action_controller.h
+index 0fa8a610e5cbaa19ea3899b222553686c8da07e3..47bff531cac2fdf73e1d8706f01149b4eb3a5d76 100644
+--- a/chrome/browser/ui/omnibox/ai_mode_page_action_controller.h
++++ b/chrome/browser/ui/omnibox/ai_mode_page_action_controller.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_OMNIBOX_AI_MODE_PAGE_ACTION_CONTROLLER_H_
+ #define CHROME_BROWSER_UI_OMNIBOX_AI_MODE_PAGE_ACTION_CONTROLLER_H_
+ 
++#include <memory>
+ #include <optional>
+ #include <utility>
+ 
+@@ -13,6 +14,8 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/page_action/page_action_observer.h"
+ #include "components/prefs/pref_change_registrar.h"
+@@ -49,6 +52,20 @@ class AiModePageActionController : public OmniboxEditModel::Observer,
+   AiModePageActionController& operator=(const AiModePageActionController&) =
+       delete;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool CanRetireForAuxProfileSwitch() const;
++  // Call only at the real cold boundary, then destroy this private owner before
++  // source collection transfer. Actual views/edit model/page actions survive.
++  void PrepareForAuxProfileSwitch();
++  static std::unique_ptr<AiModePageActionController>
++  CreatePreparedForAuxProfileSwitch(BrowserWindowInterface& bwi,
++                                    Profile& profile,
++                                    LocationBar& location_bar);
++  // Call only once assigned into its real window owner, after final/restored
++  // tabs settle and the same edit model has genuine profile sources.
++  void FinishForAuxProfileSwitch();
++#endif
++
+   // OmniboxEditModel::Observer:
+   void OnSelectionChanged(OmniboxPopupSelection old_selection,
+                           OmniboxPopupSelection new_selection) override {}
+@@ -85,6 +102,12 @@ class AiModePageActionController : public OmniboxEditModel::Observer,
+       const page_actions::PageActionState& page_action) override;
+ 
+  private:
++  AiModePageActionController(BrowserWindowInterface& bwi,
++                             Profile& profile,
++                             LocationBar& location_bar,
++                             bool initially_prepared);
++  void LeaveAuxCallback();
++
+   using ImageCacheKey = std::pair<SearchEngineType, std::string>;
+ 
+   // These values are persisted to logs. Entries should not be renumbered and
+@@ -151,6 +174,8 @@ class AiModePageActionController : public OmniboxEditModel::Observer,
+   std::optional<ui::ImageModel> cached_image_model_;
+ 
+   bool is_visible_ = false;
++  bool aux_profile_switch_prepared_ = false;
++  int aux_callback_depth_ = 0;
+ 
+   // Used to cancel pending favicon fetches when the config changes.
+   base::WeakPtrFactory<AiModePageActionController> favicon_fetch_weak_factory_{
+@@ -158,6 +183,10 @@ class AiModePageActionController : public OmniboxEditModel::Observer,
+ 
+   // Lives as long as this lives. Used to subscribe to config changes.
+   base::WeakPtrFactory<AiModePageActionController> weak_factory_{this};
++
++  // Destruction-only lifetime for scoped callback leaves. Not invalidated when
++  // old-profile favicon/config callbacks are retired.
++  base::WeakPtrFactory<AiModePageActionController> aux_lifetime_factory_{this};
+ };
+ 
+ }  // namespace omnibox

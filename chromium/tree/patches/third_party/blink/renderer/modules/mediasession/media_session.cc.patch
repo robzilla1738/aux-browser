@@ -1,0 +1,80 @@
+diff --git a/third_party/blink/renderer/modules/mediasession/media_session.cc b/third_party/blink/renderer/modules/mediasession/media_session.cc
+index 709c0ad204e8e22c98eadf2a39c6d57b9a076b12..4e92a4758f86a3c72c0372a21acce4bd149b325a 100644
+--- a/third_party/blink/renderer/modules/mediasession/media_session.cc
++++ b/third_party/blink/renderer/modules/mediasession/media_session.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "third_party/blink/renderer/core/frame/picture_in_picture_controller.h"
+ #include "third_party/blink/renderer/modules/mediasession/media_session.h"
+ 
+ #include <memory>
+@@ -460,30 +461,45 @@ void MediaSession::DidReceiveAction(
+   using ::media_session::mojom::blink::MediaSessionAction;
+   using mojom::blink::MediaSessionEnterPictureInPictureReason;
+ 
+-  const bool is_user_action =
+-      details && details->is_enter_picture_in_picture() &&
++  const bool automatic_pip = details && details->is_enter_picture_in_picture() &&
++      details->get_enter_picture_in_picture()->requires_current_authority &&
+       details->get_enter_picture_in_picture()->reason ==
+-          MediaSessionEnterPictureInPictureReason::kUserAction;
+-
+-  if (action == MediaSessionAction::kEnterPictureInPicture && !is_user_action) {
+-    // Automatic Picture-in-Picture activates a scoped request token instead of
+-    // granting universal user activation. This restricts authorization to
+-    // Picture-in-Picture, preventing background tabs from executing other
+-    // privileged actions (such as opening popups, writing to the clipboard, or
+-    // entering fullscreen).
+-    if (Document* document = window->document()) {
+-      PictureInPictureController::From(*document)
+-          .ActivatePictureInPictureRequestToken();
++          MediaSessionEnterPictureInPictureReason::kContentOccluded;
++  if (automatic_pip) {
++    PictureInPictureController::From(*window->document())
++        .SetAutomaticPictureInPictureContext(
++            details->get_enter_picture_in_picture()->automatic_ticket.value_or(
++                base::UnguessableToken()));
++  } else {
++    const bool is_user_action =
++        details && details->is_enter_picture_in_picture() &&
++        details->get_enter_picture_in_picture()->reason ==
++            MediaSessionEnterPictureInPictureReason::kUserAction;
++
++    if (action == MediaSessionAction::kEnterPictureInPicture && !is_user_action) {
++      // Automatic Picture-in-Picture activates a scoped request token instead of
++      // granting universal user activation. This restricts authorization to
++      // Picture-in-Picture, preventing background tabs from executing other
++      // privileged actions (such as opening popups, writing to the clipboard, or
++      // entering fullscreen).
++      if (Document* document = window->document()) {
++        PictureInPictureController::From(*document)
++            .ActivatePictureInPictureRequestToken();
++      }
++    } else if (action != MediaSessionAction::kPause &&
++               action != MediaSessionAction::kStop) {
++      // Do not grant user activation for pause or stop actions. Pausing or
++      // stopping media never requires user activation and should not allow
++      // websites to trigger restricted APIs (e.g. popups or clipboard access)
++      // via pause events or system/accessory actions like removing headphones.
++      LocalFrame::NotifyUserActivation(
++          window->GetFrame(),
++          mojom::blink::UserActivationNotificationType::kInteraction);
++    }
++    if (action == MediaSessionAction::kEnterPictureInPicture) {
++      PictureInPictureController::From(*window->document())
++          .ClearAutomaticPictureInPictureContext();
+     }
+-  } else if (action != MediaSessionAction::kPause &&
+-             action != MediaSessionAction::kStop) {
+-    // Do not grant user activation for pause or stop actions. Pausing or
+-    // stopping media never requires user activation and should not allow
+-    // websites to trigger restricted APIs (e.g. popups or clipboard access)
+-    // via pause events or system/accessory actions like removing headphones.
+-    LocalFrame::NotifyUserActivation(
+-        window->GetFrame(),
+-        mojom::blink::UserActivationNotificationType::kInteraction);
+   }
+ 
+   auto v8_action = MojomActionToActionEnum(action);

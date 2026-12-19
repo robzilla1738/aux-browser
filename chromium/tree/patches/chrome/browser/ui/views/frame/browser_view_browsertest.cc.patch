@@ -1,0 +1,351 @@
+diff --git a/chrome/browser/ui/views/frame/browser_view_browsertest.cc b/chrome/browser/ui/views/frame/browser_view_browsertest.cc
+index 3ccfe26253070849e1901295c0b168cd7c7d4914..5959215d1d76b6798ee0b4f068721e9d53267d66 100644
+--- a/chrome/browser/ui/views/frame/browser_view_browsertest.cc
++++ b/chrome/browser/ui/views/frame/browser_view_browsertest.cc
+@@ -24,6 +24,7 @@
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
+ #include "chrome/browser/devtools/devtools_window_testing.h"
+ #include "chrome/browser/policy/dm_token_utils.h"
+@@ -161,6 +162,26 @@
+ #include "ui/views/window/dialog_client_view.h"
+ #include "url/url_constants.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "base/uuid.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/ui/aux_preview/aux_workspace_browser.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/unload_controller.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#include "components/javascript_dialogs/app_modal_dialog_controller.h"
++#include "components/javascript_dialogs/app_modal_dialog_view.h"
++#include "content/public/browser/fullscreen_types.h"
++#include "content/public/browser/web_contents_delegate.h"
++#include "content/public/test/test_utils.h"
++#include "extensions/browser/extension_registrar.h"
++#include "extensions/common/extension_builder.h"
++#include "extensions/test/test_extension_dir.h"
++#include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/events/keycodes/dom/dom_key.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#endif
++
+ #if defined(USE_AURA)
+ #include "ui/aura/client/focus_client.h"
+ #include "ui/views/widget/native_widget_aura.h"
+@@ -485,6 +506,311 @@ class TestTabModalConfirmDialogDelegate : public TabModalConfirmDialogDelegate {
+ };
+ }  // namespace
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++IN_PROC_BROWSER_TEST_F(BrowserViewTest, WorkspaceGuestFullscreenAndEscape) {
++  extensions::TestExtensionDir fixture;
++  fixture.WriteFile(FILE_PATH_LITERAL("main.html"),
++                    "<!doctype html><body>Aux workspace fixture");
++  scoped_refptr<const extensions::Extension> extension =
++      extensions::ExtensionBuilder("Aux workspace fixture")
++          .SetID(aux::kAgentExtensionId)
++          .SetPath(fixture.UnpackedPath())
++          .SetLocation(extensions::mojom::ManifestLocation::kComponent)
++          .Build();
++  extensions::ExtensionRegistrar::Get(profile())->AddExtension(extension);
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), extension->GetResourceURL("main.html")));
++  auto* owner = active_web_contents();
++  ASSERT_TRUE(embedded_test_server()->Start());
++  const GURL url = embedded_test_server()->GetURL("/title1.html");
++  const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
++  const auto state = aux::WorkspaceBrowserCommand(
++      owner->GetPrimaryMainFrame(),
++      base::DictValue().Set("id", id).Set("action", "open").Set("url", url.spec()));
++  const auto* guest_id = state.FindString("guestId");
++  ASSERT_TRUE(guest_id);
++  ASSERT_TRUE(content::ExecJs(owner, content::JsReplace(R"(
++    const pane = document.createElement("embed");
++    pane.type = "application/x-chromium-surface-embed";
++    pane.setAttribute("data-content-id", $1);
++    pane.tabIndex = 0;
++    pane.width = "420";
++    pane.height = "280";
++    document.body.appendChild(pane);
++    pane.focus();
++  )", *guest_id)));
++
++  content::WebContents* guest = nullptr;
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    guest = aux::FocusedWorkspaceBrowserGuest(owner);
++    return guest && guest->GetVisibility() == content::Visibility::VISIBLE &&
++           guest->GetLastCommittedURL() == url;
++  }));
++  EXPECT_FALSE(guest->GetDelegate()->CanEnterFullscreenModeForTab(
++      owner->GetPrimaryMainFrame()));
++  EXPECT_FALSE(profile()->GetPrefs()->FindPreference(prefs::kFullscreenAllowed));
++  ASSERT_TRUE(content::ExecJs(
++      guest, "void document.documentElement.requestFullscreen()"));
++  ASSERT_TRUE(base::test::RunUntil([&] { return guest->IsFullscreen(); }));
++  EXPECT_EQ(content::FullscreenMode::kPseudoContent,
++            guest->GetDelegate()->GetFullscreenState(guest).target_mode);
++  EXPECT_FALSE(browser()->GetWindow()->IsFullscreen());
++
++  content::SimulateKeyPressWithoutChar(guest, ui::DomKey::ESCAPE,
++                                       ui::DomCode::ESCAPE, ui::VKEY_ESCAPE,
++                                       false, false, false, false);
++  EXPECT_TRUE(base::test::RunUntil([&] { return !guest->IsFullscreen(); }));
++}
++
++namespace aux {
++
++class AuxWorkspaceOwnerCloseBrowserTest : public BrowserViewTest {
++ public:
++  void SetUpOnMainThread() override {
++    BrowserViewTest::SetUpOnMainThread();
++    ASSERT_TRUE(embedded_test_server()->Start());
++    fixture_.WriteFile(FILE_PATH_LITERAL("main.html"),
++                       "<!doctype html><body>Aux workspace fixture");
++    const auto extension = extensions::ExtensionBuilder("Aux workspace fixture")
++                               .SetID(kAgentExtensionId)
++                               .SetPath(fixture_.UnpackedPath())
++                               .SetLocation(extensions::mojom::ManifestLocation::kComponent)
++                               .Build();
++    extensions::ExtensionRegistrar::Get(profile())->AddExtension(extension);
++    ASSERT_TRUE(ui_test_utils::NavigateToURL(
++        browser(), extension->GetResourceURL("main.html")));
++  }
++
++ protected:
++  void OpenDraft(const char* id, const char* text,
++                 content::WebContents*& guest) {
++    auto* owner = active_web_contents();
++    const GURL url = embedded_test_server()->GetURL("/title1.html");
++    const auto opened = WorkspaceBrowserCommand(
++        owner->GetPrimaryMainFrame(),
++        base::DictValue().Set("id", id).Set("action", "open").Set("url", url.spec()));
++    const auto* guest_id = opened.FindString("guestId");
++    ASSERT_TRUE(guest_id);
++    ASSERT_TRUE(content::ExecJs(owner, content::JsReplace(R"(
++      {
++        for (const pane of document.querySelectorAll('embed')) pane.hidden = true;
++        const pane = document.createElement('embed');
++        pane.type = 'application/x-chromium-surface-embed';
++        pane.setAttribute('data-content-id', $1);
++        pane.tabIndex = 0;
++        pane.width = '420';
++        pane.height = '280';
++        document.body.appendChild(pane);
++        pane.focus();
++      }
++    )", *guest_id)));
++    ASSERT_TRUE(base::test::RunUntil([&] {
++      guest = FocusedWorkspaceBrowserGuest(owner);
++      return guest && guest->GetLastCommittedURL() == url;
++    }));
++    ASSERT_TRUE(content::ExecJs(guest, content::JsReplace(R"(
++      const input = document.createElement('input');
++      input.id = 'draft';
++      input.value = $1;
++      document.body.append(input);
++      window.addEventListener('beforeunload', event => event.preventDefault());
++    )", text)));
++    content::PrepContentsForBeforeUnloadTest(guest);
++    ASSERT_TRUE(base::test::RunUntil(
++        [&] { return guest->NeedToFireBeforeUnload(); }));
++  }
++
++  void AnswerPrompt(content::WebContents* guest, bool leave) {
++    auto* dialog = ui_test_utils::WaitForAppModalDialog();
++    ASSERT_TRUE(dialog);
++    EXPECT_TRUE(dialog->is_before_unload_dialog());
++    EXPECT_EQ(dialog->web_contents(), guest);
++    if (leave) {
++      dialog->view()->AcceptAppModalDialog();
++    } else {
++      dialog->view()->CancelAppModalDialog();
++    }
++  }
++
++  static constexpr char kFirst[] = "87b52858-1204-4a32-89e5-965c66680401";
++  static constexpr char kSecond[] = "87b52858-1204-4a32-89e5-965c66680402";
++
++ private:
++  extensions::TestExtensionDir fixture_;
++};
++
++IN_PROC_BROWSER_TEST_F(AuxWorkspaceOwnerCloseBrowserTest,
++                       ClosingChatTabKeepsBothDraftsIfEitherPageCancels) {
++  auto* owner = active_web_contents();
++  content::WebContents* first = nullptr;
++  content::WebContents* second = nullptr;
++  ASSERT_NO_FATAL_FAILURE(OpenDraft(kFirst, "first draft", first));
++  ASSERT_NO_FATAL_FAILURE(OpenDraft(kSecond, "second draft", second));
++  ASSERT_NE(first, second);
++
++  auto* tabs = browser()->GetTabStripModel();
++  auto close_tab = [&] {
++    tabs->CloseWebContentsAt(tabs->GetIndexOfWebContents(owner),
++                             TabCloseTypes::CLOSE_USER_GESTURE);
++  };
++  close_tab();
++  ASSERT_NO_FATAL_FAILURE(AnswerPrompt(first, true));
++  ASSERT_NO_FATAL_FAILURE(AnswerPrompt(second, false));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return !owner->GetClosedByUserGesture(); }));
++  EXPECT_EQ("first draft", content::EvalJs(first, "draft.value"));
++  EXPECT_EQ("second draft", content::EvalJs(second, "draft.value"));
++
++  content::WebContentsDestroyedWatcher destroyed(owner);
++  close_tab();
++  ASSERT_NO_FATAL_FAILURE(AnswerPrompt(first, true));
++  ASSERT_NO_FATAL_FAILURE(AnswerPrompt(second, true));
++  destroyed.Wait();
++}
++
++IN_PROC_BROWSER_TEST_F(AuxWorkspaceOwnerCloseBrowserTest,
++                       ClosingWindowWaitsForWorkspacePage) {
++  auto* owner = active_web_contents();
++  content::WebContents* guest = nullptr;
++  ASSERT_NO_FATAL_FAILURE(OpenDraft(kFirst, "window draft", guest));
++  auto* controller = UnloadController::From(browser());
++  browser()->GetWindow()->Close();
++  ASSERT_NO_FATAL_FAILURE(AnswerPrompt(guest, false));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return !controller->is_attempting_to_close_browser(); }));
++  EXPECT_EQ(owner, active_web_contents());
++  EXPECT_EQ("window draft", content::EvalJs(guest, "draft.value"));
++
++  content::WebContentsDestroyedWatcher destroyed(owner);
++  browser()->GetWindow()->Close();
++  ASSERT_NO_FATAL_FAILURE(AnswerPrompt(guest, true));
++  destroyed.Wait();
++}
++
++class AuxSpaceSelectionBrowserTest : public BrowserViewTest {
++ public:
++  void SetUpOnMainThread() override {
++    BrowserViewTest::SetUpOnMainThread();
++    fixture_.WriteFile(FILE_PATH_LITERAL("main.html"),
++                       "<!doctype html><body>Aux chat fixture");
++    extension_ = extensions::ExtensionBuilder("Aux chat fixture")
++                     .SetID(kAgentExtensionId)
++                     .SetPath(fixture_.UnpackedPath())
++                     .SetLocation(extensions::mojom::ManifestLocation::kComponent)
++                     .Build();
++    extensions::ExtensionRegistrar::Get(profile())->AddExtension(extension_);
++    spaces_.spaces.emplace(original_, organization::Space{.id = original_});
++    spaces_.spaces.emplace(other_, organization::Space{.id = other_});
++  }
++
++ protected:
++  GURL ChatUrl() const {
++    return extension_->GetResourceURL("main.html")
++        .Resolve("#/u/0/tasks/workspace");
++  }
++
++  void SwitchSpace(BrowserWindowInterface* window, const std::string& id) {
++    auto* controller = AuxOrganizationWindowController::FromBrowser(window);
++    ASSERT_TRUE(controller);
++    ASSERT_TRUE(controller->Current());
++    // Exercise the window's actual selection with a deterministic snapshot.
++    // Protected storage is covered by the packaged Space switch.
++    controller->SwitchSpace(id, spaces_);
++  }
++
++  const std::string original_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
++  const std::string other_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
++
++ private:
++  extensions::TestExtensionDir fixture_;
++  scoped_refptr<const extensions::Extension> extension_;
++  organization::Snapshot spaces_;
++};
++
++IN_PROC_BROWSER_TEST_F(AuxSpaceSelectionBrowserTest,
++                       EachWindowReturnsToItsOwnChatAndGuest) {
++  ASSERT_NO_FATAL_FAILURE(SwitchSpace(browser(), original_));
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), ChatUrl()));
++  auto* owner = active_web_contents();
++  const auto document = owner->GetPrimaryMainFrame()->GetWeakDocumentPtr();
++
++  ASSERT_TRUE(embedded_test_server()->Start());
++  const GURL url = embedded_test_server()->GetURL("/title1.html");
++  const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
++  const auto opened = WorkspaceBrowserCommand(
++      owner->GetPrimaryMainFrame(),
++      base::DictValue().Set("id", id).Set("action", "open").Set("url", url.spec()));
++  const auto* guest_id = opened.FindString("guestId");
++  ASSERT_TRUE(guest_id);
++  ASSERT_TRUE(content::ExecJs(owner, content::JsReplace(R"(
++    const pane = document.createElement('embed');
++    pane.type = 'application/x-chromium-surface-embed';
++    pane.setAttribute('data-content-id', $1);
++    pane.tabIndex = 0;
++    pane.width = '420';
++    pane.height = '280';
++    document.body.appendChild(pane);
++    pane.focus();
++  )", *guest_id)));
++  content::WebContents* guest = nullptr;
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    guest = FocusedWorkspaceBrowserGuest(owner);
++    return guest && guest->GetLastCommittedURL() == url;
++  }));
++  ASSERT_TRUE(content::ExecJs(guest, R"(
++    const field = document.createElement('input');
++    field.id = 'retained';
++    field.value = 'a workspace draft';
++    document.body.append(field);
++  )"));
++
++  ASSERT_NO_FATAL_FAILURE(SwitchSpace(browser(), other_));
++  auto* away_tab = active_web_contents();
++  ASSERT_NE(owner, away_tab);
++
++  auto* other_window = CreateBrowser(profile());
++  ASSERT_NO_FATAL_FAILURE(SwitchSpace(other_window, original_));
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(other_window, ChatUrl()));
++  auto* other_chat = other_window->GetTabStripModel()->GetActiveWebContents();
++  ASSERT_NE(owner, other_chat);
++  ASSERT_NO_FATAL_FAILURE(SwitchSpace(other_window, other_));
++  ASSERT_NE(other_chat, other_window->GetTabStripModel()->GetActiveWebContents());
++  ASSERT_NO_FATAL_FAILURE(SwitchSpace(other_window, original_));
++  EXPECT_EQ(other_chat, other_window->GetTabStripModel()->GetActiveWebContents());
++  EXPECT_EQ(away_tab, active_web_contents());
++
++  ASSERT_NO_FATAL_FAILURE(SwitchSpace(browser(), original_));
++  ASSERT_EQ(owner, active_web_contents());
++  ASSERT_EQ(document.AsRenderFrameHostIfValid(), owner->GetPrimaryMainFrame());
++  const auto restored = WorkspaceBrowserCommand(
++      owner->GetPrimaryMainFrame(),
++      base::DictValue().Set("id", id).Set("action", "state"));
++  const auto* restored_guest_id = restored.FindString("guestId");
++  ASSERT_TRUE(restored_guest_id);
++  ASSERT_EQ(*guest_id, *restored_guest_id);
++  EXPECT_EQ("a workspace draft", content::EvalJs(guest, "retained.value"));
++}
++
++IN_PROC_BROWSER_TEST_F(AuxSpaceSelectionBrowserTest,
++                       ChangedChatRouteCannotRestoreOldSelection) {
++  ASSERT_NO_FATAL_FAILURE(SwitchSpace(browser(), original_));
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), ChatUrl()));
++  auto* owner = active_web_contents();
++  const auto document = owner->GetPrimaryMainFrame()->GetWeakDocumentPtr();
++  ASSERT_NO_FATAL_FAILURE(SwitchSpace(browser(), other_));
++  const auto changed_url = ChatUrl().Resolve("#/u/0/tasks/another-chat");
++  ASSERT_TRUE(content::ExecJs(owner, "location.hash = '/u/0/tasks/another-chat'"));
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return owner->GetLastCommittedURL() == changed_url; }));
++  ASSERT_EQ(document.AsRenderFrameHostIfValid(), owner->GetPrimaryMainFrame());
++
++  ASSERT_NO_FATAL_FAILURE(SwitchSpace(browser(), original_));
++  EXPECT_NE(owner, active_web_contents());
++}
++
++}  // namespace aux
++#endif
++
+ // Verifies don't crash when CloseNow() is invoked with two tabs in a browser.
+ // Additionally when one of the tabs is destroyed NotifyNavigationStateChanged()
+ // is invoked on the other.

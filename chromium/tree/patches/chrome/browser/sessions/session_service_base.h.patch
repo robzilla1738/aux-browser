@@ -1,0 +1,49 @@
+diff --git a/chrome/browser/sessions/session_service_base.h b/chrome/browser/sessions/session_service_base.h
+index f13a8a59eb3b6805a339ca6c7b72999c33b11be1..782b90bb20cc34424ad3c4506caa5fd294173722 100644
+--- a/chrome/browser/sessions/session_service_base.h
++++ b/chrome/browser/sessions/session_service_base.h
+@@ -25,6 +25,8 @@
+ #include "components/sessions/core/command_storage_manager_delegate.h"
+ #include "components/sessions/core/command_storage_read_status.h"
+ #include "components/sessions/core/session_service_commands.h"
++#include "components/sessions/core/session_write_completion.h"
++#include "components/sessions/core/session_writer_admission.h"
+ #include "components/sessions/core/tab_restore_service_client.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/mojom/window_show_state.mojom-forward.h"
+@@ -82,6 +84,25 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
+   // apps whose profile matches our profile.
+   void ResetFromCurrentBrowsers();
+ 
++  // Native participant: reset and immediately submit the captured commands to
++  // their existing backend(s), with actual asynchronous write outcomes.
++  void ResetFromCurrentBrowsersWithWriteCompletion(
++      base::OnceCallback<void(sessions::SessionWriteCompletion)> done);
++
++  // Process shutdown flushes existing commands, preserving last-session state
++  // when no windows remain. It must not rebuild an empty current-window list.
++  void FlushPendingCommandsWithWriteCompletion(
++      base::OnceCallback<void(sessions::SessionWriteCompletion)> done);
++
++  // Native lifetime observation only; grants no profile/storage authority.
++  base::WeakPtr<SessionServiceBase>
++  GetWeakPtrForNativeSessionWriterParticipant();
++
++  // Native owning-service entry; permanent closure of this command writer,
++  // not profile/renderer shutdown or authorization to migrate its files.
++  void CloseCommandWriterAdmissionAndObserve(
++      base::OnceCallback<void(sessions::SessionManagerCloseObservation)> done);
++
+   // Associates a tab with a window.
+   void SetTabWindow(SessionID window_id, SessionID tab_id);
+ 
+@@ -155,6 +176,9 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
+   // done. If the callback is supplied an empty vector of SessionWindows
+   // it means the session could not be restored.
+   void GetLastSession(LastSessionCallback callback);
++  // Reads only: Aux must decide whether a saved workspace is unambiguous
++  // before ordinary session initialization may discard other candidates.
++  void GetLastSessionPreservingFiles(LastSessionCallback callback);
+ 
+   // Sets the application name of the specified window.
+   void SetWindowAppName(SessionID window_id, const std::string& app_name);

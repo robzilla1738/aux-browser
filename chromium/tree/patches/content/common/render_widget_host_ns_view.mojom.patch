@@ -1,0 +1,51 @@
+diff --git a/content/common/render_widget_host_ns_view.mojom b/content/common/render_widget_host_ns_view.mojom
+index f0f958c22d7b431a5cc5fbaf21fd1b47cd3acceb..6d0611416b0862e92a7a235b826b2371ca44355e 100644
+--- a/content/common/render_widget_host_ns_view.mojom
++++ b/content/common/render_widget_host_ns_view.mojom
+@@ -38,11 +38,24 @@ struct PopupMenu {
+   pending_receiver<PopupMenuRunner> receiver;
+ };
+ 
++// Original OS event and the document bindings installed in its owned NSView.
++// Only the browser/app shim may produce this envelope; synthetic events omit it.
++struct NativeInputEvent {
++  string binding;
++  array<string> embedded_bindings;
++  array<uint8> event_data;
++};
++
+ // The interface through which code in the browser process, in
+ // RenderWidgetHostViewMac, sends messages to the app shim process, targeting
+ // the RenderWidgetHostViewCocoa NSView. No synchronous communication is allowed
+ // in this direction.
+ interface RenderWidgetHostNSView {
++  // Browser-issued current-document binding. Reply only after this exact view
++  // has installed the binding; empty retires every earlier admission.
++  SetNativeInputDocumentBinding(string binding) => ();
++  SetEmbeddedNativeInputDocumentBinding(string binding, bool enabled) => ();
++
+   // Specify that the NSView will a popup (e.g, date/time picker) that will
+   // create its own NSWindow.
+   InitAsPopup(gfx.mojom.Rect content_rect, uint64 popup_parent_ns_view_id);
+@@ -190,6 +203,9 @@ interface RenderWidgetHostNSViewHost {
+   // block will record the active RenderWidgetHost, and will forward all
+   // remaining keyboard and Ime messages to that RenderWidgetHost.
+   BeginKeyboardEvent();
++  // Sent after BeginKeyboardEvent captures the focused widget, before any
++  // matching keyboard/IME dispatch. Mouse/wheel envelopes follow actual routing.
++  AdmitNativeInputEvent(NativeInputEvent input);
+   EndKeyboardEvent();
+ 
+   // Forward a keyboard event to the RenderWidgetHost that is currently handling
+@@ -201,9 +217,9 @@ interface RenderWidgetHostNSViewHost {
+       array<blink.mojom.EditCommand> commands);
+ 
+   // Forward events to the renderer or the input router, as appropriate.
+-  RouteOrProcessMouseEvent(blink.mojom.Event event);
++  RouteOrProcessMouseEvent(blink.mojom.Event event, NativeInputEvent? native_input);
+   RouteOrProcessTouchEvent(blink.mojom.Event event);
+-  RouteOrProcessWheelEvent(blink.mojom.Event event);
++  RouteOrProcessWheelEvent(blink.mojom.Event event, NativeInputEvent? native_input);
+ 
+   // Special case forwarding of synthetic events to the renderer.
+   ForwardMouseEvent(blink.mojom.Event event);

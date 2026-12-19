@@ -1,0 +1,176 @@
+diff --git a/chrome/browser/ui/views/tabs/tab_strip.cc b/chrome/browser/ui/views/tabs/tab_strip.cc
+index 14badf5d9370bfae3fc608b7f5fbfe1d91f82731..60e094375d74f0003ca95dfaf6d2b5d9cde28fb7 100644
+--- a/chrome/browser/ui/views/tabs/tab_strip.cc
++++ b/chrome/browser/ui/views/tabs/tab_strip.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "chrome/browser/ui/views/tabs/tab_strip.h"
+ 
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/ui/tabs/tab_strip_prefs.h"
++#include "components/prefs/pref_service.h"
++
+ #include <stddef.h>
+ 
+ #include <algorithm>
+@@ -28,6 +32,7 @@
+ #include "base/time/time.h"
+ #include "base/types/to_address.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+@@ -45,6 +50,10 @@
+ #include "chrome/browser/ui/view_ids.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#include "chrome/browser/ui/views/frame/aux_strip_organization.h"
++#endif
+ #include "chrome/browser/ui/views/tabs/browser_tab_strip_controller.h"
+ #include "chrome/browser/ui/views/tabs/dragging/tab_drag_context.h"
+ #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
+@@ -477,7 +486,11 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+     }
+   }
+ 
+-  void DestroyDragController() override { drag_controller_.reset(); }
++  void DestroyDragController() override {
++    drag_controller_.reset();
++    // However the drag ended (dropped, cancelled, its tab closed), it has.
++    tab_strip_->AuxDragEnded();
++  }
+ 
+   std::unique_ptr<TabDragController> ReleaseDragController() override {
+     return std::move(drag_controller_);
+@@ -681,6 +694,7 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+ 
+     // Let the controller know that the user started dragging tabs.
+     tab_strip_->controller_->OnStartedDragging();
++    tab_strip_->AuxDragStarted(views);
+ 
+     // Complete animations to ensure that the previous drag session fully ends
+     // before we start the next one. In particular this reparents the dragged
+@@ -723,9 +737,13 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+     // Let the controller know that the user is not dragging this tabstrip's
+     // tabs anymore.
+     tab_strip_->controller_->OnStoppedDragging();
++    // Nor is Aux: the tabs went to another strip or window.
++    tab_strip_->AuxDragEnded();
+   }
+ 
+   void StoppedDragging() override {
++    // Aux reads where the dragged tabs were let go before they settle.
++    tab_strip_->AuxDragStopped(*this);
+     // Let the controller know that the user stopped dragging tabs.
+     tab_strip_->controller_->OnStoppedDragging();
+     UpdateDragEventSourceCrashKey({});
+@@ -1194,6 +1212,9 @@ TabStrip::TabStrip(
+ }
+ 
+ TabStrip::~TabStrip() {
++  // Aux's rooms are children of the container, which goes below.
++  aux_organization_.reset();
++
+   // Eliminate the hover card first to avoid order-of-operation issues.
+   hover_card_controller_.reset();
+ 
+@@ -1222,10 +1243,67 @@ void TabStrip::Initialize() {
+       AddChildViewAt(MakeTabContainer(this, hover_card_controller_.get(),
+                                       base::to_address(drag_context_)),
+                      0);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An Aux window's strip shows its Space, as the sidebar does: that Space's
++  // tabs, its pins and its folders, following the window as its Space changes.
++  BrowserWindowInterface* const browser = GetBrowserWindowInterface();
++  if (aux::AuxOrganizationWindowController::FromBrowser(browser)) {
++    aux_organization_ =
++        std::make_unique<aux::AuxStripOrganization>(*browser, *tab_container_);
++  }
++#endif
++}
++
++void TabStrip::AuxDragStarted(const std::vector<views::View*>& views) {
++  if (!aux_organization_) {
++    return;
++  }
++  // Where each dragged tab was when the drag began, in the container's
++  // coordinates: still the container's children here.
++  std::vector<aux::AuxStripOrganization::Dropped> tabs;
++  for (views::View* view : views) {
++    if (const Tab* const tab = views::AsViewClass<Tab>(view)) {
++      tabs.push_back({tab->tab_handle(),
++                      tab->parent()
++                          ? tab_container_->GetMirroredRect(
++                                views::View::ConvertRectToTarget(
++                                    tab->parent(), tab_container_,
++                                    tab->GetMirroredBounds()))
++                          : tab->bounds()});
++    }
++  }
++  aux_organization_->DragStarted(tabs);
++}
++
++void TabStrip::AuxDragEnded() {
++  if (aux_organization_) {
++    aux_organization_->DragEnded();
++  }
++}
++
++void TabStrip::AuxDragStopped(views::View& drag_context) {
++  if (!aux_organization_) {
++    return;
++  }
++  // Where the dragged tabs were let go, in the container's coordinates: they
++  // are still the drag context's, at the pointer, before they settle.
++  std::vector<aux::AuxStripOrganization::Dropped> dropped;
++  for (views::View* child : drag_context.children()) {
++    if (const Tab* const tab = views::AsViewClass<Tab>(child)) {
++      dropped.push_back({tab->tab_handle(),
++                         tab_container_->GetMirroredRect(
++                             views::View::ConvertRectToTarget(
++                                 &drag_context, tab_container_,
++                                 child->GetMirroredBounds()))});
++    }
++  }
++  aux_organization_->DragStopped(dropped);
+ }
+ 
+ void TabStrip::Reset() {
+   UpdateHoverCard(nullptr, HoverCardUpdateType::kTabRemoved);
++  // Its rooms are the container's children; they go first.
++  aux_organization_.reset();
+   RemoveChildViewT(std::exchange(tab_container_, nullptr));
+   selected_tabs_.Clear();
+ 
+@@ -1363,6 +1441,11 @@ void TabStrip::AddTabsAt(const std::vector<AddTabData>& tabs_data) {
+     tab_container_->SchedulePaint();
+   }
+ 
++  // Aux: tabs that come in show for the window's Space.
++  if (aux_organization_) {
++    aux_organization_->StripChanged();
++  }
++
+   // BrowserWindowInterface can be null during unit tests.
+   Profile* const profile = GetBrowserWindowInterface()
+                                ? GetBrowserWindowInterface()->GetProfile()
+@@ -2227,7 +2310,15 @@ gfx::Size TabStrip::CalculatePreferredSize(
+   // origin), so we need to be able to cover the union of their bounds.
+   gfx::Size preferred_size = tab_container_->GetPreferredSize(available_size);
+   preferred_size.SetToMax(drag_context_->GetPreferredSize(available_size));
+-
++  auto* local_state = g_browser_process->local_state();
++  auto* browser = GetBrowserWindowInterface();
++  const bool shrink = tabs::GetAuxHorizontalTabShrinkEnabled(
++      local_state, browser ? browser->GetProfile()->GetPrefs() : nullptr);
++  if (shrink && available_size.width().is_bounded()) {
++    preferred_size.set_width(std::max(
++        GetMinimumSize().width(),
++        std::min(preferred_size.width(), available_size.width().value())));
++  }
+   return preferred_size;
+ }
+ 

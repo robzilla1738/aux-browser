@@ -1,0 +1,31 @@
+diff --git a/chrome/renderer/actor/tool_base.cc b/chrome/renderer/actor/tool_base.cc
+index a8962ebf0b0537f5e884becee96c3ae1788bf66b..8f40a13076817a772c1d62dc10d2a621db121db9 100644
+--- a/chrome/renderer/actor/tool_base.cc
++++ b/chrome/renderer/actor/tool_base.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/renderer/actor/tool_base.h"
+ 
++#include <cctype>
+ #include <string_view>
+ 
+ #include "base/feature_list.h"
+@@ -969,10 +970,17 @@ mojom::ActionResultPtr ToolBase::ValidateTimeOfUse(
+             TimeOfUseResult::kTargetNodeInteractionPointObscured);
+         if (base::FeatureList::IsEnabled(
+                 features::kGlicActorToctouValidation)) {
++          std::string tag = hit_element.TagName().Utf8();
++          for (char& ch : tag) {
++            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
++          }
+           return MakeResult(
+               mojom::ActionResultCode::kTargetNodeInteractionPointObscured,
+               /*requires_page_stabilization=*/false,
+-              "The element's interaction point is obscured by other elements.");
++              absl::StrFormat(
++                  "The element's interaction point is obscured by other "
++                  "elements. [aux_hit_node_id=%d,tag=%s]",
++                  hit_element.GetDomNodeId(), tag));
+         } else {
+           return MakeOkResult();
+         }

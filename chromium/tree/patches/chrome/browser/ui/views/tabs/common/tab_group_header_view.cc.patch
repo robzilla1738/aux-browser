@@ -1,0 +1,241 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
+index 8d0bac3183299c9880d70ea1a4e742cac96e54e6..4ceeb44a7f0395d18aeb51d33275da6ddd3c76c7 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_group_header_view.cc
+@@ -6,6 +6,11 @@
+ 
+ #include "base/numerics/safe_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/check.h"
++#include "base/check_op.h"
++#include "base/strings/string_number_conversions.h"
++#include "ui/color/color_provider_key.h"
++#include "ui/gfx/vector_icon_types.h"
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+@@ -121,6 +126,21 @@ int GetTitleVisualCenteringOffset(std::u16string_view title) {
+   return 0;
+ }
+ 
++#include "chrome/browser/ui/views/tabs/common/aux_agent_group_header_icon.inc"
++
++class AuxAiTabsCountBadgeView final : public views::FlexLayoutView {
++  METADATA_HEADER(AuxAiTabsCountBadgeView, views::FlexLayoutView)
++ public:
++  AuxAiTabsCountBadgeView() {
++    SetCrossAxisAlignment(views::LayoutAlignment::kCenter);
++    SetOrientation(views::LayoutOrientation::kVertical);
++    SetCanProcessEventsWithinSubtree(false);
++    SetVisible(false);
++  }
++};
++BEGIN_METADATA(AuxAiTabsCountBadgeView)
++END_METADATA
++
+ views::ScrollView* GetScrollView(views::View* view) {
+   views::View* ancestor = view;
+   while (ancestor) {
+@@ -205,10 +225,13 @@ TabGroupHeaderView::TabGroupHeaderView(
+       delegate_(delegate),
+       orientation_(orientation),
+       tab_group_visual_data_(*tab_group_visual_data),
++      is_agent_group_(tab_group_visual_data->is_agent_group()),
+       sync_icon_(AddChildView(std::make_unique<views::ImageView>())),
+       group_header_label_(
+           AddChildView(std::make_unique<TabGroupHeaderLabel>())),
+       attention_indicator_(AddChildView(std::make_unique<views::ImageView>())),
++      agent_count_badge_(AddChildView(std::make_unique<AuxAiTabsCountBadgeView>())),
++      agent_count_label_(agent_count_badge_->AddChildView(std::make_unique<views::Label>())),
+       editor_bubble_button_(
+           orientation == TabStripOrientation::kVertical
+               ? AddChildView(std::make_unique<views::LabelButton>(
+@@ -229,6 +252,11 @@ TabGroupHeaderView::TabGroupHeaderView(
+     collapse_icon_->SetCanProcessEventsWithinSubtree(false);
+   }
+   SetNotifyEnterExitOnChild(true);
++  agent_count_badge_->SetProperty(views::kMarginsKey, gfx::Insets::TLBR(0, 8, 0, 0));
++  agent_count_label_->SetAutoColorReadabilityEnabled(false);
++  agent_count_label_->SetFontList(agent_count_label_->font_list()
++      .DeriveWithSizeDelta(12 - agent_count_label_->font_list().GetFontSize())
++      .DeriveWithWeight(gfx::Font::Weight::MEDIUM));
+ 
+   if (editor_bubble_button_) {
+     ConfigureEditorBubbleButton(editor_bubble_button_);
+@@ -297,6 +325,11 @@ TabGroupHeaderView::TabGroupHeaderView(
+ 
+ TabGroupHeaderView::~TabGroupHeaderView() = default;
+ 
++void TabGroupHeaderView::OnThemeChanged() {
++  views::FlexLayoutView::OnThemeChanged();
++  if (is_agent_group_) OnDataChanged(delegate_->GetTabGroupData());
++}
++
+ gfx::Size TabGroupHeaderView::CalculatePreferredSize(
+     const views::SizeBounds& available_size) const {
+   gfx::Size size =
+@@ -537,7 +570,7 @@ void TabGroupHeaderView::OnWillChangeFocus(views::View* focused_before,
+           FROM_HERE,
+           base::BindOnce(
+               [](base::WeakPtr<TabGroupHeaderView> view) {
+-                if (view && view->editor_bubble_button_) {
++                if (view && !view->is_agent_group_ && view->editor_bubble_button_) {
+                   view->GetFocusManager()->SetFocusedViewWithReason(
+                       view->editor_bubble_button_,
+                       views::FocusManager::FocusChangeReason::kFocusTraversal);
+@@ -559,6 +592,9 @@ void TabGroupHeaderView::ShowContextMenuForViewImpl(
+     views::View* source,
+     const gfx::Point& point,
+     ui::mojom::MenuSourceType source_type) {
++  if (is_agent_group_) {
++    return;
++  }
+   if (editor_bubble_tracker_.is_open()) {
+     return;
+   }
+@@ -618,12 +654,20 @@ views::BubbleBorder::Arrow TabGroupHeaderView::GetAnchorPosition() const {
+ }
+ 
+ tab_groups::TabGroupId TabGroupHeaderView::group() const {
++  // A source Agent-session aggregate has real tab data, not a physical group ID.
++  CHECK(!is_agent_group_);
+   return delegate_->GetTabGroup().id();
+ }
+ 
+ void TabGroupHeaderView::OnDataChanged(
+     const tabs::TabGroupData& tab_group_data) {
+   tab_group_visual_data_ = tab_group_data.visual_data;
++  is_agent_group_ = tab_group_visual_data_.is_agent_group();
++  agent_count_badge_->SetVisible(is_agent_group_);
++  if (is_agent_group_) {
++    CHECK_GE(tab_group_data.num_tabs_in_group, 0);
++    agent_count_label_->SetText(base::NumberToString16(tab_group_data.num_tabs_in_group));
++  }
+   is_shared_ = tab_group_data.is_sharing_group;
+ 
+   if (IsEphemeralGroup()) {
+@@ -643,6 +687,9 @@ void TabGroupHeaderView::OnDataChanged(
+   UpdateIsCollapsed();
+   UpdateAccessibleName();
+   SetHoverCardDataFrom(tab_group_data);
++  if (is_agent_group_) {
++    SetTooltipText(l10n_util::GetStringUTF16(IDS_AUX_AGENT_GROUP_TOOLTIP));
++  }
+ }
+ 
+ void TabGroupHeaderView::OnTabCountChanged() {
+@@ -687,7 +734,7 @@ void TabGroupHeaderView::UpdateAttentionState(bool needs_attention) {
+   }
+   needs_attention_ = needs_attention;
+ 
+-  if (tab_group_visual_data_.is_collapsed() && needs_attention_) {
++  if (!is_agent_group_ && tab_group_visual_data_.is_collapsed() && needs_attention_) {
+     attention_indicator_->SetVisible(true);
+     attention_indicator_->SetImage(ui::ImageModel::FromVectorIcon(
+         kDefaultTouchFaviconMaskCustomIcon, GetContentForegroundColor(),
+@@ -704,7 +751,7 @@ void TabGroupHeaderView::UpdateAccessibleName() {
+     return;
+   }
+   const tabs::TabGroupData& data = delegate_->GetTabGroupData();
+-  if (delegate_->GetTabGroup().is_ephemeral()) {
++  if (IsEphemeralGroup()) {
+     GetViewAccessibility().SetName(
+         tab_groups::GetEphemeralGroupAccessibilityText(data));
+     GetViewAccessibility().SetRoleDescription(l10n_util::GetStringUTF16(
+@@ -718,6 +765,12 @@ void TabGroupHeaderView::UpdateAccessibleName() {
+           : tab_groups::GetHoverCardAccessibilityText(data));
+ }
+ 
++bool TabGroupHeaderView::IsEphemeralGroup() const {
++  // Agent-session aggregates have tab data, but no physical TabGroup.
++  return !is_agent_group_ && delegate_->IsValid() &&
++         delegate_->GetTabGroup().is_ephemeral();
++}
++
+ SkColor TabGroupHeaderView::GetBackgroundColor() const {
+   if (!GetColorProvider()) {
+     return SK_ColorBLACK;
+@@ -748,6 +801,13 @@ SkColor TabGroupHeaderView::GetBackgroundColor() const {
+ }
+ 
+ SkColor TabGroupHeaderView::GetForegroundColor() const {
++  if (is_agent_group_ &&
++      tab_group_visual_data_.color() == tab_groups::TabGroupColorId::kGrey &&
++      GetWidget()) {
++    const bool dark =
++        GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++    return dark ? 0x8cfafafa : 0x8c0a0a0a;
++  }
+   if (!GetColorProvider()) {
+     return SK_ColorBLACK;
+   }
+@@ -784,14 +844,26 @@ void TabGroupHeaderView::UpdateColors() {
+ 
+   // Update save tab group related items, the sync icon and attention
+   // indicator.
+-  sync_icon_->SetVisible(is_shared_);
+-  if (is_shared_) {
++  sync_icon_->SetVisible(is_agent_group_ || is_shared_);
++  sync_icon_->SetProperty(
++      views::kMarginsKey,
++      gfx::Insets::TLBR(0, 0, 0,
++                        is_agent_group_ ? 8 : kSyncIconLabelPadding));
++  if (is_agent_group_) {
++    const bool dark =
++        GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++    const SkColor secondary = dark ? 0x8cfafafa : 0x8c0a0a0a;
++    sync_icon_->SetImage(ui::ImageModel::FromVectorIcon(
++        kAuxAgentHeaderSparkleIcon, secondary, 16));
++    agent_count_label_->SetEnabledColor(secondary);
++  } else if (is_shared_) {
+     sync_icon_->SetImage(ui::ImageModel::FromVectorIcon(
+         features::IsRoundedIconsEnabled() ? kGroupCustomIcon
+                                           : kPeopleGroupOldIcon,
+         content_color, kIconSize));
+   }
+-  if (tab_group_visual_data_.is_collapsed() && needs_attention_) {
++  if (!is_agent_group_ && tab_group_visual_data_.is_collapsed() &&
++      needs_attention_) {
+     attention_indicator_->SetVisible(true);
+     attention_indicator_->SetImage(ui::ImageModel::FromVectorIcon(
+         kDefaultTouchFaviconMaskCustomIcon, content_color,
+@@ -826,6 +898,10 @@ void TabGroupHeaderView::UpdateColors() {
+ }
+ 
+ void TabGroupHeaderView::UpdateBackground() {
++  if (is_agent_group_) {
++    SetBackground(nullptr);
++    return;
++  }
+   if (!GetColorProvider()) {
+     return;
+   }
+@@ -842,6 +918,10 @@ void TabGroupHeaderView::UpdateEditorBubbleButtonVisibility(
+   if (!editor_bubble_button_) {
+     return;
+   }
++  if (is_agent_group_) {
++    editor_bubble_button_->SetVisible(false);
++    return;
++  }
+ 
+   const bool is_hovered_or_focused =
+       hovered.value_or(IsMouseHovered()) ||
+@@ -894,6 +974,7 @@ void TabGroupHeaderView::OnBubbleClosed() {
+ }
+ 
+ void TabGroupHeaderView::ShowEditorBubble() {
++  if (is_agent_group_) return;
+   if (editor_bubble_tracker_.is_open()) {
+     return;
+   }
+@@ -962,9 +1043,5 @@ gfx::Insets TabGroupHeaderView::GetHeaderInsets() const {
+   return insets;
+ }
+ 
+-bool TabGroupHeaderView::IsEphemeralGroup() const {
+-  return delegate_->IsValid() && delegate_->GetTabGroup().is_ephemeral();
+-}
+-
+ BEGIN_METADATA(TabGroupHeaderView)
+ END_METADATA

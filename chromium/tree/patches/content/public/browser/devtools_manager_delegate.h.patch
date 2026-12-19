@@ -1,0 +1,49 @@
+diff --git a/content/public/browser/devtools_manager_delegate.h b/content/public/browser/devtools_manager_delegate.h
+index 9f66813915d19e7bb187caccba94c921ee5a0183..02925e0b656a037b5e0b7683b34d3a2ee64ffa6b 100644
+--- a/content/public/browser/devtools_manager_delegate.h
++++ b/content/public/browser/devtools_manager_delegate.h
+@@ -27,6 +27,7 @@ namespace content {
+ 
+ class DevToolsAgentHostClientChannel;
+ class MediaStreamUI;
++class NavigationHandle;
+ class RenderFrameHost;
+ class WebContents;
+ 
+@@ -152,6 +153,10 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
+   virtual void DisposeBrowserContext(BrowserContext* context,
+                                      DisposeCallback callback);
+ 
++  // Aux object-lifetime observation only. Success is not service/writer drain.
++  virtual void DisposeAuxBrowserContextAndObserve(BrowserContext* context,
++                                                  DisposeCallback callback);
++
+   // Called when a new client is attached/detached.
+   virtual void ClientAttached(DevToolsAgentHostClientChannel* channel);
+   virtual void ClientDetached(DevToolsAgentHostClientChannel* channel);
+@@ -159,6 +164,25 @@ class CONTENT_EXPORT DevToolsManagerDelegate {
+   // Returns whether embedder allows to inspect given |agent_host|.
+   virtual bool AllowInspectingTarget(DevToolsAgentHost* agent_host);
+ 
++  // Optional embedder-issued document capability for authenticated CDP reads.
++  // The returned callback is checked before a command is dispatched to the
++  // document the capability names, and before it is sent again to another.
++  virtual base::RepeatingCallback<bool()> GetAuxDocumentCommandGuard(
++      DevToolsAgentHost* actual_target, const std::string& capability);
++  // The same capability's guard for what the session passes back between
++  // commands: events, and a command's own answer once its document is gone
++  // (the answer of the navigation that replaced it). An embedder whose
++  // capability follows its tab to new documents returns that; by default it
++  // is the command guard.
++  virtual base::RepeatingCallback<bool()> GetAuxSessionGuard(
++      DevToolsAgentHost* actual_target, const std::string& capability);
++  // Whether a session holding such a capability may follow its tab into the
++  // document |navigation| is about to commit. One it may not (a security
++  // interstitial, which stays the person's) is detached before the document
++  // commits, so nothing of the session's (a script to evaluate on load or on
++  // each new document) ever runs there. True by default.
++  virtual bool AllowsAuxSessionNavigation(NavigationHandle* navigation);
++
+   // Call callback if command was not handled.
+   using NotHandledCallback =
+       base::RepeatingCallback<void(base::span<const uint8_t>)>;

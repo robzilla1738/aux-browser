@@ -1,0 +1,78 @@
+diff --git a/chrome/browser/ui/extensions/extension_installed_watcher.cc b/chrome/browser/ui/extensions/extension_installed_watcher.cc
+index 9a42ce16e47ec29a5beeb9c5d3306b4529837486..f91d8e04fc80de9394eec6b65dca1cf569fde4c5 100644
+--- a/chrome/browser/ui/extensions/extension_installed_watcher.cc
++++ b/chrome/browser/ui/extensions/extension_installed_watcher.cc
+@@ -6,6 +6,8 @@
+ 
+ #include <utility>
+ 
++#include "base/check_op.h"
++
+ #include "base/functional/bind.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -33,12 +35,45 @@ ExtensionInstalledWatcher* ExtensionInstalledWatcher::From(
+ }
+ 
+ ExtensionInstalledWatcher::~ExtensionInstalledWatcher() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_paused_) {
++    return;
++  }
++#endif
+   extensions::ExtensionRegistry::Get(profile_)->RemoveObserver(this);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool ExtensionInstalledWatcher::CanPrepareForAuxProfileSwitch() const {
++  return !aux_profile_switch_paused_ && aux_install_callback_depth_ == 0 &&
++         pending_installs_.empty();
++}
++
++void ExtensionInstalledWatcher::PrepareForAuxProfileSwitch() {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  aux_profile_switch_paused_ = true;
++  weak_factory_.InvalidateWeakPtrs();
++  extensions::ExtensionRegistry::Get(profile_)->RemoveObserver(this);
++}
++
++void ExtensionInstalledWatcher::RebindForAuxProfileSwitch(
++    BrowserWindowInterface& browser) {
++  CHECK(aux_profile_switch_paused_);
++  CHECK(pending_installs_.empty());
++  CHECK_EQ(From(&browser), this);
++  CHECK(browser.GetProfile()->IsRegularProfile());
++  profile_ = browser.GetProfile();
++  extensions::ExtensionRegistry::Get(profile_)->AddObserver(this);
++  aux_profile_switch_paused_ = false;
++}
++#endif
++
+ void ExtensionInstalledWatcher::WaitForInstall(
+     const extensions::ExtensionId& extension_id,
+     base::OnceCallback<void(bool)> done_callback) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  CHECK(!aux_profile_switch_paused_);
++#endif
+   pending_installs_[extension_id] = std::move(done_callback);
+ 
+   if (extensions::ExtensionRegistry::Get(profile_)
+@@ -86,7 +121,18 @@ void ExtensionInstalledWatcher::RunCallback(
+   if (it->second) {
+     base::OnceCallback<void(bool)> callback = std::move(it->second);
+     pending_installs_.erase(it);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A completion can synchronously destroy the actual owner. Do not use a
++    // member AutoReset whose destructor would write to a dead watcher.
++    auto weak = weak_factory_.GetWeakPtr();
++    ++aux_install_callback_depth_;
++#endif
+     std::move(callback).Run(installed);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (weak) {
++      --weak->aux_install_callback_depth_;
++    }
++#endif
+   } else {
+     pending_installs_.erase(it);
+   }

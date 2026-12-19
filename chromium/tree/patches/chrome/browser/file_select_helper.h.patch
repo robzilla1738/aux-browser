@@ -1,0 +1,55 @@
+diff --git a/chrome/browser/file_select_helper.h b/chrome/browser/file_select_helper.h
+index 4da35a9d0d5d49fd3d45f3446df514bee50f77e7..cba3647a6dc2f96d75c5b0fe415093d9a50a1dd3 100644
+--- a/chrome/browser/file_select_helper.h
++++ b/chrome/browser/file_select_helper.h
+@@ -10,6 +10,7 @@
+ 
+ #include "base/callback_list.h"
+ #include "base/feature_list.h"
++#include "base/functional/callback.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/ref_counted.h"
+@@ -20,6 +21,7 @@
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/web_contents_based_canceller.h"
+ #include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "net/base/directory_lister.h"
+ #include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
+ #include "ui/shell_dialogs/select_file_dialog.h"
+@@ -67,11 +69,13 @@ class FileSelectHelper : public base::RefCountedThreadSafe<
+   FileSelectHelper(const FileSelectHelper&) = delete;
+   FileSelectHelper& operator=(const FileSelectHelper&) = delete;
+ 
+-  // Show the file chooser dialog.
++  // Show the file chooser for the requesting frame. An embedded page can supply
++  // the browser contents that hosts its dialog, or null once it loses its host.
+   static void RunFileChooser(
+       content::RenderFrameHost* render_frame_host,
+       scoped_refptr<content::FileSelectListener> listener,
+-      const blink::mojom::FileChooserParams& params);
++      const blink::mojom::FileChooserParams& params,
++      base::RepeatingCallback<content::WebContents*()> dialog_owner = {});
+ 
+   // Enumerates all the files in directory.
+   static void EnumerateDirectory(
+@@ -269,6 +273,8 @@ class FileSelectHelper : public base::RefCountedThreadSafe<
+   // Cleans up when the initiator of the file chooser is no longer valid.
+   void CleanUp();
+ 
++  content::WebContents* GetDialogOwner();
++
+   // Calls RunFileChooserEnd() if the webcontents was destroyed. Returns true
+   // if the file chooser operation shouldn't proceed.
+   bool AbortIfWebContentsDestroyed();
+@@ -312,7 +318,9 @@ class FileSelectHelper : public base::RefCountedThreadSafe<
+   // The RenderFrameHost and WebContents for the page showing a file dialog
+   // (may only be one such dialog).
+   raw_ptr<content::RenderFrameHost> render_frame_host_;
++  content::WeakDocumentPtr aux_chooser_document_;
+   raw_ptr<content::WebContents> web_contents_;
++  base::RepeatingCallback<content::WebContents*()> dialog_owner_;
+ 
+   // |listener_| receives the result of the FileSelectHelper.
+   scoped_refptr<content::FileSelectListener> listener_;

@@ -1,0 +1,96 @@
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
+index 5567a4cbac599fee81bdbf97a301de615fc377da..f78b168b228d63a82c2dc3ce7dbe116b54bc9605 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
+@@ -45,22 +45,34 @@ class LABColorFilter : public DarkModeColorFilter {
+       const SkColor4f& adjusted_color,
+       const SkColor4f& background,
+       float reference_contrast_ratio) override {
+-    if (color_utils::GetContrastRatio(adjusted_color, background) >=
+-        reference_contrast_ratio)
++    // Contrast is measured after painting. Preserve the author's alpha,
++    // including fully transparent ink and disabled control states.
++    const auto painted_contrast = [&background](SkColor4f ink) {
++      if (ink.fA < 1.0f) {
++        ink = SkColor4f::FromColor(color_utils::GetResultingPaintColor(
++            ink.toSkColor(), background.toSkColor()));
++      }
++      return color_utils::GetContrastRatio(ink, background);
++    };
++    if (adjusted_color.fA <= 0.0f ||
++        painted_contrast(adjusted_color) >= reference_contrast_ratio) {
+       return adjusted_color;
++    }
+ 
+     SkColor4f best_color = adjusted_color;
+     constexpr int kMaxLightness = 100;
+-    int min_lightness = GetLabSkV3Data(adjusted_color).x;
++    int min_lightness =
++        std::clamp(static_cast<int>(GetLabSkV3Data(adjusted_color).x), 0,
++                   kMaxLightness);
+     for (int low = min_lightness, high = kMaxLightness + 1; low < high;) {
+-      const int lightness = (low + high) / 2;
++      const int lightness = low + (high - low) / 2;
+       const SkColor4f color = AdjustColorByLightness(adjusted_color, lightness);
+-      const float contrast = color_utils::GetContrastRatio(color, background);
+-      if (contrast > reference_contrast_ratio) {
++      const float contrast = painted_contrast(color);
++      if (contrast >= reference_contrast_ratio) {
+         high = lightness;
+         best_color = color;
+       } else {
+-        low = high + 1;
++        low = lightness + 1;
+       }
+     }
+     return best_color;
+@@ -77,6 +89,8 @@ class LABColorFilter : public DarkModeColorFilter {
+   // applying the main filter.
+   SkColor4f AdjustGray(const SkColor4f& color) const {
+     static const float kBrightnessThreshold = 32.0f / 255.0f;
++    static const float kNearNeutralBrightnessThreshold = 40.0f / 255.0f;
++    static const float kMaxNearNeutralSpread = 10.0f / 255.0f;
+     static const float kAdjustedBrightness = 18.0f / 255.0f;
+ 
+     const float r = color.fR;
+@@ -89,6 +103,29 @@ class LABColorFilter : public DarkModeColorFilter {
+                        kAdjustedBrightness, color.fA};
+     }
+ 
++    // Modern light pages often use slightly tinted off-white surfaces (e.g.
++    // cool #f5f6f8 or warm #faf9f6). After LAB lightness inversion they land
++    // near #1e2024 with a tiny channel spread and miss the exact-gray check
++    // above, leaving muddy gray patches next to #121212 regions. Darken
++    // near-neutral dark surfaces to the same charcoal target while keeping a
++    // subtle hint of their original tint.
++    const float max_channel = std::max({r, g, b});
++    const float min_channel = std::min({r, g, b});
++    const float avg = (r + g + b) / 3.0f;
++    if ((max_channel - min_channel) <= kMaxNearNeutralSpread &&
++        max_channel < kNearNeutralBrightnessThreshold &&
++        avg > kAdjustedBrightness) {
++      constexpr float kTintPreservation = 0.5f;
++      return SkColor4f{
++          std::clamp(kAdjustedBrightness + (r - avg) * kTintPreservation, 0.0f,
++                     1.0f),
++          std::clamp(kAdjustedBrightness + (g - avg) * kTintPreservation, 0.0f,
++                     1.0f),
++          std::clamp(kAdjustedBrightness + (b - avg) * kTintPreservation, 0.0f,
++                     1.0f),
++          color.fA};
++    }
++
+     return color;
+   }
+ 
+@@ -103,7 +140,9 @@ class LABColorFilter : public DarkModeColorFilter {
+     if (hsv[0] != hue)
+       hsv[0] = hue;
+ 
+-    return SkColor4f::FromColor(SkHSVToColor(reference_color.fA * 255, hsv));
++    SkColor4f result = SkColor4f::FromColor(SkHSVToColor(hsv));
++    result.fA = reference_color.fA;
++    return result;
+   }
+ 
+   SkColor4f AdjustLightness(const SkColor4f& color, int lightness) {

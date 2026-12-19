@@ -1,0 +1,224 @@
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
+index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa671491153c7b3 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h"
+ 
++#include "chrome/browser/buildflags.h"
++
+ #include <algorithm>
+ #include <optional>
+ 
+@@ -13,6 +15,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+@@ -24,6 +27,7 @@
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/chrome_widget_sublevel.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
+ #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/tabs/hovercard/hover_card_anchor_target.h"
+ #include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_bubble_view.h"
+@@ -37,6 +41,7 @@
+ #include "ui/views/event_monitor.h"
+ #include "ui/views/view.h"
+ #include "ui/views/widget/widget.h"
++#include "ui/views/widget/widget_observer.h"
+ 
+ namespace {
+ 
+@@ -73,6 +78,13 @@ base::TimeDelta GetPreviewImageCaptureDelay(
+ base::TimeDelta GetShowDelay(BrowserWindowInterface* browser,
+                              TabStripRegionView* tab_strip,
+                              HoverCardAnchorTarget* anchor_target) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // One pause, whatever the tab's width (frame_metrics::kHoverIntentMs).
++  // Moving to another tab while a card shows stays instant
++  // (ShouldShowImmediately). Sidebar rows and tabs across the top both come
++  // through here.
++  return base::Milliseconds(aux::frame_metrics::kHoverIntentMs);
++#else
+   static const int max_width_additional_delay =
+       base::GetFieldTrialParamByFeatureAsInt(
+           features::kTabHoverCardImages,
+@@ -147,6 +159,7 @@ base::TimeDelta GetShowDelay(BrowserWindowInterface* browser,
+     delay += base::Milliseconds(max_width_additional_delay);
+   }
+   return delay;
++#endif
+ }
+ 
+ bool IsBrowserForSystemWebApp(
+@@ -180,7 +193,8 @@ views::WidgetFadeAnimator::SlideDirection ComputeSlideDirection(
+ 
+ // Listens in on the browser event stream and hides an associated hover card
+ // on any keypress, mouse click, or gesture.
+-class TabHoverCardController::EventSniffer : public ui::EventObserver {
++class TabHoverCardController::EventSniffer : public ui::EventObserver,
++                                             public views::WidgetObserver {
+  public:
+   explicit EventSniffer(TabHoverCardController* controller)
+       : controller_(controller) {
+@@ -188,14 +202,13 @@ class TabHoverCardController::EventSniffer : public ui::EventObserver {
+     // some reason there is no native window it simply falls back to
+     // application-wide event-sniffing, which for this case is better than not
+     // watching events at all.
++    views::Widget* window = controller_->tab_strip_->GetWidget()->GetTopLevelWidget();
+     event_monitor_ = views::EventMonitor::CreateWindowMonitor(
+-        this,
+-        controller_->tab_strip_->GetWidget()
+-            ->GetTopLevelWidget()
+-            ->GetNativeWindow(),
+-        {ui::EventType::kKeyPressed, ui::EventType::kKeyReleased,
+-         ui::EventType::kMousePressed, ui::EventType::kMouseReleased,
++        this, window->GetNativeWindow(),
++        {ui::EventType::kKeyPressed, ui::EventType::kMousePressed,
++         ui::EventType::kMouseReleased,
+          ui::EventType::kGestureBegin, ui::EventType::kGestureEnd});
++    window_observation_.Observe(window);
+   }
+ 
+   ~EventSniffer() override = default;
+@@ -205,12 +218,11 @@ class TabHoverCardController::EventSniffer : public ui::EventObserver {
+   void OnEvent(const ui::Event& event) override {
+     bool close_hover_card = true;
+     if (event.IsKeyEvent()) {
+-      bool is_tab_strip_focused = IsTabStripFocused();
+-      // Hover card needs to be dismissed (and regenerated) if the keypress
+-      // would select the tab (this also takes focus out of the tabstrip).
+-      close_hover_card = event.AsKeyEvent()->key_code() == ui::VKEY_RETURN ||
+-                         event.AsKeyEvent()->key_code() == ui::VKEY_ESCAPE ||
+-                         !is_tab_strip_focused;
++      // Keep the card during keyboard traversal. Handle dismissal on the
++      // press, before traversal can focus a new target and open its own card.
++      const auto key = event.AsKeyEvent()->key_code();
++      close_hover_card = key == ui::VKEY_RETURN || key == ui::VKEY_ESCAPE ||
++                         !IsTabOrAnchorFocused();
+     }
+ 
+     if (close_hover_card) {
+@@ -218,16 +230,43 @@ class TabHoverCardController::EventSniffer : public ui::EventObserver {
+     }
+   }
+ 
++  // views::WidgetObserver:
++  // The window went to the back (another app, or a bubble, sheet or menu of
++  // its own took the keyboard) or hid. The pointer's leaving the tab may never
++  // reach the window then, so nothing else would put the card away and it
++  // would stay over what came forward. The horizontal tab strip puts its own
++  // card away so (TabStrip::OnWidgetActivationChanged); this covers every
++  // card, the sidebar's included. A card shown over a window already in the
++  // back is left alone: only the change puts it away.
++  void OnWidgetActivationChanged(views::Widget*, bool active) override {
++    if (!active) {
++      controller_->UpdateHoverCard(nullptr, HoverCardUpdateType::kEvent);
++    }
++  }
++  void OnWidgetVisibilityChanged(views::Widget*, bool visible) override {
++    if (!visible) {
++      controller_->UpdateHoverCard(nullptr, HoverCardUpdateType::kEvent);
++    }
++  }
++  void OnWidgetDestroying(views::Widget*) override {
++    window_observation_.Reset();
++  }
++
+  private:
+-  bool IsTabStripFocused() const {
+-    views::View* tab_strip_view = controller_->tab_strip_->GetTabStripView();
+-    return tab_strip_view && tab_strip_view->GetFocusManager() &&
+-           tab_strip_view->Contains(
+-               tab_strip_view->GetFocusManager()->GetFocusedView());
++  bool IsTabOrAnchorFocused() const {
++    const auto contains_focus = [](views::View* view) {
++      return view && view->GetFocusManager() &&
++             view->Contains(view->GetFocusManager()->GetFocusedView());
++    };
++    return contains_focus(controller_->tab_strip_->GetTabStripView()) ||
++           (controller_->target_tab_ &&
++            contains_focus(controller_->target_tab_->GetView()));
+   }
+ 
+   const raw_ptr<TabHoverCardController> controller_;
+   std::unique_ptr<views::EventMonitor> event_monitor_;
++  base::ScopedObservation<views::Widget, views::WidgetObserver>
++      window_observation_{this};
+ };
+ 
+ //-------------------------------------------------------------------
+@@ -309,6 +348,29 @@ void TabHoverCardController::UpdateHoverCard(
+     anchor_target = nullptr;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux Chat tabs live in the sidebar/tab strip with no meaningful web preview;
++  // never show a hover card for them.
++  if (anchor_target &&
++      std::holds_alternative<TabCardData>(anchor_target->data()) &&
++      std::get<TabCardData>(anchor_target->data()).is_aux_chat_tab) {
++    anchor_target = nullptr;
++    if (update_type == HoverCardUpdateType::kTabDataChanged) {
++      update_type = HoverCardUpdateType::kEvent;
++    }
++  }
++
++  // Do not open or revive a hover card while the browser window is inactive
++  // behind an open dialog, sheet, bubble, or another application.
++  if (anchor_target &&
++      !aux::frame_metrics::WindowInFront(tab_strip_->GetWidget())) {
++    if (update_type == HoverCardUpdateType::kTabDataChanged) {
++      return;
++    }
++    anchor_target = nullptr;
++  }
++#endif
++
+   // Update this ASAP so that if we try to fade-in and we have the wrong target
+   // then when the fade timer elapses we won't incorrectly try to fade in on the
+   // wrong tab.
+@@ -401,7 +463,10 @@ bool TabHoverCardController::UseAnimations() {
+ void TabHoverCardController::OnViewIsDeleting(views::View* observed_view) {
+   if (hover_card_ == observed_view) {
+     OnCardClosing();
+-  } else if (target_tab_ && target_tab_->GetView() == observed_view) {
++  } else if (target_tab_ &&
++             target_tab_observation_.IsObservingSource(observed_view)) {
++    // Not target_tab_->GetView(): where View is the first base, as on Aux's
++    // sidebar rows, the anchor target has already been destroyed by now.
+     UpdateHoverCard(nullptr, HoverCardUpdateType::kTabRemoved);
+     // These postconditions should always be met after calling
+     // UpdateHoverCard(nullptr, ...)
+@@ -440,7 +505,12 @@ void TabHoverCardController::CreateHoverCard(
+   params.use_animation = UseAnimations();
+   // In some browser types (e.g. ChromeOS terminal app) hide the domain label.
+   params.show_domain = !IsBrowserForSystemWebApp(browser_window_interface_);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Hover cards always show the page's memory usage.
++  params.show_memory_usage = true;
++#else
+   params.show_memory_usage = hover_card_memory_usage_enabled_;
++#endif
+   params.show_image_preview = hover_card_image_previews_enabled_;
+ 
+   hover_card_ = new TabHoverCardBubbleView(anchor_target, params);
+@@ -699,6 +769,12 @@ void TabHoverCardController::ShowHoverCard(
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (!aux::frame_metrics::WindowInFront(tab_strip_->GetWidget())) {
++    return;
++  }
++#endif
++
+   // Note: `target_tab_` can be nullified via reentreant callbacks invoked
+   // throughout the HoverCard creation process. The doc mentioned at
+   // crbug.com/40865488#comment23 discusses proper fixes for this. Until then,

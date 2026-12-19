@@ -1,0 +1,2987 @@
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+index 6aab2644ff83c3301010734cc6d2797d8fbf671b..00ca37d0936b8b9262f5702a38db8578043a9ec5 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -5,8 +5,10 @@
+ #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <optional>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/callback_list.h"
+ #include "base/functional/bind.h"
+@@ -15,8 +17,13 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
++#include "base/numerics/clamped_math.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/scoped_observation.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/animation/browser_animation_controller.h"
+ #include "chrome/browser/ui/animation/browser_animation_types.h"
+@@ -26,6 +33,9 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/omnibox/omnibox_controller.h"
++#include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
++#include "chrome/browser/ui/omnibox/omnibox_popup_view.h"
+ #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/tabs/hover_tab_selector.h"
+@@ -36,13 +46,46 @@
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/animations/tab_strip_animations.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_frame_presentation_state.h"
++#include "chrome/browser/ui/views/frame/aux_haptics.h"
++#include "chrome/browser/ui/views/frame/aux_media_player.h"
++#include "chrome/browser/ui/views/frame/aux_mouse_down_monitor.h"
++#include "chrome/browser/ui/views/frame/aux_organization_tree_view.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#include "chrome/browser/ui/views/frame/aux_pins_section.h"
++#include "chrome/browser/ui/views/frame/aux_profile_page_indicator.h"
++#include "chrome/browser/ui/views/frame/aux_profile_preview_admission.h"
++#include "chrome/browser/ui/views/frame/aux_profile_preview_input.h"
++#include "chrome/browser/ui/views/frame/aux_profile_preview_region_owner.h"
++#include "chrome/browser/ui/views/frame/aux_profile_preview_retention.h"
++#include "chrome/browser/ui/views/frame/aux_profile_search_button.h"
++#include "chrome/browser/ui/views/frame/aux_resize_edge.h"
++#include "chrome/browser/ui/views/frame/aux_section_view.h"
++#include "chrome/browser/ui/views/frame/aux_sidebar_body.h"
++#include "chrome/browser/ui/views/frame/aux_sidebar_presentation.h"
++#include "chrome/browser/ui/views/frame/aux_sidebar_toast.h"
++#include "chrome/browser/ui/views/frame/aux_sidebar_view.h"
++#include "chrome/browser/ui/views/frame/aux_space_create_view.h"
++#include "chrome/browser/ui/views/frame/aux_space_pill.h"
++#include "chrome/browser/ui/views/frame/aux_space_switcher.h"
++#include "chrome/browser/ui/views/frame/aux_tab_search_bubble.h"
++#include "chrome/browser/ui/views/frame/aux_vertical_sidebar_profile_button.h"
++#include "chrome/browser/ui/views/frame/aux_vertical_sidebar_profile_header.h"
+ #include "chrome/browser/ui/views/frame/base_tab_strip_region_view.h"
++#include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/browser_widget.h"
+ #include "chrome/browser/ui/views/frame/custom_corners_background.h"
+ #include "chrome/browser/ui/views/frame/frame_separator.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/safe_invoke/safe_invoke.h"
+ #include "chrome/browser/ui/views/frame/shadow_frame_view.h"
+ #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
++#include "chrome/browser/ui/views/frame/themed_background.h"
++#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
++#include "chrome/browser/ui/views/omnibox/omnibox_popup_host.h"
++#include "chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.h"
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/tabs/common/root_tab_collection_node.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
+@@ -54,26 +97,44 @@
+ #include "chrome/browser/ui/views/tabs/organizer/organizer_panel_view.h"
+ #include "chrome/browser/ui/views/tabs/shared/drop_arrow.h"
+ #include "chrome/browser/ui/views/tabs/vertical/top_container_button.h"
++#include "chrome/browser/ui/views/tabs/vertical/vertical_pinned_tab_entries_view.h"
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h"
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_focus_swipe_controller.h"
++#include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_scroll_view.h"
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/grit/generated_resources.h"
++#include "components/prefs/pref_service.h"
+ #include "components/tabs/public/tab_group.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/accessibility/ax_enums.mojom.h"
+ #include "ui/base/dragdrop/os_exchange_data.h"
+ #include "ui/base/interaction/element_tracker.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/color/color_id.h"
+ #include "ui/compositor/layer.h"
+ #include "ui/display/screen.h"
+ #include "ui/events/event.h"
++#include "ui/events/event_handler.h"
++#include "ui/gfx/animation/animation.h"
+ #include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/controls/button/button.h"
+ #include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/focus_ring.h"
+ #include "ui/views/controls/resize_area.h"
++#include "ui/views/controls/scroll_view.h"
++#include "ui/views/controls/scrollbar/scroll_bar.h"
++#include "ui/views/controls/separator.h"
++#include "ui/views/controls/textfield/textfield.h"
++#include "ui/views/controls/webview/webview.h"
+ #include "ui/views/focus/focus_manager.h"
+ #include "ui/views/interaction/element_tracker_views.h"
++#include "ui/views/layout/box_layout.h"
+ #include "ui/views/layout/delegating_layout_manager.h"
+ #include "ui/views/layout/flex_layout.h"
+ #include "ui/views/layout/flex_layout_types.h"
+@@ -82,16 +143,19 @@
+ #include "ui/views/layout/proposed_layout.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/view_observer.h"
++#include "ui/views/view_targeter.h"
++#include "ui/views/view_tracker.h"
+ #include "ui/views/view_utils.h"
+ 
+ namespace {
++
+ constexpr int kResizeAreaWidth = 5;
+ constexpr int kCollapsedResizeAreaWidth = 2;
+ constexpr int kKeyboardResizeWidth = 50;
+ constexpr int kSnapDistance = 15;
+ 
+-// Shadow is used in expand-on-hover mode. Shadow radius and opacity are dynamic
+-// and set by the layout.
++// The shadow drawn under the strip while it floats over the page.
+ constexpr int kExpandOnHoverShadowElevation = 4;
+ constexpr ShadowFrameView::ShadowAlpha kExpandOnHoverShadowAlpha(
+     {.light_key = 0.3,
+@@ -99,23 +163,322 @@ constexpr ShadowFrameView::ShadowAlpha kExpandOnHoverShadowAlpha(
+      .dark_key = 0.6,
+      .dark_ambient = 0.0});
+ 
+-// This is the minimum time before EOH can be triggered.
++// The pointer must slow down inside the strip before it expands on hover.
+ constexpr base::TimeDelta kVerticalTabsExpandOnHoverVelocityHeuristicDelay =
+     base::Milliseconds(50);
+-// This in the minimum number of samples needed to calculate the heuristic.
+ constexpr int kVerticalTabsExpandOnHoverVelocityHeuristicMinSamples = 3;
+-// The interval with which to sample the mouse position to supplement mouse move
+-// events.
+ constexpr base::TimeDelta kVerticalTabsExpandOnHoverVelocityHeuristicInterval =
+     base::Milliseconds(10);
+-// Threshold for the ratio of dp/ms of horizontal movement before EOH is
+-// triggered.
+ constexpr double kVerticalTabsExpandOnHoverVelocityHeuristicThreshold = 0.25;
+-// When distance from edge is set, only evaluate that parameter until this delay
+-// is reached.
+ constexpr base::TimeDelta kVerticalTabsExpandOnHoverVelocityHeuristicEdgeDelay =
+     base::Milliseconds(200);
+ 
++// Space between the window buttons and the navigation buttons beside them.
++constexpr int kAuxNavigationRowGap = 4;
++constexpr base::TimeDelta kAuxWindowControlsFade = base::Milliseconds(240);
++// The Space name in the top row hides when it has less room than this.
++constexpr int kAuxSpaceNameMinWidth = 56;
++// The address field's inset when it sits in the list.
++constexpr int kAuxAddressRowGap = 6;
++constexpr int kAuxPinnedExtensionsGap = 4;
++
++// Room under the address field when it sits above the pins.
++int AuxAddressTopGap() {
++  return aux::frame_metrics::Tweak("address-top-gap", 10);
++}
++
++// Room above it, less what the navigation row already leaves.
++int AuxAddressTopPad() {
++  return std::max(0, AuxAddressTopGap() -
++                         GetLayoutInsets(TOOLBAR_INTERIOR_MARGIN).bottom());
++}
++
++// The saved pins grid. It scrolls once it passes two rows.
++class AuxPinsScrollView final : public views::ScrollView,
++                                public views::ViewObserver {
++  METADATA_HEADER(AuxPinsScrollView, views::ScrollView)
++
++ public:
++  explicit AuxPinsScrollView(std::unique_ptr<VerticalPinnedTabEntriesView> grid)
++      : ScrollView(ScrollWithLayers::kDisabled) {
++    SetBackgroundColor(std::nullopt);
++    SetHorizontalScrollBarMode(ScrollBarMode::kDisabled);
++    ClipHeightTo(0, VerticalPinnedTabEntriesView::kViewportHeight);
++    observation_.Observe(SetContents(std::move(grid)));
++  }
++
++ private:
++  // views::ViewObserver:
++  void OnViewPreferredSizeChanged(views::View*) override {
++    PreferredSizeChanged();
++  }
++  void OnViewIsDeleting(views::View*) override { observation_.Reset(); }
++
++  base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
++};
++
++BEGIN_METADATA(AuxPinsScrollView)
++END_METADATA
++
++// Tells the resize edge when the pointer comes and goes.
++class AuxResizeArea final : public views::ResizeArea {
++  METADATA_HEADER(AuxResizeArea, views::ResizeArea)
++
++ public:
++  AuxResizeArea(views::ResizeAreaDelegate* delegate,
++                base::RepeatingClosure hover_changed)
++      : views::ResizeArea(delegate), hover_changed_(std::move(hover_changed)) {}
++
++ private:
++  // views::ResizeArea:
++  void OnMouseEntered(const ui::MouseEvent&) override { hover_changed_.Run(); }
++  void OnMouseMoved(const ui::MouseEvent&) override { hover_changed_.Run(); }
++  void OnMouseExited(const ui::MouseEvent&) override { hover_changed_.Run(); }
++
++  base::RepeatingClosure hover_changed_;
++};
++
++BEGIN_METADATA(AuxResizeArea)
++END_METADATA
++
++// The pinned folders under the pins grid, under a "Live folders" header. It
++// shows only while there are folders and the sidebar is not compact.
++class AuxLiveFoldersSection final : public aux::AuxSectionView {
++  METADATA_HEADER(AuxLiveFoldersSection, aux::AuxSectionView)
++
++ public:
++  explicit AuxLiveFoldersSection(std::unique_ptr<views::View> folders)
++      : AuxSectionView(l10n_util::GetStringUTF16(IDS_AUX_LIVE_FOLDERS),
++                       /*disclosure=*/false,
++                       /*primary=*/{},
++                       /*section_insets=*/gfx::Insets::TLBR(2, 0, 0, 0),
++                       /*secondary=*/{},
++                       /*accessory=*/{},
++                       /*content_top_margin=*/2) {
++    header_button()->SetProperty(views::kMarginsKey, gfx::Insets());
++    GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
++    GetViewAccessibility().SetName(
++        l10n_util::GetStringUTF16(IDS_AUX_LIVE_FOLDERS));
++    folders_ = contents()->AddChildView(std::move(folders));
++    UpdateVisibility();
++  }
++
++  void SetCompact(bool compact) {
++    if (compact_ == compact) {
++      return;
++    }
++    compact_ = compact;
++    UpdateVisibility();
++  }
++
++ protected:
++  // aux::AuxSectionView:
++  void ChildPreferredSizeChanged(views::View*) override {
++    UpdateVisibility();
++    PreferredSizeChanged();
++  }
++  void ChildVisibilityChanged(views::View*) override {
++    UpdateVisibility();
++    PreferredSizeChanged();
++  }
++
++ private:
++  void UpdateVisibility() {
++    SetVisible(!compact_ && folders_->GetVisible() &&
++               folders_->GetPreferredSize().height() > 0);
++  }
++
++  raw_ptr<views::View> folders_ = nullptr;
++  bool compact_ = false;
++};
++
++BEGIN_METADATA(AuxLiveFoldersSection)
++END_METADATA
++
++// The pins grid and the live folders, with a gap between them only while the
++// grid has tiles.
++class AuxPinsContentView final : public views::View {
++  METADATA_HEADER(AuxPinsContentView, views::View)
++
++ public:
++  void Bind(views::BoxLayout* layout, views::View* tiles) {
++    layout_ = layout;
++    tiles_ = tiles;
++    UpdateSpacing();
++  }
++
++ protected:
++  // views::View:
++  void ChildPreferredSizeChanged(views::View* child) override {
++    if (child == tiles_) {
++      UpdateSpacing();
++    }
++    PreferredSizeChanged();
++  }
++  void ChildVisibilityChanged(views::View* child) override {
++    if (child == tiles_) {
++      UpdateSpacing();
++    }
++    PreferredSizeChanged();
++  }
++
++ private:
++  void UpdateSpacing() {
++    if (!layout_ || !tiles_) {
++      return;
++    }
++    const int gap = tiles_->GetPreferredSize().height() > 0
++                        ? VerticalPinnedTabEntriesView::kGap
++                        : 0;
++    if (layout_->between_child_spacing() != gap) {
++      layout_->set_between_child_spacing(gap);
++      InvalidateLayout();
++    }
++  }
++
++  raw_ptr<views::BoxLayout> layout_ = nullptr;
++  raw_ptr<views::View> tiles_ = nullptr;
++};
++
++BEGIN_METADATA(AuxPinsContentView)
++END_METADATA
++
++// Holds the address field and the pinned extensions under it. Above the pins
++// it takes part in the region's layout; in the list it is placed by hand over
++// the list's spacer. Its children are laid out by hand so the field keeps the
++// row's full width whatever the omnibox popup asks for.
++class AuxAddressRow final : public views::View {
++  METADATA_HEADER(AuxAddressRow, views::View)
++
++ public:
++  explicit AuxAddressRow(base::RepeatingClosure field_changed)
++      : field_changed_(std::move(field_changed)) {
++    SetPaintToLayer();
++    layer()->SetFillsBoundsOpaquely(false);
++    SetProperty(views::kViewIgnoredByLayoutKey, !at_top_);
++    SetVisible(false);
++  }
++
++  bool at_top() const { return at_top_; }
++  bool HasField() const { return field_ != nullptr; }
++
++  void SetField(std::unique_ptr<views::View> field) {
++    field_ = AddChildViewAt(std::move(field), 0);
++  }
++  void SetPinnedExtensions(std::unique_ptr<views::View> pinned) {
++    pinned_extensions_ = AddChildView(std::move(pinned));
++  }
++
++  // The field and, when shown, the pinned extensions under it.
++  int ContentHeight() const {
++    if (!field_) {
++      return 0;
++    }
++    int height = field_->GetPreferredSize().height();
++    if (pinned_extensions_ && pinned_extensions_->GetVisible()) {
++      const int pinned_height = pinned_extensions_->GetPreferredSize().height();
++      if (pinned_height > 0) {
++        height += kAuxPinnedExtensionsGap + pinned_height;
++      }
++    }
++    return height;
++  }
++
++  void SetAtTop(bool at_top) {
++    if (at_top_ == at_top) {
++      return;
++    }
++    at_top_ = at_top;
++    SetProperty(views::kViewIgnoredByLayoutKey, !at_top_);
++    PreferredSizeChanged();
++    InvalidateLayout();
++  }
++
++ private:
++  // views::View:
++  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override {
++    if (!at_top_ || !field_) {
++      return gfx::Size();
++    }
++    return gfx::Size(0,
++                     AuxAddressTopPad() + ContentHeight() + AuxAddressTopGap());
++  }
++  void Layout(PassKey) override {
++    if (!field_) {
++      return;
++    }
++    gfx::Rect area = GetLocalBounds();
++    const int gutter = aux::frame_metrics::Gutter();
++    area.Inset(at_top_ ? gfx::Insets::TLBR(AuxAddressTopPad(), gutter,
++                                           AuxAddressTopGap(), gutter)
++                       : gfx::Insets::VH(kAuxAddressRowGap, gutter));
++    const int field_height = field_->GetPreferredSize().height();
++    field_->SetBounds(area.x(), area.y(), area.width(),
++                      std::min(field_height, area.height()));
++    if (pinned_extensions_ && pinned_extensions_->GetVisible()) {
++      const int pinned_height = pinned_extensions_->GetPreferredSize().height();
++      const int pinned_y = area.y() + field_height + kAuxPinnedExtensionsGap;
++      pinned_extensions_->SetBounds(
++          area.x(), pinned_y, area.width(),
++          std::max(0, std::min(pinned_height, area.bottom() - pinned_y)));
++    }
++  }
++  void ViewHierarchyChanged(
++      const views::ViewHierarchyChangedDetails& details) override {
++    if (details.parent != this) {
++      return;
++    }
++    if (!details.is_add) {
++      if (details.child == field_) {
++        field_ = nullptr;
++      }
++      if (details.child == pinned_extensions_) {
++        pinned_extensions_ = nullptr;
++      }
++    }
++    FieldChanged();
++  }
++  void ChildPreferredSizeChanged(views::View*) override { FieldChanged(); }
++  void ChildVisibilityChanged(views::View*) override { FieldChanged(); }
++
++  void FieldChanged() {
++    if (at_top_) {
++      PreferredSizeChanged();
++    }
++    field_changed_.Run();
++  }
++
++  bool at_top_ = true;
++  raw_ptr<views::View> field_ = nullptr;
++  raw_ptr<views::View> pinned_extensions_ = nullptr;
++  base::RepeatingClosure field_changed_;
++};
++
++BEGIN_METADATA(AuxAddressRow)
++END_METADATA
++
++// Sees each press in the region before its target does, so a press outside
++// the address field can close it.
++class AuxAddressDismisser final : public ui::EventHandler {
++ public:
++  explicit AuxAddressDismisser(
++      base::RepeatingCallback<void(views::View*)> dismiss)
++      : dismiss_(std::move(dismiss)) {}
++  AuxAddressDismisser(const AuxAddressDismisser&) = delete;
++  AuxAddressDismisser& operator=(const AuxAddressDismisser&) = delete;
++  ~AuxAddressDismisser() override = default;
++
++  // ui::EventHandler:
++  void OnMouseEvent(ui::MouseEvent* event) override {
++    if (event->type() == ui::EventType::kMousePressed) {
++      dismiss_.Run(static_cast<views::View*>(event->target()));
++    }
++  }
++
++ private:
++  base::RepeatingCallback<void(views::View*)> dismiss_;
++};
++
+ }  // namespace
+ 
+ DEFINE_CLASS_CUSTOM_ELEMENT_EVENT_TYPE(VerticalTabStripRegionView,
+@@ -130,52 +493,189 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
+                              TabStripOrientation::kVertical),
+       resize_area_width_(kResizeAreaWidth),
+       state_controller_(state_controller) {
+-  // For z-ordering purposes this needs to be on a layer.
++  BrowserWindowInterface* const browser = browser_view->browser();
++
++  // The region paints to a layer so the collapse can clip and slide it.
+   SetPaintToLayer();
+-  // Because corners may be transparent, this must be set to false.
+   layer()->SetFillsBoundsOpaquely(false);
+ 
+-  SetLayoutManager(std::make_unique<views::DelegatingLayoutManager>(this));
++  // Children stack top to bottom at their preferred heights; the list takes
++  // what is left.
++  flex_layout_ = SetLayoutManager(std::make_unique<views::FlexLayout>());
++  flex_layout_->SetOrientation(views::LayoutOrientation::kVertical)
++      .SetCollapseMargins(true)
++      .SetDefault(
++          views::kFlexBehaviorKey,
++          views::FlexSpecification(views::LayoutOrientation::kVertical,
++                                   views::MinimumFlexSizeRule::kPreferred,
++                                   views::MaximumFlexSizeRule::kPreferred));
++  flex_layout_->SetInteriorMargin(gfx::Insets::TLBR(
++      0, 0,
++      GetLayoutConstant(
++          LayoutConstant::kVerticalTabStripUncollapsedVerticalPadding),
++      0));
+ 
+-  // Create child views.
++  // The top row: window buttons, collapse and the Space's controls.
+   top_button_container_ =
+       AddChildView(std::make_unique<VerticalTabStripTopContainer>(
+-          state_controller_, root_action_item, browser_view->browser()));
+-
+-  auto content_area_view = std::make_unique<views::FlexLayoutView>();
+-  content_area_view->SetOrientation(views::LayoutOrientation::kVertical);
+-  content_area_view->SetCollapseMargins(true);
+-  content_area_view->SetDefault(
+-      views::kFlexBehaviorKey,
+-      views::FlexSpecification(views::LayoutOrientation::kVertical,
+-                               views::MinimumFlexSizeRule::kPreferred,
+-                               views::MaximumFlexSizeRule::kPreferred));
+-  content_area_view->SetProperty(
+-      views::kFlexBehaviorKey,
+-      views::FlexSpecification(content_area_view->GetDefaultFlexRule()));
+-  content_area_view_ = AddChildView(std::move(content_area_view));
+-  content_area_view_->SetPaintToLayer();
+-  content_area_view_->layer()->SetFillsBoundsOpaquely(false);
+-
+-  // --------------
+-  // Views that go into the content area below
+-
++          state_controller_, root_action_item, browser));
+   const int region_horizontal_padding =
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+-
++  top_button_container_->SetProperty(
++      views::kMarginsKey, gfx::Insets::VH(0, region_horizontal_padding));
+   auto* const top_button_separator =
+-      content_area_view_->AddChildView(std::make_unique<FrameSeparator>());
+-  // The TopContainer handles the padding distance to the separator so that we
+-  // can control how far it is in the various states.
++      AddChildView(std::make_unique<FrameSeparator>());
+   top_button_separator->SetProperty(
+       views::kMarginsKey, gfx::Insets::VH(0, region_horizontal_padding));
+   top_button_separator->SetColorId(kColorTabDividerFrameActive);
+   top_button_separator->SetInactiveColorId(kColorTabDividerFrameInactive);
+   top_button_separator_ = top_button_separator;
+ 
+-  bottom_button_container_ = content_area_view_->AddChildView(
+-      std::make_unique<VerticalTabStripBottomContainer>(
+-          state_controller_, root_action_item, browser_view->browser(),
++  // The saved pins grid, with the Space's live folders under it.
++  auto saved_grid = std::make_unique<VerticalPinnedTabEntriesView>(
++      browser, hover_card_controller());
++  pinned_tab_entries_ = saved_grid.get();
++  auto pins_scroll = std::make_unique<AuxPinsScrollView>(std::move(saved_grid));
++  if (auto* const organization_window =
++          aux::AuxOrganizationWindowController::FromBrowser(browser)) {
++    // A Space switch swaps the pins shown in this window.
++    aux_window_state_ =
++        organization_window->ObserveWindowState(base::BindRepeating(
++            [](base::WeakPtr<VerticalTabStripRegionView> self) {
++              if (!self) {
++                return;
++              }
++              if (self->pinned_tab_entries_) {
++                self->pinned_tab_entries_->RefreshAfterSavedEntryChange();
++              }
++              self->RefreshAuxPinnedPresentation();
++            },
++            aux_preview_weak_factory_.GetWeakPtr()));
++    auto contents = std::make_unique<AuxPinsContentView>();
++    auto* const contents_layout =
++        contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
++            views::BoxLayout::Orientation::kVertical, gfx::Insets(),
++            VerticalPinnedTabEntriesView::kGap));
++    views::View* const tiles_view =
++        contents->AddChildView(std::move(pins_scroll));
++    auto folders_tree = std::make_unique<aux::AuxOrganizationTreeView>(
++        *browser, *organization_window,
++        aux::AuxOrganizationTreeView::Scope::kPinnedFolders);
++    aux_pinned_folders_tree_ = folders_tree.get();
++    aux_live_folders_section_ = contents->AddChildView(
++        std::make_unique<AuxLiveFoldersSection>(std::move(folders_tree)));
++    contents->Bind(contents_layout, tiles_view);
++    aux_pins_host_ = AddChildView(
++        std::make_unique<aux::AuxPinsSection>(*browser, std::move(contents)));
++  } else {
++    aux_pins_host_ = AddChildView(std::move(pins_scroll));
++  }
++  aux_pins_host_->SetProperty(views::kMarginsKey,
++                              gfx::Insets::VH(0, aux::frame_metrics::Gutter()));
++
++  // Split view's pane controls, in normal windows only.
++  if (MultiContentsView* const panes = browser_view->multi_contents_view();
++      panes && browser_view->GetIsNormalType() &&
++      !browser_view->GetProfile()->IsOffTheRecord()) {
++    AddChildView(CreateAuxSplitObserver(*browser))
++        ->SetProperty(views::kViewIgnoredByLayoutKey, true);
++    aux_pane_controls_ = AddChildView(std::make_unique<views::View>());
++    aux_pane_controls_->SetLayoutManager(std::make_unique<views::BoxLayout>(
++        views::BoxLayout::Orientation::kVertical));
++    aux_pane_controls_->AddChildView(panes->CreateSidebarPaneControls());
++    aux_pane_controls_->SetProperty(
++        views::kMarginsKey, gfx::Insets::VH(0, aux::frame_metrics::Gutter()));
++  }
++
++  // The list: bookmarks, chats and tabs.
++  aux_sidebar_ = AddChildView(std::make_unique<aux::AuxSidebarBody>(
++      *browser, *this, *state_controller_, *hover_card_controller(),
++      *pinned_tab_entries_,
++      base::BindRepeating(
++          &VerticalTabStripRegionView::RecordNewTabButtonPressed,
++          base::Unretained(this))));
++  aux_sidebar_->SetProperty(views::kMarginsKey, gfx::Insets());
++  aux_sidebar_->SetPaintToLayer();
++  aux_sidebar_->layer()->SetFillsBoundsOpaquely(false);
++  // In the list the address field follows the list as it scrolls or
++  // stretches past either end.
++  aux_address_scrolled_ = aux_sidebar_->AddContentsScrolledCallback(
++      base::BindRepeating(&VerticalTabStripRegionView::LayoutAuxAddressRow,
++                          base::Unretained(this)));
++  aux_address_stretched_ = aux_sidebar_->AddElasticOffsetChangedCallback(
++      base::BindRepeating(&VerticalTabStripRegionView::LayoutAuxAddressRow,
++                          base::Unretained(this)));
++  aux_address_row_ =
++      AddChildView(std::make_unique<AuxAddressRow>(base::BindRepeating(
++          [](VerticalTabStripRegionView* region) {
++            if (region->aux_sidebar_) {
++              region->aux_sidebar_->AddressSlotChanged();
++            }
++            region->LayoutAuxAddressRow();
++          },
++          base::Unretained(this))));
++  UpdateAuxAddressPosition();
++
++  aux_toast_ = AddChildView(std::make_unique<aux::AuxSidebarToast>());
++  aux_media_player_ =
++      AddChildView(std::make_unique<aux::AuxMediaPlayer>(*browser));
++  aux_media_player_->SetProperty(views::kMarginsKey, gfx::Insets());
++  aux_space_pill_ = AddChildView(std::make_unique<aux::AuxSpacePill>(*browser));
++  aux_space_pill_->SetProperty(views::kMarginsKey, gfx::Insets());
++
++  // The footer: profile, Spaces pager, search and New.
++  aux_profile_header_ =
++      AddChildView(std::make_unique<aux::VerticalTabSidebarProfileHeader>(
++          *browser_view,
++          base::BindRepeating(
++              [](base::WeakPtr<VerticalTabStripRegionView> region) {
++                if (region && region->aux_profile_header_) {
++                  ShowAuxProfileMenu(
++                      region->browser_view()->browser(),
++                      region->aux_profile_header_->profile_button());
++                }
++              },
++              aux_preview_weak_factory_.GetWeakPtr()),
++          base::BindRepeating(
++              [](base::WeakPtr<VerticalTabStripRegionView> region) {
++                if (region && region->aux_profile_header_) {
++                  ToggleAuxProfileSearch(
++                      region->browser_view()->browser(),
++                      region->aux_profile_header_->search_button());
++                }
++              },
++              aux_preview_weak_factory_.GetWeakPtr()),
++          base::BindRepeating(
++              [](base::WeakPtr<VerticalTabStripRegionView> region,
++                 const base::FilePath& target) {
++                return region && region->SelectAuxProfilePreview(target);
++              },
++              aux_preview_weak_factory_.GetWeakPtr()),
++          base::BindRepeating(
++              [](base::WeakPtr<VerticalTabStripRegionView> region,
++                 views::View* anchor, const base::FilePath& path) {
++                if (region) {
++                  ShowAuxProfileActions(region->browser_view()->browser(),
++                                        anchor, path);
++                }
++              },
++              aux_preview_weak_factory_.GetWeakPtr()),
++          base::BindRepeating(
++              [](base::WeakPtr<VerticalTabStripRegionView> region) {
++                return region && region->AuxProfilePreviewIdle();
++              },
++              aux_preview_weak_factory_.GetWeakPtr())));
++  aux_profile_header_->SetChatsSource(base::BindRepeating(
++      [](base::WeakPtr<VerticalTabStripRegionView> region)
++          -> aux::AuxChatsController* {
++        auto* const body = region ? region->GetAuxSidebarBody() : nullptr;
++        return body ? body->chats() : nullptr;
++      },
++      aux_preview_weak_factory_.GetWeakPtr()));
++
++  bottom_button_container_ =
++      AddChildView(std::make_unique<VerticalTabStripBottomContainer>(
++          state_controller_, root_action_item, browser,
+           base::BindRepeating(
+               &VerticalTabStripRegionView::RecordNewTabButtonPressed,
+               base::Unretained(this))));
+@@ -189,14 +689,22 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
+           GetLayoutConstant(
+               LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
+           region_horizontal_padding, 0, region_horizontal_padding));
++  gemini_button_ = AddChildView(std::make_unique<views::View>());
++
++  resize_area_ = AddChildView(std::make_unique<AuxResizeArea>(
++      this,
++      base::BindRepeating(&VerticalTabStripRegionView::UpdateAuxResizeEdge,
++                          base::Unretained(this))));
++  aux_resize_edge_ = AddChildView(std::make_unique<aux::ResizeEdge>());
++
++  // The Space's name, beside the navigation buttons when they share the top
++  // row. Placed in Layout.
++  aux_space_name_ = AddChildView(std::make_unique<aux::AuxSpaceSwitcher>(
++      *browser, aux::AuxSpaceSwitcher::Style::kName));
++  aux_space_name_->SetPaintToLayer();
++  aux_space_name_->layer()->SetFillsBoundsOpaquely(false);
++  aux_space_name_->SetProperty(views::kViewIgnoredByLayoutKey, true);
+ 
+-  gemini_button_ =
+-      content_area_view_->AddChildView(std::make_unique<views::View>());
+-
+-  // Views that go into the content area above
+-  // --------------
+-
+-  resize_area_ = AddChildView(std::make_unique<views::ResizeArea>(this));
+   resize_area_->SetProperty(views::kViewIgnoredByLayoutKey, true);
+   resize_area_->SetFocusBehavior(views::View::FocusBehavior::ACCESSIBLE_ONLY);
+   views::FocusRing::Install(resize_area_);
+@@ -213,10 +721,10 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
+           base::Unretained(this)));
+ 
+   SetProperty(views::kElementIdentifierKey, kTabStripRegionElementId);
+-
++  SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
+   SetBackground(std::make_unique<CustomCornersBackground>(
+       *this, *browser_view,
+-      /*primary_color=*/CustomCornersBackground::FrameTheme(),
++      /*primary_color=*/ui::kColorSysHeader,
+       /*corner_color=*/CustomCornersBackground::ToolbarTheme()));
+ 
+   shadow_frame_ = AddChildView(std::make_unique<ShadowFrameView>(
+@@ -228,27 +736,88 @@ VerticalTabStripRegionView::VerticalTabStripRegionView(
+         std::make_unique<VerticalTabStripFocusSwipeController>(this);
+   }
+ 
++  InstallAuxProfilePreviewAdmission(
++      std::make_unique<aux::ProfilePreviewAdmission>(
++          *this, target_collapse_state_.collapsed,
++          target_collapse_state_.uncollapsed_width));
+   SetNotifyEnterExitOnChild(true);
++
++  // A press in the region but outside the address field closes the field.
++  // The monitor sees presses the region's own views never get, such as on
++  // native controls.
++  aux_address_dismisser_ = std::make_unique<AuxAddressDismisser>(
++      base::BindRepeating(&VerticalTabStripRegionView::DismissAuxAddressField,
++                          base::Unretained(this)));
++  AddPreTargetHandler(aux_address_dismisser_.get());
++  aux_mouse_down_monitor_ = std::make_unique<aux::MouseDownMonitor>(
++      base::BindRepeating(&VerticalTabStripRegionView::OnAuxAppMouseDown,
++                          base::Unretained(this)));
+ }
+ 
+ VerticalTabStripRegionView::~VerticalTabStripRegionView() {
++  RemovePreTargetHandler(aux_address_dismisser_.get());
++  aux_sidebar_->Unmount();
++  aux_preview_weak_factory_.InvalidateWeakPtrs();
++  RetireAuxProfilePreviewInput();
++  aux_profile_preview_owner_.reset();
++  aux_profile_preview_retention_.reset();
++  aux_profile_preview_admission_.reset();
++  // Destroy the saved pins grid now, while the hover card controller it uses
++  // still exists.
++  auto* const saved_entries = pinned_tab_entries_.get();
++  pinned_tab_entries_ = nullptr;
++  if (saved_entries) {
++    views::ScrollView::GetScrollViewForContents(saved_entries)
++        ->SetContents(nullptr);
++  }
+   for (const auto& lock : hover_locks_) {
+     lock->ClearRegionViewOnDestruction();
+   }
+   hover_locks_.clear();
+-
+-  // Prevent dangling pointer.
+   state_controller_->SetDelegate(nullptr);
+ }
+ 
++void VerticalTabStripRegionView::ResetTabStrip() {
++  aux_sidebar_->Unmount();
++  BaseTabStripRegionView::ResetTabStrip();
++}
++
++// With the collapse animation owned by the admission, the strip animates
++// only while that collapse runs.
+ bool VerticalTabStripRegionView::IsAnimatingSize() const {
++  if (aux_profile_preview_admission_) {
++    return aux_profile_preview_admission_->collapse_animating();
++  }
+   return BrowserAnimationController::From(browser_view()->browser())
+       ->IsAnimating(TabStripAnimations::kVerticalTabStrip);
+ }
+ 
++// Hover expansion still runs through the frame's animation; its frames lay
++// out the region and the window.
+ void VerticalTabStripRegionView::OnAnimationProgressed(
+     const BrowserAnimationController* controller,
+     BrowserAnimationUpdate status) {
++  if (aux_profile_preview_admission_) {
++    const auto alive = aux_preview_weak_factory_.GetWeakPtr();
++    if (status == BrowserAnimationUpdate::kEnded &&
++        controller->GetCurrentMotion(TabStripAnimations::kVerticalTabStrip) ==
++            TabStripAnimations::kCollapseOnHover) {
++      aux_profile_preview_admission_->HoverCollapseSettled();
++      if (!alive) {
++        return;
++      }
++    }
++    if (status == BrowserAnimationUpdate::kStarted) {
++      hover_card_animation_lock_ =
++          hover_card_controller()->GetHoverCardHideLock();
++    } else if (status == BrowserAnimationUpdate::kEnded ||
++               status == BrowserAnimationUpdate::kCanceled) {
++      hover_card_animation_lock_.reset();
++    }
++    InvalidateLayout();
++    browser_view()->InvalidateLayout();
++    return;
++  }
+   switch (status) {
+     case BrowserAnimationUpdate::kStarted: {
+       const auto motion =
+@@ -289,16 +858,6 @@ void VerticalTabStripRegionView::OnAnimationProgressed(
+       if (tab_strip_view()) {
+         tab_strip_view()->SetIsAnimatingSize(false);
+       }
+-
+-      // If the collapse animation is cancelled by requesting the tabstrip to
+-      // expand, then we will not receive a BrowserAnimationUpdate::kEnded event
+-      // which is usually where we update collapsed state of the controller to
+-      // true.
+-      // The current motion in the animation controller has already been cleared
+-      // at this point, so instead check that the target collapse state is
+-      // expanded. As a result, this also gets executed when cancelling expand
+-      // on hover animations, but since the collapse state must have already
+-      // been true in that case, this would be a no-op.
+       if (!target_collapse_state_.collapsed) {
+         update_state_controller_collapsed_callback_.Run(true);
+       }
+@@ -306,29 +865,48 @@ void VerticalTabStripRegionView::OnAnimationProgressed(
+   }
+ }
+ 
++// Empty sidebar space drags the window. Anything that takes a press, focus,
++// text or a context menu does not, nor anything while the address popup is
++// open.
+ bool VerticalTabStripRegionView::IsPositionInWindowCaption(
+     const gfx::Point& point) {
+-  // Check the resize area first, it should always take precedence over other
+-  // children regardless of order.
+   if (resize_area_->GetVisible() && IsHitInView(resize_area_, point)) {
+     return false;
+   }
+-
+-  if (IsHitInView(top_button_container_, point)) {
++  if (aux_space_name_->GetVisible() && IsHitInView(aux_space_name_, point)) {
++    return false;
++  }
++  if (AuxAddressPopupOpen()) {
++    return false;
++  }
++  // Past the split, the navigation row decides: its buttons take the press.
++  if (aux_navigation_row_split_ &&
++      GetMirroredXInView(point.x()) >= aux_navigation_row_split_ &&
++      point.y() < top_button_container_->bounds().bottom()) {
++    if (auto* toolbar = browser_view()->toolbar();
++        toolbar && IsHitInView(toolbar, point)) {
++      gfx::Point point_in_toolbar = point;
++      views::View::ConvertPointToTarget(this, toolbar, &point_in_toolbar);
++      auto* target = toolbar->GetEventHandlerForPoint(point_in_toolbar);
++      return !target || target == toolbar;
++    }
++  }
++  if (top_button_container_->GetVisible() &&
++      IsHitInView(top_button_container_, point)) {
+     gfx::Point point_in_child = point;
+     views::View::ConvertPointToTarget(this, top_button_container_,
+                                       &point_in_child);
+     return top_button_container_->IsPositionInWindowCaption(point_in_child);
+   }
+-
+-  if (content_area_view_->GetVisible() &&
++  if (bottom_button_container_->GetVisible() &&
+       IsHitInView(bottom_button_container_, point)) {
+     gfx::Point point_in_child = point;
+     views::View::ConvertPointToTarget(this, bottom_button_container_,
+                                       &point_in_child);
+-    return bottom_button_container_->IsPositionInWindowCaption(point_in_child);
++    if (!bottom_button_container_->IsPositionInWindowCaption(point_in_child)) {
++      return false;
++    }
+   }
+-
+   if (organizer_panel_view_ && organizer_panel_view_->GetVisible() &&
+       IsHitInView(organizer_panel_view_, point)) {
+     const gfx::Point point_in_child =
+@@ -341,25 +919,278 @@ bool VerticalTabStripRegionView::IsPositionInWindowCaption(
+     }
+     return false;
+   }
++  // Walk up from what would take the press.
++  for (views::View* target = GetEventHandlerForPoint(point);
++       target && target != this; target = target->parent()) {
++    if (target->GetFocusBehavior() != views::View::FocusBehavior::NEVER ||
++        views::IsViewClass<views::Button>(target) ||
++        views::IsViewClass<views::Textfield>(target) ||
++        views::IsViewClass<views::ScrollBar>(target) ||
++        target->context_menu_controller()) {
++      return false;
++    }
++  }
++  return true;
++}
++
++// The navigation buttons when they are hosted in the region's top row and the
++// sidebar shows them: open, expanding or collapsing, hovered or held.
++ToolbarView* VerticalTabStripRegionView::AuxHostedNavigation() {
++  auto* toolbar = browser_view()->toolbar();
++  if (!toolbar || !toolbar->parent() || toolbar->parent()->parent() != this ||
++      !toolbar->parent()->GetVisible() ||
++      !toolbar->IsAuxSidebarNavigationLayout() ||
++      (state_controller_->IsCollapsed() && !is_expanded_on_hover_ &&
++       !IsAnimatingSize() &&
++       !(aux_profile_preview_admission_ &&
++         aux_profile_preview_admission_->retained())) ||
++      !top_button_container_->GetVisible()) {
++    return nullptr;
++  }
++  return toolbar;
++}
++
++// Merged, the top row is laid out by hand under the navigation row.
++void VerticalTabStripRegionView::SetAuxNavigationRowMerged(bool merged) {
++  if (merged == aux_navigation_row_merged_) {
++    return;
++  }
++  aux_navigation_row_merged_ = merged;
++  top_button_container_->SetProperty(views::kViewIgnoredByLayoutKey, merged);
++  top_button_separator_->SetProperty(views::kViewIgnoredByLayoutKey, merged);
++  if (merged) {
++    top_button_separator_->SetBoundsRect(gfx::Rect());
++  } else {
++    SetAuxNavigationRowTopMargin(0);
++  }
++  GetLayoutManager()->InvalidateLayout();
++}
++
++void VerticalTabStripRegionView::SetAuxNavigationRowTopMargin(int top) {
++  if (!aux_navigation_row_host_) {
++    return;
++  }
++  gfx::Insets margins;
++  if (const auto* current =
++          aux_navigation_row_host_->GetProperty(views::kMarginsKey)) {
++    margins = *current;
++  }
++  if (margins.top() == top) {
++    return;
++  }
++  margins.set_top(top);
++  aux_navigation_row_host_->SetProperty(views::kMarginsKey, margins);
++  GetLayoutManager()->InvalidateLayout();
++}
++
++void VerticalTabStripRegionView::HostAuxAddressField(
++    std::unique_ptr<views::View> field) {
++  auto* row = views::AsViewClass<AuxAddressRow>(aux_address_row_.get());
++  row->SetField(std::move(field));
++  UpdateAuxAddressRowVisibility();
++  InvalidateLayout();
++}
++
++void VerticalTabStripRegionView::HostAuxPinnedExtensions(
++    std::unique_ptr<views::View> pinned) {
++  auto* row = views::AsViewClass<AuxAddressRow>(aux_address_row_.get());
++  row->SetPinnedExtensions(std::move(pinned));
++  UpdateAuxAddressRowVisibility();
++  InvalidateLayout();
++}
++
++int VerticalTabStripRegionView::GetAuxAddressFieldHeight() const {
++  const auto* row = views::AsViewClass<AuxAddressRow>(aux_address_row_.get());
++  return row ? row->ContentHeight() : 0;
++}
++
++// The room the list keeps for the field when it sits in the list.
++int VerticalTabStripRegionView::GetAuxAddressSlotHeight() const {
++  const auto* row = views::AsViewClass<AuxAddressRow>(aux_address_row_.get());
++  const int field = row && !row->at_top() ? GetAuxAddressFieldHeight() : 0;
++  return field ? field + 2 * kAuxAddressRowGap : 0;
++}
++
++// Puts the field where Settings says: above the pins, or in the list above
++// the tabs.
++void VerticalTabStripRegionView::UpdateAuxAddressPosition() {
++  auto* row = views::AsViewClass<AuxAddressRow>(aux_address_row_.get());
++  if (!row || !aux_sidebar_ || !aux_pins_host_) {
++    return;
++  }
++  const auto* prefs = browser_view()->GetProfile()->GetPrefs();
++  const bool at_top =
++      !prefs->FindPreference(aux::kSidebarAddressPositionPref) ||
++      prefs->GetString(aux::kSidebarAddressPositionPref) !=
++          aux::kSidebarAddressAboveTabs;
++  row->SetAtTop(at_top);
++  const size_t index = *GetIndexOf(row);
++  if (at_top) {
++    const size_t pins = *GetIndexOf(aux_pins_host_.get());
++    if (index > pins) {
++      ReorderChildView(row, pins);
++    }
++  } else {
++    const size_t body = *GetIndexOf(aux_sidebar_.get());
++    if (index < body) {
++      ReorderChildView(row, body);
++    }
++  }
++  aux_sidebar_->AddressSlotChanged();
++  InvalidateLayout();
++}
++
++void VerticalTabStripRegionView::UpdateAuxAddressRowVisibility() {
++  auto* row = views::AsViewClass<AuxAddressRow>(aux_address_row_.get());
++  if (!row || !aux_sidebar_) {
++    return;
++  }
++  row->SetVisible(
++      aux_sidebar_->ShowsSpaceContentInRegion() && row->HasField() &&
++      (row->at_top() || aux_sidebar_->GetAddressSpacerBounds().has_value()));
++}
++
++// In the list the field sticks to the top or bottom of the list as the list
++// scrolls, and the list is clipped where the field covers it.
++void VerticalTabStripRegionView::LayoutAuxAddressRow() {
++  auto* row = views::AsViewClass<AuxAddressRow>(aux_address_row_.get());
++  if (!row || !aux_sidebar_) {
++    return;
++  }
++  UpdateAuxAddressRowVisibility();
++  const auto slot = aux_sidebar_->GetAddressSpacerBounds();
++  int clip_top = 0, clip_bottom = 0;
++  if (row->GetVisible() && !row->at_top()) {
++    const int row_height = GetAuxAddressSlotHeight();
++    const int top = aux_sidebar_->y();
++    const int bottom =
++        std::max(top, aux_sidebar_->bounds().bottom() - row_height);
++    const int y = std::clamp(slot->y(), top, bottom);
++    aux_address_row_->SetBounds(0, y, width(), row_height);
++    if (slot->y() < top) {
++      clip_top = row_height;
++    }
++    if (slot->y() > bottom) {
++      clip_bottom = row_height;
++    }
++  }
++  aux_sidebar_->layer()->SetClipRect(
++      gfx::Rect(0, clip_top, aux_sidebar_->width(),
++                std::max(0, aux_sidebar_->height() - clip_top - clip_bottom)));
++}
++
++// Lays the top row out under the navigation row, splits the row after the top
++// row's leading buttons and centres the navigation buttons on the top row.
++void VerticalTabStripRegionView::LayoutAuxNavigationRow(ToolbarView* toolbar) {
++  aux_navigation_row_split_ = 0;
++  if (!toolbar) {
++    if (auto* docked = browser_view()->toolbar()) {
++      docked->SetAuxSidebarNavigationLeadingInset(0);
++    }
++    return;
++  }
++  const auto* margins = top_button_container_->GetProperty(views::kMarginsKey);
++  const int left = margins ? margins->left() : 0;
++  const int right = margins ? margins->right() : 0;
++  const int row_width = std::max(0, width() - left - right);
++  top_button_container_->SetBounds(
++      left, 0, row_width, top_button_container_->GetHeightForWidth(row_width));
++  auto* host = toolbar->parent();
++  aux_navigation_row_host_ = host;
++  const int split = top_button_container_->x() +
++                    top_button_container_->GetAuxNavigationRowLeadingWidth() +
++                    kAuxNavigationRowGap;
++  toolbar->SetAuxSidebarNavigationLeadingInset(split - host->x() -
++                                               toolbar->x());
++  aux_navigation_row_split_ = split;
++  const int button_row = host->height();
++  const int center = top_button_container_->height() / 2;
++  const int want = std::max(0, center - button_row / 2);
++  if (host->y() == want) {
++    return;
++  }
++  const auto* host_margins = host->GetProperty(views::kMarginsKey);
++  SetAuxNavigationRowTopMargin(
++      std::max(0, (host_margins ? host_margins->top() : 0) + want - host->y()));
++  LayoutSuperclass<BaseTabStripRegionView>(this);
++}
+ 
+-  // For any of the other children, absorb the click as non window caption.
+-  for (views::View* child : children()) {
+-    if (!child->GetVisible()) {
+-      continue;
++// The Space's name fills the room between the split and the first navigation
++// button. It hides when there is too little room or the Spaces card shows the
++// Spaces.
++void VerticalTabStripRegionView::LayoutAuxSpaceName(ToolbarView* toolbar) {
++  std::optional<int> end;
++  int center_y = top_button_container_->height() / 2;
++  if (toolbar && aux_navigation_row_split_) {
++    gfx::Vector2d offset;
++    for (const views::View* view = toolbar; view && view != this;
++         view = view->parent()) {
++      offset += view->origin().OffsetFromOrigin();
+     }
+-    if (child == content_area_view_) {
+-      for (views::View* grandchild : child->children()) {
+-        if (grandchild->GetVisible() && IsHitInView(grandchild, point)) {
+-          return false;
+-        }
++    for (const views::View* child : toolbar->children()) {
++      if (!child->GetVisible() || child->bounds().IsEmpty()) {
++        continue;
++      }
++      gfx::Rect button = child->bounds();
++      button.Offset(offset);
++      if (!end || button.x() < *end) {
++        end = button.x();
++        center_y = button.CenterPoint().y();
+       }
+-    } else if (IsHitInView(child, point)) {
+-      return false;
+     }
+   }
++  const int start = aux_navigation_row_split_ - kAuxNavigationRowGap;
++  const int room = end.value_or(start) - kAuxNavigationRowGap - start;
++  aux_space_name_->SetVisible(
++      room >= kAuxSpaceNameMinWidth &&
++      !(aux_space_pill_ && aux_space_pill_->shows_spaces()));
++  if (!aux_space_name_->GetVisible()) {
++    return;
++  }
++  const gfx::Size size =
++      aux_space_name_->GetPreferredSize(views::SizeBounds(room, {}));
++  aux_space_name_->SetBounds(start, center_y - size.height() / 2,
++                             std::min(room, size.width()), size.height());
++}
+ 
+-  // If the click doesn't fall under any view,then it counts as window caption.
+-  return true;
++void VerticalTabStripRegionView::UpdateAuxResizeEdge() {
++  static_cast<aux::ResizeEdge*>(aux_resize_edge_.get())
++      ->UpdateInteraction(resize_area_->IsMouseHovered(),
++                          resize_area_->is_resizing());
++}
++
++bool VerticalTabStripRegionView::IsInAuxNavigationLeading(
++    const gfx::Point& point) const {
++  return aux_navigation_row_split_ &&
++         GetMirroredXInView(point.x()) < aux_navigation_row_split_ &&
++         top_button_container_->GetMirroredBounds().Contains(point);
++}
++
++// The resize area wins over what it overlaps; left of the split, presses go to
++// the top row under the navigation row.
++views::View* VerticalTabStripRegionView::TargetForRect(views::View* root,
++                                                       const gfx::Rect& rect) {
++  if (root == this && resize_area_->GetVisible() &&
++      resize_area_->GetMirroredBounds().Contains(rect.CenterPoint())) {
++    return resize_area_;
++  }
++  if (root == this && IsInAuxNavigationLeading(rect.CenterPoint())) {
++    gfx::Point point = rect.CenterPoint();
++    views::View::ConvertPointToTarget(this, top_button_container_, &point);
++    return top_button_container_->GetEventHandlerForPoint(point);
++  }
++  return views::ViewTargeterDelegate::TargetForRect(root, rect);
++}
++
++views::View* VerticalTabStripRegionView::GetTooltipHandlerForPoint(
++    const gfx::Point& point) {
++  if (IsInAuxNavigationLeading(point)) {
++    gfx::Point point_in_child = point;
++    views::View::ConvertPointToTarget(this, top_button_container_,
++                                      &point_in_child);
++    return top_button_container_->GetTooltipHandlerForPoint(point_in_child);
++  }
++  return BaseTabStripRegionView::GetTooltipHandlerForPoint(point);
+ }
+ 
+ void VerticalTabStripRegionView::SetToolbarHeightForLayout(int toolbar_height) {
+@@ -382,7 +1213,6 @@ void VerticalTabStripRegionView::SetTransitionButtonOpacity(float opacity) {
+           top_button_container_->GetCollapseButton()) {
+     auto* button = static_cast<TopContainerButton*>(label_button);
+     button->layer()->SetOpacity(opacity);
+-
+     if (opacity == 0.0f) {
+       button->ApplyPendingIcon();
+     }
+@@ -400,6 +1230,13 @@ bool VerticalTabStripRegionView::WillWrapDueToOverflow(
+ 
+ void VerticalTabStripRegionView::AddedToWidget() {
+   BaseTabStripRegionView::AddedToWidget();
++  InitializeAuxProfilePreview();
++  if (aux_profile_preview_input_) {
++    aux_profile_preview_input_->AttachToWidget();
++  }
++  if (aux_profile_preview_retention_) {
++    aux_profile_preview_retention_->AttachToWidget();
++  }
+   paint_as_active_subscription_ =
+       GetWidget()->RegisterPaintAsActiveChangedCallback(base::BindRepeating(
+           &VerticalTabStripRegionView::HandlePaintAsActiveChanged,
+@@ -412,6 +1249,13 @@ void VerticalTabStripRegionView::AddedToWidget() {
+ void VerticalTabStripRegionView::RemovedFromWidget() {
+   paint_as_active_timer_.Stop();
+   paint_as_active_subscription_ = {};
++  ClearAuxNavigationPlacementHoldWithoutLayout();
++  if (aux_profile_preview_input_) {
++    aux_profile_preview_input_->DetachFromWidget();
++  }
++  if (aux_profile_preview_retention_) {
++    aux_profile_preview_retention_->DetachFromWidget();
++  }
+   if (GetFocusManager()) {
+     GetFocusManager()->RemoveFocusChangeListener(&focus_listener_);
+   }
+@@ -421,19 +1265,15 @@ void VerticalTabStripRegionView::RemovedFromWidget() {
+ views::ProposedLayout VerticalTabStripRegionView::CalculateProposedLayout(
+     const views::SizeBounds& size_bounds) const {
+   views::ProposedLayout layout;
+-
+-  // Get some constants that will be used for calculations.
+   const auto horizontal_padding =
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+   const auto vertical_padding = GetLayoutConstant(
+       LayoutConstant::kVerticalTabStripUncollapsedVerticalPadding);
+-
+   const bool blending_with_organizer_tray =
+       !organizer_panel_view_ && organizer_panel_show_percent_ > 0.0;
+   const int blend_target_width = state_controller_->IsCollapsed()
+                                      ? tabs::kVerticalTabStripCollapsedWidth
+                                      : state_controller_->GetUncollapsedWidth();
+-
+   views::SizeBounds button_available_size = size_bounds;
+   if (blending_with_organizer_tray) {
+     button_available_size.set_width(blend_target_width -
+@@ -449,9 +1289,6 @@ views::ProposedLayout VerticalTabStripRegionView::CalculateProposedLayout(
+   const gfx::Size organizer_panel_size =
+       organizer_panel_view_ ? organizer_panel_view_->GetPreferredSize()
+                             : gfx::Size();
+-
+-  // Host size will be based on given bounds, or on preferred sizes if not
+-  // specified.
+   layout.host_size = gfx::Size(
+       size_bounds.width().value_or(
+           std::max({button_size.width() + 2 * horizontal_padding,
+@@ -461,11 +1298,7 @@ views::ProposedLayout VerticalTabStripRegionView::CalculateProposedLayout(
+           std::max(tab_strip_size.height(), organizer_panel_size.height()) +
+           vertical_padding));
+   gfx::Rect available(layout.host_size);
+-
+-  // There's a bit of padding at the bottom of the tabstrip.
+   available.Inset(gfx::Insets::TLBR(0, 0, vertical_padding, 0));
+-
+-  // Lay out the top button container.
+   layout.child_layouts.push_back(
+       {.child_view = top_button_container_.get(),
+        .visible = true,
+@@ -476,19 +1309,10 @@ views::ProposedLayout VerticalTabStripRegionView::CalculateProposedLayout(
+                : std::max(0, available.width() - 2 * horizontal_padding),
+            button_size.height())});
+   available.Inset(gfx::Insets::TLBR(button_size.height(), 0, 0, 0));
+-
+-  // Just so that there's never a zero-size tabstrip.
+   available.set_height(std::max(1, available.height()));
+-
+-  // Lay out the contents and organizer panels (if present) in the remaining
+-  // space. A region that is entirely slid out of the visible area is hidden.
+   if (blending_with_organizer_tray) {
+     available.set_width(blend_target_width);
+   }
+-  layout.child_layouts.push_back(
+-      {.child_view = content_area_view_.get(),
+-       .visible = organizer_panel_show_percent_ < 1.0,
+-       .bounds = available});
+   if (organizer_panel_view_) {
+     gfx::Rect organizer_bounds = available;
+     constexpr int kOrganizerPanelSlideDistance = 24;
+@@ -500,23 +1324,136 @@ views::ProposedLayout VerticalTabStripRegionView::CalculateProposedLayout(
+          .visible = organizer_panel_show_percent_ > 0.0,
+          .bounds = organizer_bounds});
+   }
+-
+   return layout;
+ }
+ 
++bool VerticalTabStripRegionView::ShouldMergeAuxNavigationRow(
++    bool has_navigation,
++    int leading_width,
++    bool can_share,
++    bool is_fullscreen,
++    bool leading_controls) {
++  return has_navigation &&
++         (leading_width > 0 ||
++          ((!leading_controls || is_fullscreen) && can_share));
++}
++
+ void VerticalTabStripRegionView::Layout(PassKey) {
++  aux_sidebar_->ApplyPresentation();
++  RefreshAuxPinnedPresentation();
++  auto* navigation = AuxHostedNavigation();
++  top_button_container_->SetAuxNavigationRow(navigation != nullptr);
++#if BUILDFLAG(IS_MAC)
++  const bool leading_controls =
++      !browser_view()->browser_widget() ||
++      !browser_view()->browser_widget()->GetFrameView() ||
++      browser_view()
++          ->browser_widget()
++          ->GetFrameView()
++          ->CaptionButtonsOnLeadingEdge();
++#else
++  const bool leading_controls = true;
++#endif
++  const bool merged = ShouldMergeAuxNavigationRow(
++      navigation != nullptr,
++      top_button_container_->GetAuxNavigationRowLeadingWidth(),
++      top_button_container_->CanShareAuxNavigationRow(),
++      GetWidget() && GetWidget()->IsFullscreen(), leading_controls);
++  // Shown over a collapsed sidebar, the navigation row takes the top row's
++  // place, centred on the window buttons.
++  const bool preview_row =
++      navigation && !merged && state_controller_->IsCollapsed();
++  SetAuxNavigationRowMerged(merged || preview_row);
++#if BUILDFLAG(IS_MAC)
++  const gfx::Rect window_controls =
++      preview_row && leading_controls && !GetWidget()->IsFullscreen()
++          ? aux::frame_metrics::WindowControlsBounds(*GetWidget())
++          : gfx::Rect();
++#else
++  const gfx::Rect window_controls;
++#endif
++  const int preview_row_top =
++      window_controls.IsEmpty()
++          ? 0
++          : window_controls.CenterPoint().y() - y() -
++                navigation->parent()->GetPreferredSize().height() / 2;
++  if (preview_row) {
++    aux_navigation_row_host_ = navigation->parent();
++    SetAuxNavigationRowTopMargin(std::max(0, preview_row_top));
++  }
++  UpdateAuxAddressRowVisibility();
+   LayoutSuperclass<BaseTabStripRegionView>(this);
+-
+-  // Manually position the resize area as it overlaps views handled by the flex
+-  // layout.
+-  resize_area_->SetBoundsRect(gfx::Rect(bounds().right() - resize_area_width_,
+-                                        0, resize_area_width_,
+-                                        bounds().height()));
++  if (preview_row) {
++    top_button_container_->SetBoundsRect(gfx::Rect());
++    if (preview_row_top < 0) {
++      navigation->parent()->SetY(preview_row_top);
++    }
++    aux_navigation_row_split_ = 0;
++    navigation->SetAuxSidebarNavigationLeadingInset(
++        window_controls.IsEmpty()
++            ? 0
++            : window_controls.right() - aux::frame_metrics::Gutter() +
++                  kAuxNavigationRowGap - navigation->parent()->x() -
++                  navigation->x());
++  } else {
++    LayoutAuxNavigationRow(merged ? navigation : nullptr);
++  }
++  LayoutAuxSpaceName(merged ? navigation : nullptr);
++  LayoutAuxAddressRow();
++  UpdateAuxWindowControls();
++  resize_area_->SetBoundsRect(
++      gfx::Rect(width() - resize_area_width_, 0, resize_area_width_, height()));
+   resize_area_->SetVisible(ShouldShowResizeArea());
++  aux_resize_edge_->SetBounds(width() - aux::ResizeEdge::kWidth, 0,
++                              aux::ResizeEdge::kWidth, height());
++  static_cast<aux::ResizeEdge*>(aux_resize_edge_.get())
++      ->SetEdgeOnLeft(base::i18n::IsRTL());
++  aux_resize_edge_->SetVisible(resize_area_->GetVisible());
++  // The footer, the Space name, the resize edge and a drag's card stay above
++  // the list.
++  std::vector<views::View*> on_top;
++  if (aux_profile_header_ && aux_profile_header_->parent() == this) {
++    on_top.push_back(aux_profile_header_.get());
++  }
++  on_top.push_back(aux_space_name_.get());
++  on_top.push_back(aux_resize_edge_.get());
++  if (views::View* card =
++          aux_sidebar_ ? aux_sidebar_->drag_preview() : nullptr) {
++    on_top.push_back(card);
++  }
++  if (children().size() < on_top.size() ||
++      !std::equal(on_top.begin(), on_top.end(),
++                  children().end() - on_top.size())) {
++    for (views::View* view : on_top) {
++      ReorderChildView(view, children().size());
++    }
++  }
+   shadow_frame_->SetBoundsRect(GetLocalBounds());
+-
+-  // Ensure that we update the drop arrow position so that it does not render in
+-  // the collapsed state when expand on hover is active.
++  // The footer keeps its place through a collapse, and otherwise stays inside
++  // the region and reaches its bottom.
++  if (aux_profile_header_ && aux_profile_header_held_bounds_ &&
++      aux_profile_header_->parent() == this) {
++    aux_profile_header_->SetBoundsRect(*aux_profile_header_held_bounds_);
++  } else if (aux_profile_header_ && aux_profile_header_->parent() == this &&
++             aux_profile_header_->GetVisible()) {
++    gfx::Rect footer = aux_profile_header_->bounds();
++    const int row = aux_profile_header_->GetPreferredSize().height();
++    footer.set_y(std::max(0, std::min(footer.y(), height() - row)));
++    footer.set_height(height() - footer.y());
++    aux_profile_header_->SetBoundsRect(footer);
++  }
++  // The toast floats just above the footer cards.
++  if (aux_toast_) {
++    int floor = height();
++    for (views::View* foot : {static_cast<views::View*>(aux_media_player_),
++                              static_cast<views::View*>(aux_space_pill_),
++                              static_cast<views::View*>(aux_profile_header_)}) {
++      if (foot && foot->parent() == this && foot->GetVisible()) {
++        floor = std::min(floor, foot->y());
++      }
++    }
++    aux_toast_->SetFloor(floor);
++  }
+   if (drop_arrow()) {
+     drop_arrow()->SetIndex(drop_arrow()->index());
+   }
+@@ -525,14 +1462,35 @@ void VerticalTabStripRegionView::Layout(PassKey) {
+ gfx::Size VerticalTabStripRegionView::GetMinimumSize() const {
+   auto min_size = BaseTabStripRegionView::GetMinimumSize();
+   min_size.set_width((state_controller_->IsCollapsed() || IsAnimatingSize())
+-                         ? tabs::kVerticalTabStripCollapsedWidth
+-                         : tabs::kVerticalTabStripUncollapsedMinWidth);
++                         ? (aux_profile_preview_admission_
++                                ? 0
++                                : tabs::kVerticalTabStripCollapsedWidth)
++                         : UncollapsedMinWidth());
+   return min_size;
+ }
+ 
++// Wide enough for the navigation buttons when the sidebar hosts them.
++int VerticalTabStripRegionView::UncollapsedMinWidth() const {
++  auto* toolbar = browser_view()->toolbar();
++  return toolbar && toolbar->IsAuxSidebarNavigationLayout()
++             ? std::max(tabs::kVerticalTabStripUncollapsedMinWidth,
++                        toolbar->GetMinimumSize().width() +
++                            2 * aux::frame_metrics::Gutter())
++             : tabs::kVerticalTabStripUncollapsedMinWidth;
++}
++
+ gfx::Size VerticalTabStripRegionView::CalculatePreferredSize(
+     const views::SizeBounds& available_size) const {
+   auto size = BaseTabStripRegionView::CalculatePreferredSize(available_size);
++  if (aux_profile_preview_admission_) {
++    const auto& admission = *aux_profile_preview_admission_;
++    const double value = admission.collapse_value();
++    size.set_width(
++        static_cast<int>(target_collapse_state_.collapsed
++                             ? std::ceil(uncollapsed_width() * value)
++                             : std::floor(uncollapsed_width() * value)));
++    return size;
++  }
+   const auto* controller =
+       BrowserAnimationController::From(browser_view()->browser());
+   const auto motion =
+@@ -553,7 +1511,6 @@ gfx::Size VerticalTabStripRegionView::CalculatePreferredSize(
+ bool VerticalTabStripRegionView::OnKeyPressed(const ui::KeyEvent& event) {
+   if (resize_area_->HasFocus()) {
+     int resize_amount = 0;
+-
+     if (event.key_code() == ui::VKEY_LEFT) {
+       resize_amount =
+           base::i18n::IsRTL() ? kKeyboardResizeWidth : -kKeyboardResizeWidth;
+@@ -561,25 +1518,19 @@ bool VerticalTabStripRegionView::OnKeyPressed(const ui::KeyEvent& event) {
+       resize_amount =
+           base::i18n::IsRTL() ? -kKeyboardResizeWidth : kKeyboardResizeWidth;
+     }
+-
+     if (resize_amount != 0) {
+       OnResize(resize_amount, /*done_resizing=*/true);
+-
+       float tab_strip_width = width();
+       float total_width = GetWidget()->GetRootView()->width();
+-
+       int tab_strip_percentage = (tab_strip_width / total_width) * 100;
+       int content_percentage = 100 - tab_strip_percentage;
+-
+       resize_area_->GetViewAccessibility().AnnounceText(
+           l10n_util::GetStringFUTF16(IDS_VERTICAL_TAB_RESIZE_ACCESSIBLE_ALERT,
+                                      base::FormatPercent(tab_strip_percentage),
+                                      base::FormatPercent(content_percentage)));
+-
+       return true;
+     }
+   }
+-
+   return BaseTabStripRegionView::OnKeyPressed(event);
+ }
+ 
+@@ -607,15 +1558,13 @@ void VerticalTabStripRegionView::SetOrganizerPanelView(
+   CHECK(!organizer_panel_view_);
+   panel_view->SetVisible(false);
+   organizer_panel_view_ =
+-      AddChildViewAt(std::move(panel_view), *GetIndexOf(content_area_view_));
++      AddChildViewAt(std::move(panel_view), *GetIndexOf(aux_sidebar_.get()));
+ }
+ 
+ std::unique_ptr<views::View>
+ VerticalTabStripRegionView::TakeOrganizerPanelView() {
+   CHECK(organizer_panel_view_);
+   organizer_panel_show_percent_ = 0.0;
+-  // Since we mess with the opacity when animating the panel in/out, return it
+-  // to 100%.
+   organizer_panel_view_->layer()->SetOpacity(1.0f);
+   return RemoveChildViewT(std::exchange(organizer_panel_view_, nullptr));
+ }
+@@ -625,9 +1574,6 @@ bool VerticalTabStripRegionView::HasOrganizerPanelView() const {
+ }
+ 
+ void VerticalTabStripRegionView::HandleMouseExited() {
+-  // On Windows, we get mouse exit events when moving between the caption area
+-  // and client as well as when we transition between web contents area
+-  // underneath the expanded on hover overlay to outside it.
+ #if BUILDFLAG(IS_WIN)
+   constexpr base::TimeDelta kMouseExitDebounceTimer = base::Milliseconds(100);
+   if (IsMouseHovered()) {
+@@ -657,9 +1603,22 @@ void VerticalTabStripRegionView::HandleDragUpdate(
+   }
+ }
+ 
+-void VerticalTabStripRegionView::HandleDragExited() {
+-  SetLinkDropArrow(std::nullopt);
+-  link_drag_lock_.reset();
++// Ends the empty pins grid's drop target.
++void VerticalTabStripRegionView::ClearAuxEmptyPinnedDrop() {
++  if (aux_empty_pinned_drop_active_) {
++    aux_empty_pinned_drop_active_ = false;
++    RefreshAuxPinnedPresentation();
++    aux_sidebar_->InvalidateLayout();
++    aux_sidebar_->SchedulePaint();
++    InvalidateLayout();
++    SchedulePaint();
++  }
++}
++
++void VerticalTabStripRegionView::HandleDragExited() {
++  ClearAuxEmptyPinnedDrop();
++  SetLinkDropArrow(std::nullopt);
++  link_drag_lock_.reset();
+   UpdateExpandOnHoverState(false);
+ }
+ 
+@@ -668,16 +1627,11 @@ gfx::Point VerticalTabStripRegionView::GetLinkDropArrowPosition(
+     DropArrow::Direction* direction) {
+   int target_x = GetBoundsInScreen().x();
+   int target_y = 0;
+-
+-  // By default have the arrow outside of the browser window pointing towards
+-  // the tab strip.
+   *direction = base::i18n::IsRTL() ? DropArrow::Direction::kLeft
+                                    : DropArrow::Direction::kRight;
+-
+   const bool replace_index =
+       drop_index.relative_to_index ==
+       BrowserRootView::DropIndex::RelativeToIndex::kReplaceIndex;
+-
+   if (drop_index.index < tab_strip_model()->count()) {
+     tabs::TabInterface* tab =
+         tab_strip_model()->GetTabAtIndex(drop_index.index);
+@@ -685,10 +1639,6 @@ gfx::Point VerticalTabStripRegionView::GetLinkDropArrowPosition(
+     if (!target_view) {
+       return GetBoundsInScreen().origin();
+     }
+-
+-    // In the expanded view, pinned and split tabs will have an arrow pointing
+-    // down at the tab. We don't support dropping a tab in the middle of a
+-    // split view.
+     if ((tab->IsPinned() || (tab->IsSplit() && replace_index)) &&
+         !state_controller_->IsCollapsed()) {
+       if (replace_index) {
+@@ -701,12 +1651,9 @@ gfx::Point VerticalTabStripRegionView::GetLinkDropArrowPosition(
+       target_y = target_view->GetBoundsInScreen().y();
+       *direction = DropArrow::Direction::kDown;
+     } else if (replace_index) {
+-      // When a tab is being replaced, point at the middle of the tab.
+       target_y = target_view->GetBoundsInScreen().CenterPoint().y();
+     } else {
+-      // Otherwise, we are pointing at the slot before the tab.
+       if (IsDropBeforeGroupHeader(drop_index, tab)) {
+-        // Drop before the group header.
+         views::View* header_view = GetGroupHeaderView(tab->GetGroup().value());
+         target_y =
+             (header_view ? header_view : target_view)->GetBoundsInScreen().y();
+@@ -715,27 +1662,25 @@ gfx::Point VerticalTabStripRegionView::GetLinkDropArrowPosition(
+       }
+     }
+   } else {
+-    // Drop at the end of the unpinned container.
+     if (auto* unpinned_container = GetUnpinnedTabsContainer()) {
+       target_y = unpinned_container->GetBoundsInScreen().bottom();
+     } else {
+       target_y = tab_strip_view()->GetBoundsInScreen().bottom();
+     }
+   }
+-
+-  // In RTL, shift `target_x` to the other side of the tab strip.
+   if (*direction == DropArrow::Direction::kLeft) {
+     target_x += GetBoundsInScreen().width();
+   }
+-
+   return gfx::Point(target_x, target_y);
+ }
+ 
+ void VerticalTabStripRegionView::OnResize(int resize_amount,
+                                           bool done_resizing) {
+   CHECK(tab_strip_view());
++  UpdateAuxResizeEdge();
+   tab_strip_view()->SetIsAnimatingSize(!done_resizing);
+-  if (!starting_width_on_resize_.has_value()) {
++  const bool starting = !starting_width_on_resize_.has_value();
++  if (starting) {
+     starting_width_on_resize_ = width();
+     state_controller_->SetIsResizing(true);
+   }
+@@ -745,15 +1690,15 @@ void VerticalTabStripRegionView::OnResize(int resize_amount,
+     starting_width_on_resize_ = std::nullopt;
+     state_controller_->SetIsResizing(false);
+   }
+-
+   tabs::VerticalTabStripState new_state;
+   new_state.collapsed =
+       proposed_width <= tabs::kVerticalTabStripCollapseSnapWidth;
+   new_state.uncollapsed_width = target_collapse_state_.uncollapsed_width;
+   if (!new_state.collapsed) {
+     new_state.uncollapsed_width =
+-        std::clamp(proposed_width, tabs::kVerticalTabStripUncollapsedMinWidth,
+-                   tabs::kVerticalTabStripUncollapsedMaxWidth);
++        std::clamp(proposed_width, UncollapsedMinWidth(),
++                   std::max(UncollapsedMinWidth(),
++                            tabs::kVerticalTabStripUncollapsedMaxWidth));
+     if (std::abs(new_state.uncollapsed_width -
+                  tabs::kVerticalTabStripDefaultUncollapsedWidth) <
+         kSnapDistance) {
+@@ -761,21 +1706,16 @@ void VerticalTabStripRegionView::OnResize(int resize_amount,
+           tabs::kVerticalTabStripDefaultUncollapsedWidth;
+     }
+     if (done_resizing) {
+-      // We only want to save the uncollapsed width to the state controller if
+-      // the user has lifted their mouse, otherwise dragging the resize area to
+-      // collapse will cause a subsequent collapse button click to only expand
+-      // to the minimum expanded width, and not to the starting width of the
+-      // drag-to-collapse operation.
+       state_controller_->SetUncollapsedWidth(new_state.uncollapsed_width);
+     }
+   } else if (done_resizing) {
+-    // If we are done resizing while in collapsed state, update the target state
+-    // to use the uncollapsed width from the state controller.
+     new_state.uncollapsed_width = state_controller_->GetUncollapsedWidth();
+   }
+-
+   if (done_resizing) {
+     resize_area_->SetVisible(ShouldShowResizeArea());
++    if (aux_resize_edge_) {
++      aux_resize_edge_->SetVisible(resize_area_->GetVisible());
++    }
+     base::RecordAction(base::UserMetricsAction(
+         new_state.collapsed ? "VerticalTabs_TabStrip_ResizeToCollapsed"
+                             : "VerticalTabs_TabStrip_ResizeToUncollapsed"));
+@@ -784,14 +1724,40 @@ void VerticalTabStripRegionView::OnResize(int resize_amount,
+                                      ? tabs::kVerticalTabStripCollapsedWidth
+                                      : new_state.uncollapsed_width);
+   }
+-
++  // A tap of the trackpad at collapse and at the minimum, maximum and default
++  // widths.
++  const auto stop =
++      [this](const tabs::VerticalTabStripState& state) -> std::optional<int> {
++    const int width = state.uncollapsed_width;
++    const int min = UncollapsedMinWidth();
++    if (state.collapsed ||
++        (width != min &&
++         width != std::max(min, tabs::kVerticalTabStripUncollapsedMaxWidth) &&
++         width != tabs::kVerticalTabStripDefaultUncollapsedWidth)) {
++      return std::nullopt;
++    }
++    return width;
++  };
++  if (starting) {
++    resize_stop_ = stop(target_collapse_state_);
++  }
++  const auto new_stop = stop(new_state);
++  if (previously_collapsed != new_state.collapsed) {
++    aux::PerformHaptic(aux::Haptic::kLevelChange);
++  } else if (new_stop && new_stop != resize_stop_) {
++    aux::PerformHaptic(aux::Haptic::kAlignment);
++  }
++  resize_stop_ = new_stop;
+   target_collapse_state_ = new_state;
+-
++  if (aux_profile_preview_admission_ &&
++      previously_collapsed == new_state.collapsed) {
++    // Resizing within one state sets the width at once.
++    aux_profile_preview_admission_->SetCollapseState(
++        new_state.collapsed, new_state.uncollapsed_width);
++  }
+   if (previously_collapsed != target_collapse_state_.collapsed) {
+     state_controller_->RequestCollapse(target_collapse_state_.collapsed);
+   } else if (!target_collapse_state_.collapsed && !IsAnimatingSize()) {
+-    // If we are still in the expanding animation, invalidating the layout will
+-    // happen in AnimationProgressed, instead of here.
+     InvalidateLayout();
+   }
+ }
+@@ -802,6 +1768,9 @@ void VerticalTabStripRegionView::SetCollapsedStateUpdatedCallback(
+ }
+ 
+ bool VerticalTabStripRegionView::IsCollapsing() {
++  if (aux_profile_preview_admission_) {
++    return target_collapse_state_.collapsed && IsAnimatingSize();
++  }
+   return BrowserAnimationController::From(browser_view()->browser())
+              ->GetCurrentMotion(TabStripAnimations::kVerticalTabStrip) ==
+          TabStripAnimations::kCollapse;
+@@ -815,14 +1784,14 @@ void VerticalTabStripRegionView::RequestCollapse(bool collapse) {
+   } else {
+     suppress_expand_on_hover_ = false;
+   }
+-  // Do not trigger the animation before tab_strip_view() is set, as the region
+-  // view only subscribes to animation updates once tab_strip_view() has been
+-  // attached. target_collapse_state_ is still set so that when
+-  // SetTabStripView() is eventually called, the region view and all child
+-  // views initialize directly in the target collapse state.
+   if (!tab_strip_view()) {
+     return;
+   }
++  if (aux_profile_preview_admission_) {
++    aux_profile_preview_admission_->SetCollapseState(
++        collapse, target_collapse_state_.uncollapsed_width);
++    return;
++  }
+   const auto motion =
+       collapse ? TabStripAnimations::kCollapse : TabStripAnimations::kExpand;
+   BrowserAnimationController::From(browser_view()->browser())
+@@ -834,6 +1803,8 @@ void VerticalTabStripRegionView::SetOrganizerPanelShowPercent(double percent) {
+     return;
+   }
+   organizer_panel_show_percent_ = percent;
++  // The list takes no events once the organizer covers it.
++  aux_sidebar_->SetCanProcessEventsWithinSubtree(percent < 1.0);
+   InvalidateLayout(/*avoid_propagate_during_layout=*/true);
+ }
+ 
+@@ -843,13 +1814,11 @@ void VerticalTabStripRegionView::UpdatePanelClipAndOpacity() {
+     bg->ClipViewToBackground(organizer_panel_view_);
+     organizer_panel_view_->layer()->SetOpacity(organizer_panel_show_percent_);
+   }
+-  content_area_view_->layer()->SetOpacity(1.0 - organizer_panel_show_percent_);
+ }
+ 
+ VerticalTabStripRegionView::RegionViewFocusListener::RegionViewFocusListener(
+     VerticalTabStripRegionView* region_view)
+     : region_view_(region_view) {}
+-
+ void VerticalTabStripRegionView::RegionViewFocusListener::OnDidChangeFocus(
+     views::View* focused_before,
+     views::View* focused_now) {
+@@ -857,52 +1826,331 @@ void VerticalTabStripRegionView::RegionViewFocusListener::OnDidChangeFocus(
+       (focused_now && region_view_->Contains(focused_now))) {
+     region_view_->UpdateExpandOnHoverState();
+   }
++  // Every focus change, so the address field hears it leave.
++  region_view_->OnAuxFocusChanged(focused_before, focused_now);
+ }
+ 
+-void VerticalTabStripRegionView::AddTabStripView(
+-    std::unique_ptr<views::View> view) {
+-  view->SetProperty(
+-      views::kFlexBehaviorKey,
+-      views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToMinimum,
+-                               views::MaximumFlexSizeRule::kPreferred));
+-  view->SetProperty(
+-      views::kMarginsKey,
+-      gfx::Insets::VH(
+-          GetLayoutConstant(
+-              LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
+-          0));
++void VerticalTabStripRegionView::SetAuxSlideClip(const gfx::Rect& clip) {
++  if (layer()->clip_rect() != clip) {
++    layer()->SetClipRect(clip);
++  }
++}
++
++// The location bar while the sidebar hosts it.
++LocationBarView* VerticalTabStripRegionView::AuxHostedLocationBar() const {
++  LocationBarView* location_bar = browser_view()->GetLocationBarView();
++  return location_bar && aux_address_row_ &&
++                 aux_address_row_->Contains(location_bar)
++             ? location_bar
++             : nullptr;
++}
+ 
+-  views::View* const content_parent =
+-      content_area_view_ ? content_area_view_.get() : this;
+-  std::optional<size_t> separator_index =
+-      content_parent->GetIndexOf(top_button_separator_);
+-  CHECK(separator_index.has_value());
+-  content_parent->AddChildViewAt(std::move(view), separator_index.value() + 1);
++bool VerticalTabStripRegionView::AuxAddressPopupOpen() const {
++  LocationBarView* location_bar = AuxHostedLocationBar();
++  return location_bar && location_bar->GetOmniboxController() &&
++         location_bar->GetOmniboxController()->IsPopupOpen();
++}
+ 
+-  // Pre-set the animation values to the appropriate state.
++// A press in the region outside the field closes the field after the press
++// has been handled.
++void VerticalTabStripRegionView::OnAuxAppMouseDown(gfx::NativeWindow window,
++                                                   const gfx::Point& screen) {
++  if (!GetWidget() || GetWidget()->GetNativeWindow() != window || !IsDrawn()) {
++    return;
++  }
++  gfx::Point point = screen;
++  views::View::ConvertPointFromScreen(this, &point);
++  LocationBarView* location_bar = AuxHostedLocationBar();
++  if (!location_bar || !HitTestPoint(point)) {
++    return;
++  }
++  gfx::Point in_field = screen;
++  views::View::ConvertPointFromScreen(location_bar, &in_field);
++  if (location_bar->HitTestPoint(in_field)) {
++    return;
++  }
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](base::WeakPtr<VerticalTabStripRegionView> view) {
++                       if (view) {
++                         view->DismissAuxAddressField(nullptr);
++                       }
++                     },
++                     aux_preview_weak_factory_.GetWeakPtr()));
++}
++
++// Closes the address field and drops what was typed, unless the press was in
++// the field or the popup is holding itself open.
++void VerticalTabStripRegionView::DismissAuxAddressField(views::View* target) {
++  LocationBarView* location_bar = AuxHostedLocationBar();
++  if (!location_bar || (target && location_bar->Contains(target))) {
++    return;
++  }
++  OmniboxController* controller = location_bar->GetOmniboxController();
++  if (!controller) {
++    return;
++  }
++  views::FocusManager* focus_manager = GetFocusManager();
++  const bool focused =
++      focus_manager && location_bar->Contains(focus_manager->GetFocusedView());
++  if (!controller->IsPopupOpen() && !focused) {
++    return;
++  }
++  if (OmniboxPopupView* popup = location_bar->GetOmniboxPopupView();
++      popup && popup->popup_host() && popup->popup_host()->IsClosePrevented()) {
++    return;
++  }
++  location_bar->Revert();
++  controller->StopAutocomplete(/*clear_result=*/true);
++  if (!focused) {
++    return;
++  }
++  if (content::WebContents* contents = browser_view()->GetActiveWebContents()) {
++    contents->Focus();
++  } else {
++    focus_manager->ClearFocus();
++  }
++}
++
++// Focus leaving the field for another view stops its suggestions. Focus that
++// goes nowhere, or a popup holding itself open, leaves them, so Tab to search
++// keeps its keyword.
++void VerticalTabStripRegionView::OnAuxFocusChanged(views::View* focused_before,
++                                                   views::View* focused_now) {
++  UpdateAuxWindowControls();
++  LocationBarView* location_bar = AuxHostedLocationBar();
++  if (!location_bar || !focused_before || !focused_now ||
++      !location_bar->Contains(focused_before) ||
++      location_bar->Contains(focused_now) || !AuxAddressPopupOpen()) {
++    return;
++  }
++  if (OmniboxPopupView* popup = location_bar->GetOmniboxPopupView();
++      popup && popup->popup_host() && popup->popup_host()->IsClosePrevented()) {
++    return;
++  }
++  location_bar->GetOmniboxController()->StopAutocomplete(/*clear_result=*/true);
++}
++
++bool VerticalTabStripRegionView::CanRebindForAuxProfileSwitch(
++    Profile* target) const {
++  return pinned_tab_entries_ && bottom_button_container_ && target &&
++         target->GetPrefs()->FindPreference(aux::kPinnedTabEntriesPref) &&
++         aux_sidebar_ && resize_area_ && !resize_area_->is_resizing() &&
++         aux_sidebar_->CanRebindForAuxProfileSwitch(target);
++}
++
++uint64_t VerticalTabStripRegionView::BeginAuxProfileSwitch(Profile* target) {
++  CHECK(CanRebindForAuxProfileSwitch(target));
++  EndAuxSpaceCreation();
++  aux_empty_pinned_drop_active_ = false;
++  RefreshAuxPinnedPresentation();
++  pinned_tab_entries_->PauseForProfileSwitch();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bottom_button_container_->PauseForAuxProfileSwitch();
++#endif
++  const auto generation = aux_sidebar_->BeginAuxProfileSwitch(target);
++  pinned_profile_switch_generation_ = generation;
++  return generation;
++}
++
++void VerticalTabStripRegionView::RebindAuxProfileSwitch() {
++  aux_sidebar_->RebindAuxProfileSwitch();
++}
++
++void VerticalTabStripRegionView::EndAuxProfileSwitch(uint64_t generation) {
++  CHECK(pinned_profile_switch_generation_ == generation);
++  if (pinned_profile_switch_generation_ == generation) {
++    pinned_profile_switch_generation_.reset();
++    pinned_tab_entries_->RebindAfterProfileSwitch();
++    aux_sidebar_->EndAuxProfileSwitch(generation);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    bottom_button_container_->RebindAfterAuxProfileSwitch();
++#endif
++    if (aux_profile_header_) {
++      aux_profile_header_->RefreshNow();
++    }
++  }
++}
++
++views::View*
++VerticalTabStripRegionView::GetPinnedTabEntriesViewForAuxProfilePreview() {
++  return pinned_tab_entries_;
++}
++
++std::array<views::View*, 5>
++VerticalTabStripRegionView::GetAuxProfilePreviewSurfaces() const {
++  auto* strip = tab_strip_view();
++  return {aux_pins_host_.get(),
++          strip ? strip->GetPinnedTabsContainer() : nullptr, aux_sidebar_.get(),
++          bottom_button_container_.get(), gemini_button_.get()};
++}
++
++views::View* VerticalTabStripRegionView::GetAuxProfilePreviewTopBoundary()
++    const {
++  return top_button_container_;
++}
++
++bool VerticalTabStripRegionView::BeginAuxProfilePreview(
++    const base::FilePath& target,
++    int direction) {
++  if (!tab_strip_view() || !browser_view() || !browser_view()->browser()) {
++    return false;
++  }
++  EndAuxSpaceCreation();
++  if (!aux_profile_preview_owner_) {
++    aux_profile_preview_owner_ =
++        std::make_unique<aux::ProfilePreviewRegionOwner>(
++            *browser_view()->browser(), *this);
++  }
++  return aux_profile_preview_owner_->Begin(target, direction);
++}
++
++void VerticalTabStripRegionView::UpdateAuxProfilePreview(float progress) {
++  if (aux_profile_preview_owner_) {
++    aux_profile_preview_owner_->Update(progress);
++  }
++}
++
++void VerticalTabStripRegionView::OnAuxProfilePreviewFrame() {
++  if (aux_profile_preview_owner_) {
++    aux_profile_preview_owner_->OnPreviewFrame();
++  }
++}
++
++bool VerticalTabStripRegionView::CommitAuxProfilePreview(
++    base::OnceCallback<void(Browser*)> completion) {
++  return aux_profile_preview_owner_ &&
++         aux_profile_preview_owner_->Commit(std::move(completion));
++}
++
++void VerticalTabStripRegionView::CancelAuxProfilePreview() {
++  if (aux_profile_preview_owner_) {
++    aux_profile_preview_owner_->Cancel();
++  }
++}
++
++void VerticalTabStripRegionView::SetAuxSidebarMode(aux::SidebarMode mode) {
++  const bool auto_hide = mode == aux::SidebarMode::kAutoHide;
++  state_controller_->SetExpandOnHoverEnabled(auto_hide);
++  state_controller_->RequestCollapse(auto_hide);
++}
++
++// Holds the sidebar open while the navigation buttons are placed in it,
++// unless something forces it closed or there is no strip yet.
++void VerticalTabStripRegionView::SetAuxNavigationPlacementHold(bool held) {
++  const bool changed = aux_navigation_placement_hold_ != held;
++  aux_navigation_placement_hold_ = held;
++  const auto alive = aux_preview_weak_factory_.GetWeakPtr();
++  if (aux_profile_preview_admission_) {
++    aux_profile_preview_admission_->SetNavigationRetention(
++        held && force_collapse_lock_count_ == 0 && GetWidget() &&
++        tab_strip_view());
++    if (!alive) {
++      return;
++    }
++  }
++  if (changed) {
++    UpdateExpandOnHoverState();
++  }
++}
++
++void VerticalTabStripRegionView::
++    ClearAuxNavigationPlacementHoldWithoutLayout() {
++  aux_navigation_placement_hold_ = false;
++  if (aux_profile_preview_admission_) {
++    aux_profile_preview_admission_->ClearNavigationRetentionWithoutLayout();
++  }
++}
++
++aux::FramePresentationInputs
++VerticalTabStripRegionView::GetAuxFramePresentationInputs() const {
++  aux::FramePresentationInputs inputs;
++  inputs.sidebar_collapsed = state_controller_->IsCollapsed();
++  inputs.hover_revealed =
++      is_expanded_on_hover_ || (aux_profile_preview_admission_ &&
++                                aux_profile_preview_admission_->retained());
++  inputs.transition_active = IsAnimatingSize();
++  inputs.sidebar_has_focus =
++      GetFocusManager() && Contains(GetFocusManager()->GetFocusedView());
++  inputs.menu_open = keep_current_state_lock_count_ > 0 ||
++                     keep_expanded_lock_count_ > 0 || !!omnibox_open_lock_;
++  inputs.drag_active = !!link_drag_lock_ || aux_empty_pinned_drop_active_ ||
++                       state_controller_->IsResizing();
++  return inputs;
++}
++
++bool VerticalTabStripRegionView::RefreshAuxPinnedPresentation() {
++  auto* strip = tab_strip_view();
++  if (!strip || !strip->GetPinnedTabsContainer() ||
++      !aux_profile_preview_admission_) {
++    return false;
++  }
++  auto& pinned = *strip->GetPinnedTabsContainer();
++  const auto presentation = aux::CalculateAuxPinnedPresentation(
++      *tab_strip_model(), pinned, pinned_tab_entries_,
++      aux::AuxOrganizationWindowController::FromBrowser(
++          browser_view()->browser()),
++      *aux_profile_preview_admission_, width(), aux_empty_pinned_drop_active_);
++  if (aux_pinned_presentation_ == presentation &&
++      aux_pinned_presentation_container_ == &pinned) {
++    return false;
++  }
++  aux_pinned_presentation_ = presentation;
++  aux_pinned_presentation_container_ = &pinned;
++  aux::ApplyAuxPinnedPresentation(pinned, presentation);
++  return true;
++}
++
++std::unique_ptr<ExpandOnHoverLock>
++VerticalTabStripRegionView::AcquireDragExpansionLock() {
++  return GetExpandOnHoverLock(ExpandOnHoverLockType::kKeepExpanded);
++}
++
++void VerticalTabStripRegionView::SavedPinConversionCompleted() {
++  aux_sidebar_->QueueProjectionRefresh();
++  RefreshAuxPinnedPresentation();
++  InvalidateLayout();
++}
++
++void VerticalTabStripRegionView::BookmarkConversionCompleted() {
++  RefreshAuxPinnedPresentation();
++  InvalidateLayout();
++}
++
++void VerticalTabStripRegionView::AddTabStripView(
++    std::unique_ptr<views::View> view) {
++  view->SetProperty(views::kMarginsKey, gfx::Insets::TLBR(4, 0, 5, 0));
++  AddChildView(std::move(view));
+   auto* const animation_controller =
+       BrowserAnimationController::From(browser_view()->browser());
+   animation_controller->Reset(TabStripAnimations::kVerticalTabStrip,
+                               target_collapse_state_.collapsed
+                                   ? TabStripAnimations::kCollapse
+                                   : TabStripAnimations::kExpand);
+-
+   on_animation_update_subscription_ = animation_controller->Subscribe(
+       TabStripAnimations::kVerticalTabStrip,
+       base::BindRepeating(&VerticalTabStripRegionView::OnAnimationProgressed,
+                           base::Unretained(this)));
+-
+   expand_on_hover_enabled_changed_subscription_ =
+       state_controller_->RegisterOnExpandOnHoverEnabledChanged(
+           base::BindRepeating(
+               &VerticalTabStripRegionView::OnExpandOnHoverEnabledChanged,
+               base::Unretained(this)));
+-
++  aux_sidebar_->Mount(*tab_strip_view());
+   OnCollapseStateChanged(state_controller_->GetCollapseState());
++  InitializeAuxProfilePreview();
+ }
+ 
++// Drops everything tied to the strip: the empty pins drop, the placement hold,
++// the profile preview and the footer's held geometry.
+ std::unique_ptr<views::View> VerticalTabStripRegionView::RemoveTabStripView(
+     views::View* view) {
++  aux_empty_pinned_drop_active_ = false;
++  ClearAuxNavigationPlacementHoldWithoutLayout();
++  aux_sidebar_->Unmount();
++  RetireAuxProfilePreviewInput();
++  aux_profile_preview_owner_.reset();
++  ReleaseAuxProfileHeaderGeometry();
+   on_animation_update_subscription_.reset();
+   expand_on_hover_enabled_changed_subscription_.reset();
+   omnibox_tab_helper_observation_.Reset();
+@@ -913,18 +2161,22 @@ std::unique_ptr<views::View> VerticalTabStripRegionView::RemoveTabStripView(
+ 
+ void VerticalTabStripRegionView::OnCollapseStateChanged(
+     tabs::VerticalTabStripCollapseState state) {
+-  // Apply padding immediately at the start of the animation by including
+-  // the collapsing state.
++  if (aux_profile_preview_admission_) {
++    ApplyRetainedLayout();
++    return;
++  }
+   bool collapsed = state != tabs::VerticalTabStripCollapseState::kExpanded;
+-
+   resize_area_->SetVisible(ShouldShowResizeArea());
+-
++  if (aux_resize_edge_) {
++    aux_resize_edge_->SetVisible(resize_area_->GetVisible());
++  }
+   resize_area_width_ = collapsed ? kCollapsedResizeAreaWidth : kResizeAreaWidth;
+-
++  aux_sidebar_->ApplyPresentation();
++  top_button_separator_->SetVisible(collapsed);
++  bottom_button_container_->SetVisible(collapsed);
+   if (tab_strip_view()) {
+     tab_strip_view()->SetCollapsedState(collapsed);
+   }
+-
+   if ((state == tabs::VerticalTabStripCollapseState::kCollapsing) ||
+       (state == tabs::VerticalTabStripCollapseState::kExpanded &&
+        IsAnimatingSize())) {
+@@ -932,7 +2184,6 @@ void VerticalTabStripRegionView::OnCollapseStateChanged(
+         uncollapsed_width() -
+         2 * GetLayoutConstant(
+                 LayoutConstant::kVerticalTabStripHorizontalPadding));
+-
+     if (!will_wrap) {
+       if (views::LabelButton* label_button =
+               top_button_container_->GetCollapseButton()) {
+@@ -941,7 +2192,6 @@ void VerticalTabStripRegionView::OnCollapseStateChanged(
+       }
+     }
+   }
+-
+   if (state == tabs::VerticalTabStripCollapseState::kExpanded ||
+       state == tabs::VerticalTabStripCollapseState::kCollapsed) {
+     UpdateExpandOnHoverState();
+@@ -955,18 +2205,22 @@ bool VerticalTabStripRegionView::IsCollapseButtonHovered() const {
+       .value_or(false);
+ }
+ 
++// Tabs dragged anywhere from the top of the list to the footer land in the
++// list.
+ gfx::Rect VerticalTabStripRegionView::GetTabStripDraggableBounds() const {
+-  // Tabs should be draggable from the top of the tab strip to the bottom of the
+-  // tab strip's max size, saving space for the bottom button container and
+-  // padding.
+-  gfx::Rect tab_strip_draggable_bounds = tab_strip_view()->GetBoundsInScreen();
+-  tab_strip_draggable_bounds.set_height(
+-      GetBoundsInScreen().bottom() -
+-      bottom_button_container_->GetMinimumSize().height() -
+-      GetLayoutConstant(
+-          LayoutConstant::kVerticalTabStripUncollapsedVerticalPadding) -
+-      tab_strip_draggable_bounds.y());
+-  return tab_strip_draggable_bounds;
++  auto bounds = aux_sidebar_->GetBoundsInScreen();
++  if (auto* strip = tab_strip_view()) {
++    if (auto* pinned = strip->GetPinnedTabsContainer();
++        pinned && pinned->GetVisible()) {
++      bounds.Union(pinned->GetBoundsInScreen());
++    }
++  }
++  const int bottom = aux_profile_header_ && aux_profile_header_->GetVisible()
++                         ? aux_profile_header_->GetBoundsInScreen().y()
++                         : GetBoundsInScreen().bottom();
++  bounds.set_height(
++      std::max(0, static_cast<int>(base::ClampSub(bottom, bounds.y()))));
++  return bounds;
+ }
+ 
+ bool VerticalTabStripRegionView::ShouldShowResizeArea() const {
+@@ -983,6 +2237,9 @@ bool VerticalTabStripRegionView::ShouldShowResizeArea() const {
+ 
+ void VerticalTabStripRegionView::OnExpandOnHoverEnabledChanged(bool enabled) {
+   resize_area_->SetVisible(ShouldShowResizeArea());
++  if (aux_resize_edge_) {
++    aux_resize_edge_->SetVisible(resize_area_->GetVisible());
++  }
+   UpdateExpandOnHoverState();
+ }
+ 
+@@ -993,89 +2250,127 @@ void VerticalTabStripRegionView::HandlePaintAsActiveChanged() {
+     paint_as_active_timer_.Start(
+         FROM_HERE, kPaintAsActiveDebounceDelay,
+         base::BindOnce(&VerticalTabStripRegionView::UpdateExpandOnHoverState,
+-                       base::Unretained(this), /*hovered=*/std::nullopt));
++                       base::Unretained(this), std::nullopt));
+     return;
+   }
+-
+   paint_as_active_timer_.Stop();
+-  UpdateExpandOnHoverState(/*hovered=*/std::nullopt);
++  UpdateExpandOnHoverState(std::nullopt);
++}
++
++void VerticalTabStripRegionView::InstallAuxProfilePreviewAdmission(
++    std::unique_ptr<aux::ProfilePreviewAdmission> admission) {
++  CHECK(admission);
++  CHECK(!aux_profile_preview_admission_);
++  aux_profile_preview_admission_ = std::move(admission);
++  aux_profile_preview_retention_ =
++      std::make_unique<aux::ProfilePreviewRetention>(
++          *browser_view()->browser(), *this, *aux_profile_preview_admission_,
++          base::BindRepeating(
++              [](VerticalTabStripRegionView* region) {
++                return region->force_collapse_lock_count_ > 0;
++              },
++              base::Unretained(this)));
++  if (GetWidget()) {
++    aux_profile_preview_retention_->AttachToWidget();
++  }
++}
++
++aux::ProfilePreviewAdmission*
++VerticalTabStripRegionView::GetAuxProfilePreviewAdmission() const {
++  return aux_profile_preview_admission_.get();
++}
++
++aux::ProfilePreviewRetention*
++VerticalTabStripRegionView::GetAuxProfilePreviewRetention() const {
++  return aux_profile_preview_retention_.get();
+ }
+ 
+ void VerticalTabStripRegionView::UpdateExpandOnHoverState(
+     std::optional<bool> hovered) {
+-  // If not collapsed, then we shouldn't be in or entering the expand on hover
+-  // state.
+   if (!state_controller_->ShouldDisplayVerticalTabs() ||
+       !state_controller_->IsCollapsed()) {
+     ResetExpandOnHoverTimers();
+     is_expanded_on_hover_ = false;
++    if (aux_profile_preview_admission_) {
++      aux_profile_preview_admission_->ResetHoverWithoutLayout();
++    }
+     return;
+   }
+-
+   if (suppress_expand_on_hover_ && !IsCollapseButtonHovered()) {
+     suppress_expand_on_hover_ = false;
+   }
+-
+-  // If the force collapse lock is held, collapse the tab strip.
+   if (force_collapse_lock_count_ > 0) {
++    if (aux_profile_preview_admission_) {
++      aux_profile_preview_admission_->ForceCollapseRetention();
++      return;
++    }
+     if (is_expanded_on_hover_) {
+-      AnimateExpandOnHover(/*expand=*/false);
++      AnimateExpandOnHover(false);
+     }
+     return;
+   }
+-
+-  // If the current state lock is held, reset the timers and wait.
+   if (keep_current_state_lock_count_ > 0) {
+     ResetExpandOnHoverTimers();
+     return;
+   }
+-
+-  // If the keep expanded lock is held, expand the tab strip.
+-  if (keep_expanded_lock_count_ > 0) {
++  if (KeepExpandedLocked()) {
+     if (!is_expanded_on_hover_) {
+-      AnimateExpandOnHover(/*expand=*/true);
++      AnimateExpandOnHover(true);
+     }
+     return;
+   }
+-
+-  // If the window becomes inactive, then we should not enter the expand on
+-  // hover state or exit it if already expanded. We evaluate this after the
+-  // locks because IsFrameActive can also return false when a WebUI bubble is
+-  // open.
+   if (GetWidget() && !GetWidget()->ShouldPaintAsActive()) {
+     if (is_expanded_on_hover_ && !paint_as_active_timer_.IsRunning()) {
+-      AnimateExpandOnHover(/*expand=*/false);
++      AnimateExpandOnHover(false);
+     } else {
+       ResetExpandOnHoverTimers();
+     }
+     return;
+   }
+-
++  const bool pointer_inside =
++      hovered.value_or(IsMouseHovered()) || RetainedPointerInside();
++  const bool retained = aux_profile_preview_admission_ &&
++                        aux_profile_preview_admission_->retained();
++  const bool retained_should_show =
++      retained &&
++      (aux_profile_preview_admission_->browser_retention() ||
++       aux_profile_preview_admission_->edge_retention() || pointer_inside);
++  const bool focus_should_show =
++      GetFocusManager() && Contains(GetFocusManager()->GetFocusedView());
+   const bool should_expand =
+-      !suppress_expand_on_hover_ &&
+-      state_controller_->IsExpandOnHoverEnabled() &&
+-      (hovered.value_or(IsMouseHovered()) ||
+-       (GetFocusManager() && Contains(GetFocusManager()->GetFocusedView())));
+-
++      retained_should_show || (!suppress_expand_on_hover_ &&
++                               state_controller_->IsExpandOnHoverEnabled() &&
++                               (pointer_inside || focus_should_show));
++  if (pointer_inside && retained) {
++    expand_on_hover_timer_.Stop();
++  }
+   if (!should_expand) {
++    if (retained) {
++      views::ViewTracker alive(this);
++      alive.SetTrackEntireViewHierarchy(true);
++      aux_profile_preview_admission_->ReleaseIdleRetention(pointer_inside);
++      if (!alive.view()) {
++        return;
++      }
++    }
+     if (is_expanded_on_hover_ && keep_current_state_lock_count_ == 0) {
+-      AnimateExpandOnHover(/*expand=*/false);
++      AnimateExpandOnHover(false);
+     } else {
+       ResetExpandOnHoverTimers();
+     }
+     return;
+   }
+-
+-  // If the region is already expanded, do nothing.
+   if (is_expanded_on_hover_) {
+     return;
+   }
+-
+   if (!hover_card_animation_lock_) {
+     hover_card_animation_lock_ =
+         hover_card_controller()->GetHoverCardHideLock();
+   }
+-
++  if (retained_should_show) {
++    AnimateExpandOnHover(true);
++    return;
++  }
+   CalculateMouseVelocityForExpandOnHover();
+ }
+ 
+@@ -1084,20 +2379,16 @@ void VerticalTabStripRegionView::OnMouseVelocityHeuristicInterval() {
+       state_controller_->IsExpandOnHoverEnabled() &&
+       (IsMouseHovered() ||
+        (GetFocusManager() && Contains(GetFocusManager()->GetFocusedView())));
+-
+   if (!should_expand || is_expanded_on_hover_) {
+     ResetExpandOnHoverTimers();
+     return;
+   }
+-
+   CalculateMouseVelocityForExpandOnHover();
+ }
+ 
+ void VerticalTabStripRegionView::CalculateMouseVelocityForExpandOnHover() {
+   gfx::Point current_point = display::Screen::Get()->GetCursorScreenPoint();
+   ConvertPointFromScreen(this, &current_point);
+-
+-  // If this is the first mouse event within the region, initialize values.
+   if (!time_at_expand_on_hover_timer_start_.has_value()) {
+     point_at_expand_on_hover_timer_start_ = current_point;
+     time_at_expand_on_hover_timer_start_ = base::TimeTicks::Now();
+@@ -1109,27 +2400,15 @@ void VerticalTabStripRegionView::CalculateMouseVelocityForExpandOnHover() {
+             base::Unretained(this)));
+     return;
+   }
+-
+-  // Reset the timer so it will trigger if a mouse event isn't received in the
+-  // specified interval.
+   expand_on_hover_heuristic_timer_.Reset();
+-
+-  // Increment the number of samples received.
+   expand_on_hover_heuristic_samples_ += 1;
+-
+   const int dx = std::abs(current_point.x() -
+                           (*point_at_expand_on_hover_timer_start_).x());
+   const base::TimeDelta dt =
+       base::TimeTicks::Now() - *time_at_expand_on_hover_timer_start_;
+-
+-  // Wait a minimum amount of time before potentially expanding. This also
+-  // avoids divide by zero errors because this param is at least 0.
+   if (dt <= kVerticalTabsExpandOnHoverVelocityHeuristicDelay) {
+     return;
+   }
+-
+-  // If the mouse is close to the inside edge, wait longer till the mouse is
+-  // more fully inside the tab strip.
+   const int distance_from_inside_edge =
+       std::abs(current_point.x() - GetContentsBounds().right());
+   if (dt <= kVerticalTabsExpandOnHoverVelocityHeuristicEdgeDelay &&
+@@ -1138,28 +2417,54 @@ void VerticalTabStripRegionView::CalculateMouseVelocityForExpandOnHover() {
+               LayoutConstant::kVerticalTabStripHorizontalPadding)) {
+     return;
+   }
+-
+   if (expand_on_hover_heuristic_samples_ >=
+           kVerticalTabsExpandOnHoverVelocityHeuristicMinSamples &&
+       static_cast<double>(dx) / dt.InMilliseconds() <
+           kVerticalTabsExpandOnHoverVelocityHeuristicThreshold) {
+-    AnimateExpandOnHover(/*expand=*/true);
++    AnimateExpandOnHover(true);
+   }
+ }
+ 
+ void VerticalTabStripRegionView::ResetExpandOnHoverTimers() {
+   hover_card_animation_lock_.reset();
+-
+   expand_on_hover_heuristic_timer_.Stop();
+   time_at_expand_on_hover_timer_start_ = std::nullopt;
+   point_at_expand_on_hover_timer_start_ = std::nullopt;
+   expand_on_hover_heuristic_samples_ = 0;
+ }
+ 
++void VerticalTabStripRegionView::ApplyAuxProfileHoverExpansion(bool expanded) {
++  is_expanded_on_hover_ = expanded;
++  ResetExpandOnHoverTimers();
++  if (expanded) {
++    expand_on_hover_start_time_ = base::TimeTicks::Now();
++    base::RecordAction(
++        base::UserMetricsAction("VerticalTabs_ExpandOnHover_Show"));
++  } else {
++    if (expand_on_hover_start_time_.has_value()) {
++      base::UmaHistogramLongTimes(
++          "Tabs.VerticalTabs.ExpandOnHover.ShowDuration",
++          base::TimeTicks::Now() - expand_on_hover_start_time_.value());
++      expand_on_hover_start_time_.reset();
++    }
++    base::RecordAction(
++        base::UserMetricsAction("VerticalTabs_ExpandOnHover_Hide"));
++  }
++  InvalidateLayout();
++  browser_view()->InvalidateLayout();
++  BrowserAnimationController::From(browser_view()->browser())
++      ->Start(TabStripAnimations::kVerticalTabStrip,
++              expanded ? TabStripAnimations::kExpandOnHover
++                       : TabStripAnimations::kCollapseOnHover);
++}
++
+ void VerticalTabStripRegionView::AnimateExpandOnHover(bool expand) {
++  if (aux_profile_preview_admission_) {
++    aux_profile_preview_admission_->SetHoverExpanded(expand);
++    return;
++  }
+   is_expanded_on_hover_ = expand;
+   ResetExpandOnHoverTimers();
+-
+   if (expand) {
+     expand_on_hover_start_time_ = base::TimeTicks::Now();
+     base::RecordAction(
+@@ -1174,7 +2479,6 @@ void VerticalTabStripRegionView::AnimateExpandOnHover(bool expand) {
+     base::RecordAction(
+         base::UserMetricsAction("VerticalTabs_ExpandOnHover_Hide"));
+   }
+-
+   BrowserAnimationController::From(browser_view()->browser())
+       ->Start(TabStripAnimations::kVerticalTabStrip,
+               expand ? TabStripAnimations::kExpandOnHover
+@@ -1237,8 +2541,10 @@ void VerticalTabStripRegionView::UnregisterExpandOnHoverLock(
+ void VerticalTabStripRegionView::OnOmniboxPopupVisibilityChanged(bool is_open) {
+   if (is_open) {
+     if (!omnibox_open_lock_) {
+-      omnibox_open_lock_ =
+-          GetExpandOnHoverLock(ExpandOnHoverLockType::kForceCollapse);
++      const auto* toolbar = browser_view()->toolbar();
++      omnibox_open_lock_ = GetExpandOnHoverLock(
++          toolbar && Contains(toolbar) ? ExpandOnHoverLockType::kKeepExpanded
++                                       : ExpandOnHoverLockType::kForceCollapse);
+       UpdateExpandOnHoverState();
+     }
+   } else {
+@@ -1251,7 +2557,6 @@ void VerticalTabStripRegionView::OnActiveTabChanged(
+   BaseTabStripRegionView::OnActiveTabChanged(active_tab);
+   omnibox_tab_helper_observation_.Reset();
+   OnOmniboxPopupVisibilityChanged(false);
+-
+   if (active_tab) {
+     OmniboxTabHelper* const tab_helper =
+         OmniboxTabHelper::FromWebContents(active_tab->GetContents());
+@@ -1261,5 +2566,457 @@ void VerticalTabStripRegionView::OnActiveTabChanged(
+   }
+ }
+ 
++void VerticalTabStripRegionView::StopSharedHoverTimer() {
++  expand_on_hover_timer_.Stop();
++}
++
++bool VerticalTabStripRegionView::SharedHoverTimerIsRunning() const {
++  return expand_on_hover_timer_.IsRunning();
++}
++
++void VerticalTabStripRegionView::StartSharedHoverTimer(
++    base::TimeDelta delay,
++    base::OnceClosure callback) {
++  expand_on_hover_timer_.Start(FROM_HERE, delay, std::move(callback));
++}
++
++bool VerticalTabStripRegionView::RetainedPointerInside() const {
++  return aux_profile_preview_retention_ &&
++         aux_profile_preview_retention_->RetainedPointerInside();
++}
++
++gfx::NativeWindow VerticalTabStripRegionView::RetentionWindow() const {
++  return GetWidget()->GetNativeWindow();
++}
++
++// Kept open by the navigation hold, a keep-expanded lock, a keep-state lock
++// while open, or focus inside. A force-collapse lock wins.
++bool VerticalTabStripRegionView::KeepExpandedLocked() const {
++  if (force_collapse_lock_count_ > 0) {
++    return false;
++  }
++  return aux_navigation_placement_hold_ || keep_expanded_lock_count_ > 0 ||
++         (keep_current_state_lock_count_ > 0 &&
++          (is_expanded_on_hover_ ||
++           (aux_profile_preview_admission_ &&
++            aux_profile_preview_admission_->retained()))) ||
++         (GetFocusManager() && Contains(GetFocusManager()->GetFocusedView()));
++}
++
++void VerticalTabStripRegionView::UpdateExpandOnHover(
++    std::optional<bool> hovered) {
++  UpdateExpandOnHoverState(hovered);
++}
++
++void VerticalTabStripRegionView::RetentionAcquired() {
++  top_button_container_->SetToolbarHeightForLayout(0);
++  top_button_container_->SetCaptionButtonWidthForLayout(0);
++  top_button_container_->SetIsExitingExpandOnHoverForLayout(false);
++  top_button_container_->SetAuxProfilePreviewPresentation(
++      aux_profile_preview_admission_->VisuallyCollapsed(), true);
++}
++
++void VerticalTabStripRegionView::SetAuxProfilePreviewPinnedWidth() {
++  const int target =
++      aux_profile_preview_admission_->retained()
++          ? std::max(aux::frame_metrics::kRetainedSidebarMinWidth,
++                     uncollapsed_width())
++          : uncollapsed_width();
++  const auto* margins = aux_pins_host_->GetProperty(views::kMarginsKey);
++  pinned_tab_entries_->SetLayoutWidthOverride(
++      std::max(0, target - (margins ? margins->width() : 0)));
++}
++
++void VerticalTabStripRegionView::HoverExpandedChanged(bool expanded) {
++  SetAuxProfilePreviewPinnedWidth();
++  ApplyAuxProfileHoverExpansion(expanded);
++  ApplyRetainedLayout();
++}
++
++// The window buttons hide over a collapsed sidebar and move with it when it
++// floats.
++void VerticalTabStripRegionView::UpdateAuxWindowControls() {
++#if BUILDFLAG(IS_MAC)
++  auto* widget = GetWidget();
++  const auto* admission = aux_profile_preview_admission_.get();
++  if (!widget || !admission) {
++    return;
++  }
++  const bool hosted =
++      !widget->IsFullscreen() && browser_view()->IsAuxSidebarNavigationHosted();
++  const bool hidden = state_controller_->IsCollapsed() &&
++                      !admission->hover_expanded() && hosted;
++  const bool floating = state_controller_->IsCollapsed() && hosted &&
++                        (admission->hover_expanded() || admission->retained());
++  if (std::exchange(aux_window_controls_floating_, floating) != floating &&
++      !hidden) {
++    aux::frame_metrics::RelayoutWindowControls(*widget);
++    InvalidateLayout();
++  }
++  if (std::exchange(aux_window_controls_hidden_, hidden) == hidden) {
++    return;
++  }
++  aux::frame_metrics::SetWindowControlsHidden(
++      *widget, hidden,
++      gfx::Animation::ShouldRenderRichAnimation() &&
++              !gfx::Animation::PrefersReducedMotion()
++          ? kAuxWindowControlsFade
++          : base::TimeDelta());
++#endif
++}
++
++void VerticalTabStripRegionView::HoldAuxProfileHeaderGeometry() {
++  if (!aux_profile_header_ || aux_profile_header_holding_) {
++    return;
++  }
++  aux_profile_header_holding_ = true;
++  auto* header = aux_profile_header_.get();
++  auto* profile = header->profile_button();
++  auto* pager = header->pager();
++  auto* search = header->search_button();
++  if (header->parent() != this || !header->GetVisible() ||
++      header->bounds().IsEmpty() || profile->parent() != header ||
++      !profile->GetVisible() || profile->bounds().IsEmpty() ||
++      search->parent() != header ||
++      (search->GetVisible() && search->bounds().IsEmpty()) ||
++      pager->parent() != header ||
++      (pager->GetVisible() && pager->bounds().IsEmpty())) {
++    return;
++  }
++  aux_profile_header_held_bounds_ = header->bounds();
++  aux_profile_pager_held_visibility_ = pager->GetVisible();
++  header->SetHeldChildBounds(
++      aux::VerticalTabSidebarProfileHeader::HeldChildBounds{
++          profile->bounds(), pager->bounds(), search->bounds(),
++          header->new_menu_button()->bounds()});
++}
++
++void VerticalTabStripRegionView::ReleaseAuxProfileHeaderGeometry() {
++  aux_profile_header_holding_ = false;
++  aux_profile_header_held_bounds_.reset();
++  aux_profile_pager_held_visibility_.reset();
++  if (aux_profile_header_) {
++    aux_profile_header_->SetHeldChildBounds(std::nullopt);
++  }
++}
++
++void VerticalTabStripRegionView::StartCollapseMotion(bool collapsed) {
++  BrowserAnimationController::From(browser_view()->browser())
++      ->Start(TabStripAnimations::kVerticalTabStrip,
++              collapsed ? TabStripAnimations::kCollapse
++                        : TabStripAnimations::kExpand);
++}
++
++void VerticalTabStripRegionView::ClearFrameAnimation() {
++  BrowserAnimationController::From(browser_view()->browser())
++      ->Clear(TabStripAnimations::kVerticalTabStrip);
++}
++
++void VerticalTabStripRegionView::CollapseTransitionStarted() {
++  if (tab_strip_view()) {
++    tab_strip_view()->SetIsAnimatingSize(true);
++  }
++  SetAuxProfilePreviewPinnedWidth();
++  HoldAuxProfileHeaderGeometry();
++}
++
++void VerticalTabStripRegionView::CollapseTransitionProgressed() {
++  if (tab_strip_view()) {
++    tab_strip_view()->SetIsAnimatingSize(true);
++  }
++  ApplyRetainedLayout();
++}
++
++void VerticalTabStripRegionView::CollapseTransitionSettled(bool completed) {
++  if (tab_strip_view()) {
++    tab_strip_view()->SetIsAnimatingSize(false);
++  }
++  pinned_tab_entries_->SetLayoutWidthOverride(std::nullopt);
++  ReleaseAuxProfileHeaderGeometry();
++  ApplyRetainedLayout();
++  if (completed) {
++    views::ElementTrackerViews::GetInstance()->NotifyCustomEvent(
++        kAnimationCompletedEvent, this);
++  }
++}
++
++void VerticalTabStripRegionView::CollapseStateChanged(bool collapsed) {
++  auto alive = aux_preview_weak_factory_.GetWeakPtr();
++  if (update_state_controller_collapsed_callback_) {
++    update_state_controller_collapsed_callback_.Run(collapsed);
++  }
++  if (alive) {
++    ApplyRetainedLayout();
++  }
++}
++
++// Applies the compact or full presentation for the admission's state. The
++// region clips while it collapses or expands, and while pages slide.
++void VerticalTabStripRegionView::ApplyRetainedLayout() {
++  const auto* admission = aux_profile_preview_admission_.get();
++  if (!admission) {
++    return;
++  }
++  const bool compact = admission->VisuallyCollapsed();
++  const bool narrow = !admission->AdmitsProfilePreview(width());
++  if (compact) {
++    EndAuxSpaceCreation();
++  }
++  const bool animating =
++      admission->collapse_animating() || admission->expanding_from_collapsed();
++  layer()->SetMasksToBounds((animating && !admission->retained()) ||
++                            aux_pages_sliding_);
++  top_button_container_->SetAuxProfilePreviewPresentation(
++      compact, admission->retained());
++  pinned_tab_entries_->SetCompactPresentation(compact);
++  if (auto* live_folders = views::AsViewClass<AuxLiveFoldersSection>(
++          aux_live_folders_section_.get())) {
++    live_folders->SetCompact(compact);
++  }
++  aux_sidebar_->ApplyPresentation();
++  top_button_separator_->SetVisible(compact);
++  bottom_button_container_->SetVisible(compact);
++  resize_area_width_ = compact ? kCollapsedResizeAreaWidth : kResizeAreaWidth;
++  resize_area_->SetVisible(!target_collapse_state_.collapsed ||
++                           !state_controller_->IsExpandOnHoverEnabled() ||
++                           resize_area_->is_resizing());
++  if (aux_resize_edge_) {
++    aux_resize_edge_->SetVisible(resize_area_->GetVisible());
++  }
++  if (aux_media_player_) {
++    aux_media_player_->SetNarrow(narrow);
++  }
++  if (aux_space_pill_) {
++    aux_space_pill_->SetNarrow(narrow);
++  }
++  if (aux_profile_header_) {
++    aux_profile_header_->SetVisible(aux_profile_header_holding_ || !narrow);
++    aux_profile_header_->SetPresentation(
++        compact, std::nullopt, narrow,
++        aux_profile_header_held_bounds_ ? aux_profile_pager_held_visibility_
++                                        : std::nullopt);
++  }
++  if (tab_strip_view()) {
++    tab_strip_view()->SetCollapsedState(narrow && !animating);
++  }
++  InvalidateLayout();
++  browser_view()->InvalidateLayout();
++  UpdateAuxWindowControls();
++}
++
++// The Create a Space panel takes the list's place, in windows with Spaces.
++void VerticalTabStripRegionView::ShowAuxSpaceCreation() {
++  if (!aux_space_create_) {
++    auto* browser = browser_view() ? browser_view()->browser() : nullptr;
++    if (!browser ||
++        !aux::AuxOrganizationWindowController::FromBrowser(browser)) {
++      return;
++    }
++    const auto index = GetIndexOf(aux_sidebar_.get());
++    CHECK(index);
++    aux_space_create_ = AddChildViewAt(
++        std::make_unique<aux::AuxSpaceCreateView>(
++            *browser,
++            base::BindOnce(&VerticalTabStripRegionView::EndAuxSpaceCreation,
++                           aux_preview_weak_factory_.GetWeakPtr())),
++        *index + 1);
++    aux_space_create_->SetProperty(
++        views::kFlexBehaviorKey,
++        views::FlexSpecification(views::LayoutOrientation::kVertical,
++                                 views::MinimumFlexSizeRule::kScaleToMinimum,
++                                 views::MaximumFlexSizeRule::kUnbounded)
++            .WithWeight(1));
++    SetAuxSpaceContentReplaced(true);
++    InvalidateLayout();
++    if (aux_profile_preview_input_) {
++      if (auto* widget = GetWidget()) {
++        widget->LayoutRootViewIfNecessary();
++      }
++      aux_profile_preview_input_->HideLibrary();
++    }
++  }
++  aux_space_create_->FocusName();
++}
++
++// The region clips while the Library pages slide over it.
++void VerticalTabStripRegionView::SetAuxPagesSliding(bool sliding) {
++  aux_pages_sliding_ = sliding;
++  const auto* admission = aux_profile_preview_admission_.get();
++  const bool animating = admission && !admission->retained() &&
++                         (admission->collapse_animating() ||
++                          admission->expanding_from_collapsed());
++  layer()->SetMasksToBounds(animating || aux_pages_sliding_);
++}
++
++void VerticalTabStripRegionView::SetAuxSpaceContentReplaced(bool replaced) {
++  aux_sidebar_->SetVisible(!replaced);
++  if (aux_pane_controls_) {
++    aux_pane_controls_->SetVisible(!replaced);
++  }
++  aux_sidebar_->SetStatusMuted(replaced);
++  if (auto* pins =
++          views::AsViewClass<aux::AuxPinsSection>(aux_pins_host_.get())) {
++    pins->SetSuppressed(replaced);
++  } else {
++    aux_pins_host_->SetVisible(!replaced);
++  }
++}
++
++// Focus inside the panel goes back to the page.
++void VerticalTabStripRegionView::EndAuxSpaceCreation() {
++  if (!aux_space_create_) {
++    return;
++  }
++  const bool had_focus = aux_space_create_->Contains(
++      GetFocusManager() ? GetFocusManager()->GetFocusedView() : nullptr);
++  auto* panel = aux_space_create_.get();
++  aux_space_create_ = nullptr;
++  RemoveChildViewT(panel);
++  SetAuxSpaceContentReplaced(false);
++  InvalidateLayout();
++  if (had_focus && browser_view() &&
++      browser_view()->GetActiveContentsWebView()) {
++    browser_view()->GetActiveContentsWebView()->RequestFocus();
++  }
++}
++
++views::View* VerticalTabStripRegionView::GetAuxProfileHeaderContainer() const {
++  return aux_profile_header_;
++}
++
++std::vector<views::View*> VerticalTabStripRegionView::GetAuxSpaceContent()
++    const {
++  std::vector<views::View*> content;
++  if (aux_pins_host_) {
++    content.push_back(aux_pins_host_);
++  }
++  if (aux_pane_controls_) {
++    content.push_back(aux_pane_controls_);
++  }
++  if (aux_sidebar_) {
++    content.push_back(aux_sidebar_);
++  }
++  if (aux_space_create_) {
++    content.push_back(aux_space_create_);
++  }
++  if (aux_address_row_) {
++    content.push_back(aux_address_row_);
++  }
++  return content;
++}
++
++aux::VerticalTabSidebarProfileButton*
++VerticalTabStripRegionView::GetAuxSidebarProfileButton() const {
++  return aux_profile_header_ ? aux_profile_header_->profile_button() : nullptr;
++}
++
++aux::ProfileSearchButton*
++VerticalTabStripRegionView::GetAuxSidebarSearchButton() const {
++  return aux_profile_header_ ? aux_profile_header_->search_button() : nullptr;
++}
++
++bool VerticalTabStripRegionView::AdmitsAuxProfilePreview() const {
++  return browser_view() && browser_view()->ShouldDrawVerticalTabStrip() &&
++         aux_profile_preview_admission_ &&
++         aux_profile_preview_admission_->AdmitsProfilePreview(width()) &&
++         force_collapse_lock_count_ == 0;
++}
++
++bool VerticalTabStripRegionView::AuxProfilePreviewIdle() const {
++  return aux_profile_preview_input_ && aux_profile_preview_input_->idle();
++}
++
++bool VerticalTabStripRegionView::SelectAuxProfilePreview(
++    const base::FilePath& target) {
++  return aux_profile_preview_input_ &&
++         aux_profile_preview_input_->Select(target);
++}
++
++void VerticalTabStripRegionView::OnPaintBackground(gfx::Canvas* canvas) {
++  BaseTabStripRegionView::OnPaintBackground(canvas);
++  if (aux_space_pill_) {
++    aux_space_pill_->PaintPreview(canvas);
++  }
++}
++
++void VerticalTabStripRegionView::InitializeAuxProfilePreview() {
++  if (!aux_profile_header_ || !tab_strip_view() || aux_profile_preview_input_ ||
++      !aux_profile_preview_admission_) {
++    return;
++  }
++  auto* scroll = aux_sidebar_.get();
++  CHECK(scroll);
++  auto& browser = *browser_view()->browser();
++  if (!aux_profile_preview_owner_) {
++    aux_profile_preview_owner_ =
++        std::make_unique<aux::ProfilePreviewRegionOwner>(browser, *this);
++  }
++  aux_profile_preview_input_ = std::make_unique<aux::ProfilePreviewInput>(
++      browser, *this, *scroll, *aux_profile_preview_owner_,
++      base::BindRepeating(
++          [](base::WeakPtr<VerticalTabStripRegionView> region) {
++            return region && region->AdmitsAuxProfilePreview();
++          },
++          aux_preview_weak_factory_.GetWeakPtr()));
++  aux_profile_preview_input_->SetSpaceSwitcher(aux_space_pill_);
++  if (GetWidget()) {
++    aux_profile_preview_input_->AttachToWidget();
++  }
++  ApplyRetainedLayout();
++}
++
++void VerticalTabStripRegionView::RetireAuxProfilePreviewInput() {
++  if (aux_profile_preview_input_) {
++    aux_profile_preview_input_->DetachFromWidget();
++  }
++  aux_profile_preview_input_.reset();
++}
++
++// Saved pins first, then the pins grid (or the empty grid's drop space),
++// bookmarks above the tabs, then the tabs.
++TabDragTarget* VerticalTabStripRegionView::GetTabDragTarget(
++    const gfx::Point& point_in_screen) {
++  if (aux_sidebar_->IsPublishingProjection()) {
++    return nullptr;
++  }
++  if (!GetDragContext()) {
++    return nullptr;
++  }
++  if (auto* target =
++          aux_sidebar_->GetProvidedSavedDropTarget(point_in_screen)) {
++    return target;
++  }
++  auto* pinned = GetPinnedTabsContainer();
++  const bool empty_drop = pinned && aux::CalculateAuxEmptyPinnedDropActive(
++                                        GetDragContext(), *pinned, *this,
++                                        aux_sidebar_, point_in_screen);
++  if (empty_drop != aux_empty_pinned_drop_active_) {
++    aux_empty_pinned_drop_active_ = empty_drop;
++    RefreshAuxPinnedPresentation();
++    aux_sidebar_->InvalidateLayout();
++    aux_sidebar_->SchedulePaint();
++    InvalidateLayout();
++    SchedulePaint();
++  }
++  if (pinned &&
++      (empty_drop || pinned->GetBoundsInScreen().Contains(point_in_screen))) {
++    return &pinned->GetTabDragTarget(point_in_screen);
++  }
++  auto* bookmark_target =
++      aux_sidebar_->GetProvidedBookmarkDropTarget(point_in_screen);
++  auto* strip = tab_strip_view();
++  if (bookmark_target &&
++      (!strip || point_in_screen.y() < strip->GetBoundsInScreen().y())) {
++    return bookmark_target;
++  }
++  if (strip && GetTabStripDraggableBounds().Contains(point_in_screen)) {
++    if (auto* unpinned = strip->GetUnpinnedTabsContainer()) {
++      return &unpinned->GetTabDragTarget(point_in_screen);
++    }
++    return nullptr;
++  }
++  return bookmark_target;
++}
++
+ BEGIN_METADATA(VerticalTabStripRegionView)
+ END_METADATA

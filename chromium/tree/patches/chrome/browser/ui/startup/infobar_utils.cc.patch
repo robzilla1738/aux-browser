@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/ui/startup/infobar_utils.cc b/chrome/browser/ui/startup/infobar_utils.cc
+index 94d977bdfcc44454f27542ac3cd8d7f72055d7da..b8efce58c156b4a5d2c9de05971a1a81003fe18f 100644
+--- a/chrome/browser/ui/startup/infobar_utils.cc
++++ b/chrome/browser/ui/startup/infobar_utils.cc
+@@ -16,6 +16,7 @@
+ #include "base/rand_util.h"
+ #include "build/branding_buildflags.h"
+ #include "build/buildflag.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/infobars/browser_infobar_manager.h"
+ #include "chrome/browser/infobars/infobar_features.h"
+@@ -215,7 +216,13 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+ 
+   // Web apps should not display the session restore bubble (crbug.com/40800614)
+   const bool should_display_bubble =
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // Aux restores after a crash on its own; it asks only when the launch
++      // decided it must (startup_browser_creator_impl.cc).
++      !is_web_app && is_post_crash_launch;
++#else
+       !is_web_app && HasPendingUncleanExit(browser->GetProfile());
++#endif
+   base::UmaHistogramBoolean("Startup.CrashBubbleShown", should_display_bubble);
+   if (should_display_bubble) {
+     ShowSessionCrashedBubbleIfNotOffTheRecordProfile(
+@@ -253,6 +260,8 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+   infobars::ContentInfoBarManager* infobar_manager =
+       infobars::ContentInfoBarManager::FromWebContents(web_contents);
+ 
++  // Aux ships without Google API keys on purpose; the warning would only confuse.
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
+   if (!google_apis::HasAPIKeyConfigured()) {
+     if (infobars::IsInfoBarMigrated(
+             infobars::InfoBarDelegate::GOOGLE_API_KEYS_INFOBAR_DELEGATE)) {
+@@ -266,6 +275,7 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+       GoogleApiKeysInfoBarDelegate::Create(infobar_manager);
+     }
+   }
++#endif
+ 
+   if (ObsoleteSystem::IsObsoleteNowOrSoon()) {
+     PrefService* local_state = g_browser_process->local_state();

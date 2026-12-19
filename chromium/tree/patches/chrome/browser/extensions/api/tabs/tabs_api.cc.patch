@@ -1,0 +1,476 @@
+diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
+index aabe403010d1b27e3d7f44e472ef948cafd41123..c394d42ff0596fb5c99baf089bcc906ce41f1dba 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/extensions/api/tabs/tabs_api.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#include "extensions/browser/extension_util.h"
++#endif
+ 
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -179,15 +184,57 @@ bool MatchesBool(const std::optional<bool>& boolean, bool value) {
+   return !boolean || *boolean == value;
+ }
+ 
++bool GetVisibleTabById(int tab_id,
++                       const ExtensionFunction* function,
++                       WindowController** window_out,
++                       content::WebContents** contents_out,
++                       int* index_out,
++                       std::string* error_out) {
++  WindowController* found_window = nullptr;
++  content::WebContents* found_contents = nullptr;
++  int found_index = api::tabs::TAB_INDEX_NONE;
++  bool allow_ghost_split_pane = false;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  allow_ghost_split_pane =
++      function->extension() &&
++      function->extension()->id() == util::kAuxAgentExtensionId;
++#endif
++  if (!tabs_util::GetTabById(tab_id, function->browser_context(),
++                             function->include_incognito_information(),
++                             &found_window, &found_contents, &found_index,
++                             error_out, allow_ghost_split_pane)) {
++    return false;
++  }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (ExtensionTabUtil::IsGhostHiddenFrom(found_contents, function->extension(),
++                                          function->browser_context())) {
++    if (error_out) {
++      *error_out = ErrorUtils::FormatErrorMessage(
++          kTabNotFoundError, base::NumberToString(tab_id));
++    }
++    return false;
++  }
++#endif
++  if (window_out) {
++    *window_out = found_window;
++  }
++  if (contents_out) {
++    *contents_out = found_contents;
++  }
++  if (index_out) {
++    *index_out = found_index;
++  }
++  return true;
++}
++
+ bool GetTabHandleById(int tab_id,
+-                      content::BrowserContext& context,
+-                      bool include_incognito,
++                      const ExtensionFunction* function,
+                       ::tabs::TabHandle* tab_handle_out,
+                       std::string* error_out) {
+   WindowController* window = nullptr;
+   int index = -1;
+-  if (!tabs_util::GetTabById(tab_id, &context, include_incognito, &window,
+-                             /*contents_out=*/nullptr, &index, error_out)) {
++  if (!GetVisibleTabById(tab_id, function, &window, /*contents_out=*/nullptr,
++                         &index, error_out)) {
+     return false;
+   }
+   // Some tabs (e.g. prerendering) don't return an index or a window controller.
+@@ -424,10 +471,8 @@ content::WebContents* GetTabsAPIDefaultWebContents(ExtensionFunction* function,
+   content::WebContents* web_contents = nullptr;
+   if (tab_id != -1) {
+     // We assume this call leaves web_contents unchanged if it is unsuccessful.
+-    tabs_util::GetTabById(tab_id, function->browser_context(),
+-                          function->include_incognito_information(),
+-                          /*window_out=*/nullptr, &web_contents,
+-                          /*index_out=*/nullptr, error);
++    GetVisibleTabById(tab_id, function, /*window_out=*/nullptr, &web_contents,
++                      /*index_out=*/nullptr, error);
+   } else {
+     WindowController* window_controller =
+         ChromeExtensionFunctionDetails(function).GetCurrentWindowController();
+@@ -435,6 +480,14 @@ content::WebContents* GetTabsAPIDefaultWebContents(ExtensionFunction* function,
+       *error = ExtensionTabUtil::kNoCurrentWindowError;
+     } else {
+       web_contents = window_controller->GetActiveTab();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // A Ghost the extension may not see is no active tab to it.
++      if (ExtensionTabUtil::IsGhostHiddenFrom(web_contents,
++                                              function->extension(),
++                                              function->browser_context())) {
++        web_contents = nullptr;
++      }
++#endif
+       if (!web_contents) {
+         *error = tabs_constants::kNoSelectedTabError;
+       }
+@@ -477,9 +530,8 @@ ExtensionFunction::ResponseAction TabsGetFunction::Run() {
+   content::WebContents* contents = nullptr;
+   int tab_index = -1;
+   std::string error;
+-  if (!tabs_util::GetTabById(tab_id, browser_context(),
+-                             include_incognito_information(), &window,
+-                             &contents, &tab_index, &error)) {
++  if (!GetVisibleTabById(tab_id, this, &window, &contents, &tab_index,
++                         &error)) {
+     return RespondNow(Error(std::move(error)));
+   }
+ 
+@@ -533,6 +585,13 @@ ExtensionFunction::ResponseAction TabsGetSelectedFunction::Run() {
+     return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));
+   }
+   ::tabs::TabInterface* tab = tab_list->GetActiveTab();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost the extension may not see is no active tab to it.
++  if (tab && ExtensionTabUtil::IsGhostHiddenFrom(
++                 tab->GetContents(), extension(), browser_context())) {
++    tab = nullptr;
++  }
++#endif
+   if (!tab) {
+     return RespondNow(Error(tabs_constants::kNoSelectedTabError));
+   }
+@@ -744,6 +803,14 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+     return false;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is listed only to an extension that may see it.
++  if (ExtensionTabUtil::IsGhostHiddenFrom(web_contents, extension(),
++                                          browser_context())) {
++    return false;
++  }
++#endif
++
+   if (!MatchesBool(query_info_.highlighted, candidate_tab->IsSelected())) {
+     return false;
+   }
+@@ -916,9 +983,8 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+   // represents the active tab.
+   content::WebContents* opener = nullptr;
+   if (opener_tab_id_) {
+-    if (!ExtensionTabUtil::GetTabById(*opener_tab_id_, browser_context(),
+-                                      include_incognito_information(), nullptr,
+-                                      &opener, nullptr)) {
++    if (!GetVisibleTabById(*opener_tab_id_, this, nullptr, &opener, nullptr,
++                           nullptr)) {
+       return RespondNow(Error(ErrorUtils::FormatErrorMessage(
+           kTabNotFoundError, base::NumberToString(*opener_tab_id_))));
+     }
+@@ -957,10 +1023,9 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+       WindowController* target_window_controller = nullptr;
+       content::WebContents* target_contents = nullptr;
+       // 1. Check that the split-with tab exists.
+-      if (!ExtensionTabUtil::GetTabById(*split_with_tab_id_, browser_context(),
+-                                        include_incognito_information(),
+-                                        &target_window_controller,
+-                                        &target_contents, &target_index)) {
++      if (!GetVisibleTabById(*split_with_tab_id_, this,
++                             &target_window_controller, &target_contents,
++                             &target_index, nullptr)) {
+         return RespondNow(Error(ErrorUtils::FormatErrorMessage(
+             kTabNotFoundError, base::NumberToString(*split_with_tab_id_))));
+       }
+@@ -1135,9 +1200,8 @@ void TabsCreateFunction::OnBrowserWindowCreated(
+   // created a new window to show the tab).
+   content::WebContents* opener = nullptr;
+   if (opener_tab_id_) {
+-    ExtensionTabUtil::GetTabById(*opener_tab_id_, browser_context(),
+-                                 include_incognito_information(), nullptr,
+-                                 &opener, nullptr);
++    GetVisibleTabById(*opener_tab_id_, this, nullptr, &opener, nullptr,
++                      nullptr);
+   }
+ 
+   OpenTabInBrowser(*browser, opener);
+@@ -1200,6 +1264,7 @@ void TabsCreateFunction::OpenTabInBrowser(BrowserWindowInterface& browser,
+     // any).
+   }
+ 
++
+   ExtensionTabUtil::ScrubTabBehavior scrub_tab_behavior =
+       ExtensionTabUtil::GetScrubTabBehavior(extension(), source_context_type(),
+                                             new_contents);
+@@ -1226,9 +1291,8 @@ ExtensionFunction::ResponseAction TabsDuplicateFunction::Run() {
+   int tab_index = -1;
+   std::string error;
+   content::WebContents* web_contents = nullptr;
+-  if (!tabs_util::GetTabById(tab_id, browser_context(),
+-                             include_incognito_information(), &window,
+-                             &web_contents, &tab_index, &error)) {
++  if (!GetVisibleTabById(tab_id, this, &window, &web_contents, &tab_index,
++                         &error)) {
+     return RespondNow(Error(std::move(error)));
+   }
+   if (!window) {
+@@ -1420,9 +1484,8 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+ 
+   int tab_index = -1;
+   WindowController* window = nullptr;
+-  if (!tabs_util::GetTabById(tab_id, browser_context(),
+-                             include_incognito_information(), &window,
+-                             &contents, &tab_index, &error)) {
++  if (!GetVisibleTabById(tab_id, this, &window, &contents, &tab_index,
++                         &error)) {
+     return RespondNow(Error(std::move(error)));
+   }
+ 
+@@ -1470,9 +1533,8 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+     if (opener_id == tab_id) {
+       return RespondNow(Error("Cannot set a tab's opener to itself."));
+     }
+-    if (!ExtensionTabUtil::GetTabById(opener_id, browser_context(),
+-                                      include_incognito_information(),
+-                                      &opener_contents)) {
++    if (!GetVisibleTabById(opener_id, this, nullptr, &opener_contents, nullptr,
++                           nullptr)) {
+       return RespondNow(Error(ErrorUtils::FormatErrorMessage(
+           kTabNotFoundError, base::NumberToString(opener_id))));
+     }
+@@ -1566,6 +1628,13 @@ bool TabsUpdateFunction::ComputeDefaultTabId(int& tab_id,
+     return false;
+   }
+   contents = window_controller->GetActiveTab();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost the extension may not see is no active tab to it.
++  if (ExtensionTabUtil::IsGhostHiddenFrom(contents, extension(),
++                                          browser_context())) {
++    contents = nullptr;
++  }
++#endif
+   if (!contents) {
+     error = tabs_constants::kNoSelectedTabError;
+     return false;
+@@ -1839,9 +1908,8 @@ bool TabsMoveFunction::MoveTab(int tab_id,
+   WindowController* source_window = nullptr;
+   content::WebContents* contents = nullptr;
+   int tab_index = -1;
+-  if (!tabs_util::GetTabById(tab_id, browser_context(),
+-                             include_incognito_information(), &source_window,
+-                             &contents, &tab_index, error)) {
++  if (!GetVisibleTabById(tab_id, this, &source_window, &contents, &tab_index,
++                         error)) {
+     return false;
+   }
+ 
+@@ -2000,6 +2068,13 @@ ExtensionFunction::ResponseAction TabsReloadFunction::Run() {
+     if (WindowController* window_controller =
+             ChromeExtensionFunctionDetails(this).GetCurrentWindowController()) {
+       web_contents = window_controller->GetActiveTab();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // A Ghost the extension may not see is no active tab to it.
++      if (ExtensionTabUtil::IsGhostHiddenFrom(web_contents, extension(),
++                                              browser_context())) {
++        web_contents = nullptr;
++      }
++#endif
+       if (!web_contents) {
+         return RespondNow(Error(tabs_constants::kNoSelectedTabError));
+       }
+@@ -2010,9 +2085,8 @@ ExtensionFunction::ResponseAction TabsReloadFunction::Run() {
+     int tab_id = *params->tab_id;
+ 
+     std::string error;
+-    if (!tabs_util::GetTabById(tab_id, browser_context(),
+-                               include_incognito_information(), nullptr,
+-                               &web_contents, nullptr, &error)) {
++    if (!GetVisibleTabById(tab_id, this, nullptr, &web_contents, nullptr,
++                           &error)) {
+       return RespondNow(Error(std::move(error)));
+     }
+   }
+@@ -2094,9 +2168,7 @@ ExtensionFunction::ResponseAction TabsRemoveFunction::Run() {
+ bool TabsRemoveFunction::RemoveTab(int tab_id, std::string* error) {
+   WindowController* window = nullptr;
+   content::WebContents* contents = nullptr;
+-  if (!tabs_util::GetTabById(tab_id, browser_context(),
+-                             include_incognito_information(), &window,
+-                             &contents, nullptr, error) ||
++  if (!GetVisibleTabById(tab_id, this, &window, &contents, nullptr, error) ||
+       !window) {
+     return false;
+   }
+@@ -2229,9 +2301,8 @@ ExtensionFunction::ResponseAction TabsGroupFunction::Run() {
+   for (int tab_id : tab_ids) {
+     WindowController* tab_window = nullptr;
+     content::WebContents* web_contents = nullptr;
+-    if (!tabs_util::GetTabById(tab_id, browser_context(),
+-                               include_incognito_information(), &tab_window,
+-                               &web_contents, nullptr, &error)) {
++    if (!GetVisibleTabById(tab_id, this, &tab_window, &web_contents, nullptr,
++                           &error)) {
+       return RespondNow(Error(std::move(error)));
+     }
+     if (tab_window) {
+@@ -2241,11 +2312,15 @@ ExtensionFunction::ResponseAction TabsGroupFunction::Run() {
+     if (DevToolsWindow::IsDevToolsWindow(web_contents)) {
+       return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
+     }
+-
+     if (PictureInPictureWindowManager::IsChildWebContents(web_contents)) {
+       return RespondNow(
+           Error(tabs_constants::kNotAllowedForPictureInPictureError));
+     }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (aux::ghost::IsGhost(web_contents)) {
++      return RespondNow(Error("Ghost tabs cannot be added to tab groups."));
++    }
++#endif
+   }
+ 
+   // Move all tabs to the target browser, appending to the end each time. Only
+@@ -2266,9 +2341,7 @@ ExtensionFunction::ResponseAction TabsGroupFunction::Run() {
+   std::set<::tabs::TabHandle> tab_handles;
+   for (int tab_id : tab_ids) {
+     ::tabs::TabHandle tab_handle;
+-    if (!GetTabHandleById(tab_id, *browser_context(),
+-                          include_incognito_information(), &tab_handle,
+-                          &error)) {
++    if (!GetTabHandleById(tab_id, this, &tab_handle, &error)) {
+       return RespondNow(Error(std::move(error)));
+     }
+ 
+@@ -2339,9 +2412,7 @@ ExtensionFunction::ResponseAction TabsUngroupFunction::Run() {
+ bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {
+   WindowController* window = nullptr;
+   int tab_index = -1;
+-  if (!tabs_util::GetTabById(tab_id, browser_context(),
+-                             include_incognito_information(), &window, nullptr,
+-                             &tab_index, error) ||
++  if (!GetVisibleTabById(tab_id, this, &window, nullptr, &tab_index, error) ||
+       !window) {
+     return false;
+   }
+@@ -2401,9 +2472,8 @@ ExtensionFunction::ResponseAction TabsCreateSplitFunction::Run() {
+     WindowController* tab_window = nullptr;
+     content::WebContents* web_contents = nullptr;
+     int tab_index = -1;
+-    if (!tabs_util::GetTabById(tab_ids[i], browser_context(),
+-                               include_incognito_information(), &tab_window,
+-                               &web_contents, &tab_index, &error)) {
++    if (!GetVisibleTabById(tab_ids[i], this, &tab_window, &web_contents,
++                           &tab_index, &error)) {
+       return RespondNow(Error(std::move(error)));
+     }
+     // 1. Check that the tab is not a DevTools tab.
+@@ -2518,9 +2588,8 @@ ExtensionFunction::ResponseAction TabsDetectLanguageFunction::Run() {
+   if (params->tab_id) {
+     WindowController* window = nullptr;
+     std::string error;
+-    if (!tabs_util::GetTabById(*params->tab_id, browser_context(),
+-                               include_incognito_information(), &window,
+-                               &contents, nullptr, &error)) {
++    if (!GetVisibleTabById(*params->tab_id, this, &window, &contents, nullptr,
++                           &error)) {
+       return RespondNow(Error(std::move(error)));
+     }
+     // The window will be null for prerender tabs.
+@@ -2537,6 +2606,13 @@ ExtensionFunction::ResponseAction TabsDetectLanguageFunction::Run() {
+       return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));
+     }
+     contents = window_controller->GetActiveTab();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A Ghost the extension may not see is no active tab to it.
++    if (ExtensionTabUtil::IsGhostHiddenFrom(contents, extension(),
++                                            browser_context())) {
++      contents = nullptr;
++    }
++#endif
+     if (!contents) {
+       return RespondNow(Error(tabs_constants::kNoSelectedTabError));
+     }
+@@ -2664,6 +2740,13 @@ content::WebContents* TabsCaptureVisibleTabFunction::GetWebContentsForID(
+     return nullptr;
+   }
+   ::tabs::TabInterface* tab = tab_list->GetActiveTab();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost the extension may not see is no tab it can capture.
++  if (tab && ExtensionTabUtil::IsGhostHiddenFrom(
++                 tab->GetContents(), extension(), browser_context())) {
++    tab = nullptr;
++  }
++#endif
+   if (!tab) {
+     *error = "No active web contents to capture";
+     return nullptr;
+@@ -2838,6 +2921,13 @@ ExecuteCodeFunction::InitResult ExecuteCodeInTabFunction::Init() {
+     if (WindowController* window_controller =
+             chrome_details_.GetCurrentWindowController()) {
+       content::WebContents* web_contents = window_controller->GetActiveTab();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // A Ghost the extension may not see is no active tab to it.
++      if (ExtensionTabUtil::IsGhostHiddenFrom(web_contents, extension(),
++                                              browser_context())) {
++        web_contents = nullptr;
++      }
++#endif
+       if (!web_contents) {
+         // Can happen during shutdown.
+         return set_init_result_error(
+@@ -2871,9 +2961,8 @@ bool ExecuteCodeInTabFunction::CanExecuteScriptOnPage(std::string* error) {
+   // If |tab_id| is specified, look for the tab. Otherwise default to selected
+   // tab in the current window.
+   CHECK_GE(execute_tab_id_, 0);
+-  if (!tabs_util::GetTabById(execute_tab_id_, browser_context(),
+-                             include_incognito_information(), nullptr,
+-                             &contents, nullptr, error)) {
++  if (!GetVisibleTabById(execute_tab_id_, this, nullptr, &contents, nullptr,
++                         error)) {
+     return false;
+   }
+ 
+@@ -2930,9 +3019,8 @@ ScriptExecutor* ExecuteCodeInTabFunction::GetScriptExecutor(
+   WindowController* window = nullptr;
+   content::WebContents* contents = nullptr;
+ 
+-  bool success = tabs_util::GetTabById(execute_tab_id_, browser_context(),
+-                                       include_incognito_information(), &window,
+-                                       &contents, nullptr, error) &&
++  bool success = GetVisibleTabById(execute_tab_id_, this, &window, &contents,
++                                   nullptr, error) &&
+                  contents && window;
+ 
+   if (!success) {
+@@ -3124,9 +3212,8 @@ ExtensionFunction::ResponseAction TabsDiscardFunction::Run() {
+     std::string error;
+ 
+     int tab_index = -1;
+-    if (!tabs_util::GetTabById(tab_id, browser_context(),
+-                               include_incognito_information(), &window,
+-                               &contents, &tab_index, &error)) {
++    if (!GetVisibleTabById(tab_id, this, &window, &contents, &tab_index,
++                           &error)) {
+       return RespondNow(Error(std::move(error)));
+     }
+ 
+@@ -3160,12 +3247,30 @@ ExtensionFunction::ResponseAction TabsDiscardFunction::Run() {
+       }
+     }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    const bool exclude_ghost_tabs =
++        util::IsGhostHiddenFromExtension(extension_id(), browser_context());
++    contents = resource_coordinator::DiscardLeastImportantTab(
++        ::mojom::LifecycleUnitDiscardReason::EXTERNAL,
++        /*ignore_recent_visibility=*/false,
++        /*allowed_browser_context_ids=*/std::move(allowed_tokens),
++        exclude_ghost_tabs);
++#else
+     contents = resource_coordinator::DiscardLeastImportantTab(
+         ::mojom::LifecycleUnitDiscardReason::EXTERNAL,
+         /*ignore_recent_visibility=*/false,
+         /*allowed_browser_context_ids=*/std::move(allowed_tokens));
++#endif
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (contents &&
++      ExtensionTabUtil::IsGhostHiddenFrom(contents, extension(),
++                                          browser_context())) {
++    contents = nullptr;
++  }
++#endif
++
+   if (!contents) {
+     // Return appropriate error message otherwise.
+     return RespondNow(Error(params->tab_id

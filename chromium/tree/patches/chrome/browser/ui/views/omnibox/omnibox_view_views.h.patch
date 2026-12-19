@@ -1,0 +1,59 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_view_views.h b/chrome/browser/ui/views/omnibox/omnibox_view_views.h
+index 7274eb611568925ffd079eb624ee8f2d516c7fa4..9be75af003d6a7932266842db2fa9676f8a15011 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.h
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.h
+@@ -13,6 +13,7 @@
+ #include <string_view>
+ 
+ #include "base/gtest_prod_util.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/supports_user_data.h"
+@@ -116,6 +117,11 @@ class OmniboxViewViews
+ 
+   // Initialize, create the underlying views, etc.
+   void Init();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool CanPrepareForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch();
++#endif
+ 
+   // Returns URL, or search on Windows for CJK input languages. `input_method`
+   // can be null.
+@@ -131,6 +137,25 @@ class OmniboxViewViews
+   // that it can be restored during a later call to Update().
+   void SaveStateToTab(content::WebContents* tab);
+ 
++  void SetAuxRestingPresentation(bool resting) {
++    if (aux_resting_presentation_ == resting)
++      return;
++    aux_resting_presentation_ = resting;
++    SchedulePaint();
++  }
++
++  // Aux: the sidebar's field shows a long address whole while it is edited
++  // (LocationBarView::UpdateAuxExpansion). `edit` wraps the text over as many
++  // lines as it needs when one line can't hold it, top-aligned; otherwise, and
++  // once editing ends, it is one line again. Returns the height of the wrapped
++  // lines, or 0 when the text is one line.
++  int FitAuxText(bool edit);
++  bool aux_wrapped() const { return views::Textfield::GetRenderText()->multiline(); }
++  // How far below the top of the one-line field the wrapped text starts, so
++  // its first line stays exactly where the one line sat.
++  int aux_wrap_top() const { return aux_wrap_top_; }
++  int GetAuxLineHeight() const;
++
+   // Called when the window's active tab changes.
+   void OnTabChanged(content::WebContents* web_contents);
+ 
+@@ -239,6 +264,8 @@ class OmniboxViewViews
+   virtual bool IsFullWebUIOmniboxReady() const;
+ 
+  private:
++  bool aux_resting_presentation_ = false;
++  int aux_wrap_top_ = 0;
+   friend class TestingOmniboxView;
+   FRIEND_TEST_ALL_PREFIXES(OmniboxPopupViewViewsTest, EmitAccessibilityEvents);
+   // TODO(tommycli): Remove the rest of these friends after porting these

@@ -1,0 +1,47 @@
+diff --git a/content/browser/preloading/prefetch/prefetch_service.cc b/content/browser/preloading/prefetch/prefetch_service.cc
+index f4d5e878038f304540b89ff8325acc93632f1eeb..d579b4ecbf50a3caee25043f3a0ab6107849e622 100644
+--- a/content/browser/preloading/prefetch/prefetch_service.cc
++++ b/content/browser/preloading/prefetch/prefetch_service.cc
+@@ -48,6 +48,7 @@
+ #include "content/browser/preloading/proxy_lookup_client_impl.h"
+ #include "content/browser/renderer_host/policy_container_host.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/frame_tree_node_id.h"
+@@ -884,6 +885,12 @@ PrefetchService::InjectedEligibilityCheckCompletedForTesting(
+ PrefetchService::CheckEligibilityResult
+ PrefetchService::CheckEligibilityOfPrefetch(CheckEligibilityParams params) {
+   CHECK(params.IsAlive());
++  if (auto* initiator = params.request().GetRendererInitiatorInfo()) {
++    auto* frame = initiator->GetRenderFrameHost();
++    if (!GetContentClient()->browser()->AllowUninspectableNetworkTransport(
++            browser_context_, frame, "speculation"))
++      return std::move(params).Finish(PreloadingEligibility::kBlockedByConnectionAllowlist);
++  }
+ 
+   TRACE_EVENT_END("loading",
+                   params.request().preload_pipeline_info().GetTrack());
+@@ -948,13 +955,20 @@ PrefetchService::CheckEligibilityOfPrefetch(CheckEligibilityParams params) {
+   StoragePartition* default_storage_partition =
+       browser_context_->GetDefaultStoragePartition();
+   StoragePartition* initiator_storage_partition = default_storage_partition;
++  // A Ghost's prefetch, browser-initiated into it or from a document of it
++  // that is gone, would otherwise load with its Space's cookies.
++  bool initiator_is_ghost =
++      aux::ghost::IsGhost(params.request().referring_web_contents().get());
+   if (auto* renderer_info = params.request().GetRendererInitiatorInfo()) {
+     if (auto* rfh = renderer_info->GetRenderFrameHost()) {
+       initiator_storage_partition = rfh->GetStoragePartition();
+     }
++    initiator_is_ghost |= aux::ghost::IsGhost(RenderProcessHost::FromID(
++        renderer_info->GetRenderFrameHostId().child_id));
+   }
+ 
+-  if (initiator_storage_partition != default_storage_partition ||
++  if (initiator_is_ghost ||
++      initiator_storage_partition != default_storage_partition ||
+       default_storage_partition !=
+           browser_context_->GetStoragePartitionForUrl(params.url,
+                                                       /*can_create=*/false)) {

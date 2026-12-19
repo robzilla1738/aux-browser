@@ -1,0 +1,40 @@
+diff --git a/chrome/browser/notifications/mac/notification_dispatcher_mojo.h b/chrome/browser/notifications/mac/notification_dispatcher_mojo.h
+index fae4e93e51172f9b5b05f85b84a895f15f9daf71..4759611cc140d11d5ed3ac4b6f1b3d2587a6d84a 100644
+--- a/chrome/browser/notifications/mac/notification_dispatcher_mojo.h
++++ b/chrome/browser/notifications/mac/notification_dispatcher_mojo.h
+@@ -37,6 +37,12 @@ class NotificationDispatcherMojo
+   ~NotificationDispatcherMojo() override;
+ 
+   // NotificationDispatcherMac:
++  void GetPermissionStatus(
++      base::OnceCallback<void(mac_notifications::mojom::PermissionStatus)>
++          callback) override;
++  void RequestPermission(base::OnceCallback<void(
++                             mac_notifications::mojom::RequestPermissionResult)>
++                             callback) override;
+   void DisplayNotification(NotificationHandler::Type notification_type,
+                            Profile* profile,
+                            const message_center::Notification& notification,
+@@ -95,6 +101,14 @@ class NotificationDispatcherMojo
+     kMayHaveNotificationsAfterFailedReconnect,
+   };
+ 
++  void OnPermissionStatus(
++      base::OnceCallback<void(mac_notifications::mojom::PermissionStatus)>
++          callback,
++      mac_notifications::mojom::PermissionStatus status);
++  void OnPermissionRequested(
++      base::OnceCallback<
++          void(mac_notifications::mojom::RequestPermissionResult)> callback,
++      mac_notifications::mojom::RequestPermissionResult result);
+   void CheckIfServiceCanBeTerminated();
+   void OnServiceCanBeTerminated(base::OnceClosure disconnect_closure,
+                                 bool can_terminate);
+@@ -128,6 +142,7 @@ class NotificationDispatcherMojo
+   base::TimeDelta next_service_restart_timer_delay_;
+   DisplayedNotificationsState displayed_notifications_state_ =
+       DisplayedNotificationsState::kUnknown;
++  int pending_permission_calls_ = 0;
+   base::WeakPtrFactory<NotificationDispatcherMojo> weak_factory_{this};
+ };
+ 

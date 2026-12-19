@@ -1,0 +1,39 @@
+diff --git a/chrome/browser/devtools/protocol/browser_handler.h b/chrome/browser/devtools/protocol/browser_handler.h
+index e1424aa52cbf60d3de12a509f7eb815a390a32bc..2ad5f8000dd0b55ef4d596ae4162fd88aa17b6ef 100644
+--- a/chrome/browser/devtools/protocol/browser_handler.h
++++ b/chrome/browser/devtools/protocol/browser_handler.h
+@@ -6,12 +6,14 @@
+ #define CHROME_BROWSER_DEVTOOLS_PROTOCOL_BROWSER_HANDLER_H_
+ 
+ #include "base/containers/flat_set.h"
++#include "base/memory/weak_ptr.h"
+ #include "chrome/browser/devtools/protocol/browser.h"
+ 
+ class BrowserHandler : public protocol::Browser::Backend {
+  public:
+   BrowserHandler(protocol::UberDispatcher* dispatcher,
+-                 const std::string& target_id);
++                 const std::string& target_id,
++                 bool authenticated_remote_debugging = false);
+ 
+   BrowserHandler(const BrowserHandler&) = delete;
+   BrowserHandler& operator=(const BrowserHandler&) = delete;
+@@ -19,6 +21,9 @@ class BrowserHandler : public protocol::Browser::Backend {
+   ~BrowserHandler() override;
+ 
+   // Browser::Backend:
++  void EnsureProfile(int profile_index, std::optional<bool> should_focus,
++                     std::optional<std::string> url,
++                     std::unique_ptr<EnsureProfileCallback> callback) override;
+   protocol::Response GetWindowForTarget(
+       std::optional<std::string> target_id,
+       int* out_window_id,
+@@ -44,6 +49,8 @@ class BrowserHandler : public protocol::Browser::Backend {
+  private:
+   base::flat_set<std::string> contexts_with_overridden_permissions_;
+   std::string target_id_;
++  const bool authenticated_remote_debugging_;
++  base::WeakPtrFactory<BrowserHandler> weak_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_DEVTOOLS_PROTOCOL_BROWSER_HANDLER_H_

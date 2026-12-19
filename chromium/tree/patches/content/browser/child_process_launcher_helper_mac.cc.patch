@@ -1,0 +1,149 @@
+diff --git a/content/browser/child_process_launcher_helper_mac.cc b/content/browser/child_process_launcher_helper_mac.cc
+index 5a61e89d7baadf76737cffc9ab43198c3b490dc3..04df6f9f329aa57088cab48c2ddd0d610f180b3d 100644
+--- a/content/browser/child_process_launcher_helper_mac.cc
++++ b/content/browser/child_process_launcher_helper_mac.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+ 
+ #include "content/browser/child_process_launcher_helper.h"
++#include "content/browser/aux_child_lifetime.h"
++#include "base/process/kill.h"
++#include "base/task/thread_pool.h"
+ 
+ #include "base/apple/mach_port_rendezvous.h"
+ #include "base/command_line.h"
+@@ -21,6 +24,7 @@
+ #include "content/grit/content_resources.h"
+ #include "content/public/browser/child_process_launcher_utils.h"
+ #include "content/public/browser/content_browser_client.h"
++#include "content/public/common/content_client.h"
+ #include "content/public/common/content_paths.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/public/common/result_codes.h"
+@@ -162,6 +166,10 @@ bool ChildProcessLauncherHelper::BeforeLaunchOnLauncherThread(
+       }
+     }
+ 
++    // Only the pinned common+renderer policy is classified here. Its default
++    // deny and absence of process-fork/process-right extension allowances are
++    // a build-reviewed invariant. All other policy classes remain unqualified.
++    aux_renderer_no_fork_ = sandbox_type == sandbox::mojom::Sandbox::kRenderer;
+     seatbelt_exec_client_ = std::make_unique<sandbox::SeatbeltExecClient>();
+     int pipe = seatbelt_exec_client_->GetReadFD();
+     if (pipe < 0) {
+@@ -170,6 +178,25 @@ bool ChildProcessLauncherHelper::BeforeLaunchOnLauncherThread(
+     }
+ 
+     options->fds_to_remap.push_back(std::make_pair(pipe, pipe));
++    bool injected_loader = false;
++    for (const auto& [key, value] : options->environment) {
++      if (key.starts_with("DYLD_")) injected_loader = true;
++    }
++    if (!injected_loader && aux::browser_custody::Bridge()) {
++      aux_policy_binding_ = GetContentClient()->browser()
++          ->CaptureAuxSandboxLaunchBinding(*command_line_);
++    }
++    if (aux_policy_binding_) {
++      int receipt = seatbelt_exec_client_->EnableAuxAppliedPolicyReceipt(
++          aux_policy_binding_->generation());
++      if (receipt >= 0) {
++        options->fds_to_remap.emplace_back(receipt, receipt);
++        command_line_->AppendArg(base::StringPrintf(
++            "%s%d", sandbox::switches::kAuxSeatbeltReceipt, receipt));
++      } else {
++        aux_policy_binding_.reset();
++      }
++    }
+ 
+     // Update the command line to enable the V2 sandbox and pass the
+     // communication FD to the helper executable.
+@@ -188,7 +215,24 @@ ChildProcessLauncherHelper::LaunchProcessOnLauncherThread(
+     int* launch_result) {
+   *is_synchronous_launch = true;
+   ChildProcessLauncherHelper::Process process;
++  if (aux::browser_custody::Bridge()) {
++    process.aux_child_lifetime = AuxChildLifetime::Reserve();
++    if (!process.aux_child_lifetime) {
++      *launch_result = LAUNCH_RESULT_FAILURE;
++      return process;
++    }
++  } else if (!AuxChildLifetime::MayLaunchWithoutCustody()) {
++    *launch_result = LAUNCH_RESULT_FAILURE;
++    return process;
++  }
+   process.process = base::LaunchProcess(*command_line(), *options);
++  if (process.aux_child_lifetime) {
++    process.aux_child_lifetime->BindLaunch(
++        process.process.IsValid() ? process.process.Pid() : -1,
++        process.process.IsValid() ? process.process.CreationTime() : base::Time());
++  } else if (process.process.IsValid()) {
++    AuxChildLifetime::ObserveLaunchWithoutCustody(process.process.Pid());
++  }
+   *launch_result = process.process.IsValid() ? LAUNCH_RESULT_SUCCESS
+                                              : LAUNCH_RESULT_FAILURE;
+   return process;
+@@ -200,7 +244,23 @@ void ChildProcessLauncherHelper::AfterLaunchOnLauncherThread(
+   // Send the sandbox profile after launch so that the child will exist and be
+   // waiting for the message on its side of the pipe.
+   if (process.process.IsValid() && seatbelt_exec_client_.get() != nullptr) {
+-    seatbelt_exec_client_->SendPolicy(serialized_policy_);
++    const bool sent = seatbelt_exec_client_->SendPolicy(serialized_policy_);
++    if (sent && aux_policy_binding_ && process.aux_child_lifetime) {
++      base::ThreadPool::PostTask(
++          FROM_HERE, {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++          base::BindOnce(
++              [](std::unique_ptr<sandbox::SeatbeltExecClient> channel,
++                 std::string policy,
++                 std::shared_ptr<const content::AuxSandboxLaunchBinding> binding,
++                 std::shared_ptr<AuxChildLifetime> lifetime, bool renderer_no_fork) {
++                if (channel->ReadAuxAppliedPolicyReceipt(policy))
++                  lifetime->ObserveAppliedPolicy(*binding, renderer_no_fork);
++                // Every FD and retained owner settles on this worker's actual
++                // return; refusal/timeout never clears descendant uncertainty.
++              }, std::move(seatbelt_exec_client_), serialized_policy_,
++              std::move(aux_policy_binding_), process.aux_child_lifetime,
++              aux_renderer_no_fork_));
++    }
+   }
+ }
+ 
+@@ -208,10 +268,17 @@ ChildProcessTerminationInfo ChildProcessLauncherHelper::GetTerminationInfo(
+     const ChildProcessLauncherHelper::Process& process,
+     bool known_dead) {
+   ChildProcessTerminationInfo info;
+-  info.status = known_dead ? base::GetKnownDeadTerminationStatus(
+-                                 process.process.Handle(), &info.exit_code)
+-                           : base::GetTerminationStatus(
+-                                 process.process.Handle(), &info.exit_code);
++  auto custody = process.aux_child_lifetime;
++  // Reuse the upstream single wait, serialized for this actual launch owner.
++  std::unique_lock<std::mutex> lock;
++  if (custody) {
++    lock = std::unique_lock<std::mutex>(custody->mutex);
++    custody->ValidateBeforeWaitLocked(process.process.Pid(), process.process.CreationTime());
++  }
++  base::AuxChildReapEvidence evidence = base::AuxChildReapEvidence::unknown;
++  info.status = base::GetTerminationStatusWithAuxReapEvidence(
++      process.process.Handle(), known_dead, &info.exit_code, &evidence);
++  if (custody) custody->ObserveLocked(process.process.Pid(), evidence);
+   return info;
+ }
+ 
+@@ -229,8 +296,16 @@ void ChildProcessLauncherHelper::ForceNormalProcessTerminationSync(
+   CHECK(CurrentlyOnProcessLauncherTaskRunner(), base::NotFatalUntil::M159);
+   // Client has gone away, so just kill the process.  Using exit code 0 means
+   // that UMA won't treat this as a crash.
++  auto custody = process.aux_child_lifetime;
++  std::unique_lock<std::mutex> lock;
++  if (custody) {
++    lock = std::unique_lock<std::mutex>(custody->mutex);
++    custody->ValidateBeforeWaitLocked(process.process.Pid(), process.process.CreationTime());
++  }
++  const auto child_pid = process.process.Pid();
+   process.process.Terminate(RESULT_CODE_NORMAL_EXIT, false);
+-  base::EnsureProcessTerminated(std::move(process.process));
++  auto evidence = base::EnsureProcessTerminatedWithAuxReapEvidence(std::move(process.process));
++  if (custody) custody->ObserveLocked(child_pid, evidence);
+ }
+ 
+ // static

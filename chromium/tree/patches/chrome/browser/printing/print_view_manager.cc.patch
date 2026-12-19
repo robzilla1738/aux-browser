@@ -1,0 +1,57 @@
+diff --git a/chrome/browser/printing/print_view_manager.cc b/chrome/browser/printing/print_view_manager.cc
+index 56b7fd33b0328e71fed8be034c318feb7968fc2a..dbc4792e8d1f6b3d057b07883b960cdd12723ab9 100644
+--- a/chrome/browser/printing/print_view_manager.cc
++++ b/chrome/browser/printing/print_view_manager.cc
+@@ -479,6 +479,40 @@ void PrintViewManager::GetPrintPreviewParams(
+                                 std::move(print_settings), std::move(callback));
+ }
+ 
++bool PrintViewManager::IsAutomaticAuxPopupPrint(
++    content::RenderFrameHost& frame) const {
++  return aux_popup_active_ && aux_popup_active_.Run() &&
++         !frame.HasTransientUserActivation();
++}
++
++void PrintViewManager::AttachAuxPopup(base::RepeatingCallback<bool()> active) {
++  aux_popup_active_ = std::move(active);
++  if (print_preview_state_ != SCRIPTED_PREVIEW ||
++      is_switching_to_system_dialog_ ||
++      !IsAutomaticAuxPopupPrint(*print_preview_rfh_)) {
++    return;
++  }
++
++  // window.print() blocks the renderer in a nested loop. The dialog may
++  // already be visible, or the renderer may still be waiting to show it.
++  auto* controller = PrintPreviewDialogController::GetInstance();
++  if (controller && controller->GetPrintPreviewForContents(web_contents())) {
++    controller->CancelPrintPreview(web_contents());
++  } else {
++    PrintPreviewDone();
++  }
++}
++
++void PrintViewManager::IsPrintingEnabled(IsPrintingEnabledCallback callback) {
++  // ScriptedPrint checks this before entering the nested loop. Browser
++  // commands, user gestures and DevTools PDF rendering still print normally.
++  if (aux_popup_active_ && IsAutomaticAuxPopupPrint(CurrentTargetFrame())) {
++    std::move(callback).Run(false);
++    return;
++  }
++  PrintViewManagerBase::IsPrintingEnabled(std::move(callback));
++}
++
+ void PrintViewManager::SetupScriptedPrintPreview(
+     SetupScriptedPrintPreviewCallback callback) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
+@@ -518,6 +552,11 @@ void PrintViewManager::SetupScriptedPrintPreview(
+   print_preview_state_ = SCRIPTED_PREVIEW;
+   map[rph] = base::BindOnce(&OnScriptedPrintPreviewReply, std::move(callback));
+   scripted_print_preview_rph_ = rph;
++  // The debugger can arrive between the enabled check and setup.
++  if (IsAutomaticAuxPopupPrint(rfh)) {
++    PrintPreviewDone();
++    return;
++  }
+   CHECK(!scripted_print_preview_rph_set_blocked_, base::NotFatalUntil::M162);
+   if (!scripted_print_preview_rph_->IsBlocked()) {
+     scripted_print_preview_rph_->SetBlocked(true);

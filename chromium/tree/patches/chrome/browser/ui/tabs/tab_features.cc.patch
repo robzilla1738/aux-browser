@@ -1,0 +1,340 @@
+diff --git a/chrome/browser/ui/tabs/tab_features.cc b/chrome/browser/ui/tabs/tab_features.cc
+index aaef65951a4b1dda3c098c4fd34d8b43e99d731f..2a23b99155abb3fa2267c47d2a583314f7afcef1 100644
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -6,6 +6,13 @@
+ 
+ #include <stdint.h>
+ 
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_preview/aux_preview_ingress.h"
++#include "chrome/browser/ui/views/frame/aux_page_tint.h"
++#endif
++
+ #include <memory>
+ #include <optional>
+ 
+@@ -388,10 +395,27 @@
+ #include "components/safe_browsing/core/common/features.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ namespace tabs {
+ 
+ namespace {
+ 
++// A Ghost tab is a clean room: it gets none of the helpers that would record
++// or learn from its pages into its Space's profile (history annotations, top
++// sites, engagement, keyword and OpenSearch generation, loading and hint
++// predictors, page annotations, shopping data), and none that would preload
++// for it through the Space's own partition.
++bool IsGhostTab(content::WebContents* contents) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return aux::ghost::IsGhost(contents);
++#else
++  return false;
++#endif
++}
++
+ using page_content_annotations::AnnotatedPageContentRequest;
+ 
+ std::optional<int64_t> GetPageContentAnnotationsTabId(
+@@ -434,6 +458,12 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+           &TabFeatures::WillDiscardContents, weak_factory_.GetWeakPtr())));
+   tab_subscriptions_.push_back(webui::InitEmbeddingContext(&tab));
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Through 157 these attached in TabHelpers::AttachTabHelpers.
++  aux::preview::AttachIngress(tab.GetContents());
++  aux::AttachPageTint(*tab.GetContents());
++#endif
++
+   CreateSessionServiceTabHelper(tab.GetContents());
+ 
+   zoom::ZoomController::CreateForWebContents(tab.GetContents());
+@@ -467,7 +497,8 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+ 
+   webapps::InstallableManager::CreateForWebContents(tab.GetContents());
+ 
+-  if (optimization_guide::features::IsOptimizationHintsEnabled()) {
++  if (optimization_guide::features::IsOptimizationHintsEnabled() &&
++      !IsGhostTab(tab.GetContents())) {
+     OptimizationGuideWebContentsObserver::CreateForWebContents(
+         tab.GetContents());
+   }
+@@ -619,7 +650,8 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+   glic_web_drag_observer_ = std::make_unique<glic::GlicWebDragObserver>(tab);
+ 
+   commerce_tab_helper_ = std::make_unique<commerce::CommerceTabHelper>(
+-      tab.GetContents(), profile->IsOffTheRecord(),
++      tab.GetContents(),
++      profile->IsOffTheRecord() || IsGhostTab(tab.GetContents()),
+       commerce::ShoppingServiceFactory::GetForBrowserContext(profile),
+       ISOLATED_WORLD_ID_CHROME_INTERNAL);
+ 
+@@ -873,7 +905,9 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+       GetUserDataFactory().CreateInstance<FormInteractionTabHelper>(tab, tab);
+ 
+   zero_suggest_prefetch_tab_helper_ =
+-      std::make_unique<ZeroSuggestPrefetchTabHelper>(tab.GetContents());
++      IsGhostTab(tab.GetContents())
++          ? nullptr
++          : std::make_unique<ZeroSuggestPrefetchTabHelper>(tab.GetContents());
+ 
+   prewarm_tab_helper_ = PrewarmTabHelper::MaybeCreate(tab.GetContents());
+ 
+@@ -999,15 +1033,21 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+   }
+ 
+   bookmarkbar_preload_pipeline_manager_ =
+-      GetUserDataFactory().CreateInstance<BookmarkBarPreloadPipelineManager>(
+-          tab, tab, tab.GetContents());
++      IsGhostTab(tab.GetContents())
++          ? nullptr
++          : GetUserDataFactory()
++                .CreateInstance<BookmarkBarPreloadPipelineManager>(
++                    tab, tab, tab.GetContents());
+ 
+   context_highlight_tab_feature_ =
+       GetUserDataFactory().CreateInstance<ContextHighlightTabFeature>(tab, tab);
+ 
+   new_tab_page_preload_pipeline_manager_ =
+-      GetUserDataFactory().CreateInstance<NewTabPagePreloadPipelineManager>(
+-          tab, tab, tab.GetContents());
++      IsGhostTab(tab.GetContents())
++          ? nullptr
++          : GetUserDataFactory()
++                .CreateInstance<NewTabPagePreloadPipelineManager>(
++                    tab, tab, tab.GetContents());
+ 
+   vr_tab_helper_ =
+       GetUserDataFactory().CreateInstance<vr::VrTabHelper>(tab, tab);
+@@ -1290,8 +1330,11 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+                                  profile->GetProfileKey()));
+ 
+   web_contents_top_sites_observer_ =
+-      std::make_unique<history::WebContentsTopSitesObserver>(
+-          tab.GetContents(), TopSitesFactory::GetForProfile(profile).get());
++      IsGhostTab(tab.GetContents())
++          ? nullptr
++          : std::make_unique<history::WebContentsTopSitesObserver>(
++                tab.GetContents(),
++                TopSitesFactory::GetForProfile(profile).get());
+ 
+   client_hints_web_contents_observer_ =
+       std::make_unique<client_hints::ClientHintsWebContentsObserver>(
+@@ -1305,8 +1348,10 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+       std::make_unique<FileSystemAccessTabHelper>(tab.GetContents());
+ 
+   search_engine_tab_helper_ =
+-      GetUserDataFactory().CreateInstance<SearchEngineTabHelper>(
+-          tab, tab, tab.GetContents());
++      IsGhostTab(tab.GetContents())
++          ? nullptr
++          : GetUserDataFactory().CreateInstance<SearchEngineTabHelper>(
++                tab, tab, tab.GetContents());
+ 
+   net_error_tab_helper_ =
+       GetUserDataFactory()
+@@ -1395,7 +1440,9 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+               HostContentSettingsMapFactory::GetForProfile(profile));
+ 
+   if (auto* page_content_annotations_service =
+-          PageContentAnnotationsServiceFactory::GetForProfile(profile)) {
++          IsGhostTab(tab.GetContents())
++              ? nullptr
++              : PageContentAnnotationsServiceFactory::GetForProfile(profile)) {
+     page_content_annotations_web_contents_observer_ =
+         GetUserDataFactory()
+             .CreateInstance<page_content_annotations::
+@@ -1408,7 +1455,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+ 
+   FindBarState::ConfigureWebContents(tab.GetContents());
+ 
+-  if (MediaEngagementService::IsEnabled()) {
++  if (MediaEngagementService::IsEnabled() && !IsGhostTab(tab.GetContents())) {
+     MediaEngagementService::CreateWebContentsObserver(tab.GetContents());
+   }
+ 
+@@ -1438,7 +1485,8 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+   one_time_permissions_tracker_helper_ =
+       std::make_unique<OneTimePermissionsTrackerHelper>(tab.GetContents());
+ 
+-  if (predictors::LoadingPredictorFactory::GetForProfile(profile)) {
++  if (predictors::LoadingPredictorFactory::GetForProfile(profile) &&
++      !IsGhostTab(tab.GetContents())) {
+     loading_predictor_tab_helper_ =
+         GetUserDataFactory()
+             .CreateInstance<predictors::LoadingPredictorTabHelper>(
+@@ -1453,7 +1501,8 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+ 
+   PrefsTabHelper::CreateForWebContents(tab.GetContents());
+ 
+-  if (site_engagement::SiteEngagementService::IsEnabled()) {
++  if (site_engagement::SiteEngagementService::IsEnabled() &&
++      !IsGhostTab(tab.GetContents())) {
+     site_engagement_helper_ =
+         GetUserDataFactory()
+             .CreateInstance<site_engagement::SiteEngagementService::Helper>(
+@@ -1469,7 +1518,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
+   login_detection::LoginDetectionTabHelper::MaybeCreateForWebContents(
+       tab.GetContents());
+ 
+-  if (!profile->IsOffTheRecord()) {
++  if (!profile->IsOffTheRecord() && !IsGhostTab(tab.GetContents())) {
+     HistoryClustersTabHelper::CreateForWebContents(
+         tab.GetContents(),
+         HistoryTabHelper::FromWebContents(tab.GetContents()));
+@@ -1524,6 +1573,11 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+ 
+   Profile* profile = tab->GetBrowserWindowInterface()->GetProfile();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::preview::AttachIngress(new_contents);
++  aux::AttachPageTint(*new_contents);
++#endif
++
+   CreateSessionServiceTabHelper(new_contents);
+ 
+   zoom::ZoomController::CreateForWebContents(new_contents);
+@@ -1556,7 +1610,8 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+ 
+   webapps::InstallableManager::CreateForWebContents(new_contents);
+ 
+-  if (optimization_guide::features::IsOptimizationHintsEnabled()) {
++  if (optimization_guide::features::IsOptimizationHintsEnabled() &&
++      !IsGhostTab(new_contents)) {
+     OptimizationGuideWebContentsObserver::CreateForWebContents(new_contents);
+   }
+ 
+@@ -1647,7 +1702,9 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   }
+ 
+   zero_suggest_prefetch_tab_helper_ =
+-      std::make_unique<ZeroSuggestPrefetchTabHelper>(new_contents);
++      IsGhostTab(new_contents)
++          ? nullptr
++          : std::make_unique<ZeroSuggestPrefetchTabHelper>(new_contents);
+ 
+   prewarm_tab_helper_ = PrewarmTabHelper::MaybeCreate(new_contents);
+ 
+@@ -1720,15 +1777,21 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   if (bookmarkbar_preload_pipeline_manager_) {
+     bookmarkbar_preload_pipeline_manager_.reset();
+     bookmarkbar_preload_pipeline_manager_ =
+-        GetUserDataFactory().CreateInstance<BookmarkBarPreloadPipelineManager>(
+-            *tab, *tab, new_contents);
++        IsGhostTab(new_contents)
++            ? nullptr
++            : GetUserDataFactory()
++                  .CreateInstance<BookmarkBarPreloadPipelineManager>(
++                      *tab, *tab, new_contents);
+   }
+ 
+   if (new_tab_page_preload_pipeline_manager_) {
+     new_tab_page_preload_pipeline_manager_.reset();
+     new_tab_page_preload_pipeline_manager_ =
+-        GetUserDataFactory().CreateInstance<NewTabPagePreloadPipelineManager>(
+-            *tab, *tab, new_contents);
++        IsGhostTab(new_contents)
++            ? nullptr
++            : GetUserDataFactory()
++                  .CreateInstance<NewTabPagePreloadPipelineManager>(
++                      *tab, *tab, new_contents);
+   }
+ 
+   if (glic_selection_observer_) {
+@@ -1978,8 +2041,10 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+                             profile->GetProfileKey()));
+ 
+   web_contents_top_sites_observer_ =
+-      std::make_unique<history::WebContentsTopSitesObserver>(
+-          new_contents, TopSitesFactory::GetForProfile(profile).get());
++      IsGhostTab(new_contents)
++          ? nullptr
++          : std::make_unique<history::WebContentsTopSitesObserver>(
++                new_contents, TopSitesFactory::GetForProfile(profile).get());
+ 
+   client_hints_web_contents_observer_ =
+       std::make_unique<client_hints::ClientHintsWebContentsObserver>(
+@@ -1995,8 +2060,10 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+ 
+   search_engine_tab_helper_.reset();
+   search_engine_tab_helper_ =
+-      GetUserDataFactory().CreateInstance<SearchEngineTabHelper>(*tab, *tab,
+-                                                                 new_contents);
++      IsGhostTab(new_contents)
++          ? nullptr
++          : GetUserDataFactory().CreateInstance<SearchEngineTabHelper>(
++                *tab, *tab, new_contents);
+ 
+   net_error_tab_helper_.reset();
+   net_error_tab_helper_ =
+@@ -2069,7 +2136,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+ 
+   commerce_tab_helper_.reset();
+   commerce_tab_helper_ = std::make_unique<commerce::CommerceTabHelper>(
+-      new_contents, profile->IsOffTheRecord(),
++      new_contents, profile->IsOffTheRecord() || IsGhostTab(new_contents),
+       commerce::ShoppingServiceFactory::GetForBrowserContext(profile),
+       ISOLATED_WORLD_ID_CHROME_INTERNAL);
+ 
+@@ -2091,7 +2158,9 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+ 
+   page_content_annotations_web_contents_observer_.reset();
+   if (auto* page_content_annotations_service =
+-          PageContentAnnotationsServiceFactory::GetForProfile(profile)) {
++          IsGhostTab(new_contents)
++              ? nullptr
++              : PageContentAnnotationsServiceFactory::GetForProfile(profile)) {
+     page_content_annotations_web_contents_observer_ =
+         GetUserDataFactory()
+             .CreateInstance<page_content_annotations::
+@@ -2110,7 +2179,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+ 
+   FindBarState::ConfigureWebContents(new_contents);
+ 
+-  if (MediaEngagementService::IsEnabled()) {
++  if (MediaEngagementService::IsEnabled() && !IsGhostTab(new_contents)) {
+     MediaEngagementService::CreateWebContentsObserver(new_contents);
+   }
+ 
+@@ -2142,9 +2211,11 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   if (loading_predictor_tab_helper_) {
+     loading_predictor_tab_helper_.reset();
+     loading_predictor_tab_helper_ =
+-        GetUserDataFactory()
+-            .CreateInstance<predictors::LoadingPredictorTabHelper>(
+-                *tab, *tab, new_contents);
++        IsGhostTab(new_contents)
++            ? nullptr
++            : GetUserDataFactory()
++                  .CreateInstance<predictors::LoadingPredictorTabHelper>(
++                      *tab, *tab, new_contents);
+   }
+ 
+   if (breadcrumb_manager_tab_helper_) {
+@@ -2158,7 +2229,8 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   PrefsTabHelper::CreateForWebContents(new_contents);
+ 
+   site_engagement_helper_.reset();
+-  if (site_engagement::SiteEngagementService::IsEnabled()) {
++  if (site_engagement::SiteEngagementService::IsEnabled() &&
++      !IsGhostTab(new_contents)) {
+     site_engagement_helper_ =
+         GetUserDataFactory()
+             .CreateInstance<site_engagement::SiteEngagementService::Helper>(
+@@ -2174,7 +2246,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
+   login_detection::LoginDetectionTabHelper::MaybeCreateForWebContents(
+       new_contents);
+ 
+-  if (!profile->IsOffTheRecord()) {
++  if (!profile->IsOffTheRecord() && !IsGhostTab(new_contents)) {
+     HistoryClustersTabHelper::CreateForWebContents(
+         new_contents, HistoryTabHelper::FromWebContents(new_contents));
+   }

@@ -1,0 +1,52 @@
+diff --git a/chrome/browser/ui/read_anything/read_anything_side_panel_web_view.cc b/chrome/browser/ui/read_anything/read_anything_side_panel_web_view.cc
+index 5d0611a0cacb88a5d6d1244cdd65c7931cca7853..870ef43beab150a8405cb64f92a5cd106c18a549 100644
+--- a/chrome/browser/ui/read_anything/read_anything_side_panel_web_view.cc
++++ b/chrome/browser/ui/read_anything/read_anything_side_panel_web_view.cc
+@@ -4,8 +4,12 @@
+ 
+ #include "chrome/browser/ui/read_anything/read_anything_side_panel_web_view.h"
+ 
++#include "base/functional/bind.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
+ #include "chrome/browser/ui/read_anything/read_anything_controller.h"
+ #include "chrome/browser/ui/side_panel/side_panel_entry_scope.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
+ #include "components/input/native_web_keyboard_event.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/context_menu_params.h"
+@@ -19,6 +23,26 @@ BEGIN_TEMPLATE_METADATA(SidePanelWebUIViewT_ReadAnythingUntrustedUI,
+ 
+ END_METADATA
+ 
++namespace {
++
++ReadAnythingUntrustedUI::AuxChromeGeometry ReadAuxChromeGeometry() {
++  return {
++      aux_theme::WindowStyleName(aux_theme::EffectiveWindowStyle()),
++      aux::frame_metrics::Gutter(),
++      aux::frame_metrics::CardRadius(),
++      aux::frame_metrics::PopoverRadius(),
++      aux::kPopupInset,
++      aux::PopupRowRadius(),
++  };
++}
++
++}  // namespace
++
++void RegisterAuxReadingModeChromeGeometryProvider() {
++  ReadAnythingUntrustedUI::SetAuxChromeGeometryProvider(
++      base::BindRepeating(&ReadAuxChromeGeometry));
++}
++
+ ReadAnythingSidePanelWebView::ReadAnythingSidePanelWebView(
+     SidePanelEntryScope& scope,
+     std::unique_ptr<WebUIContentsWrapperT<ReadAnythingUntrustedUI>>
+@@ -27,6 +51,7 @@ ReadAnythingSidePanelWebView::ReadAnythingSidePanelWebView(
+                           base::RepeatingClosure(),
+                           base::RepeatingClosure(),
+                           std::move(contents_wrapper)) {
++  RegisterAuxReadingModeChromeGeometryProvider();
+   // If the UI has been shown once, the reused WebUI will be available but
+   // won't send a new "showUI" message. Manually call ShowUI() to unblock the
+   // SidePanelEntryWaiter and make the view visible.

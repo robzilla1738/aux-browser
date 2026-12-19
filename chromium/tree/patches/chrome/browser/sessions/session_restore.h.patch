@@ -1,0 +1,31 @@
+diff --git a/chrome/browser/sessions/session_restore.h b/chrome/browser/sessions/session_restore.h
+index 63eb93d49d60566c4f45cecd7a8848058f0eaa75..a6f31fc88625baab742ec21c71e0b7d2869443e6 100644
+--- a/chrome/browser/sessions/session_restore.h
++++ b/chrome/browser/sessions/session_restore.h
+@@ -11,6 +11,7 @@
+ #include <vector>
+ 
+ #include "base/callback_list.h"
++#include "base/functional/callback.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/no_destructor.h"
+ #include "base/observer_list.h"
+@@ -94,6 +95,18 @@ class SessionRestore {
+       BehaviorBitmask behavior,
+       const StartupTabs& startup_tabs);
+ 
++  enum class AuxWorkspaceResult { kRestored, kEmpty, kAmbiguous, kFailed,
++                                  kRestoredSeparately, kCancelled };
++  // Internal Aux restore: one normal window adopts the hidden cache; multiple
++  // browser, popup or app windows reopen separately with their original types,
++  // without reassigning the source window. App records come from the separate
++  // AppSessionService and await WebAppProvider registry readiness.
++  // Recheck request admission after the async read and before creating tabs.
++  static void RestoreAuxProfileWorkspace(
++      BrowserWindowInterface* cache,
++      base::OnceCallback<bool()> admission,
++      base::OnceCallback<void(AuxWorkspaceResult)> completion);
++
+   // Restores the last session when the last session crashed. It's a wrapper
+   // of function RestoreSession.
+   static void RestoreSessionAfterCrash(BrowserWindowInterface* browser);

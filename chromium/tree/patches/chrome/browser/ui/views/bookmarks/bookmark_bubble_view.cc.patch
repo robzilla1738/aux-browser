@@ -1,0 +1,182 @@
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc
+index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db80029d13 100644
+--- a/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc
++++ b/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc
+@@ -15,6 +15,7 @@
+ #include "base/types/pass_key.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/commerce/shopping_service_factory.h"
+ #include "chrome/browser/favicon/favicon_utils.h"
+ #include "chrome/browser/feature_engagement/non_iph_promo.h"
+@@ -77,6 +78,12 @@
+ #include "ui/views/bubble/bubble_dialog_model_host.h"
+ #include "ui/views/controls/styled_label.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_bookmark_bubble.h"
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
++#include "ui/views/view_class_properties.h"
++#endif
++
+ #if !BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/ui/signin/promos/bubble_signin_promo_view.h"
+ #include "chrome/browser/ui/views/bookmarks/bookmark_sign_in_promo_bubble_view.h"
+@@ -113,6 +120,7 @@ void FetchImageForUrl(const GURL& url, Profile* profile) {
+       base::BindOnce(&BookmarkBubbleView::HandleImageUrlResponse, profile));
+ }
+ 
++#if !(BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC))
+ gfx::ImageSkia GetFaviconForWebContents(content::WebContents* web_contents) {
+   const auto& color_provider = web_contents->GetColorProvider();
+   const gfx::Image url_favicon =
+@@ -138,6 +146,7 @@ gfx::ImageSkia GetFaviconForWebContents(content::WebContents* web_contents) {
+           background_color, favicon);
+   return centered_favicon;
+ }
++#endif
+ 
+ bool ShouldShowShoppingCollectionFootnote(Profile* profile,
+                                           bookmarks::BookmarkModel* model,
+@@ -157,6 +166,7 @@ bool ShouldShowShoppingCollectionFootnote(Profile* profile,
+       profile, feature_engagement::kIPHShoppingCollectionFeature);
+ }
+ 
++#if !(BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC))
+ actions::ActionItem& GetBookmarkActionItem(BrowserWindowInterface* bwi) {
+   CHECK(bwi);
+   actions::ActionItem* action_item = actions::ActionManager::Get().FindAction(
+@@ -164,6 +174,7 @@ actions::ActionItem& GetBookmarkActionItem(BrowserWindowInterface* bwi) {
+   CHECK(action_item);
+   return *action_item;
+ }
++#endif
+ 
+ #if !BUILDFLAG(IS_CHROMEOS)
+ void MaybeShowSignInPromo(bool already_bookmarked,
+@@ -284,6 +295,7 @@ class BookmarkBubbleViewPromoHelper {
+   }
+ };
+ 
++#if !(BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC))
+ class BookmarkBubbleView::BookmarkBubbleDelegate
+     : public ui::DialogModelDelegate {
+  public:
+@@ -443,6 +455,7 @@ class BookmarkBubbleView::BookmarkBubbleDelegate
+   // `this`, which is why the callbacks may use Unretained.
+   std::vector<base::CallbackListSubscription> tab_subscriptions_;
+ };
++#endif
+ 
+ // static
+ void BookmarkBubbleView::ShowBubble(
+@@ -474,12 +487,14 @@ void BookmarkBubbleView::ShowBubble(
+   tabs::TabInterface& tab =
+       CHECK_DEREF(tabs::TabInterface::GetFromContents(web_contents));
+ 
++#if !(BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC))
+   auto bubble_delegate_unique =
+       std::make_unique<BookmarkBubbleDelegate>(browser, tab, url);
+   BookmarkBubbleDelegate* bubble_delegate = bubble_delegate_unique.get();
+ 
+   auto dialog_model_builder =
+       ui::DialogModel::Builder(std::move(bubble_delegate_unique));
++#endif
+ 
+   std::optional<commerce::ProductInfo> product_info;
+   if (shopping_service->IsShoppingListEligible()) {
+@@ -493,6 +508,7 @@ void BookmarkBubbleView::ShowBubble(
+     FetchImageForUrl(url, profile);
+   }
+ 
++#if !(BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC))
+   // Display favicon while awaiting one of the above options to load.
+   const auto centered_favicon = GetFaviconForWebContents(web_contents);
+   gfx::ImageSkia main_image = centered_favicon;
+@@ -545,17 +561,29 @@ void BookmarkBubbleView::ShowBubble(
+               base::BindRepeating(&BookmarkBubbleDelegate::OnComboboxAction,
+                                   base::Unretained(bubble_delegate))))
+       .SetInitiallyFocusedField(initially_focused_field);
++#else
++  // Aux's own popover (aux_bookmark_bubble.h), with price tracking under the
++  // fields when the page is a product.
++  std::unique_ptr<views::View> price_tracking;
++#endif
+ 
+   if (commerce::CanTrackPrice(product_info)) {
+     bool is_price_tracked = shopping_service->IsSubscribedFromCache(
+         commerce::BuildUserSubscriptionForClusterId(
+             product_info->product_cluster_id.value()));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    price_tracking = std::make_unique<PriceTrackingView>(
++        profile, url, is_price_tracked, product_info.value());
++    price_tracking->SetProperty(views::kElementIdentifierKey,
++                                kPriceTrackingBookmarkViewElementId);
++#else
+     dialog_model_builder.AddCustomField(
+         std::make_unique<views::BubbleDialogModelHost::CustomView>(
+             std::make_unique<PriceTrackingView>(profile, url, is_price_tracked,
+                                                 product_info.value()),
+             views::BubbleDialogModelHost::FieldType::kControl),
+         kPriceTrackingBookmarkViewElementId);
++#endif
+ 
+     // When a user clicks to open bookmark bubble for a product page that is
+     // neither price tracked nor bookmarked, user will track the price of the
+@@ -568,11 +596,25 @@ void BookmarkBubbleView::ShowBubble(
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  std::unique_ptr<views::BubbleDialogDelegate> bubble = aux::MakeBookmarkBubble(
++      bubble_anchor, *web_contents, tab, *browser, url, already_bookmarked,
++      std::move(price_tracking),
++      base::BindOnce(MaybeShowSignInPromo, already_bookmarked, profile,
++                     bubble_anchor, web_contents, bookmark_node),
++      base::BindOnce(
++          [](base::OnceClosure post_save) {
++            bookmark_bubble_ = nullptr;
++            std::move(post_save).Run();
++          },
++          std::move(post_save_callback)));
++#else
+   // views:: land below, there's no agnostic reference to arrow / anchors /
+   // bubbles.
+   auto bubble = std::make_unique<views::BubbleDialogModelHost>(
+       dialog_model_builder.Build(), bubble_anchor,
+       views::BubbleBorder::TOP_RIGHT);
++#endif
+   bookmark_bubble_ = bubble.get();
+   bubble->SetHighlightedElement(kBookmarkStarViewElementId);
+ 
+@@ -595,12 +637,17 @@ void BookmarkBubbleView::ShowBubble(
+ #endif
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  views::Widget* const widget = aux::CreateAuxBubble(std::move(bubble));
++  aux::AnimateAsPopover(*widget);
++#else
+   bubble_delegate->SetCloseCallback(std::move(post_save_callback));
+ 
+   views::Widget* const widget =
+       views::BubbleDialogDelegate::CreateBubbleDeprecated(
+           std::move(bubble),
+           views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
++#endif
+   widget->Show();
+ 
+   bookmark_bubble_->GetBubbleFrameView()->SetProperty(
+@@ -677,7 +724,11 @@ void BookmarkBubbleView::HandleImageBytesResponse(
+     const gfx::Image& image,
+     const image_fetcher::RequestMetadata& metadata) {
+   if (!image.IsEmpty() && BookmarkBubbleView::bookmark_bubble()) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    aux::SetBookmarkBubbleImage(*bookmark_bubble_, image);
++#else
+     BookmarkBubbleView::bookmark_bubble()->SetMainImage(
+         ui::ImageModel::FromImage(image));
++#endif
+   }
+ }

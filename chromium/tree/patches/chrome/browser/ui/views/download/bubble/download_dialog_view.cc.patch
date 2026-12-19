@@ -1,0 +1,62 @@
+diff --git a/chrome/browser/ui/views/download/bubble/download_dialog_view.cc b/chrome/browser/ui/views/download/bubble/download_dialog_view.cc
+index 1ce2bbbe2c3c8a662a9bf623506fdab16779be9d..197f3a1b3d79c99c89d86735bc60fb47d35491bb 100644
+--- a/chrome/browser/ui/views/download/bubble/download_dialog_view.cc
++++ b/chrome/browser/ui/views/download/bubble/download_dialog_view.cc
+@@ -4,6 +4,14 @@
+ 
+ #include "chrome/browser/ui/views/download/bubble/download_dialog_view.h"
+ 
++#include "base/i18n/case_conversion.h"
++#include "chrome/browser/ui/views/download/bubble/download_bubble_row_view.h"
++#include "chrome/grit/generated_resources.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/bubble/bubble_dialog_delegate_view.h"
++#include "ui/views/controls/textfield/textfield.h"
++#include "ui/views/view_class_properties.h"
++
+ #include <string_view>
+ 
+ #include "base/functional/bind.h"
+@@ -133,6 +141,26 @@ void DownloadDialogView::ShowAllDownloads() {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void DownloadDialogView::ContentsChanged(views::Textfield* sender,
++                                         const std::u16string& new_contents) {
++  const std::u16string query = base::i18n::ToLower(new_contents);
++  for (views::View* child : row_list_view()->children()) {
++    if (auto* row = views::AsViewClass<DownloadBubbleRowView>(child)) {
++      row->SetVisible(query.empty() ||
++                      base::i18n::ToLower(row->AuxName()).find(query) != std::u16string::npos);
++    }
++  }
++  row_list_view()->InvalidateLayout();
++  PreferredSizeChanged();
++  if (auto* widget = GetWidget()) {
++    if (auto* bubble = widget->widget_delegate()->AsBubbleDialogDelegate()) {
++      bubble->SizeToContents();
++    }
++  }
++}
++#endif
++
+ void DownloadDialogView::AddHeader() {
+   auto* header = AddChildView(std::make_unique<views::FlexLayoutView>());
+   header->SetOrientation(views::LayoutOrientation::kHorizontal);
+@@ -180,6 +208,15 @@ DownloadDialogView::DownloadDialogView(
+     const DownloadBubbleRowListViewInfo& info)
+     : navigation_handler_(std::move(navigation_handler)), browser_(browser) {
+   AddHeader();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Find a recent download by its filename.
++  auto* search = AddChildView(std::make_unique<views::Textfield>());
++  search->SetPlaceholderText(l10n_util::GetStringUTF16(IDS_AUX_SEARCH_DOWNLOADS));
++  search->GetViewAccessibility().SetName(l10n_util::GetStringUTF16(IDS_AUX_SEARCH_DOWNLOADS));
++  search->set_controller(this);
++  search->SetProperty(views::kMarginsKey, gfx::Insets::TLBR(0, GetLayoutInsets(DOWNLOAD_ROW).left(),
++                                                            6, GetLayoutInsets(DOWNLOAD_ROW).right()));
++#endif
+   MaybeAddOtrInfoRow(browser_);
+   BuildAndAddScrollView(browser_, std::move(bubble_controller),
+                         navigation_handler_, info, DefaultPreferredWidth());

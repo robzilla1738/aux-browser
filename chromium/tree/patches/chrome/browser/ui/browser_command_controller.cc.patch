@@ -1,0 +1,569 @@
+diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
+index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f6202c107dd 100644
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -3,6 +3,16 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_command_controller.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_chat_navigation.h"
++#include "chrome/browser/ui/views/frame/aux_library_pager.h"
++#include "chrome/browser/aux/aux_experiments.h"
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "chrome/browser/ui/views/frame/aux_app_install.h"
++#include "chrome/browser/ui/views/frame/aux_smart_copy.h"
++#include "chrome/browser/ui/views/frame/aux_smart_paste.h"
++#endif
+ 
+ #include <stddef.h>
+ 
+@@ -10,6 +20,7 @@
+ #include <string>
+ #include <string_view>
+ 
++#include "base/check_op.h"
+ #include "base/check_deref.h"
+ #include "base/command_line.h"
+ #include "base/debug/debugging_buildflags.h"
+@@ -63,6 +74,12 @@
+ #include "chrome/browser/ui/actions/command_action_updater.h"
+ #include "chrome/browser/ui/browser_actions.h"
+ #include "chrome/browser/ui/browser_commands.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_tab_search_bubble.h"
++#include "chrome/browser/ui/aux_feature_commands.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
++#include "chrome/browser/ui/aux_preview/aux_workspace_browser.h"
++#endif
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/browser_select_file_dialog_controller.h"
+ #include "chrome/browser/ui/browser_window.h"
+@@ -97,6 +114,8 @@
+ #include "chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
++#include "chrome/browser/ui/views/frame/aux_tab_switcher.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_coordinator.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+@@ -368,6 +387,38 @@ BrowserCommandController::BrowserCommandController(BrowserWindowInterface* bwi)
+             base::Unretained(this)));
+   }
+ 
++  InitProfilePrefObservers();
++  InitCommandState();
++  ScheduleBookmarkModelLoadUpdate();
++  InitProfileServiceObservers();
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The window's organization controller is made before this and outlives it
++  // (BrowserWindowFeatures). A Space switch, a sync or a restore changes the
++  // tabs Bookmark All Tabs and Move to New Window count.
++  if (auto* window = aux::AuxOrganizationWindowController::FromBrowser(bwi)) {
++    aux_window_state_subscription_ = window->ObserveWindowState(
++        base::BindRepeating(
++            &BrowserCommandController::UpdateCommandsForTabStripStateChanged,
++            base::Unretained(this)));
++  }
++#endif
++
++  // The attributes storage outlives every profile, so an in-place profile
++  // switch keeps this observation.
++  if (g_browser_process && g_browser_process->profile_manager()) {
++    profile_attributes_observation_.Observe(
++        &g_browser_process->profile_manager()->GetProfileAttributesStorage());
++  }
++}
++
++BrowserCommandController::~BrowserCommandController() {
++  profile_attributes_observation_.Reset();
++  TearDownProfileObservers(profile());
++  local_pref_registrar_.RemoveAll();
++}
++
++void BrowserCommandController::InitProfilePrefObservers() {
+   profile_pref_registrar_.Init(profile()->GetPrefs());
+ #if !BUILDFLAG(IS_CHROMEOS)
+   profile_pref_registrar_.Add(
+@@ -406,6 +457,12 @@ BrowserCommandController::BrowserCommandController(BrowserWindowInterface* bwi)
+       policy::policy_prefs::kDownloadRestrictions,
+       base::BindRepeating(&BrowserCommandController::UpdateSaveAsState,
+                           base::Unretained(this)));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  profile_pref_registrar_.Add(
++      aux::experiments::kPopOutSmartCopyPref,
++      base::BindRepeating(&BrowserCommandController::UpdateAuxSmartCopyState,
++                          base::Unretained(this)));
++#endif
+ #if !BUILDFLAG(IS_MAC)
+   profile_pref_registrar_.Add(
+       prefs::kFullscreenAllowed,
+@@ -439,7 +496,9 @@ BrowserCommandController::BrowserCommandController(BrowserWindowInterface* bwi)
+                       base::Unretained(this)));
+     }
+   }
++}
+ 
++void BrowserCommandController::InitProfileServiceObservers() {
+   if (ttc::TtcKeyedService* ttc_service =
+           ttc::TtcKeyedService::Get(profile())) {
+     ttc_state_subscription_ = ttc_service->RegisterStateChangedCallback(
+@@ -447,8 +506,20 @@ BrowserCommandController::BrowserCommandController(BrowserWindowInterface* bwi)
+                             base::Unretained(this)));
+   }
+ 
+-  InitCommandState();
++  sessions::TabRestoreService* tab_restore_service =
++      TabRestoreServiceFactory::GetForProfile(profile());
++  if (tab_restore_service) {
++    tab_restore_service->AddObserver(this);
++    if (!tab_restore_service->IsLoaded()) {
++      tab_restore_service->LoadTabsFromLastSession();
++    }
++  }
++
++  extension_state_observer_ =
++      std::make_unique<ExtensionStateObserver>(this, profile());
++}
+ 
++void BrowserCommandController::ScheduleBookmarkModelLoadUpdate() {
+   // Bookmark editing commands depend on the bookmark model to be loaded.
+   // Schedule a callback to update them once the model is loaded instead of just
+   // relying on other updates like TabStateChanged.
+@@ -465,39 +536,40 @@ BrowserCommandController::BrowserCommandController(BrowserWindowInterface* bwi)
+             &BrowserCommandController::UpdateCommandsForBookmarkEditing,
+             weak_ptr_factory_.GetWeakPtr()));
+   }
+-
+-  sessions::TabRestoreService* tab_restore_service =
+-      TabRestoreServiceFactory::GetForProfile(profile());
+-  if (tab_restore_service) {
+-    tab_restore_service->AddObserver(this);
+-    if (!tab_restore_service->IsLoaded()) {
+-      tab_restore_service->LoadTabsFromLastSession();
+-    }
+-  }
+-
+-  if (g_browser_process && g_browser_process->profile_manager()) {
+-    profile_attributes_observation_.Observe(
+-        &g_browser_process->profile_manager()->GetProfileAttributesStorage());
+-  }
+-
+-  extension_state_observer_ =
+-      std::make_unique<ExtensionStateObserver>(this, profile());
+ }
+ 
+-BrowserCommandController::~BrowserCommandController() {
+-  profile_attributes_observation_.Reset();
++void BrowserCommandController::TearDownProfileObservers(
++    Profile* previous_profile) {
+   extension_state_observer_.reset();
+-  // TabRestoreService may have been shutdown by the time we get here. Don't
+-  // trigger creating it.
+-  sessions::TabRestoreService* tab_restore_service =
+-      TabRestoreServiceFactory::GetForProfileIfExisting(profile());
+-  if (tab_restore_service) {
+-    tab_restore_service->RemoveObserver(this);
++  // The in-place owner has already changed browser_->GetProfile(). Remove the
++  // observer from the ACTUAL old service without creating a shutdown service.
++  if (auto* service =
++          TabRestoreServiceFactory::GetForProfileIfExisting(previous_profile)) {
++    service->RemoveObserver(this);
+   }
+-  profile_pref_registrar_.RemoveAll();
+-  local_pref_registrar_.RemoveAll();
++  profile_pref_registrar_.Reset();
+   glic_enabling_subscription_.reset();
++  glic_active_instance_changed_subscription_ = {};
++  ttc_state_subscription_ = {};
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void BrowserCommandController::RebindForAuxProfileSwitch(
++    Profile* previous_profile) {
++  CHECK(previous_profile);
++  CHECK_NE(previous_profile, profile());
++  // Keep the updater and command observers alive across the switch.
++  // Reconnect only the profile-specific preferences and services.
++  TearDownProfileObservers(previous_profile);
++  InitProfilePrefObservers();
++  InitProfileServiceObservers();
++  InitCommandState();
++  ScheduleBookmarkModelLoadUpdate();
++  // Through 157 BrowserActionPrefsListener re-applied these after a switch.
++  UpdateActionsForSharingHubPolicy();
++  UpdateQRCodeGeneratorActionEnabledState();
+ }
++#endif
+ 
+ bool BrowserCommandController::IsReservedCommandOrKey(
+     int command_id,
+@@ -557,6 +629,14 @@ bool BrowserCommandController::IsReservedCommandOrKey(
+   }
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Cmd+E also belongs to AppKit's copyToFindPboard: responder command.
++  // Execute the Aux panel command before that responder consumes the event.
++  if (command_id == IDC_AUX_ASK) {
++    return true;
++  }
++#endif
++
+   return IsReservedCommand(command_id);
+ }
+ 
+@@ -649,13 +729,39 @@ void BrowserCommandController::ShowCustomizeChromeSidePanel(
+ // BrowserCommandController, CommandUpdater implementation:
+ 
+ bool BrowserCommandController::SupportsCommand(int id) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux::IsAuxFeatureCommand(id)) return true;
++#endif
+   return command_updater_->SupportsCommand(id);
+ }
+ 
+ bool BrowserCommandController::IsCommandEnabled(int id) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux::IsAuxFeatureCommand(id)) return aux::IsAuxFeatureCommandEnabled(browser_, id);
++  // A preview's ⌘O moves its page into Aux (Little Aux's Open, Peek's Expand
++  // to tab), not a file dialog.
++  if (id == IDC_OPEN_FILE && aux::preview::GetKind(browser_))
++    return true;
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux delegates password management to the user's chosen extension.
++  if (id == IDC_SHOW_PASSWORD_MANAGER ||
++      id == IDC_SAFETY_HUB_SHOW_PASSWORD_CHECKUP) {
++    return false;
++  }
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if ((id == IDC_AUX_OPEN_NEW_CHAT || id == IDC_AUX_SHOW_CHATS ||
++       id == IDC_AUX_SHOW_SHARED || id == IDC_AUX_SHOW_ACCOUNT) &&
++      !aux::CanOpenNewChat(*browser_))
++    return false;
++  if (id == IDC_AUX_SHOW_LIBRARY && !aux::CanShowAuxLibrary(*browser_))
++    return false;
++#endif
+   return command_updater_->IsCommandEnabled(id);
+ }
+ 
++
+ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
+     int id,
+     ui::mojom::WindowOpenDisposition disposition,
+@@ -678,6 +784,16 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
+ 
+   DCHECK(IsCommandEnabled(id)) << "Invalid/disabled command " << id;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux::IsAuxFeatureCommand(id)) {
++    return aux::ExecuteAuxFeatureCommand(browser_, id);
++  }
++  // Both the Actions and legacy updaters must honor focused guest ownership.
++  if (aux::ExecuteWorkspaceBrowserCommand(
++          browser_->GetTabStripModel()->GetActiveWebContents(), id)) {
++    return true;
++  }
++#endif
+   return command_updater_->ExecuteCommandWithDisposition(
+       id, disposition, std::move(context), time_stamp);
+ }
+@@ -699,6 +815,9 @@ void BrowserCommandController::HandleCommandWithDisposition(
+   //    E(kActionFoo, IDC_FOO)
+   // 2. Wire callback in BrowserActions::Initialize...() (browser_actions.cc).
+   // ===========================================================================
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux::IsAuxFeatureCommand(id)) { aux::ExecuteAuxFeatureCommand(browser_, id); return; }
++#endif
+   // The order of commands in this switch statement must match the function
+   // declaration order in browser.h!
+   switch (id) {
+@@ -784,7 +903,65 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       base::RecordAction(base::UserMetricsAction("CloseWindowByKey"));
+       CloseWindow(browser_);
+       break;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    case IDC_AUX_OPEN_NEW_CHAT:
++      aux::OpenNewChat(*browser_);
++      break;
++    case IDC_AUX_SHOW_CHATS:
++      aux::ShowAllChats(*browser_);
++      break;
++    case IDC_AUX_SHOW_LIBRARY:
++      aux::ShowAuxLibrary(*browser_);
++      break;
++    case IDC_AUX_SHOW_SHARED:
++      aux::OpenAccountRoute(*browser_, "/settings/shared");
++      break;
++    case IDC_AUX_SHOW_ACCOUNT:
++      aux::OpenAccountRoute(*browser_, "/settings/account");
++      break;
++    case IDC_AUX_SMART_COPY:
++      // A selection as a quote, code as code, else the clean link.
++      aux::SmartCopy(browser_,
++                     browser_->tab_strip_model()->GetActiveWebContents());
++      break;
++    case IDC_AUX_SMART_PASTE:
++      aux::SmartPaste(browser_,
++                      browser_->tab_strip_model()->GetActiveWebContents(),
++                      nullptr,
++                      aux::IsSmartPasteKeyDownEvent()
++                          ? aux::SmartPasteSource::kShortcut
++                          : aux::SmartPasteSource::kEditMenu);
++      break;
++    case IDC_AUX_SPLIT_STACKED: {
++      auto* tab = browser_->tab_strip_model()->GetActiveTab();
++      if (browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
++          tab && !tab->IsSplit()) {
++        NewSplitTab(browser_, split_tabs::SplitTabLayout::kStacked,
++                    split_tabs::SplitTabCreatedSource::kKeyboardShortcut);
++      }
++      break;
++    }
++    case IDC_AUX_ASK:
++      // Toggle the extension panel in this window. Its WebContents
++      // provides the current account and session.
++      if (auto* panel = SidePanelUI::From(browser_)) {
++        panel->Toggle(
++            SidePanelEntryKey(SidePanelEntryId::kExtension,
++                              aux::kAgentExtensionId),
++            SidePanelOpenTrigger::kExtension);
++      }
++      break;
++#endif
+     case IDC_NEW_TAB: {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      if (browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++        // Cmd+T is a transient intent in Aux. A refused palette must not
++        // silently create a durable blank tab before the user commits.
++        if (!ShowAuxCommandBar(browser_, AuxCommandBarMode::kNewTab))
++          LOG(WARNING) << "Aux new-tab command: palette unavailable; no tab created";
++        break;
++      }
++#endif
+       NewTab(browser_, NewTabTypes::kNewTabCommand);
+       break;
+     }
+@@ -797,6 +974,11 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       CloseTab(browser_);
+       break;
+     case IDC_SELECT_NEXT_TAB:
++      // Ctrl-Tab is bound to this command on Mac; Cmd-Opt-Arrow is not.
++      if (AuxIsControlKeyDown()) {
++        AuxCycleTabs(browser_, /*forward=*/true);
++        break;
++      }
+       base::RecordAction(base::UserMetricsAction("Accel_SelectNextTab"));
+       SelectNextTab(
+           browser_,
+@@ -804,6 +986,11 @@ void BrowserCommandController::HandleCommandWithDisposition(
+               TabStripUserGestureDetails::GestureType::kKeyboard, time_stamp));
+       break;
+     case IDC_SELECT_PREVIOUS_TAB:
++      // Ctrl-Tab is bound to this command on Mac; Cmd-Opt-Arrow is not.
++      if (AuxIsControlKeyDown()) {
++        AuxCycleTabs(browser_, /*forward=*/false);
++        break;
++      }
+       base::RecordAction(base::UserMetricsAction("Accel_SelectPreviousTab"));
+       SelectPreviousTab(
+           browser_,
+@@ -811,34 +998,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
+               TabStripUserGestureDetails::GestureType::kKeyboard, time_stamp));
+       break;
+     case IDC_CYCLE_TO_NEXT_TAB:
+-      if (IsCtrlTabMruEnabled(browser_)) {
+-        base::RecordAction(base::UserMetricsAction("Accel_CycleToNextTab"));
+-        CycleToMruTab(browser_,
+-                      TabStripUserGestureDetails(
+-                          TabStripUserGestureDetails::GestureType::kKeyboard,
+-                          time_stamp));
+-      } else {
+-        base::RecordAction(base::UserMetricsAction("Accel_SelectNextTab"));
+-        SelectNextTab(browser_,
+-                      TabStripUserGestureDetails(
+-                          TabStripUserGestureDetails::GestureType::kKeyboard,
+-                          time_stamp));
+-      }
++      AuxCycleTabs(browser_, /*forward=*/true);
+       break;
+     case IDC_CYCLE_TO_PREV_TAB:
+-      if (IsCtrlTabMruEnabled(browser_)) {
+-        base::RecordAction(base::UserMetricsAction("Accel_CycleToPrevTab"));
+-        CycleToMruTab(browser_,
+-                      TabStripUserGestureDetails(
+-                          TabStripUserGestureDetails::GestureType::kKeyboard,
+-                          time_stamp));
+-      } else {
+-        base::RecordAction(base::UserMetricsAction("Accel_SelectPreviousTab"));
+-        SelectPreviousTab(
+-            browser_, TabStripUserGestureDetails(
+-                          TabStripUserGestureDetails::GestureType::kKeyboard,
+-                          time_stamp));
+-      }
++      AuxCycleTabs(browser_, /*forward=*/false);
+       break;
+     case IDC_MOVE_TAB_NEXT:
+       MoveTabNext(browser_);
+@@ -871,6 +1034,8 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       DuplicateTab(browser_);
+       break;
+     case IDC_RESTORE_TAB:
++      if (auto* sidebar = aux::AuxOrganizationWindowController::FromBrowser(browser_))
++        sidebar->ExpectReopenedTab();
+       RestoreTab(browser_);
+       break;
+     case IDC_SHOW_AS_TAB:
+@@ -1150,6 +1315,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       FocusToolbar(browser_);
+       break;
+     case IDC_FOCUS_LOCATION:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      if (ShowAuxCommandBar(browser_, AuxCommandBarMode::kNavigate)) break;
++      LOG(WARNING) << "Aux URL command: palette unavailable; trusted location fallback";
++#endif
+       if (!window()->IsLocationBarVisible()) {
+         break;
+       }
+@@ -1157,6 +1326,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       FocusLocationBar(browser_);
+       break;
+     case IDC_FOCUS_SEARCH:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      if (ShowAuxCommandBar(browser_, AuxCommandBarMode::kCommands)) break;
++      LOG(WARNING) << "Aux search command: palette unavailable; trusted search fallback";
++#endif
+       base::RecordAction(base::UserMetricsAction("Accel_Focus_Search"));
+       FocusSearch(browser_);
+       break;
+@@ -1194,9 +1367,14 @@ void BrowserCommandController::HandleCommandWithDisposition(
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+       break;
+     case IDC_INSTALL_PWA:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      // Aux's install sheet; a page that already is an app opens in it.
++      aux::InstallOrOpenPageAsApp(*browser_);
++#else
+       base::RecordAction(base::UserMetricsAction("InstallWebAppFromMenu"));
+       web_app::CreateWebAppFromCurrentWebContents(
+           browser_, web_app::WebAppInstallFlow::kInstallSite);
++#endif
+       break;
+     case IDC_DEV_TOOLS:
+       ToggleDevToolsWindow(browser_, DevToolsToggleAction::Show(),
+@@ -1355,9 +1533,13 @@ void BrowserCommandController::HandleCommandWithDisposition(
+       ShowSearchEngineSettings(webui::GetBrowserForOpeningWebUi(browser_));
+       break;
+     case IDC_VIEW_PASSWORDS:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      ShowExtensions(webui::GetBrowserForOpeningWebUi(browser_));
++#else
+       NavigateToManagePasswordsPage(
+           webui::GetBrowserForOpeningWebUi(browser_),
+           password_manager::ManagePasswordsReferrer::kChromeMenuItem);
++#endif
+       break;
+     case IDC_CLEAR_BROWSING_DATA: {
+       if (profile()->IsIncognitoProfile()) {
+@@ -1467,6 +1649,12 @@ void BrowserCommandController::HandleCommandWithDisposition(
+                                     TabGroupShortcut::kCloseTabGroup);
+       break;
+     case IDC_CREATE_NEW_TAB_GROUP:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // Groups are folders in Aux.
++      if (aux::CreateAuxFolderWithSelectedTab(browser_)) {
++        break;
++      }
++#endif
+       CreateNewTabGroup(browser_);
+       base::UmaHistogramEnumeration("TabGroups.Shortcuts",
+                                     TabGroupShortcut::kCreateNewTabGroup);
+@@ -1840,6 +2028,20 @@ void BrowserCommandController::InitCommandState() {
+   // Window management commands
+   command_updater_->UpdateCommandEnabled(IDC_CLOSE_WINDOW, true);
+   command_updater_->UpdateCommandEnabled(IDC_NEW_TAB, true);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // IsCommandEnabled reevaluates the actual profile/Agent state on invocation.
++  UpdateCommandAndActionEnabled(IDC_AUX_OPEN_NEW_CHAT, kActionAuxOpenNewChat,
++                                 true);
++  UpdateCommandAndActionEnabled(IDC_AUX_ASK, kActionAuxAsk, true);
++  UpdateCommandAndActionEnabled(IDC_AUX_SHOW_CHATS, kActionAuxShowChats,
++                                 true);
++  UpdateCommandAndActionEnabled(IDC_AUX_SHOW_LIBRARY, kActionAuxShowLibrary,
++                                 true);
++  UpdateCommandAndActionEnabled(IDC_AUX_SHOW_SHARED, kActionAuxShowShared,
++                                true);
++  UpdateCommandAndActionEnabled(IDC_AUX_SHOW_ACCOUNT, kActionAuxShowAccount,
++                                true);
++#endif
+   command_updater_->UpdateCommandEnabled(IDC_CLOSE_TAB, true);
+   command_updater_->UpdateCommandEnabled(
+       IDC_DUPLICATE_TAB,
+@@ -2033,6 +2235,10 @@ void BrowserCommandController::InitCommandState() {
+       is_web_app_or_custom_tab ||
+       !sharing_hub::SharingIsDisabledByPolicy(browser_->GetProfile());
+   command_updater_->UpdateCommandEnabled(IDC_COPY_URL, enable_copy_url);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  UpdateAuxSmartCopyState();
++  UpdateAuxSmartPasteState();
++#endif
+   command_updater_->UpdateCommandEnabled(IDC_WEB_APP_SETTINGS,
+                                          is_web_app_or_custom_tab);
+   command_updater_->UpdateCommandEnabled(IDC_WEB_APP_MENU_APP_INFO,
+@@ -2507,8 +2713,10 @@ void BrowserCommandController::UpdateCommandsForFullscreenMode() {
+ 
+   // Focus various bits of UI
+   command_updater_->UpdateCommandEnabled(IDC_FOCUS_TOOLBAR, show_main_ui);
+-  command_updater_->UpdateCommandEnabled(IDC_FOCUS_LOCATION, show_location_bar);
+-  command_updater_->UpdateCommandEnabled(IDC_FOCUS_SEARCH, show_main_ui);
++  command_updater_->UpdateCommandEnabled(IDC_FOCUS_LOCATION,
++      BUILDFLAG(ENABLE_AUX_BROWSER) || show_location_bar);
++  command_updater_->UpdateCommandEnabled(IDC_FOCUS_SEARCH,
++      BUILDFLAG(ENABLE_AUX_BROWSER) || show_main_ui);
+   command_updater_->UpdateCommandEnabled(IDC_FOCUS_MENU_BAR,
+                                          main_not_fullscreen);
+   command_updater_->UpdateCommandEnabled(IDC_FOCUS_NEXT_PANE,
+@@ -2928,6 +3136,12 @@ void BrowserCommandController::UpdateCommandsForTabStripStateChanged() {
+   command_updater_->UpdateCommandEnabled(
+       IDC_NEW_SPLIT_TAB,
+       browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Same real normal-window update/lock guard as native side-by-side split.
++  UpdateCommandAndActionEnabled(
++      IDC_AUX_SPLIT_STACKED, kActionAuxSplitStacked,
++      browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL);
++#endif
+   command_updater_->UpdateCommandEnabled(IDC_GROUP_UNGROUPED_TABS,
+                                          CanGroupAllUngroupedTabs(browser_));
+ 
+@@ -3028,6 +3242,25 @@ void BrowserCommandController::UpdateActionsForSharingHubPolicy() {
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void BrowserCommandController::UpdateAuxSmartCopyState() {
++  // Disabled, ⇧⌘C falls through to the page.
++  UpdateCommandAndActionEnabled(
++      IDC_AUX_SMART_COPY, kActionAuxSmartCopy,
++      (IsWebAppOrCustomTab(browser_) ||
++       !sharing_hub::SharingIsDisabledByPolicy(browser_->GetProfile())) &&
++          aux::experiments::IsOn(profile(),
++                                 aux::experiments::Experiment::kPopOutSmartCopy));
++}
++
++void BrowserCommandController::UpdateAuxSmartPasteState() {
++  UpdateCommandAndActionEnabled(
++      IDC_AUX_SMART_PASTE, kActionAuxSmartPaste,
++      browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
++          !profile()->IsOffTheRecord());
++}
++#endif
++
+ void BrowserCommandController::UpdateQRCodeGeneratorActionEnabledState() {
+   bool qr_code_generator_enabled = g_browser_process->local_state()->GetBoolean(
+       prefs::kQRCodeGeneratorEnabled);

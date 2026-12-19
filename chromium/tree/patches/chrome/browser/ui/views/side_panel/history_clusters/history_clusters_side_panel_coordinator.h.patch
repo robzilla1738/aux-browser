@@ -1,0 +1,44 @@
+diff --git a/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.h b/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.h
+index 62e39471fb4def3f7577c557438322aa87b8d455..a696f9794626d80efe5301e63d530eab811f351c 100644
+--- a/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.h
++++ b/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.h
+@@ -8,6 +8,7 @@
+ #include <memory>
+ 
+ #include "base/memory/raw_ref.h"
++#include "chrome/browser/buildflags.h"
+ #include "components/prefs/pref_change_registrar.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ 
+@@ -41,6 +42,11 @@ class HistoryClustersSidePanelCoordinator {
+   // panel registry.
+   static bool IsSupported(Profile* profile);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch();
++#endif
++
+   // Shows the Journeys side panel with `query` pre-populated. Returns true if
+   // this was successful.
+   bool Show(const std::string& query);
+@@ -54,6 +60,10 @@ class HistoryClustersSidePanelCoordinator {
+   void OnHistoryClustersPreferenceChanged();
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool aux_profile_switch_paused_ = false;
++  bool aux_profile_switch_had_entry_ = false;
++#endif
+   ui::ScopedUnownedUserData<HistoryClustersSidePanelCoordinator>
+       scoped_unowned_user_data_;
+ 
+@@ -64,7 +74,7 @@ class HistoryClustersSidePanelCoordinator {
+   Profile* profile() { return &profile_.get(); }
+ 
+   const raw_ref<BrowserWindowInterface> browser_;
+-  const raw_ref<Profile> profile_;
++  raw_ref<Profile> profile_;
+ 
+   // A weak reference to the last-created UI object for this browser.
+   base::WeakPtr<HistoryClustersSidePanelUI> history_clusters_ui_;

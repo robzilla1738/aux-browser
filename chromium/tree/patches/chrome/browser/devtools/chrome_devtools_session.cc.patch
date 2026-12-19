@@ -1,0 +1,38 @@
+diff --git a/chrome/browser/devtools/chrome_devtools_session.cc b/chrome/browser/devtools/chrome_devtools_session.cc
+index eabf1e5e3b44f82cd1e54e00200d236a0157387a..18c5a08c0d008dfc493b9e19c6983b01cf65400d 100644
+--- a/chrome/browser/devtools/chrome_devtools_session.cc
++++ b/chrome/browser/devtools/chrome_devtools_session.cc
+@@ -11,9 +11,11 @@
+ #include "base/feature_list.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_features.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
+ #include "chrome/browser/devtools/features.h"
+ #include "chrome/browser/devtools/protocol/ads_handler.h"
++#include "chrome/browser/devtools/protocol/aux_actor_handler_factory.h"
+ #include "chrome/browser/devtools/protocol/autofill_handler.h"
+ #include "chrome/browser/devtools/protocol/browser_handler.h"
+ #include "chrome/browser/devtools/protocol/cast_handler.h"
+@@ -118,8 +120,20 @@ ChromeDevToolsSession::ChromeDevToolsSession(
+   if (IsDomainAvailableToUntrustedClient<BrowserHandler>() ||
+       channel->GetClient()->IsTrusted()) {
+     browser_handler_ =
+-        std::make_unique<BrowserHandler>(dispatcher(), agent_host->GetId());
++        std::make_unique<BrowserHandler>(
++            dispatcher(), agent_host->GetId(),
++            agent_host->GetType() == content::DevToolsAgentHost::kTypeBrowser &&
++                channel->GetClient()->IsAuthenticatedRemoteDebuggingSession());
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // AuxActor drives agent surfaces. Only the daemon's session, which passed
++  // aux_cdp_authority's challenge, gets the domain; no other session can even
++  // name its methods.
++  if (agent_host->GetType() == content::DevToolsAgentHost::kTypeBrowser &&
++      channel->GetClient()->IsAuthenticatedRemoteDebuggingSession()) {
++    aux_actor_handler_ = aux::actor::CreateDomainHandler(dispatcher());
++  }
++#endif
+   if (IsDomainAvailableToUntrustedClient<SystemInfoHandler>() ||
+       channel->GetClient()->IsTrusted()) {
+     system_info_handler_ = std::make_unique<SystemInfoHandler>(dispatcher());

@@ -1,0 +1,544 @@
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* The page never scrolls as a whole: only its own lists do. Clipped, not hidden, so the body is no scroll box that the
+   field's focus could scroll into view while the sections move the content off the window (Home would stand still). */
+body {
+  overflow: clip;
+}
+
+body {
+  background: var(--aux-web-content);
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+}
+
+:root[data-aux-glass='frosted'] body {
+  background: transparent;
+}
+
+:root[data-aux-aura] body {
+  background: transparent;
+}
+
+/* The sections (newtab.css, view/Sections.tsx): while New chat or Chats is in view or on its way, Home moves by the share of
+   the page the page script writes as --aux-nt-reveal (-1 New chat, 0 Home, 1 Chats). Here, not in newtab.css, so a page
+   opened on New chat's history entry keeps Home below the window from its first frame (public/aux/newtab-theme.js). At
+   rest on Home the content takes no translate, so nothing in it gets a containing block it did not have. */
+:root:is([data-nt-chats], [data-nt-new]) .nt-content {
+  translate: 0 calc(var(--aux-nt-reveal) * -100%);
+}
+
+.nt {
+  display: flex;
+  height: 100%;
+}
+
+.nt-content {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+/* Leave a title-bar-sized grip on the blank canvas without adding chrome.
+   The chat and history sections supply their own header while shown. */
+:root:not([data-nt-chats], [data-nt-new]) .nt-content::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 44px;
+  -webkit-app-region: drag;
+}
+
+.nt-head,
+.nt-omnibox,
+.nt-content :is(button, a, input, [contenteditable='true']) {
+  -webkit-app-region: no-drag;
+}
+
+.nt-main {
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+  width: 100%;
+  max-width: 1152px;
+  margin: auto;
+  padding: 32px;
+  box-sizing: border-box;
+}
+
+/* The mark's box and its distance to the field are the idle mark's (tokens.css): 76, and 57 under it. */
+.nt-mark {
+  width: var(--aux-idle-mark-size);
+  height: var(--aux-idle-mark-size);
+  margin: 0 auto calc(var(--aux-idle-mark-size) * 0.75);
+}
+
+.nt-mark > * {
+  display: none;
+  width: var(--aux-idle-mark-size);
+  height: var(--aux-idle-mark-size);
+}
+
+:root:not([data-new-tab-incognito]) .nt-mark__logo,
+:root[data-new-tab-incognito] .nt-mark__incognito {
+  display: block;
+}
+
+/* The logo itself is the idle mark (tokens.css, .aux-idle-mark), which the page's own HTML names. */
+.nt-mark__incognito {
+  color: var(--aux-muted);
+}
+
+:root {
+  /* The early page script overrides these when a previous layout is available. */
+  --aux-nt-first-display: none;
+  --aux-nt-first-height: 0px;
+  --aux-nt-first-notice: 0px;
+  --aux-nt-capsule: 52px;
+  /* Under Aux's card the access and the model stand as plain text, a 28 row 4 under it (newtab.css, .nt-below). */
+  --aux-nt-below: 32px;
+  --aux-nt-ask-grow: var(--aux-nt-below);
+  /* How long the mode's change takes: the row opening, the corners, the glyph and the switch move together. */
+  --aux-nt-time: 200ms;
+}
+
+.nt-omnibox {
+  position: relative;
+  min-height: calc(var(--aux-nt-capsule) + var(--aux-nt-ask-grow));
+  max-width: 800px;
+  margin-inline: auto;
+  padding-inline: 16px;
+}
+
+.nt-card {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  column-gap: 4px;
+  min-height: var(--aux-nt-capsule);
+  margin-inline: 16px;
+  /* The field's surface and curve are tokens.css's (the field). */
+  padding-block: 8px;
+  padding-inline: 12px 8px;
+  transition: box-shadow 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.nt-card:focus-within,
+.nt-card[data-initializing] {
+  box-shadow: var(--aux-field-shadow-focus);
+}
+
+.nt-card[data-initializing] {
+  transition: none;
+}
+
+/* One leading slot for the magnifier and the attachment button. */
+.nt-lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 36px;
+  color: var(--aux-muted-text);
+}
+
+.nt-lead > * {
+  grid-area: 1 / 1;
+  width: 20px;
+  height: 20px;
+  transition:
+    opacity var(--aux-nt-time) var(--aux-ease-settle),
+    scale var(--aux-nt-time) var(--aux-ease-settle);
+}
+
+:root[data-new-tab-mode='ask'] .nt-lead__search,
+.nt-card:has(.nt-plus:is(:hover, :focus-within) button:enabled) .nt-lead__search {
+  opacity: 0;
+  scale: 0.8;
+}
+
+/* Keep the hit target in place while the two glyphs trade places. */
+.nt-plus {
+  position: absolute;
+  top: 8px;
+  inset-inline-start: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  width: 28px;
+  height: 36px;
+  transition: opacity var(--aux-nt-time) var(--aux-ease-settle);
+}
+
+:root[data-new-tab-mode='search'] .nt-plus:not(:is(:hover, :focus-within):has(button:enabled)) {
+  opacity: 0;
+}
+
+.nt-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 36px;
+}
+
+.nt-scope:empty {
+  display: none;
+}
+
+/* The field takes what the lead and the switch leave, so the capsule stays one line at any width. */
+.nt-field-column {
+  container: nt-field / inline-size;
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.nt-field {
+  min-height: 36px;
+  padding: 5px 4px;
+  box-sizing: border-box;
+  outline: 0;
+  color: var(--aux-text);
+  font: 400 17px / 26px var(--aux-font);
+  caret-color: var(--aux-text);
+  transition: min-height var(--aux-nt-time) var(--aux-ease-settle);
+}
+
+/* Search: one line. Aux: the same line, which wraps, grows to 130, then scrolls. */
+:root[data-new-tab-mode='search'] .nt-field {
+  height: 36px;
+  overflow: hidden;
+  white-space: pre;
+}
+
+:root[data-new-tab-mode='ask'] .nt-field {
+  max-height: 130px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nt-field:empty::before {
+  color: var(--aux-muted-text);
+  content: attr(data-placeholder-search);
+  pointer-events: none;
+}
+
+.nt-field:empty {
+  text-overflow: ellipsis;
+}
+
+:root[data-new-tab-mode='ask'] .nt-field:empty::before {
+  content: attr(data-placeholder-ask);
+}
+
+.nt-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.nt-hint {
+  position: absolute;
+  top: 9px;
+  inset-inline-end: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 13px / 18px var(--aux-font);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* The hint shows while the field is empty, or after the first Tab. It fades in, and is gone at once when text takes
+   its room. */
+.nt-field:empty ~ .nt-hint,
+.nt-hint[data-armed] {
+  opacity: 1;
+  transition: opacity 150ms;
+}
+
+.nt-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-radius: calc(var(--aux-field-key-corner) * var(--aux-corner-extent));
+  background: var(--aux-focus-wash);
+  color: var(--aux-primary);
+  font: 500 11px / 1 system-ui;
+}
+
+.nt-switch {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(57px, 1fr));
+  width: max-content;
+  interpolate-size: allow-keywords;
+  flex: none;
+  margin-block: 2px 0;
+  margin-inline: auto 2px;
+  height: 32px;
+  padding: 3px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in oklab, var(--aux-text) 7%, transparent);
+  box-shadow:
+    inset 0 1px 2px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 10%)),
+    inset 0 -0.5px 0 light-dark(rgb(255 255 255 / 70%), rgb(255 255 255 / 3%));
+  /* Its segments keep their width while it narrows (below), so the words never squeeze; the clip leaves the lens's
+     shadow its room. */
+  overflow: clip;
+  overflow-clip-margin: 8px;
+  transform-origin: right center;
+  transition:
+    width var(--aux-nt-time) var(--aux-ease-settle),
+    padding var(--aux-nt-time) var(--aux-ease-settle),
+    margin var(--aux-nt-time) var(--aux-ease-settle),
+    opacity 160ms var(--aux-ease-settle),
+    scale var(--aux-nt-time) var(--aux-ease-settle),
+    filter var(--aux-nt-time) var(--aux-ease-settle),
+    visibility var(--aux-nt-time) allow-discrete;
+}
+
+:root[data-new-tab-mode='ask'] .nt-card[data-composing] .nt-switch {
+  width: 0;
+  /* Takes back the card's gap too, so Send ends 10 from the card's end, as the switch did. */
+  margin-inline: -4px 0;
+  padding-inline: 0;
+  visibility: hidden;
+  opacity: 0;
+  scale: 0.9;
+  filter: blur(2px);
+}
+
+.nt-switch:dir(rtl) {
+  transform-origin: left center;
+}
+
+.nt-switch::before {
+  position: absolute;
+  z-index: -1;
+  inset-block: 3px;
+  inset-inline-start: 3px;
+  inset-inline-end: auto;
+  width: calc((100% - 6px) / 2);
+  box-sizing: border-box;
+  border: 0.5px solid transparent;
+  border-radius: 999px;
+  corner-shape: round;
+  background:
+    linear-gradient(light-dark(rgb(255 255 255 / 78%), rgb(255 255 255 / 11%)), light-dark(rgb(255 255 255 / 62%), rgb(255 255 255 / 9%))) padding-box,
+    linear-gradient(180deg, light-dark(rgb(255 255 255 / 100%), rgb(255 255 255 / 12%)), light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 2%)) 55%, light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 4%))) border-box;
+  box-shadow:
+    inset 0 0.5px 0 light-dark(rgb(255 255 255 / 90%), rgb(255 255 255 / 6%)),
+    0 1px 2px light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 12%)),
+    0 3px 8px light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 8%));
+  backdrop-filter: var(--aux-lens-blur);
+  content: '';
+  transition: translate var(--aux-nt-time) var(--aux-ease-settle);
+}
+
+:root[data-new-tab-mode='ask'] .nt-switch::before {
+  translate: 100% 0;
+}
+
+:root[data-new-tab-mode='ask'] .nt-switch:dir(rtl)::before {
+  translate: -100% 0;
+}
+
+.nt-switch button {
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: none;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 12.5px / 18px var(--aux-font);
+  white-space: nowrap;
+  transition: color var(--aux-nt-time) var(--aux-ease-settle);
+}
+
+.nt-switch button:hover,
+:root[data-new-tab-mode='search'] .nt-switch [data-mode='search'],
+:root[data-new-tab-mode='ask'] .nt-switch [data-mode='ask'] {
+  color: var(--aux-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-switch,
+  .nt-switch::before {
+    transition: none;
+  }
+}
+
+/* What Aux's card says under its line (an attachment, a failure), on a line of its own inside the card; nothing, no room. */
+.nt-panel {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+:root[data-new-tab-mode='ask'] .nt-below-slot:empty {
+  height: var(--aux-nt-below);
+}
+
+/* Home's foot: the hint that Chats is under it (newtab.css), its room kept from the first frame. */
+.nt-foot {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 52px;
+}
+
+.nt-results {
+  position: relative;
+  margin-inline: 16px;
+}
+
+.nt-chips:empty {
+  display: var(--aux-nt-first-display);
+  height: var(--aux-nt-first-height);
+  margin: calc(-24px - var(--aux-nt-ask-grow)) auto 24px;
+}
+
+.nt-nudges:empty {
+  height: var(--aux-nt-first-notice);
+}
+
+/* Scope and project names change the space left for the hint even at the same window width. */
+@container nt-field (width >= 310px) {
+  .nt-field:empty,
+  .nt-field-column:has(.nt-hint[data-armed]) .nt-field {
+    padding-inline-end: 124px;
+  }
+}
+
+@container nt-field (width < 310px) {
+  .nt-hint { display: none; }
+}
+
+@media (max-width: 639.98px) {
+  .nt-main {
+    padding-inline: 16px;
+  }
+
+  .nt-mark {
+    margin-bottom: calc(var(--aux-idle-mark-size) * 0.5);
+  }
+
+  /* Narrow, the capsule takes the column's width. */
+  .nt-omnibox {
+    padding-inline: 0;
+  }
+
+  .nt-card,
+  .nt-results {
+    margin-inline: 0;
+  }
+}
+
+/* In a narrow split, give the text its own line and keep the controls together below it. */
+@media (max-width: 479.98px) {
+  :root {
+    --aux-nt-capsule: 88px;
+  }
+
+  .nt-main { padding-inline: 9px; }
+  /* A scope occupies its own line. Reserve the usual space beneath the taller card too. */
+  .nt-omnibox:has(.nt-scope:not(:empty)) { padding-block-end: var(--aux-nt-ask-grow); }
+  .nt-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    padding-inline: 8px;
+  }
+
+  .nt-scope { grid-area: 1 / 1 / 2 / -1; }
+  .nt-lead { grid-area: 2 / 1; }
+  .nt-field-column {
+    grid-area: 2 / 2 / 3 / -1;
+  }
+  :root[data-new-tab-mode='ask'] .nt-field-column {
+    grid-column-start: 1;
+  }
+  .nt-plus {
+    position: static;
+    grid-area: 2 / 1;
+    justify-self: start;
+  }
+  :root[data-new-tab-mode='ask'] .nt-plus {
+    grid-area: 3 / 1 / 4 / 3;
+  }
+  .nt-end { grid-area: 3 / 4; }
+  .nt-panel { grid-area: 5 / 1 / 6 / -1; }
+
+  .nt-switch {
+    grid-area: 3 / 3;
+    grid-template-columns: repeat(2, minmax(46px, 1fr));
+    margin-inline: 2px;
+  }
+}
+
+@media (max-width: 279.98px) {
+  :root { --aux-nt-capsule: 122px; }
+  .nt-switch { grid-area: 4 / 1 / 5 / -1; justify-self: center; }
+  .nt-card[data-composing] .nt-switch { grid-row: 3; }
+}
+
+@media (max-height: 470px) {
+  .nt-mark { --aux-idle-mark-size: 44px; margin-bottom: 16px; }
+  .nt-main { padding-block: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-card,
+  .nt-lead > *,
+  .nt-plus,
+  .nt-field,
+  .nt-hint,
+  .nt-omnibox {
+    transition: none;
+  }
+}
+
+/* The command bar (⌘T) opens over this page with a search field of its own, where this page's is: two fields and two
+   lists would lie over each other. While it is open the browser marks the root (aux_tab_search_bubble.cc), and the
+   page's field and chips step out; the mark stays, so the page is still New Tab under the bar. They keep their room,
+   so nothing moves when the bar goes. */
+.nt-omnibox {
+  transition:
+    opacity 120ms var(--aux-ease-settle),
+    visibility 120ms;
+}
+
+:root[data-aux-command-bar] .nt-omnibox,
+:root[data-aux-command-bar] .nt-chips {
+  visibility: hidden;
+  opacity: 0;
+}
+
+/* Incognito shows only the omnibox and its notice. */
+:root[data-new-tab-incognito] .nt-chips,
+:root[data-new-tab-incognito] .nt-nudges {
+  display: none;
+}

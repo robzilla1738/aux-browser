@@ -1,0 +1,53 @@
+diff --git a/chrome/browser/ui/views/find_bar_view.cc b/chrome/browser/ui/views/find_bar_view.cc
+index 4f006792e1fc851d3038e60f71ac646ed9c4e6d6..39b859c822c0614149beafd85d1c930cc52823ef 100644
+--- a/chrome/browser/ui/views/find_bar_view.cc
++++ b/chrome/browser/ui/views/find_bar_view.cc
+@@ -13,6 +13,7 @@
+ #include "base/strings/string_util.h"
+ #include "build/build_config.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/themes/theme_properties.h"
+@@ -70,7 +71,13 @@ namespace {
+ void SetCommonButtonAttributes(views::ImageButton* button,
+                                const gfx::VectorIcon& icon) {
+   views::ConfigureVectorImageButton(button);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  const int radius = ChromeLayoutProvider::Get()->GetCornerRadiusMetric(
++      views::ShapeContextTokens::kComboboxRadius);
++  views::InstallRoundRectHighlightPathGenerator(button, gfx::Insets(), radius);
++#else
+   views::InstallCircleHighlightPathGenerator(button);
++#endif
+   views::SetImageFromVectorIconWithColor(
+       button, icon, {kColorFindBarButtonIcon, kColorFindBarButtonIconDisabled});
+   const ui::ImageModel hovered_image =
+@@ -234,7 +241,13 @@ FindBarView::FindBarView(FindBarHost* host) {
+                   .SetController(this),
+               views::Builder<FindBarMatchCountLabel>()
+                   .CopyAddressTo(&match_count_text_)
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++                  .SetBackgroundColor(SK_ColorTRANSPARENT)
++                  .SetAutoColorReadabilityEnabled(false)
++                  .SetSubpixelRenderingEnabled(false)
++#else
+                   .SetBackgroundColor(kColorFindBarBackground)
++#endif
+                   .SetEnabledColor(kColorFindBarMatchCount)
+                   .SetCanProcessEventsWithinSubtree(false)
+                   .SetProperty(views::kMarginsKey,
+@@ -386,7 +399,12 @@ FindBarView::FindBarView(FindBarHost* host) {
+                                            toggled_hovered_image);
+   match_case_button_->SetToggledBackground(views::CreateRoundedRectBackground(
+       ui::kColorSysTonalContainer,
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      layout_provider->GetCornerRadiusMetric(
++          views::ShapeContextTokens::kComboboxRadius)));
++#else
+       layout_provider->GetCornerRadiusMetric(views::Emphasis::kMaximum)));
++#endif
+   SetCommonButtonAttributes(close_button_, features::IsRoundedIconsEnabled()
+                                                ? kCloseSmallIcon
+                                                : kCloseChromeRefreshOldIcon);

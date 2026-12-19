@@ -1,0 +1,34 @@
+diff --git a/chrome/browser/extensions/api/extension_action/extension_action_api.cc b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+index 6a06fde237a5d63279ee4b49d8f8fb2883302274..b01422c69aa6f197cf3f14b0f3890155f4336f29 100644
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -18,6 +18,10 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
++#endif
+ #include "chrome/browser/extensions/browser_window_util.h"
+ #include "chrome/browser/extensions/extension_action_dispatcher.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -145,8 +149,16 @@ bool OpenPopupInBrowser(BrowserWindowInterface& browser,
+   // exists, so the check below is sufficient.
+   // On other platforms, ExtensionsContainer is always constructed except for
+   // guest sessions, so we need more detailed checks.
+-  if (!WindowFeatureController::From(&browser)->SupportsWindowFeature(
+-          WindowFeatureController::WindowFeature::kFeatureToolbar) ||
++  using Feature = WindowFeatureController::WindowFeature;
++  auto anchor = Feature::kFeatureToolbar;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Little Aux hosts actions in Site Controls. Require the actual location
++  // bar to be available, including when the extension calls openPopup().
++  if (aux::preview::GetKind(&browser) == aux::preview::Kind::kQuick) {
++    anchor = Feature::kFeatureLocationBar;
++  }
++#endif
++  if (!WindowFeatureController::From(&browser)->SupportsWindowFeature(anchor) ||
+       !BrowserWindow::FromBrowser(&browser)->IsToolbarVisible()) {
+     *error = "Browser window has no toolbar.";
+     return false;

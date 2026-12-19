@@ -1,0 +1,30 @@
+diff --git a/chrome/browser/ssl/chrome_security_state_util.cc b/chrome/browser/ssl/chrome_security_state_util.cc
+index 08ff6097c4f92d1d4ba77a57777c8817293ffb81..5293d964e4cdacc857cbbb626faa2558060a6023 100644
+--- a/chrome/browser/ssl/chrome_security_state_util.cc
++++ b/chrome/browser/ssl/chrome_security_state_util.cc
+@@ -9,6 +9,11 @@
+ 
+ #include "base/check.h"
+ #include "base/notreached.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/site_engine.h"
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/lookalikes/safety_tip_web_contents_observer.h"
+ #include "chrome/browser/net/qwac_web_contents_observer.h"
+@@ -160,6 +165,13 @@ std::unique_ptr<security_state::VisibleSecurityState> EnrichSecurityState(
+ 
+   // Get the 2-QWAC state for the committed primary page.
+   if (entry && entry == controller.GetLastCommittedEntry()) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // For an embedded WebKit page the network connection belongs to the
++    // displayed document. Preserve the remaining Chrome checks below.
++    if (entry->GetURL().SchemeIs(url::kDataScheme)) {
++      aux::site_engine::ReadConnection(web_contents, *state);
++    }
++#endif
+     QwacWebContentsObserver::QwacStatus* const qwac_status =
+         QwacWebContentsObserver::QwacStatus::GetForPage(
+             web_contents->GetPrimaryPage());

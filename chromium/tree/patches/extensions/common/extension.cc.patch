@@ -1,0 +1,36 @@
+diff --git a/extensions/common/extension.cc b/extensions/common/extension.cc
+index 28a3cac3756c7dab50819987ab0a924678042a43..6b6a2d9136d384db968506ba03e2623ca8bdc7dc 100644
+--- a/extensions/common/extension.cc
++++ b/extensions/common/extension.cc
+@@ -91,18 +91,12 @@ bool ContainsReservedCharacters(const base::FilePath& path) {
+ // should be added.
+ bool IsManifestSupported(int manifest_version,
+                          Manifest::Type type,
+-                         ManifestLocation location,
+                          int creation_flags,
+                          std::string* warning) {
+-  // Supported versions are always safe.
++  // Supported versions are always safe. Aux supports Manifest V2 without a
++  // deprecation warning (see ManifestV2Handler::IsDeprecationInEffect).
+   if (manifest_version >= kMinimumSupportedManifestVersion &&
+       manifest_version <= kMaximumSupportedManifestVersion) {
+-    // Emit a warning for unpacked extensions on Manifest V2 warning that
+-    // MV2 is deprecated.
+-    if (type == Manifest::Type::kExtension && manifest_version == 2 &&
+-        Manifest::IsUnpackedLocation(location)) {
+-      *warning = errors::kManifestV2IsDeprecatedWarning;
+-    }
+     return true;
+   }
+ 
+@@ -740,8 +734,8 @@ bool Extension::LoadManifestVersion(std::u16string* error) {
+ 
+   manifest_version_ = manifest_->manifest_version();
+   std::string warning;
+-  if (!IsManifestSupported(manifest_version_, GetType(), location(),
+-                           creation_flags_, &warning)) {
++  if (!IsManifestSupported(manifest_version_, GetType(), creation_flags_,
++                           &warning)) {
+     std::string json = base::WriteJson(*manifest_->value()).value_or("");
+     LOG(WARNING) << "Failed to load extension.  Manifest JSON: " << json;
+     *error = InvalidManifestVersionError(

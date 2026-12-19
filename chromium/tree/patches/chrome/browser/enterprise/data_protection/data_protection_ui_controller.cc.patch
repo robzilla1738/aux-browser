@@ -1,0 +1,216 @@
+diff --git a/chrome/browser/enterprise/data_protection/data_protection_ui_controller.cc b/chrome/browser/enterprise/data_protection/data_protection_ui_controller.cc
+index 1d3023adaebb68e5c1e3f70d1fb9e33d88d6ba7a..98fccd8663c6ad77b0b2cbd7b0eef6b33c9cc407 100644
+--- a/chrome/browser/enterprise/data_protection/data_protection_ui_controller.cc
++++ b/chrome/browser/enterprise/data_protection/data_protection_ui_controller.cc
+@@ -6,7 +6,11 @@
+ 
+ #include <algorithm>
+ 
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/feature_list.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/enterprise/data_protection/data_protection_features.h"
+ #include "chrome/browser/enterprise/data_protection/data_protection_navigation_controller.h"
+ #include "chrome/browser/enterprise/data_protection/data_protection_navigation_observer.h"
+@@ -49,6 +53,12 @@ DataProtectionUIController::ContentsViewDataProtectionController::
+ 
+ void DataProtectionUIController::ContentsViewDataProtectionController::
+     OnWebContentsAttached(views::WebView* web_view) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (owner_->aux_profile_switch_prepared_) {
++    return;
++  }
++  auto mutation = owner_->EnterAuxMutation();
++#endif
+   if (!web_view->web_contents()) {
+     return;
+   }
+@@ -94,6 +104,12 @@ void DataProtectionUIController::ContentsViewDataProtectionController::
+ 
+ void DataProtectionUIController::ContentsViewDataProtectionController::
+     OnWatermarkStringUpdated(const std::string& watermark_string) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (owner_->aux_profile_switch_prepared_) {
++    return;
++  }
++  auto mutation = owner_->EnterAuxMutation();
++#endif
+   contents_container_view_->ApplyWatermarkSettings(
+       watermark_string, enterprise_watermark::GetFillColor(prefs_),
+       enterprise_watermark::GetOutlineColor(prefs_),
+@@ -103,6 +119,12 @@ void DataProtectionUIController::ContentsViewDataProtectionController::
+ #if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+ void DataProtectionUIController::ContentsViewDataProtectionController::
+     OnScreenshotAllowedUpdated(bool allowed) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (owner_->aux_profile_switch_prepared_) {
++    return;
++  }
++  auto mutation = owner_->EnterAuxMutation();
++#endif
+   owner_->MaybeUpdateScreenshotSettings();
+ }
+ #endif
+@@ -145,6 +167,134 @@ DataProtectionUIController::DataProtectionUIController(
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++base::ScopedClosureRunner DataProtectionUIController::EnterAuxMutation() {
++  ++aux_mutation_depth_;
++  return base::ScopedClosureRunner(
++      base::BindOnce(&DataProtectionUIController::LeaveAuxMutation,
++                     aux_weak_factory_.GetWeakPtr()));
++}
++
++void DataProtectionUIController::LeaveAuxMutation() {
++  CHECK_GT(aux_mutation_depth_, 0);
++  --aux_mutation_depth_;
++}
++
++bool DataProtectionUIController::CanPrepareForAuxProfileSwitch(
++    Profile* target) const {
++  auto* window = browser_view_->browser();
++  Profile* source = browser_view_->GetProfile();
++  if (!target || !target->IsRegularProfile() || !source->IsRegularProfile() ||
++      aux_profile_switch_prepared_ || aux_mutation_depth_ ||
++      window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
++      From(window) != this) {
++    return false;
++  }
++  const auto containers = browser_view_->GetContentsContainerViews();
++  if (containers.size() != contents_view_data_protection_controllers_.size()) {
++    return false;
++  }
++  for (size_t index = 0; index < containers.size(); ++index) {
++    const auto& controller = contents_view_data_protection_controllers_[index];
++    if (controller->contents_container_view_ != containers[index] ||
++        controller->prefs_ != source->GetPrefs()) {
++      return false;
++    }
++    auto* contents = containers[index]->contents_view()->web_contents();
++    if (contents &&
++        (contents->GetBrowserContext() != source ||
++         window->tab_strip_model()->GetIndexOfWebContents(contents) < 0)) {
++      return false;
++    }
++  }
++  return true;
++}
++
++void DataProtectionUIController::PrepareForAuxProfileSwitch(Profile* target) {
++  CHECK(CanPrepareForAuxProfileSwitch(target));
++  aux_source_profile_ = browser_view_->GetProfile()->GetWeakPtr();
++  aux_target_profile_ = target->GetWeakPtr();
++  aux_profile_switch_prepared_ = true;
++  aux_profile_switch_rebound_ = false;
++  for (const auto& controller : contents_view_data_protection_controllers_) {
++    // Retire the actual source renderer callbacks, preserving per-tab policy,
++    // the stable WebView attachment subscriptions and the current window mask.
++    controller->OnWebContentsDetached(
++        controller->contents_container_view_->contents_view());
++  }
++#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
++  // Keep the real window protected until its genuine inserted tabs determine
++  // the final policy. This does not alter any per-tab policy or OS grant.
++  auto mutation = EnterAuxMutation();
++  browser_view_->ApplyScreenshotSettings(false);
++#endif
++}
++
++void DataProtectionUIController::RebindForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(!aux_profile_switch_rebound_);
++  CHECK(!aux_mutation_depth_);
++  CHECK(aux_target_profile_);
++  CHECK_EQ(browser_view_->GetProfile(), aux_target_profile_.get());
++  CHECK(browser_view_->browser()->tab_strip_model()->empty());
++  for (const auto& controller : contents_view_data_protection_controllers_) {
++    CHECK(
++        !controller->contents_container_view_->contents_view()->web_contents());
++    controller->prefs_ = aux_target_profile_->GetPrefs();
++  }
++  aux_profile_switch_rebound_ = true;
++}
++
++void DataProtectionUIController::FinishForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(aux_profile_switch_rebound_);
++  CHECK(aux_target_profile_);
++  CHECK_EQ(browser_view_->GetProfile(), aux_target_profile_.get());
++  ResumeAuxProfileSources();
++}
++
++void DataProtectionUIController::AbortAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(!aux_profile_switch_rebound_);
++  CHECK(aux_source_profile_);
++  CHECK_EQ(browser_view_->GetProfile(), aux_source_profile_.get());
++  ResumeAuxProfileSources();
++}
++
++void DataProtectionUIController::ResumeAuxProfileSources() {
++  CHECK(!aux_mutation_depth_);
++  auto mutation = EnterAuxMutation();
++  aux_profile_switch_prepared_ = false;
++  // The core has inserted genuine target tabs or restored genuine source tabs.
++  // Reattach to those exact per-tab navigation controllers and profile prefs.
++  const auto weak_this = aux_weak_factory_.GetWeakPtr();
++  for (const auto& controller : contents_view_data_protection_controllers_) {
++    CHECK_EQ(controller->prefs_, browser_view_->GetProfile()->GetPrefs());
++    auto* web_view = controller->contents_container_view_->contents_view();
++    if (web_view->web_contents()) {
++      controller->OnWebContentsAttached(web_view);
++    } else {
++      controller->contents_container_view_->ApplyWatermarkSettings(
++          std::string(), enterprise_watermark::GetFillColor(controller->prefs_),
++          enterprise_watermark::GetOutlineColor(controller->prefs_),
++          enterprise_watermark::GetFontSize(controller->prefs_));
++    }
++    if (!weak_this) {
++      return;
++    }
++  }
++#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
++  MaybeUpdateScreenshotSettings();
++  if (!weak_this) {
++    return;
++  }
++#endif
++  aux_source_profile_.reset();
++  aux_target_profile_.reset();
++  aux_profile_switch_rebound_ = false;
++}
++#endif
++
+ // static
+ DataProtectionUIController* DataProtectionUIController::From(
+     BrowserWindowInterface* browser_window_interface) {
+@@ -157,6 +307,12 @@ void DataProtectionUIController::ApplyWatermarkSettings(
+     SkColor fill_color,
+     SkColor outline_color,
+     int font_size) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++  auto mutation = EnterAuxMutation();
++#endif
+   for (ContentsContainerView* contents_container_view :
+        browser_view_->GetContentsContainerViews()) {
+     contents_container_view->ApplyWatermarkSettings(watermark_text, fill_color,
+@@ -166,6 +322,12 @@ void DataProtectionUIController::ApplyWatermarkSettings(
+ 
+ #if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+ void DataProtectionUIController::MaybeUpdateScreenshotSettings() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++  auto mutation = EnterAuxMutation();
++#endif
+   bool disallow_screenshot =
+       std::any_of(contents_view_data_protection_controllers_.begin(),
+                   contents_view_data_protection_controllers_.end(),

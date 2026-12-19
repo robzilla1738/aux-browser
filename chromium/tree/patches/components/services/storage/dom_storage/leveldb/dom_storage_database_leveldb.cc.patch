@@ -1,0 +1,30 @@
+diff --git a/components/services/storage/dom_storage/leveldb/dom_storage_database_leveldb.cc b/components/services/storage/dom_storage/leveldb/dom_storage_database_leveldb.cc
+index 8a24cbca907e422e8899a06146af9c34b17f3931..6b32376d9524ebe2a371a5c3d9d0aca24b06cbb1 100644
+--- a/components/services/storage/dom_storage/leveldb/dom_storage_database_leveldb.cc
++++ b/components/services/storage/dom_storage/leveldb/dom_storage_database_leveldb.cc
+@@ -41,6 +41,7 @@
+ #include "third_party/leveldatabase/src/include/leveldb/db.h"
+ #include "third_party/leveldatabase/src/include/leveldb/env.h"
+ #include "third_party/leveldatabase/src/include/leveldb/status.h"
++#include "third_party/leveldatabase/src/include/leveldb/write_batch.h"
+ 
+ namespace storage {
+ 
+@@ -274,6 +275,17 @@ DbStatus DomStorageDatabaseLevelDB::RewriteDB() {
+   return FromLevelDBStatus(status);
+ }
+ 
++DbStatus DomStorageDatabaseLevelDB::SyncForAuxMigration() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!db_ || env_ || name_.empty() || fail_all_commits_for_testing_) {
++    return DbStatus::IOError("Aux sync requires an available disk LevelDB");
++  }
++  leveldb::WriteBatch batch;
++  leveldb::WriteOptions options;
++  options.sync = true;
++  return FromLevelDBStatus(db_->Write(options, &batch));
++}
++
+ bool DomStorageDatabaseLevelDB::ShouldFailAllCommitsForTesting() {
+   return fail_all_commits_for_testing_;
+ }

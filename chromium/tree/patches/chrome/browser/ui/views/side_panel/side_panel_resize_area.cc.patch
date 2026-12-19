@@ -1,0 +1,136 @@
+diff --git a/chrome/browser/ui/views/side_panel/side_panel_resize_area.cc b/chrome/browser/ui/views/side_panel/side_panel_resize_area.cc
+index bb32b3f6b8acf4af9bb02a9910ba2fa22be3036c..25414b391658dab68cf49533f45748e1b9bc150b 100644
+--- a/chrome/browser/ui/views/side_panel/side_panel_resize_area.cc
++++ b/chrome/browser/ui/views/side_panel/side_panel_resize_area.cc
+@@ -4,8 +4,12 @@
+ 
+ #include "chrome/browser/ui/views/side_panel/side_panel_resize_area.h"
+ 
++#include <algorithm>
++
+ #include "base/functional/bind.h"
+ #include "base/i18n/rtl.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -22,6 +26,10 @@
+ #include "ui/views/layout/flex_layout.h"
+ #include "ui/views/view_class_properties.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_resize_edge.h"
++#endif
++
+ namespace views {
+ 
+ SidePanelResizeHandle::SidePanelResizeHandle(SidePanel* side_panel)
+@@ -60,6 +68,11 @@ SidePanelResizeArea::SidePanelResizeArea(SidePanel* side_panel)
+   GetViewAccessibility().SetName(
+       l10n_util::GetStringUTF16(IDS_ACCNAME_SIDE_PANEL_RESIZE));
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux_edge_ = AddChildView(std::make_unique<aux::ResizeEdge>());
++  aux_edge_->SetVisible(false);
++#endif
++
+   resize_handle_ =
+       AddChildView(std::make_unique<SidePanelResizeHandle>(side_panel));
+ 
+@@ -70,11 +83,36 @@ SidePanelResizeArea::SidePanelResizeArea(SidePanel* side_panel)
+       }));
+ }
+ 
++void SidePanelResizeArea::OnGestureEvent(ui::GestureEvent* event) {
++  ResizeArea::OnGestureEvent(event);
++  if (side_panel_->aux_card()) {
++    UpdateHandleVisibility(HasFocus() || IsMouseHovered());
++  }
++}
++
++bool SidePanelResizeArea::OnMouseDragged(const ui::MouseEvent& event) {
++  const bool handled = ResizeArea::OnMouseDragged(event);
++  if (handled && side_panel_->aux_card()) {
++    UpdateHandleVisibility(true);
++  }
++  return handled;
++}
++
+ void SidePanelResizeArea::OnMouseReleased(const ui::MouseEvent& event) {
+   ResizeArea::OnMouseReleased(event);
++  if (side_panel_->aux_card()) {
++    UpdateHandleVisibility(HasFocus() || IsMouseHovered());
++  }
+   side_panel_->RecordMetricsIfResized();
+ }
+ 
++void SidePanelResizeArea::OnMouseCaptureLost() {
++  ResizeArea::OnMouseCaptureLost();
++  if (side_panel_->aux_card()) {
++    UpdateHandleVisibility(HasFocus() || IsMouseHovered());
++  }
++}
++
+ bool SidePanelResizeArea::OnKeyPressed(const ui::KeyEvent& event) {
+   const int resize_increment = 50;
+   if (event.key_code() == ui::VKEY_LEFT) {
+@@ -136,25 +174,44 @@ void SidePanelResizeArea::OnBlur() {
+ 
+ void SidePanelResizeArea::Layout(PassKey) {
+   LayoutSuperclass<ResizeArea>(this);
+-  // The side panel resize area should draw on top of its parent's border.
+-  gfx::Rect local_bounds = parent()->GetLocalBounds();
+-  gfx::Rect contents_bounds = parent()->GetContentsBounds();
+-
+-  gfx::Rect resize_bounds;
+-  if ((side_panel_->IsRightAligned() && !base::i18n::IsRTL()) ||
+-      (!side_panel_->IsRightAligned() && base::i18n::IsRTL())) {
+-    resize_bounds = gfx::Rect(local_bounds.x(), local_bounds.y(),
+-                              contents_bounds.x(), local_bounds.height());
+-  } else {
+-    resize_bounds = gfx::Rect(contents_bounds.right(), local_bounds.y(),
+-                              local_bounds.right() - contents_bounds.right(),
+-                              local_bounds.height());
++  const gfx::Rect bounds = parent()->GetLocalBounds();
++  const gfx::Rect contents_bounds = parent()->GetContentsBounds();
++  const bool leading = side_panel_->IsRightAligned() != base::i18n::IsRTL();
++
++  int width = leading ? contents_bounds.x() - bounds.x()
++                      : bounds.right() - contents_bounds.right();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Aux cards have no border. Put the resize area inside the card next to the
++  // page, where it still works when fullscreen removes the page's gutter.
++  const bool use_aux_edge = side_panel_->aux_card();
++  if (use_aux_edge) {
++    width = std::min(bounds.width(), aux::ResizeEdge::kWidth);
+   }
++#endif
++
++  SetBounds(leading ? bounds.x() : bounds.right() - width, bounds.y(),
++            width, bounds.height());
+ 
+-  SetBoundsRect(resize_bounds);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux_edge_->SetEdgeOnLeft(side_panel_->IsRightAligned());
++  aux_edge_->SetBoundsRect(GetLocalBounds());
++  if (aux_edge_->GetVisible() != use_aux_edge) {
++    aux_edge_->SetVisible(use_aux_edge);
++    UpdateHandleVisibility(HasFocus() || IsMouseHovered());
++  }
++#endif
+ }
+ 
+ void SidePanelResizeArea::UpdateHandleVisibility(bool visible) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (side_panel_->aux_card()) {
++    aux_edge_->UpdateInteraction(visible, is_resizing());
++    // Keep the keyboard focus ring and its handle, even when the pointer has
++    // moved away from the divider.
++    resize_handle_->SetVisible(HasFocus());
++    return;
++  }
++#endif
+   resize_handle_->SetVisible(visible);
+ }
+ 

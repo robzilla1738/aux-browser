@@ -1,0 +1,149 @@
+diff --git a/chrome/renderer/chrome_render_frame_observer.cc b/chrome/renderer/chrome_render_frame_observer.cc
+index 0cd3d2a1fba35de50087e570209f74c04d33e0cc..c9d4e625e3fd1d036438ba3a31af950f6fca6b8f 100644
+--- a/chrome/renderer/chrome_render_frame_observer.cc
++++ b/chrome/renderer/chrome_render_frame_observer.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/renderer/chrome_render_frame_observer.h"
++#include "chrome/renderer/aux_copy_reader.h"
++#include "chrome/renderer/aux_recorder_agent.h"
++#include "chrome/renderer/aux_person_observer_agent.h"
+ 
+ #include <stddef.h>
+ #include <string.h>
+@@ -31,6 +34,7 @@
+ #include "chrome/common/open_search_description_document_handler.mojom.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/renderer/actor/chrome_page_stability_monitor_delegate.h"
++#include "chrome/renderer/aux_zap_stylesheet_registry.h"
+ #include "chrome/renderer/actor/journal.h"
+ #include "chrome/renderer/actor/tool_executor.h"
+ #include "chrome/renderer/benchmarking_bindings.h"
+@@ -69,6 +73,7 @@
+ #include "third_party/blink/public/platform/web_url_request.h"
+ #include "third_party/blink/public/web/web_console_message.h"
+ #include "third_party/blink/public/web/web_document.h"
++#include "third_party/blink/public/platform/web_security_origin.h"
+ #include "third_party/blink/public/web/web_document_loader.h"
+ #include "third_party/blink/public/web/web_element.h"
+ #include "third_party/blink/public/web/web_frame_content_dumper.h"
+@@ -86,6 +91,7 @@
+ #include "ui/gfx/geometry/size_f.h"
+ #include "ui/webui/buildflags.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ #include "url/url_constants.h"
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -137,6 +143,11 @@ const char kImageJpeg[] = "image/jpeg";
+ const char kImagePng[] = "image/png";
+ const char kImageWebp[] = "image/webp";
+ 
++AuxZapStylesheetRegistry& GetAuxZapStylesheets() {
++  static base::NoDestructor<AuxZapStylesheetRegistry> registry;
++  return *registry;
++}
++
+ #if BUILDFLAG(IS_ANDROID)
+ base::Lock& GetFrameHeaderMapLock() {
+   static base::NoDestructor<base::Lock> s;
+@@ -230,6 +241,13 @@ ChromeRenderFrameObserver::ChromeRenderFrameObserver(
+           &ChromeRenderFrameObserver::OnRenderFrameObserverRequest,
+           base::Unretained(this)));
+ 
++#if defined(AUX_SHELL_ENABLED)
++  if (render_frame->IsMainFrame()) {
++    new chrome::AuxRecorderAgent(render_frame);
++    new chrome::AuxPersonObserverAgent(render_frame);
++  }
++#endif
++
+   // Don't do anything else for subframes.
+   if (!render_frame->IsMainFrame())
+     return;
+@@ -336,7 +354,84 @@ void ChromeRenderFrameObserver::DidFinishLoad() {
+   }
+ }
+ 
++void ChromeRenderFrameObserver::SetAuxZapStylesheet(
++    const std::string& origin,
++    uint64_t sequence,
++    const std::string& stylesheet,
++    SetAuxZapStylesheetCallback callback) {
++  const GURL url(origin);
++  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
++      url::Origin::Create(url).Serialize() != origin ||
++      stylesheet.size() > 4 * 1024 * 1024 ||
++      GetAuxZapStylesheets().Update(
++          origin, sequence, stylesheet,
++          AuxZapStylesheetRegistry::Clock::now()) !=
++          AuxZapStylesheetRegistry::Result::kAccepted) {
++    std::move(callback).Run(false, false);
++    return;
++  }
++  WebLocalFrame* frame = render_frame()->GetWebFrame();
++  if (!frame || frame->GetDocument().IsNull() ||
++      frame->GetDocument().GetSecurityOrigin().ToString().Utf8() != origin) {
++    std::move(callback).Run(true, false);
++    return;
++  }
++  std::move(callback).Run(true, ApplyAuxZapStylesheet());
++}
++
++void ChromeRenderFrameObserver::AuxReadForCopy(
++    chrome::mojom::AuxCopySource source,
++    AuxReadForCopyCallback callback) {
++  WebLocalFrame* frame = render_frame()->GetWebFrame();
++  std::move(callback).Run(frame ? aux::ReadForCopy(frame, source)
++                                : std::string());
++}
++
++bool ChromeRenderFrameObserver::ApplyAuxZapStylesheet() {
++  WebLocalFrame* frame = render_frame()->GetWebFrame();
++  if (!frame)
++    return false;
++  blink::WebDocument document = frame->GetDocument();
++  if (document.IsNull())
++    return false;
++  if (!aux_zap_applied_origin_.empty()) {
++    document.RemoveInsertedStyleSheet(aux_zap_applied_key_,
++                                      blink::WebCssOrigin::kUser);
++    aux_zap_applied_origin_.clear();
++    aux_zap_applied_key_ = blink::WebStyleSheetKey();
++  }
++  const std::string origin =
++      document.GetSecurityOrigin().ToString().Utf8();
++  const std::string* stylesheet = GetAuxZapStylesheets().Find(origin);
++  if (!stylesheet)
++    return false;
++  aux_zap_applied_key_ = document.InsertStyleSheet(
++      WebString::FromUtf8(*stylesheet), nullptr,
++      blink::WebCssOrigin::kUser);
++  aux_zap_applied_origin_ = origin;
++  return true;
++}
++
++void ChromeRenderFrameObserver::DidCreateDocumentElement() {
++  ApplyAuxZapStylesheet();
++  // The Web Store asks browsers that don't report the Google Chrome brand to
++  // "Switch to Chrome?". Aux installs from the store as it is, so the prompt
++  // has nothing to offer; hide it there instead of claiming Chrome's brand.
++  WebLocalFrame* frame = render_frame()->GetWebFrame();
++  if (frame && render_frame()->IsMainFrame() &&
++      !frame->GetDocument().IsNull() &&
++      frame->GetDocument().GetSecurityOrigin().ToString() ==
++          "https://chromewebstore.google.com") {
++    frame->GetDocument().InsertStyleSheet(
++        WebString::FromUtf8("[role=dialog][aria-labelledby=\"promo-header\"]"
++                            "{display:none!important}"),
++        nullptr, blink::WebCssOrigin::kUser);
++  }
++}
++
+ void ChromeRenderFrameObserver::DidCreateNewDocument() {
++  aux_zap_applied_origin_.clear();
++  aux_zap_applied_key_ = blink::WebStyleSheetKey();
+ #if BUILDFLAG(ENABLE_OFFLINE_PAGES)
+   DCHECK(render_frame());
+   if (!render_frame()->IsMainFrame())

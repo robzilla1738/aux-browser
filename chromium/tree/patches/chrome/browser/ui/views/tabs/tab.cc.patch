@@ -1,0 +1,265 @@
+diff --git a/chrome/browser/ui/views/tabs/tab.cc b/chrome/browser/ui/views/tabs/tab.cc
+index ab27182daab34d130639b8ae3f3c9d5b7a7ed3f2..841cf4e34a062bbec6034c84d0dd92a8f640bf61 100644
+--- a/chrome/browser/ui/views/tabs/tab.cc
++++ b/chrome/browser/ui/views/tabs/tab.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/tabs/tab.h"
+ 
++#include "chrome/browser/buildflags.h"
++
+ #include <stddef.h>
+ 
+ #include <algorithm>
+@@ -81,6 +83,7 @@
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/border.h"
+ #include "ui/views/bubble/bubble_border.h"
++#include "ui/views/controls/image_view.h"
+ #include "ui/views/controls/focus_ring.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/metadata/view_factory.h"
+@@ -92,6 +95,12 @@
+ #include "ui/views/widget/tooltip_manager.h"
+ #include "ui/views/widget/widget.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++namespace {
++#include "chrome/browser/ui/views/frame/aux_ghost_icons.inc"
++}  // namespace
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+ #include "ui/views/win/pen_event_handler_util.h"
+ #endif
+@@ -255,6 +264,8 @@ class TabStyleViewDelegateImpl : public TabStyleViewDelegate {
+ 
+   bool IsPinned() const override { return tab_->data().pinned; }
+ 
++  bool IsGhost() const override { return tab_->data().is_ghost; }
++
+   bool ShouldPaintTabBackgroundColor() const override {
+     return tab_->should_fill_background_tab_color();
+   }
+@@ -315,7 +326,8 @@ class Tab::TabCloseButtonObserver : public views::ViewObserver {
+  private:
+   void OnViewFocused(views::View* observed_view) override {
+     controller_->UpdateHoverCard(tab_, HoverCardUpdateType::kFocus);
+-    if (features::IsTabStripDeclutterEnabled()) {
++    if (features::IsTabStripDeclutterEnabled() ||
++        BUILDFLAG(ENABLE_AUX_BROWSER)) {
+       tab_->InvalidateLayout();
+     }
+   }
+@@ -325,7 +337,7 @@ class Tab::TabCloseButtonObserver : public views::ViewObserver {
+     if (!controller_->IsFocusInTabStrip()) {
+       controller_->UpdateHoverCard(nullptr, HoverCardUpdateType::kFocus);
+     }
+-    if (features::IsTabStripDeclutterEnabled()) {
++    if (features::IsTabStripDeclutterEnabled() || BUILDFLAG(ENABLE_AUX_BROWSER)) {
+       tab_->InvalidateLayout();
+     }
+   }
+@@ -370,6 +382,12 @@ Tab::Tab(tabs::TabHandle handle, TabSlotController* controller)
+   SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
+ 
+   icon_ = AddChildView(std::make_unique<TabIcon>());
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  ghost_icon_ = AddChildView(std::make_unique<views::ImageView>());
++  ghost_icon_->SetImageSize(gfx::Size(14, 14));
++  ghost_icon_->SetCanProcessEventsWithinSubtree(false);
++  ghost_icon_->SetVisible(false);
++#endif
+ 
+   alert_indicator_button_ =
+       AddChildView(std::make_unique<AlertIndicatorButton>(this));
+@@ -600,6 +618,26 @@ void Tab::Layout(PassKey) {
+   alert_indicator_button_->UpdateAlertIndicatorAnimation();
+   alert_indicator_button_->SetVisible(showing_alert_indicator_);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (ghost_icon_) {
++    if (showing_ghost_icon_) {
++      int right = contents_rect.right();
++      if (showing_alert_indicator_) {
++        right = alert_indicator_button_->x() - after_title_padding;
++      } else if (showing_close_button_) {
++        right = close_x - after_title_padding;
++      }
++      constexpr int kGhostIconSize = 14;
++      gfx::Rect bounds(
++          std::max(contents_rect.x(), right - kGhostIconSize),
++          contents_rect.y() + Center(contents_rect.height(), kGhostIconSize),
++          kGhostIconSize, kGhostIconSize);
++      ghost_icon_->SetBoundsRect(bounds);
++    }
++    ghost_icon_->SetVisible(showing_ghost_icon_);
++  }
++#endif
++
+   // Size the title to fill the remaining width and use all available height.
+   bool show_title = ShouldRenderAsNormalTab();
+ 
+@@ -620,6 +658,11 @@ void Tab::Layout(PassKey) {
+       title_left = std::max(title_left, after_favicon);
+     }
+     int title_right = contents_rect.right();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (showing_ghost_icon_ && ghost_icon_) {
++      title_right = ghost_icon_->x() - after_title_padding;
++    } else
++#endif
+     if (showing_alert_indicator_) {
+       title_right = alert_indicator_button_->x() - after_title_padding;
+     } else if (showing_close_button_) {
+@@ -857,6 +900,9 @@ void Tab::OnMouseExited(const ui::MouseEvent& event) {
+     return;
+   }
+   mouse_hovered_ = false;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  InvalidateLayout();
++#endif
+   controller_->HideHover(this, TabStyle::HideHoverStyle::kGradual);
+ }
+ 
+@@ -955,7 +1001,8 @@ void Tab::OnFocus() {
+   // memory usage that will be shown on hover card.
+   UpdateAccessibleName();
+   controller_->UpdateHoverCard(this, HoverCardUpdateType::kFocus);
+-  if (features::IsTabStripDeclutterEnabled()) {
++  if (features::IsTabStripDeclutterEnabled() ||
++      BUILDFLAG(ENABLE_AUX_BROWSER)) {
+     InvalidateLayout();
+   }
+ }
+@@ -968,7 +1015,7 @@ void Tab::OnBlur() {
+   if (!controller_->IsFocusInTabStrip()) {
+     controller_->UpdateHoverCard(nullptr, HoverCardUpdateType::kFocus);
+   }
+-  if (features::IsTabStripDeclutterEnabled()) {
++  if (features::IsTabStripDeclutterEnabled() || BUILDFLAG(ENABLE_AUX_BROWSER)) {
+     InvalidateLayout();
+   }
+ }
+@@ -1013,6 +1060,11 @@ void Tab::SetSplit(std::optional<split_tabs::SplitTabId> split) {
+ // consistency.
+ void Tab::UpdateAccessibleName() {
+   std::u16string name = controller_->GetAccessibleTabName(this);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (data_.is_ghost && !name.empty()) {
++    name += u" \u2014 " + l10n_util::GetStringUTF16(IDS_AUX_GHOST_LABEL);
++  }
++#endif
+   if (!name.empty()) {
+     GetViewAccessibility().SetName(name);
+   } else {
+@@ -1337,6 +1389,7 @@ void Tab::UpdateIconVisibility() {
+     showing_alert_indicator_ = has_alert_icon;
+     showing_icon_ = has_favicon && !has_alert_icon;
+     showing_close_button_ = false;
++    showing_ghost_icon_ = false;
+ 
+     // While animating to or from the pinned state, pinned tabs are rendered as
+     // normal tabs. Force the extra padding on so the favicon doesn't jitter
+@@ -1417,12 +1470,21 @@ void Tab::UpdateIconVisibility() {
+       available_width -= favicon_width;
+     }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // An inactive tab shows only its icon and title. Its
++    // close button comes with the pointer or keyboard focus.
++    showing_close_button_ =
++        should_show_close_button && large_enough_for_close_button &&
++        (mouse_hovered_ || HasFocus() ||
++         (close_button_ && close_button_->HasFocus()));
++#else
+     showing_close_button_ =
+         should_show_close_button && large_enough_for_close_button &&
+         !(declutter_eligible &&
+           features::kTabStripDeclutterInactiveTabCloseHideEnabled.Get() &&
+           available_width <=
+               features::kTabStripDeclutterMaxTabWidthForCloseHide.Get());
++#endif
+     if (showing_close_button_) {
+       available_width -= close_button_width;
+     }
+@@ -1457,6 +1519,14 @@ void Tab::UpdateIconVisibility() {
+   extra_alert_indicator_padding_ = showing_alert_indicator_ &&
+                                    showing_close_button_ &&
+                                    large_enough_for_close_button;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  constexpr int kGhostIconSpace = 18;
++  const bool want_ghost_badge =
++      data_.is_ghost && !data_.pinned && !center_icon_ &&
++      (data_.favicon.IsImage() || icon_->GetShowingLoadingAnimation() ||
++       data_.is_crashed);
++  showing_ghost_icon_ = want_ghost_badge && available_width >= kGhostIconSpace;
++#endif
+ }
+ 
+ bool Tab::ShouldRenderAsNormalTab() const {
+@@ -1489,9 +1559,22 @@ int Tab::GetWidthOfLargestSelectableRegion() const {
+ 
+ void Tab::UpdateForegroundColors() {
+   TabStyle::TabColors colors = tab_style_views()->CalculateTargetColors();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Tabs other than the selected one recede: their titles in a softer ink.
++  if (!IsActive()) {
++    colors.foreground_color = SkColorSetA(colors.foreground_color, 0xa6);
++  }
++#endif
+   title_->SetEnabledColor(colors.foreground_color);
+   close_button_->SetColors(colors);
+   alert_indicator_button_->OnParentTabButtonColorChanged();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (ghost_icon_) {
++    ghost_icon_->SetImage(ui::ImageModel::FromVectorIcon(
++        kGhostIcon,
++        SkColorSetA(colors.foreground_color, IsActive() ? 0xd9 : 0xb3), 14));
++  }
++#endif
+   // There may be no focus ring when the tab is closing.
+   if (auto* focus_ring = views::FocusRing::Get(this); focus_ring) {
+     focus_ring->SetColorId(colors.focus_ring_color);
+@@ -1520,6 +1603,10 @@ void Tab::MaybeUpdateHoverStatus(const ui::MouseEvent& event) {
+ #endif
+ 
+   mouse_hovered_ = true;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The close button of a tab that isn't selected shows while it is hovered.
++  InvalidateLayout();
++#endif
+   controller_->ShowHover(this, TabStyle::ShowHoverStyle::kSubtle);
+   if (g_show_hover_card_on_mouse_hover) {
+     controller_->UpdateHoverCard(this, HoverCardUpdateType::kHover);
+@@ -1575,13 +1662,19 @@ void Tab::OnTabDataChanged(TabChangeType tab_change_type,
+   data_ = tab_data;
+   icon_->SetData(data_, controller_->CanPaintThrobberToLayer());
+   UpdateTabIconAttention();
+-  if (tabs::ShouldUpdateAccessibleName(old, data_)) {
++  if (tabs::ShouldUpdateAccessibleName(old, data_) ||
++      old.is_ghost != data_.is_ghost) {
+     UpdateAccessibleName();
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (old.is_ghost != data_.is_ghost) {
++    UpdateForegroundColors();
++  }
++#endif
+   std::optional<tabs::TabAlert> previous_alert_state = old.alert_state;
+   const bool was_pinned = old.pinned;
+   bool did_title_change = false;
+-  const std::u16string_view old_title = title_->GetText();
++  const std::u16string old_title = title_->title();
+   std::u16string title = data_.title;
+   if (data_.should_render_loading_title) {
+     title = icon_->GetShowingLoadingAnimation()
+@@ -1592,7 +1685,7 @@ void Tab::OnTabDataChanged(TabChangeType tab_change_type,
+   }
+   did_title_change = title != old_title;
+   if (did_title_change) {
+-    title_->SetText(title);
++    title_->SetTitle(std::move(title));
+   }
+ 
+   const bool did_alert_state_change = previous_alert_state != data_.alert_state;

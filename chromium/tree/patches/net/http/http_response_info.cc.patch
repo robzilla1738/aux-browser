@@ -1,0 +1,75 @@
+diff --git a/net/http/http_response_info.cc b/net/http/http_response_info.cc
+index 62d0c1949d207f0a678140f7fec8b1343a0a9af7..f88f786d6da48f5227776a97e810bb5594ef10d7 100644
+--- a/net/http/http_response_info.cc
++++ b/net/http/http_response_info.cc
+@@ -5,6 +5,7 @@
+ #include "net/http/http_response_info.h"
+ 
+ #include <optional>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+@@ -158,6 +159,7 @@ enum {
+   // This bit is set if the zstd uncompressed body size is stored, indicating
+   // the response body on disk is zstd-compressed.
+   RESPONSE_EXTRA_INFO_HAS_ZSTD_UNCOMPRESSED_BODY_SIZE = 1 << 4,
++  RESPONSE_EXTRA_INFO_HAS_DNS_CANONICAL_NAME = 1 << 5,
+ };
+ 
+ HttpResponseInfo::HttpResponseInfo() = default;
+@@ -413,6 +415,28 @@ bool HttpResponseInfo::InitFromPickle(base::PickleIterator iter,
+     zstd_uncompressed_body_size = size;
+   }
+ 
++  dns_canonical_name_receipt.reset();
++  if (extra_flags & RESPONSE_EXTRA_INFO_HAS_DNS_CANONICAL_NAME) {
++    std::string_view query_view, owner_view;
++    if (!iter.ReadStringPiece(&query_view) ||
++        !iter.ReadStringPiece(&owner_view) || query_view.empty() ||
++        query_view.size() > 253 || owner_view.empty() ||
++        owner_view.size() > 253) {
++      return false;
++    }
++    const std::string query(query_view), owner(owner_view);
++    const auto canonical_query = CanonicalReceiptHost(query);
++    const auto canonical_owner = CanonicalReceiptHost(owner);
++    if (!canonical_query || *canonical_query != query || !canonical_owner ||
++        *canonical_owner != owner ||
++        (!remote_endpoint.address().IsIPv4() &&
++         !remote_endpoint.address().IsIPv6()) ||
++        WasFetchedViaProxy()) {
++      return false;
++    }
++    dns_canonical_name_receipt =
++        DnsCanonicalNameReceipt{query, remote_endpoint.address(), owner};
++  }
+   return true;
+ }
+ 
+@@ -450,6 +474,14 @@ std::unique_ptr<base::Pickle> HttpResponseInfo::MakePickleImpl(
+   pickle->Reserve(10900);
+   int flags = RESPONSE_INFO_VERSION;
+   int extra_flags = 0;
++  const bool persist_canonical =
++      dns_canonical_name_receipt && !WasFetchedViaProxy() &&
++      DnsCanonicalReceiptMatches(*dns_canonical_name_receipt,
++                                 dns_canonical_name_receipt->query_host,
++                                 remote_endpoint.address());
++  if (persist_canonical) {
++    extra_flags |= RESPONSE_EXTRA_INFO_HAS_DNS_CANONICAL_NAME;
++  }
+   if (ssl_info.is_valid()) {
+     flags |= RESPONSE_INFO_HAS_CERT;
+     flags |= RESPONSE_INFO_HAS_CERT_STATUS;
+@@ -577,6 +609,10 @@ std::unique_ptr<base::Pickle> HttpResponseInfo::MakePickleImpl(
+     pickle->WriteInt64(zstd_uncompressed_body_size.value());
+   }
+ 
++  if (persist_canonical) {
++    pickle->WriteString(dns_canonical_name_receipt->query_host);
++    pickle->WriteString(dns_canonical_name_receipt->canonical_name);
++  }
+   return pickle;
+ }
+ 

@@ -1,0 +1,67 @@
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+index 76fb572811d0984f38ed2a4aaec34db7bb3e3b45..3e53e05d65b7d5e8f7c406860baf42820c81cb42 100644
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -246,6 +246,43 @@ source_set("asan_raw_ptr_service") {
+ # base compilation units to be linked in where they wouldn't have otherwise.
+ # This does not include test code (test support and anything in the test
+ # directory) which should use source_set as is recommended for GN targets).
++if (is_mac) {
++  # No implementation, allocation, or dependency on the base component. The
++  # Crashpad/Framework clients call the one main-executable bridge.
++  source_set("aux_browser_descendant_client") {
++    public = [
++      "process/mac/aux_browser_descendant_bridge.h",
++      "process/mac/aux_browser_descendant_client.h",
++      "process/mac/aux_browser_descendant_cli_membership.h",
++    ]
++    sources = public
++  }
++
++  # Only the primary browser image owns the ES stream and ticket registry.
++  # mac_app_bundle forwards deps to both its bundle and executable target.
++  source_set("aux_browser_descendant_engine") {
++    defines = [ "AUX_BROWSER_ONLY_NATIVE_STARTUP=1" ]
++    visibility = [
++      "//chrome:chrome_app",
++      "//chrome:chrome_app_executable",
++    ]
++    public = [ "process/mac/aux_browser_descendant_engine.h" ]
++    sources = [
++      "process/mac/aux_browser_descendant_bridge.cc",
++      "process/mac/aux_browser_descendant_engine.cc",
++      "process/mac/aux_browser_descendant_engine.h",
++    ]
++    deps = [ ":aux_browser_descendant_client" ]
++    configs -= [ "//build/config/compiler:no_exceptions" ]
++    configs += [ "//build/config/compiler:exceptions" ]
++    cflags_cc = [ "-fblocks" ]
++    libs = [
++      "EndpointSecurity",
++      "bsm",
++    ]
++  }
++}
++
+ component("base") {
+   sources = [
+     "allocator/allocator_check.cc",
+@@ -370,6 +407,7 @@ component("base") {
+     "files/block_tests_writing_to_special_dirs.h",
+     "files/dir_reader_fallback.h",
+     "files/file.cc",
++    "files/aux_read_only_app.h",
+     "files/file.h",
+     "files/file_error_or.h",
+     "files/file_path.cc",
+@@ -1215,6 +1253,10 @@ component("base") {
+     "//third_party/abseil-cpp:absl",
+   ]
+ 
++  if (is_mac) {
++    public_deps += [ ":aux_browser_descendant_client" ]
++  }
++
+   sources += [
+     "containers/span_rust.h",
+     "strings/string_view_rust.h",

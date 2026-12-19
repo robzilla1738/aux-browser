@@ -1,0 +1,122 @@
+diff --git a/chrome/browser/actor/execution_engine.cc b/chrome/browser/actor/execution_engine.cc
+index 1046ee8d4033f8614c0c93886db85f2efbfc5b3c..b62d55d506a8f827df76083aff8887cff4386306 100644
+--- a/chrome/browser/actor/execution_engine.cc
++++ b/chrome/browser/actor/execution_engine.cc
+@@ -57,6 +57,7 @@
+ #include "chrome/browser/affiliations/affiliation_service_factory.h"
+ #include "chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service.h"
+ #include "chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service_impl.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/favicon/favicon_service_factory.h"
+ #include "chrome/browser/lookalikes/lookalike_url_service.h"
+ #include "chrome/browser/lookalikes/lookalike_url_service_factory.h"
+@@ -904,42 +905,78 @@ std::vector<origin_gating::PredicateConfiguration> CreateOriginGatingPredicates(
+                           {GateableEvent::kNavigationRequest}});
+   }
+ 
+-  predicates.append_range(std::initializer_list<
+-                          origin_gating::PredicateConfiguration>{
+-      {DecisionSource::kRequireHttpsOrLocalhost, {GateableEvent::kPageAction}},
+-      {DecisionSource::kForbidNonLocalhostIpAddress, kRequestsAndPageActions},
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux's agent tabs act for the browser's owner, within AuxActor's origin
++  // scope and the daemon's guard, so Chromium's own site rules don't apply to
++  // them: an IP address (LAN, Tailscale), a plain-http page (nas.local), a
++  // JSON, XML, JS or CSV response, Safe Browsing being off, a lookalike
++  // domain, Google's safety list, a sensitive site refused outright.
++  // Localhost still asks first (DoesOriginRequireUserConfirmation).
++  const bool chromium_site_rules = !ActorKeyedService::IsAuxAgentTask(task);
++#else
++  constexpr bool chromium_site_rules = true;
++#endif
++  if (chromium_site_rules) {
++    predicates.push_back({DecisionSource::kRequireHttpsOrLocalhost,
++                          {GateableEvent::kPageAction}});
++    predicates.push_back(
++        {DecisionSource::kForbidNonLocalhostIpAddress, kRequestsAndPageActions});
++  }
++  predicates.push_back(
+       {CustomPredicate(base::BindRepeating(&AllowIfSafetyChecksDisabled),
+                        ActorCustomPredicate::kSafetyChecksDisabled),
+-       origin_gating::GateableEventSet::All()},
+-      {CustomPredicate(
+-           base::BindRepeating(&BlockIfSafeBrowsingDisabled, task.GetProfile()),
+-           ActorCustomPredicate::kSafeBrowsing),
+-       kRequestsAndPageActions},
+-      {CustomPredicate(base::BindRepeating(&BlockDangerousMimeType),
+-                       ActorCustomPredicate::kDangerousMimeType),
+-       {GateableEvent::kNavigationResponse}},
++       origin_gating::GateableEventSet::All()});
++  if (chromium_site_rules) {
++    predicates.push_back(
++        {CustomPredicate(base::BindRepeating(&BlockIfSafeBrowsingDisabled,
++                                             task.GetProfile()),
++                         ActorCustomPredicate::kSafeBrowsing),
++         kRequestsAndPageActions});
++    predicates.push_back(
++        {CustomPredicate(base::BindRepeating(&BlockDangerousMimeType),
++                         ActorCustomPredicate::kDangerousMimeType),
++         {GateableEvent::kNavigationResponse}});
++  }
++  predicates.push_back(
+       {DecisionSource::kEnterprisePolicy,
+-       {GateableEvent::kNavigationResponse, GateableEvent::kPageAction}},
+-      {CustomPredicate(
+-           base::BindRepeating(&BlockLookalikeUrl, task.GetProfile()),
+-           ActorCustomPredicate::kLookalikeUrl),
+-       kRequestsAndPageActions},
++       {GateableEvent::kNavigationResponse, GateableEvent::kPageAction}});
++  if (chromium_site_rules) {
++    predicates.push_back(
++        {CustomPredicate(
++             base::BindRepeating(&BlockLookalikeUrl, task.GetProfile()),
++             ActorCustomPredicate::kLookalikeUrl),
++         kRequestsAndPageActions});
++  }
++
++  predicates.push_back(
+       {DecisionSource::kBlockByTaskPolicyConfig,
+-       {GateableEvent::kNavigationResponse, GateableEvent::kPageAction}},
+-      {CreateSafetyListPredicate(),
+-       {GateableEvent::kNavigationResponse, GateableEvent::kPageAction}},
+-      {DecisionSource::kCacheWithUserConfirmation, GateableEventSet::All()},
+-      {DecisionSource::kAllowSameOrigin, {GateableEvent::kNavigationResponse}},
+-      {CustomPredicate(
+-           base::BindRepeating(&BlockSensitiveUrlWhenNavigationGatingDisabled,
+-                               task.GetProfile()),
+-           ActorCustomPredicate::kSensitiveUrl),
+-       {GateableEvent::kNavigationRequest}},
++       {GateableEvent::kNavigationResponse, GateableEvent::kPageAction}});
++  // Aux: Google's safety list (SafetyListManager) blocks no AuxActor task.
++  if (chromium_site_rules) {
++    predicates.push_back(
++        {CreateSafetyListPredicate(),
++         {GateableEvent::kNavigationResponse, GateableEvent::kPageAction}});
++  }
++  predicates.push_back(
++      {DecisionSource::kCacheWithUserConfirmation, GateableEventSet::All()});
++  predicates.push_back(
++      {DecisionSource::kAllowSameOrigin, {GateableEvent::kNavigationResponse}});
++  // Aux: a sensitive site is never refused outright to an AuxActor task. A
++  // page action there still asks (DoesOriginRequireUserConfirmation: the
++  // localhost ask the access mode answers).
++  if (chromium_site_rules) {
++    predicates.push_back(
++        {CustomPredicate(
++             base::BindRepeating(&BlockSensitiveUrlWhenNavigationGatingDisabled,
++                                 task.GetProfile()),
++             ActorCustomPredicate::kSensitiveUrl),
++         {GateableEvent::kNavigationRequest}});
++  }
++  predicates.push_back(
+       {DecisionSource::kAllowByTaskPolicyConfig,
+-       {GateableEvent::kNavigationResponse, GateableEvent::kPageAction}},
+-      {DecisionSource::kCacheWithoutUserConfirmation,
+-       {GateableEvent::kNavigationResponse}},
+-  });
++       {GateableEvent::kNavigationResponse, GateableEvent::kPageAction}});
++  predicates.push_back({DecisionSource::kCacheWithoutUserConfirmation,
++                        {GateableEvent::kNavigationResponse}});
+ 
+   return predicates;
+ }

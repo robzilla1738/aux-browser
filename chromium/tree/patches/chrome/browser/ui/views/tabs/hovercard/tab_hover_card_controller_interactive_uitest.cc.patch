@@ -1,0 +1,32 @@
+diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller_interactive_uitest.cc b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller_interactive_uitest.cc
+index 513578b5f498fcee24d97e29851fbb1906822d29..871135e6215d8c00d42d941874db0a2ee9639276 100644
+--- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller_interactive_uitest.cc
++++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller_interactive_uitest.cc
+@@ -254,6 +254,27 @@ IN_PROC_BROWSER_TEST_F(TabHoverCardInteractiveUiTest,
+                   CheckHovercardIsOpen());
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++// A new anchor can receive focus between a keypress and its release.
++IN_PROC_BROWSER_TEST_F(TabHoverCardInteractiveUiTest, KeyReleaseKeepsHoverCard) {
++  RunTestSequence(InstrumentTab(kFirstTabContents, 0), FocusTabAt(0),
++                  CheckHovercardIsOpen(),
++                  Check(base::BindLambdaForTesting([&] {
++                    base::RunLoop released;
++                    auto* view = BrowserView::GetBrowserViewForBrowser(browser());
++                    if (!ui_controls::SendKeyEventsNotifyWhenDone(
++                            view->GetNativeWindow(),
++                            ui::VKEY_RETURN, ui_controls::kKeyRelease,
++                            released.QuitClosure())) {
++                      return false;
++                    }
++                    released.Run();
++                    return true;
++                  })),
++                  CheckHovercardIsOpen());
++}
++#endif
++
+ // Verify hover card thumbnail is not visible on active tabs.
+ IN_PROC_BROWSER_TEST_F(TabHoverCardInteractiveUiTest,
+                        ThumbnailNotVisibileOnActiveTabs) {

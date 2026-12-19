@@ -1,0 +1,107 @@
+diff --git a/content/browser/download/download_manager_impl.cc b/content/browser/download/download_manager_impl.cc
+index 0697a8663ae7c47692459c976a5ddbb1d38fe9ed..c72f726d652b8baf9b3382b1a575b4a6bf272a00 100644
+--- a/content/browser/download/download_manager_impl.cc
++++ b/content/browser/download/download_manager_impl.cc
+@@ -41,6 +41,7 @@
+ #include "components/download/public/common/download_utils.h"
+ #include "components/download/public/common/input_stream.h"
+ #include "components/download/public/common/url_download_handler_factory.h"
++#include "content/browser/aux_ghost_jar.h"
+ #include "content/browser/bad_message.h"
+ #include "content/browser/blob_storage/chrome_blob_storage_context.h"
+ #include "content/browser/data_url_loader_factory.h"
+@@ -57,6 +58,7 @@
+ #include "content/browser/site_info.h"
+ #include "content/browser/storage_partition_impl.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/content_browser_client.h"
+@@ -524,7 +526,8 @@ download::DownloadItemImpl* DownloadManagerImpl::CreateActiveItem(
+                                     info.render_frame_id);
+   DownloadItemUtils::AttachInfo(
+       download, GetBrowserContext(),
+-      WebContentsImpl::FromRenderFrameHostID(global_id), global_id);
++      WebContentsImpl::FromRenderFrameHostID(global_id), global_id,
++      info.navigation_id);
+   if (delegate_) {
+     delegate_->AttachExtraInfo(download);
+ #if BUILDFLAG(IS_ANDROID)
+@@ -976,10 +979,23 @@ void DownloadManagerImpl::CreateNewDownloadItemToStart(
+     }
+     is_duplicate = is_duplicate && found_same_url;
+   }
++  // A Ghost's download goes to the folder the user chose, as any download
++  // does, and shows in this session's downloads. It is never written to the
++  // download history or the in-progress database, and it keeps its Ghost jar
++  // until it finishes, so closing the Ghost never cuts it short.
++  const StoragePartitionConfig partition_config =
++      download ? SerializedEmbedderDownloadDataToStoragePartitionConfig(
++                     download->GetSerializedEmbedderDownloadData())
++               : StoragePartitionConfig::CreateDefault(GetBrowserContext());
++  const bool ghost = download && aux::ghost::IsGhostPartition(partition_config);
++  if (ghost) {
++    aux::ghost::HoldJarWhileDownloading(*download, GetBrowserContext(),
++                                        partition_config);
++  }
+   std::move(callback).Run(
+       std::move(info), download,
+       is_duplicate ? duplicate_download_file_path : base::FilePath(),
+-      should_persist_new_download_);
++      should_persist_new_download_ && !ghost);
+   if (download) {
+     // For new downloads, we notify here, rather than earlier, so that
+     // the download_file is bound to download and all the usual
+@@ -1127,6 +1143,14 @@ void DownloadManagerImpl::CreateSavePackageDownloadItemWithId(
+   DownloadItemUtils::AttachInfo(
+       download_item, GetBrowserContext(),
+       WebContentsImpl::FromRenderFrameHostID(global_id), global_id);
++  if (auto* rfh = RenderFrameHost::FromID(global_id);
++      aux::ghost::IsGhost(rfh)) {
++    aux::ghost::HoldJarWhileDownloading(
++        *download_item, GetBrowserContext(),
++        rfh->GetSiteInstance()
++            ->GetSecurityPrincipal()
++            .GetStoragePartitionConfig());
++  }
+   if (delegate_) {
+     delegate_->AttachExtraInfo(download_item);
+   }
+@@ -1198,7 +1222,8 @@ void DownloadManagerImpl::InterceptNavigation(
+     network::mojom::URLLoaderClientEndpointsPtr url_loader_client_endpoints,
+     net::CertStatus cert_status,
+     FrameTreeNodeId frame_tree_node_id,
+-    bool from_download_cross_origin_redirect) {
++    bool from_download_cross_origin_redirect,
++    std::optional<int64_t> navigation_id) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+   if (!delegate_) {
+     DropDownload();
+@@ -1235,7 +1260,8 @@ void DownloadManagerImpl::InterceptNavigation(
+           weak_factory_.GetWeakPtr(), frame_tree_node_id,
+           std::move(resource_request), std::move(url_chain), cert_status,
+           std::move(response_head), std::move(response_body),
+-          std::move(url_loader_client_endpoints), storage_partition_config);
++          std::move(url_loader_client_endpoints), storage_partition_config,
++          navigation_id);
+ 
+   delegate_->CheckDownloadAllowed(
+       std::move(web_contents_getter), url, method, std::move(request_initiator),
+@@ -1609,6 +1635,7 @@ void DownloadManagerImpl::InterceptNavigationOnChecksComplete(
+     mojo::ScopedDataPipeConsumerHandle response_body,
+     network::mojom::URLLoaderClientEndpointsPtr url_loader_client_endpoints,
+     const StoragePartitionConfig& storage_partition_config,
++    std::optional<int64_t> navigation_id,
+     bool is_download_allowed) {
+   if (!is_download_allowed) {
+     DropDownload();
+@@ -1658,7 +1685,7 @@ void DownloadManagerImpl::InterceptNavigationOnChecksComplete(
+       std::move(response_head), std::move(response_body),
+       std::move(url_loader_client_endpoints),
+       CreatePendingSharedURLLoaderFactory(storage_partition, render_frame_host),
+-      is_transient);
++      is_transient, navigation_id);
+ }
+ 
+ void DownloadManagerImpl::BeginResourceDownloadOnChecksComplete(

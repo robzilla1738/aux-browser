@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Composer history check</title>
+<style>
+  body { font: 22px system-ui; background: #ddeaff; margin: 50px; }
+  button, input { font: inherit; margin: 10px 0; padding: 8px; }
+  pre { white-space: pre-wrap; }
+</style>
+<h2 id="route"></h2>
+<button id="compose">Compose</button>
+<section id="dialog">
+  <input id="draft" aria-label="Draft" placeholder="Draft"><button id="post">Post</button>
+</section>
+<pre id="report"></pre>
+<a href="?other">Open another document</a>
+<script type="module">
+  const byId = id => document.getElementById(id);
+  const documentId = crypto.randomUUID().slice(0, 8);
+  let dirty = false;
+
+  function draw() {
+    const composing = location.search === '?compose';
+    byId('route').textContent = composing ? 'Compose' : 'Notifications';
+    byId('dialog').hidden = !composing;
+    byId('report').textContent = [
+      documentId + ' ' + performance.getEntriesByType('navigation')[0].type,
+      ...navigation.entries().map(entry => new URL(entry.url).search + ' same document ' + entry.sameDocument),
+      sessionStorage.events || '',
+    ].join('\n');
+  }
+  function record(message) {
+    sessionStorage.events = (sessionStorage.events || '') + '\n' + documentId + ' ' + message;
+    draw();
+  }
+
+  byId('compose').onclick = () => {
+    history.pushState({modal: true}, '', '?compose');
+    draw();
+  };
+  byId('draft').oninput = () => {dirty = true;};
+  byId('post').onclick = () => {
+    // Simulate success locally. The router still owns the unsaved guard
+    // until it gets popstate and dismisses the editor.
+    record('Sent');
+    history.back();
+  };
+  window.onpopstate = () => {
+    dirty = false;
+    byId('draft').value = '';
+    record('History traversal');
+  };
+  window.onbeforeunload = event => {
+    if (dirty) {
+      record('Unsaved guard');
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  };
+  draw();
+</script>
+</html>

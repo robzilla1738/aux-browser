@@ -1,0 +1,58 @@
+diff --git a/chrome/common/read_anything/read_anything.mojom b/chrome/common/read_anything/read_anything.mojom
+index a8facf0567e081c0ace24326955926fdb81e1b29..69a754632578152185d49665bce1e7cf2ff50534 100644
+--- a/chrome/common/read_anything/read_anything.mojom
++++ b/chrome/common/read_anything/read_anything.mojom
+@@ -142,6 +142,14 @@ enum LineSpacing {
+ };
+ // LINT.ThenChange(/tools/metrics/histograms/metadata/accessibility/enums.xml:ReadAnythingLineSpacing)
+ 
++// Width of the reading column, in characters of the reading font.
++[Extensible]
++enum ColumnWidth {
++  kNarrow = 0,
++  [Default]kStandard = 1,
++  kWide = 2,
++};
++
+ [Extensible, Stable, Uuid="b8c27619-fe28-44a6-bb89-f4eda846b0f8"]
+ // Granularity used for highlighting text as it's spoken.
+ enum HighlightGranularity {
+@@ -248,6 +256,10 @@ interface UntrustedPageHandler {
+   // the webui toolbar.
+   OnLetterSpaceChange(read_anything.mojom.LetterSpacing letter_spacing);
+ 
++  // Informs the browser controller that the user updated the column width via
++  // the webui toolbar.
++  OnColumnWidthChange(read_anything.mojom.ColumnWidth column_width);
++
+   // Informs the browser controller that the user updated the font name via
+   // the webui toolbar.
+   OnFontChange(string font);
+@@ -455,7 +467,8 @@ interface UntrustedPage {
+                            read_anything.mojom.LineFocus last_non_disabled_line_focus,
+                            // Whether line focus should be currently enabled
+                            // using the above mode, or whether it should be off.
+-                           bool line_focus_enabled);
++                           bool line_focus_enabled,
++                           read_anything.mojom.ColumnWidth column_width);
+ 
+   // Notifies the WebUI that the ScreenAI service is ready on this device.
+   ScreenAIServiceReady();
+@@ -514,4 +527,17 @@ interface UntrustedPage {
+   // OnTranslationStateChanged(true) will follow for this translation. Only
+   // sent when translate::kEnableTranslatePdf is enabled.
+   OnTranslationFailed();
++
++  // Pushes updated Aux window shape and native popup/card geometry whenever
++  // the browser switches between Standard and Capsule styles at runtime.
++  OnAuxChromeGeometryChanged(string window_style,
++                             int32 panel_gutter,
++                             int32 card_radius,
++                             int32 popover_radius,
++                             int32 popover_inset,
++                             int32 popover_row_radius);
++
++  // Sends the IDN-formatted, trivial-subdomain-stripped host of the active
++  // page (empty for non-HTTP(S) pages) for the reading header.
++  OnDocumentHostChanged(string host);
+ };

@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm b/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
+index afd469eb01d47559167774b4bae4b650347736b0..2e833e5edcc68c6c9ac4f5b5909defc91583297e 100644
+--- a/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
++++ b/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
+@@ -8,6 +8,8 @@
+ #include <optional>
+ 
+ #import "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h"
+@@ -19,6 +21,9 @@
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/sad_tab_view.h"
+ #include "chrome/browser/ui/views/tab_contents/chrome_web_contents_view_focus_helper.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_dropped_session.h"
++#endif
+ #include "components/remote_cocoa/browser/window.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/browser_context.h"
+@@ -189,7 +194,22 @@ bool ChromeWebContentsViewDelegateViewsMac::TakeFocus(bool reverse) {
+ void ChromeWebContentsViewDelegateViewsMac::OnPerformingDrop(
+     const content::DropData& drop_data,
+     DropCompletionCallback callback) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A session file another coding tool wrote is read before the page gets the
++  // drop, so that a drop the page leaves to the browser continues it in Aux
++  // rather than opening it as a page (aux_dropped_session.h).
++  aux::ReadDroppedSessions(*web_contents_, drop_data, base::BindOnce(
++      [](base::WeakPtr<content::WebContents> contents, content::DropData drop,
++         DropCompletionCallback callback) {
++        if (!contents) {
++          std::move(callback).Run(std::nullopt);
++          return;
++        }
++        HandleOnPerformingDrop(contents.get(), std::move(drop), std::move(callback));
++      }, web_contents_->GetWeakPtr(), drop_data, std::move(callback)));
++#else
+   HandleOnPerformingDrop(web_contents_, drop_data, std::move(callback));
++#endif
+ }
+ 
+ std::unique_ptr<RenderViewContextMenuBase>

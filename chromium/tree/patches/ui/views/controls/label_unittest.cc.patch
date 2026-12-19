@@ -1,0 +1,35 @@
+diff --git a/ui/views/controls/label_unittest.cc b/ui/views/controls/label_unittest.cc
+index 24d700c327fb3fba84a888e97b03d5c25c2fad87..340a7f9912ef80535191c42b3bcda2a59517e3f0 100644
+--- a/ui/views/controls/label_unittest.cc
++++ b/ui/views/controls/label_unittest.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "ui/views/controls/label.h"
++#include "ui/views/controls/label_layer_policy.h"
+ 
+ #include <stddef.h>
+ 
+@@ -1595,6 +1596,22 @@ TEST_F(LabelTest, GetSubstringBounds) {
+             substring_bounds_with_inset[0].height());
+ }
+ 
++TEST_F(LabelTest, AdaptAntialiasingAcrossLayerChanges) {
++  widget()->SetProperty(kAdaptLabelAntialiasingToLayer, true);
++  View* layer =
++      widget()->GetContentsView()->AddChildView(std::make_unique<View>());
++  auto* text = layer->AddChildView(std::make_unique<TestLabel>());
++  layer->SetPaintToLayer();
++  for (bool opaque : {true, false, true}) {
++    layer->layer()->SetFillsBoundsOpaquely(opaque);
++    text->SimulatePaint();
++    EXPECT_TRUE(text->GetSubpixelRenderingEnabled());
++  }
++  text->SetSubpixelRenderingEnabled(false);
++  text->SimulatePaint();
++  EXPECT_FALSE(text->GetSubpixelRenderingEnabled());
++}
++
+ // TODO(crbug.com/40725997): Enable on ChromeOS along with the DCHECK in Label.
+ #if BUILDFLAG(IS_CHROMEOS)
+ #define MAYBE_ChecksSubpixelRenderingOntoOpaqueSurface \

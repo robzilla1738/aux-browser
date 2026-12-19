@@ -1,0 +1,37 @@
+diff --git a/net/socket/ssl_connect_job.cc b/net/socket/ssl_connect_job.cc
+index 52d259d6c561b0cf4eff644e15019a54108dfee6..7608cc6862e8582491a2f53b6f6d20088d1b5f89 100644
+--- a/net/socket/ssl_connect_job.cc
++++ b/net/socket/ssl_connect_job.cc
+@@ -298,6 +298,7 @@ int SSLConnectJob::DoTransportConnectComplete(int result) {
+     nested_socket_ = nested_connect_job_->PassSocket();
+     nested_socket_->GetPeerAddress(&server_address_);
+     dns_aliases_ = nested_socket_->GetDnsAliases();
++    dns_canonical_name_receipt_ = nested_socket_->GetDnsCanonicalNameReceipt();
+     is_connected_via_stale_dns_ = nested_connect_job_->IsConnectedViaStaleDns();
+   }
+ 
+@@ -457,6 +458,7 @@ int SSLConnectJob::DoSSLConnectComplete(int result) {
+   if (result != OK && !server_address_.address().empty()) {
+     connection_attempts_.emplace_back(server_address_, result);
+     server_address_ = IPEndPoint();
++    dns_canonical_name_receipt_.reset();
+   }
+ 
+   // If we got a fatal error and the underlying connection was established via
+@@ -530,6 +532,8 @@ int SSLConnectJob::DoSSLConnectComplete(int result) {
+                                           ech_retry_configs_, connect_timing_);
+ 
+   if (result == OK || IsCertificateError(result)) {
++    ssl_socket_->SetDnsCanonicalNameReceipt(
++        std::move(dns_canonical_name_receipt_));
+     SetSocket(std::move(ssl_socket_), std::move(dns_aliases_));
+   } else if (result == ERR_SSL_CLIENT_AUTH_CERT_NEEDED) {
+     ssl_cert_request_info_ = base::MakeRefCounted<SSLCertRequestInfo>();
+@@ -568,6 +572,7 @@ void SSLConnectJob::ResetStateForRestart() {
+   is_connected_via_stale_dns_ = false;
+   resolve_error_info_ = ResolveErrorInfo();
+   server_address_ = IPEndPoint();
++  dns_canonical_name_receipt_.reset();
+ }
+ 
+ void SSLConnectJob::ChangePriorityInternal(RequestPriority priority) {

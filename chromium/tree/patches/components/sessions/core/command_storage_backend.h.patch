@@ -1,0 +1,59 @@
+diff --git a/components/sessions/core/command_storage_backend.h b/components/sessions/core/command_storage_backend.h
+index a2e33ceef0a0c652b456827c4c2cfd7c2979d12c..9c383f87a749af25673b0bf101fea4d0ffc24f14 100644
+--- a/components/sessions/core/command_storage_backend.h
++++ b/components/sessions/core/command_storage_backend.h
+@@ -24,6 +24,8 @@
+ #include "components/sessions/core/command_storage_manager.h"
+ #include "components/sessions/core/command_storage_read_status.h"
+ #include "components/sessions/core/session_command.h"
++#include "components/sessions/core/session_write_completion.h"
++#include "components/sessions/core/session_writer_admission.h"
+ #include "components/sessions/core/sessions_export.h"
+ 
+ namespace base {
+@@ -119,6 +121,20 @@ class SESSIONS_EXPORT CommandStorageBackend
+       bool truncate,
+       base::OnceClosure error_callback);
+ 
++  // Same real append, with a completion posted to the original owning sequence.
++  // A dropped callback stays unobserved; a queue barrier is never success.
++  void AppendCommandsWithCompletion(
++      std::vector<std::unique_ptr<SessionCommand>> commands,
++      bool truncate,
++      base::OnceClosure error_callback,
++      base::OnceCallback<void(SessionBackendWriteOutcome)> completion);
++
++  // Must be posted on owning_task_runner after manager admission closes.
++  // Permanently fences this instance; releases the owned File without cleanup
++  // deletion, initialization or reopening. Not a durability/global barrier.
++  void CloseWriterAdmissionAndObserve(
++      base::OnceCallback<void(SessionBackendCloseObservation)> done);
++
+   bool inited_for_testing() const { return inited_; }
+ 
+   // Parses out the timestamp from a path pointing to a session file.
+@@ -126,6 +142,9 @@ class SESSIONS_EXPORT CommandStorageBackend
+ 
+   // Returns the commands from the last session file.
+   ReadCommandsResult ReadLastSessionCommands();
++  // Admission-only read: no initialization, directory creation, migration or
++  // pruning. Later ordinary writes/reads retain their normal cleanup policy.
++  ReadCommandsResult ReadLastSessionCommandsPreservingFiles();
+ 
+   // Deletes the file containing the commands for the last session.
+   void DeleteLastSession();
+@@ -176,6 +195,14 @@ class SESSIONS_EXPORT CommandStorageBackend
+   };
+   // LINT.ThenChange(//tools/metrics/histograms/metadata/session/enums.xml:CommandStorageWriteStatus)
+ 
++  WriteStatus AppendCommandsImpl(
++      std::vector<std::unique_ptr<SessionCommand>> commands,
++      bool truncate,
++      base::OnceClosure error_callback);
++
++  static SessionBackendWriteOutcome ToObservedOutcome(WriteStatus status);
++  SessionWriterAdmission writer_admission_;
++
+   static bool IsError(WriteStatus status) {
+     return status != WriteStatus::kSuccess;
+   }

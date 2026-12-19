@@ -1,0 +1,64 @@
+diff --git a/chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.h b/chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.h
+index 22372e03a62415df52584a71a7db2bfe364b55f7..fe11bfa06108918cf1a47c42816142a2f1cf1eaf 100644
+--- a/chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.h
++++ b/chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.h
+@@ -5,7 +5,11 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_TOOLBAR_CHROME_LABS_CHROME_LABS_COORDINATOR_H_
+ #define CHROME_BROWSER_UI_VIEWS_TOOLBAR_CHROME_LABS_CHROME_LABS_COORDINATOR_H_
+ 
++#include <vector>
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/functional/callback_helpers.h"
++#include "chrome/browser/buildflags.h"
+ #include "build/buildflag.h"
+ #include "chrome/browser/ui/toolbar/chrome_labs/chrome_labs_model.h"
+ #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
+@@ -20,6 +24,8 @@ class BrowserWindowInterface;
+ class ChromeLabsBubbleView;
+ class ChromeLabsViewController;
+ class PinnedActionToolbarButton;
++class Profile;
++namespace views { class Widget; }
+ 
+ class ChromeLabsCoordinator : public PinnedToolbarActionsModel::Observer {
+  public:
+@@ -39,6 +45,12 @@ class ChromeLabsCoordinator : public PinnedToolbarActionsModel::Observer {
+   ~ChromeLabsCoordinator() override;
+ 
+   void TearDown();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool CanRebindForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch(Profile* target_profile);
++  void AbortForAuxProfileSwitch(Profile* source_profile);
++#endif
+ 
+   bool BubbleExists();
+ 
+@@ -75,6 +87,15 @@ class ChromeLabsCoordinator : public PinnedToolbarActionsModel::Observer {
+ #endif
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  void BindForAuxProfileSwitch();
++  base::ScopedClosureRunner EnterAuxProfileCallback();
++  void LeaveAuxProfileCallback();
++  bool aux_profile_switch_prepared_ = false;
++  unsigned aux_callback_depth_ = 0;
++  base::WeakPtr<Profile> aux_source_profile_;
++  std::vector<base::WeakPtr<views::Widget>> aux_live_widgets_;
++#endif
+   raw_ptr<BrowserWindowInterface, DanglingUntriaged> browser_;
+   std::unique_ptr<flags_ui::FlagsStorage> flags_storage_;
+   raw_ptr<flags_ui::FlagsState, DanglingUntriaged> flags_state_;
+@@ -89,6 +110,9 @@ class ChromeLabsCoordinator : public PinnedToolbarActionsModel::Observer {
+   bool should_circumvent_device_check_for_testing_ = false;
+ #endif
+   ui::ScopedUnownedUserData<ChromeLabsCoordinator> scoped_unowned_user_data_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  base::WeakPtrFactory<ChromeLabsCoordinator> aux_weak_factory_{this};
++#endif
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_TOOLBAR_CHROME_LABS_CHROME_LABS_COORDINATOR_H_

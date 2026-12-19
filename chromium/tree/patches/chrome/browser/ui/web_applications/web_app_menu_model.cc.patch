@@ -1,0 +1,60 @@
+diff --git a/chrome/browser/ui/web_applications/web_app_menu_model.cc b/chrome/browser/ui/web_applications/web_app_menu_model.cc
+index 00b1b4245af67f0c79fa4c5c4681236a4e37fc9e..5596c9e5e35bcd962218ac2c6b2eedbcb60c124f 100644
+--- a/chrome/browser/ui/web_applications/web_app_menu_model.cc
++++ b/chrome/browser/ui/web_applications/web_app_menu_model.cc
+@@ -10,6 +10,7 @@
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/media/router/media_router_feature.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -149,6 +150,10 @@ void WebAppMenuModel::Build() {
+     AddSeparator(ui::SPACING_SEPARATOR);
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  BuildAux(*app_browser_controller);
++  return;
++#else
+   AddItemWithStringIdAndVectorIcon(
+       this, IDC_WEB_APP_MENU_APP_INFO, IDS_APP_CONTEXT_MENU_SHOW_INFO,
+       LocationBarModel::From(browser())->GetVectorIcon());
+@@ -258,4 +263,36 @@ void WebAppMenuModel::Build() {
+         features::IsRoundedIconsEnabled() ? kCastIcon
+                                           : kCastChromeRefreshOldIcon);
+   }
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER)
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Aux: a short menu for a window that belongs to its site, in the plain rows
++// of Aux's other menus. Only Open in Aux carries a mark, as the Space menus
++// carry theirs. What the full menu also offered stays in the menu bar: Cut,
++// Copy, Paste and Find Next in Edit, Cast and zoom in View, Print in File.
++void WebAppMenuModel::BuildAux(
++    const web_app::AppBrowserController& app_controller) {
++  if (app_controller.has_tab_strip() &&
++      !app_controller.ShouldHideNewTabButton()) {
++    AddItemWithStringId(IDC_NEW_TAB, IDS_NEW_TAB);
++  }
++  AddItemWithStringId(IDC_COPY_URL, IDS_COPY_URL);
++  if (ShouldAllowOpenInChrome(browser())) {
++    AddItemWithStringIdAndVectorIcon(this, IDC_OPEN_IN_CHROME,
++                                     IDS_OPEN_IN_CHROME, kChromeProductIcon);
++  }
++  AddItemWithStringId(IDC_FIND, IDS_FIND);
++  CreateZoomMenu();
++  AddItemWithStringId(IDC_PRINT, IDS_PRINT);
++  AddSeparator(ui::NORMAL_SEPARATOR);
++  AddItemWithStringId(IDC_WEB_APP_MENU_APP_INFO, IDS_APP_CONTEXT_MENU_SHOW_INFO);
++  SetElementIdentifierAt(GetItemCount() - 1, kAppInfoMenuItem);
++  if (app_controller.IsInstalled() && app_controller.CanUserUninstall()) {
++    AddItem(kUninstallAppCommandId,
++            l10n_util::GetStringFUTF16(
++                IDS_UNINSTALL_FROM_OS_LAUNCH_SURFACE,
++                ui::EscapeMenuLabelAmpersands(app_controller.GetAppShortName())));
++  }
++}
++#endif

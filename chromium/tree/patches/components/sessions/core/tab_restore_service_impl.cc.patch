@@ -1,0 +1,150 @@
+diff --git a/components/sessions/core/tab_restore_service_impl.cc b/components/sessions/core/tab_restore_service_impl.cc
+index 3c8a77e940a248b970f0f6db54cf615db4fff731..47cff306f8401b6b8e54d1c74b36969d4af52d50 100644
+--- a/components/sessions/core/tab_restore_service_impl.cc
++++ b/components/sessions/core/tab_restore_service_impl.cc
+@@ -292,6 +292,26 @@ bool DeserializeSplitTabLayout(int layout_int,
+ 
+ // Reads split tab visual data from a pickle iterator. Returns true on success
+ // and if the values are valid, false otherwise.
++void WriteSplitPaneExtension(base::Pickle* pickle,
++                             const split_tabs::SplitTabVisualData& visual) {
++  if (visual.pane_tree()) {
++    const auto& tree = *visual.pane_tree();
++    pickle->WriteUInt32(1);  // Versioned extension; absent for legacy two panes.
++    pickle->WriteUInt32(tree.root());
++    pickle->WriteUInt32(static_cast<uint32_t>(tree.nodes().size()));
++    for (const auto& node : tree.nodes()) {
++      pickle->WriteUInt32(node.id);
++      pickle->WriteUInt32(node.slot);
++      pickle->WriteUInt32(static_cast<uint32_t>(node.axis));
++      pickle->WriteUInt32(node.first);
++      pickle->WriteUInt32(node.second);
++      pickle->WriteDouble(node.ratio);
++    }
++    pickle->WriteUInt32(static_cast<uint32_t>(tree.pane_slots().size()));
++    for (uint32_t slot : tree.pane_slots()) pickle->WriteUInt32(slot);
++  }
++}
++
+ bool ReadSplitTabVisualData(base::PickleIterator* iter,
+                             split_tabs::SplitTabVisualData* visual_data) {
+   double split_ratio = 0.5;
+@@ -304,7 +324,37 @@ bool ReadSplitTabVisualData(base::PickleIterator* iter,
+   split_tabs::SplitTabLayout layout;
+   if (split_ratio >= 0.0 && split_ratio <= 1.0 &&
+       DeserializeSplitTabLayout(split_layout_type, &layout)) {
+-    *visual_data = split_tabs::SplitTabVisualData(layout, split_ratio);
++    split_tabs::SplitTabVisualData candidate(layout, split_ratio);
++        if (!iter->ReachedEnd()) {
++          uint32_t version, root, count;
++          if (!iter->ReadUInt32(&version) || version != 1 ||
++              !iter->ReadUInt32(&root) || !iter->ReadUInt32(&count) ||
++              count == 0 || count > 15) return false;
++          std::vector<split_tabs::SplitPaneTree::Node> nodes;
++          for (uint32_t i = 0; i < count; ++i) {
++            split_tabs::SplitPaneTree::Node node;
++            uint32_t axis;
++            if (!iter->ReadUInt32(&node.id) || !iter->ReadUInt32(&node.slot) ||
++                !iter->ReadUInt32(&axis) || axis > 1 ||
++                !iter->ReadUInt32(&node.first) ||
++                !iter->ReadUInt32(&node.second) ||
++                !iter->ReadDouble(&node.ratio)) return false;
++            node.axis = static_cast<split_tabs::SplitPaneTree::Axis>(axis);
++            nodes.push_back(node);
++          }
++          if (!iter->ReadUInt32(&count) || count < 2 || count > 8) return false;
++          std::vector<uint32_t> slots;
++          for (uint32_t i = 0; i < count; ++i) {
++            uint32_t slot;
++            if (!iter->ReadUInt32(&slot)) return false;
++            slots.push_back(slot);
++          }
++          if (!iter->ReachedEnd()) return false;
++          auto tree = split_tabs::SplitPaneTree::Decode(
++              root, std::move(nodes), std::move(slots));
++          if (!tree || !candidate.SetPaneTree(std::move(*tree))) return false;
++        }
++    *visual_data = std::move(candidate);
+     return true;
+   }
+   return false;
+@@ -547,7 +597,7 @@ std::unique_ptr<sessions::tab_restore::Split> CreateSplitEntryFromCommand(
+       base::Time::FromDeltaSinceWindowsEpoch(base::Microseconds(timestamp));
+   *session_id = SessionID::FromSerializedValue(session_id_val);
+ 
+-  ReadSplitTabVisualData(&it, &split->visual_data);
++  if (!ReadSplitTabVisualData(&it, &split->visual_data)) return nullptr;
+ 
+   return split;
+ }
+@@ -975,7 +1025,7 @@ void TabRestoreServiceImpl::PersistenceDelegate::ScheduleCommandsForGroup(
+ 
+ void TabRestoreServiceImpl::PersistenceDelegate::ScheduleCommandsForSplit(
+     const tab_restore::Split& split) {
+-  DCHECK_EQ(split.tabs.size(), 2u);
++  DCHECK_GE(split.tabs.size(), 2u);
+ 
+   // Count how many tabs in the split are valid to persist.
+   std::vector<std::pair<const tab_restore::Tab*, int>> valid_tabs;
+@@ -986,7 +1036,7 @@ void TabRestoreServiceImpl::PersistenceDelegate::ScheduleCommandsForSplit(
+     }
+   }
+ 
+-  if (valid_tabs.size() == 2) {
++  if (valid_tabs.size() == split.tabs.size()) {
+     command_storage_manager_->ScheduleCommand(CreateSplitCommand(
+         split.id,
+         split.split_id.value_or(split_tabs::SplitTabId::CreateEmpty()),
+@@ -994,10 +1044,9 @@ void TabRestoreServiceImpl::PersistenceDelegate::ScheduleCommandsForSplit(
+     for (const auto& [tab, index] : valid_tabs) {
+       ScheduleCommandsForTab(*tab, index);
+     }
+-  } else if (valid_tabs.size() == 1) {
+-    // If there's only one valid tab, schedule it as a regular tab.
+-    const auto& [tab, index] = valid_tabs[0];
+-    ScheduleCommandsForTab(*tab, index);
++  } else {
++    // Preserve recoverable pages individually when a complete tree cannot be written.
++    for (const auto& [tab, index] : valid_tabs) ScheduleCommandsForTab(*tab, index);
+   }
+ }
+ 
+@@ -1070,6 +1119,7 @@ void TabRestoreServiceImpl::PersistenceDelegate::ScheduleCommandsForTab(
+         tab.split_visual_data.value_or(split_tabs::SplitTabVisualData());
+     pickle.WriteDouble(visual_data.split_ratio());
+     pickle.WriteInt(static_cast<int>(visual_data.split_layout()));
++    WriteSplitPaneExtension(&pickle, visual_data);
+     command_storage_manager_->ScheduleCommand(
+         std::make_unique<SessionCommand>(kCommandSetTabSplitData, pickle));
+   }
+@@ -1187,6 +1237,7 @@ TabRestoreServiceImpl::PersistenceDelegate::CreateSplitCommand(
+   pickle.WriteInt64(timestamp.ToDeltaSinceWindowsEpoch().InMicroseconds());
+   pickle.WriteDouble(visual_data.split_ratio());
+   pickle.WriteInt(static_cast<int>(visual_data.split_layout()));
++  WriteSplitPaneExtension(&pickle, visual_data);
+ 
+   std::unique_ptr<SessionCommand> command =
+       std::make_unique<SessionCommand>(kCommandCreateSplit, pickle);
+@@ -1374,7 +1425,9 @@ void TabRestoreServiceImpl::PersistenceDelegate::CreateEntriesFromCommands(
+ 
+         RemoveEntryByID(split_id, &entries);
+         split->original_id = split_id;
+-        current_split = std::make_optional(std::make_pair(split.get(), 2));
++        const int pane_count = split->visual_data.pane_tree()
++            ? static_cast<int>(split->visual_data.pane_tree()->pane_slots().size()) : 2;
++        current_split = std::make_optional(std::make_pair(split.get(), pane_count));
+         entries.push_back(std::move(split));
+         break;
+       }
+@@ -1613,9 +1666,8 @@ void TabRestoreServiceImpl::PersistenceDelegate::CreateEntriesFromCommands(
+           current_tab->split_id =
+               split_tabs::SplitTabId::FromRawToken(split_token.value());
+           split_tabs::SplitTabVisualData visual_data;
+-          if (ReadSplitTabVisualData(&iter, &visual_data)) {
+-            current_tab->split_visual_data = visual_data;
+-          }
++          if (!ReadSplitTabVisualData(&iter, &visual_data)) return;
++          current_tab->split_visual_data = std::move(visual_data);
+         }
+         break;
+       }

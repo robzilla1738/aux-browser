@@ -1,0 +1,263 @@
+diff --git a/chrome/browser/ui/views/side_panel/side_panel.cc b/chrome/browser/ui/views/side_panel/side_panel.cc
+index 006aa6a795e69975f73da602ec1350b9b64491ad..73dae25a747ab9a4c62f781996af378ca708fa3a 100644
+--- a/chrome/browser/ui/views/side_panel/side_panel.cc
++++ b/chrome/browser/ui/views/side_panel/side_panel.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "chrome/browser/ui/views/side_panel/side_panel.h"
+ 
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#endif
++
+ #include <algorithm>
+ #include <memory>
+ 
+@@ -15,6 +20,12 @@
+ #include "base/notreached.h"
+ #include "base/values.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "ui/native_theme/native_theme.h"
++#include "ui/views/widget/widget.h"
++#endif
+ #include "chrome/browser/ui/animation/browser_animation_controller.h"
+ #include "chrome/browser/ui/animation/browser_animation_types.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+@@ -28,6 +39,8 @@
+ #include "chrome/browser/ui/views/animations/side_panel_animations.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/browser_frame_view.h"
++#include "chrome/browser/ui/views/frame/browser_widget.h"
+ #include "chrome/browser/ui/views/frame/themed_background.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel_animation_content_view.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel_resize_area.h"
+@@ -91,6 +104,11 @@ gfx::Insets GetBorderInsets() {
+                            border_thickness, border_thickness);
+ }
+ 
++// A card has no stock border, only room for its header.
++gfx::Insets GetContentSizingInsets(const SidePanel* panel) {
++  return panel->aux_card() ? panel->GetInsets() : GetBorderInsets();
++}
++
+ SidePanel::HorizontalAlignment GetHorizontalAlignment(
+     PrefService* pref_service,
+     std::optional<SidePanelEntryId> entry_id) {
+@@ -121,11 +139,20 @@ class ContentParentBackground : public views::Background {
+   }
+ 
+   void Paint(gfx::Canvas* canvas, views::View* view) const override {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // A panel is a card like the page beside it: the window's own surface
++    // shows in the gutter around it, unclipped to the window edge.
++    if (const auto* panel = views::AsViewClass<SidePanel>(view->parent());
++        panel && panel->aux_card()) {
++      ThemedBackground::PaintAuxWindowSurface(canvas, view, browser_view_);
++      return;
++    }
++#endif
+     SkPath path = SkPath::RRect(gfx::RoundedRectToSkRRect(
+         view->GetLocalBounds(), get_rounded_corners_callback_.Run()));
+     canvas->ClipPath(path, /*do_anti_alias=*/true);
+ 
+-      ThemedBackground::PaintBackground(canvas, view, browser_view_);
++    ThemedBackground::PaintBackground(canvas, view, browser_view_);
+   }
+ 
+  private:
+@@ -160,8 +187,51 @@ class ContentParentView : public views::View, public views::ViewObserver {
+                             base::Unretained(this))));
+   }
+ 
++  void OnThemeChanged() override {
++    views::View::OnThemeChanged();
++    SchedulePaint();
++  }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // A card keeps one gutter from the window's trailing and bottom edges; the
++  // page card's own inset makes the gap beside it. Across the top it lines up
++  // with the toolbar (SidePanel::AuxCardTopGutter).
++  gfx::Insets GetInsets() const override {
++    if (const auto* panel = views::AsViewClass<SidePanel>(parent());
++        panel && panel->aux_card()) {
++      const int gutter = aux::frame_metrics::Gutter();
++      const bool trailing = panel->IsRightAligned() != base::i18n::IsRTL();
++      return gfx::Insets::TLBR(
++          panel->AuxCardTopGutter(),
++          trailing ? 0 : gutter, gutter,
++          trailing ? gutter : 0);
++    }
++    return views::View::GetInsets();
++  }
++#endif
++
+   void OnChildViewAdded(views::View* observed_view,
+                         views::View* child) override {
++    RoundCorners(child);
++  }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // A card's corners follow where the tabs are (GetRoundedCorners), which can
++  // change while the panel is open; a child got its corners when it was added.
++  void Layout(PassKey) override {
++    LayoutSuperclass<views::View>(this);
++    const gfx::RoundedCornersF corners = GetRoundedCorners();
++    if (applied_corners_ == corners) {
++      return;
++    }
++    applied_corners_ = corners;
++    for (views::View* child : children()) {
++      RoundCorners(child);
++    }
++  }
++#endif
++
++  void RoundCorners(views::View* child) {
+     // Setting rounded corners on a WebView's holder requires the
+     // NativeViewHost's native_wrapper_ to be set. For a WebView, this is set in
+     // View::ViewHierarchyChanged, specifically after
+@@ -218,6 +288,21 @@ class ContentParentView : public views::View, public views::ViewObserver {
+   }
+ 
+   gfx::RoundedCornersF GetRoundedCorners() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // The coordinator marks the card before attaching content, so this works
++    // before the current-entry key is published as well.
++    if (const auto* panel = views::AsViewClass<SidePanel>(parent());
++        panel && panel->aux_card()) {
++      // With tabs across the top the card's top is in the toolbar's row, flush
++      // under the strip (SidePanel::AuxCardTopGutter), so like the toolbar
++      // beside it (ThemedBackground::AuxToolbarShape) it is square there.
++      // Rounded, each top corner showed the surface behind the card as a
++      // square notch between the strip, the toolbar and the panel's header.
++      const float radius = aux::frame_metrics::CardRadius();
++      const float top = panel->AuxCardTopGutter() > 0 ? radius : 0;
++      return gfx::RoundedCornersF(top, top, radius, radius);
++    }
++#endif
+     return GetLayoutProvider() ? gfx::RoundedCornersF(
+                                      GetLayoutProvider()->GetCornerRadiusMetric(
+                                          kSidePanelContentRadius))
+@@ -228,6 +313,9 @@ class ContentParentView : public views::View, public views::ViewObserver {
+   base::ScopedObservation<views::View, views::ViewObserver> view_observation_{
+       this};
+   base::CallbackListSubscription web_contents_attached_callback_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  std::optional<gfx::RoundedCornersF> applied_corners_;
++#endif
+ };
+ 
+ BEGIN_METADATA(ContentParentView)
+@@ -335,6 +423,21 @@ void SidePanel::SetPanelWidth(int width) {
+   SetPreferredSize(gfx::Size(width, 1));
+ }
+ 
++int SidePanel::AuxCardTopGutter() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  return browser_view_->ShouldDrawVerticalTabStrip() ? aux::frame_metrics::Gutter() : 0;
++#else
++  return 0;
++#endif
++}
++
++void SidePanel::SetAuxCard(bool card) {
++  if (aux_card_ == card) return;
++  aux_card_ = card;
++  // The content's gutter follows the card (ContentParentView::GetInsets).
++  content_parent_view_->InvalidateLayout();
++}
++
+ void SidePanel::SetBackgroundRadii(const gfx::RoundedCornersF& radii) {
+   if (radii == background_radii_) {
+     return;
+@@ -369,8 +472,17 @@ void SidePanel::UpdateWidthOnEntryChanged() {
+   if (std::optional<int> width_from_pref = dict.FindInt(panel_id)) {
+     SetPanelWidth(width_from_pref.value());
+   } else {
+-    SetPanelWidth(side_panel_ui->GetCurrentEntryDefaultContentWidth() +
+-                  GetBorderInsets().width());
++    int default_content_width =
++        side_panel_ui->GetCurrentEntryDefaultContentWidth();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (side_panel_ui->IsSidePanelEntryShowing(
++            SidePanelEntryKey(SidePanelEntryId::kExtension,
++                              aux::kAgentExtensionId))) {
++      // Desktop default in DIPs (660px at 2x).
++      default_content_width = 330;
++    }
++#endif
++    SetPanelWidth(default_content_width + GetContentSizingInsets(this).width());
+   }
+ }
+ 
+@@ -392,9 +504,20 @@ bool SidePanel::IsRightAligned() const {
+ 
+ gfx::Size SidePanel::GetMinimumSize() const {
+   const int min_height = 0;
+-  return gfx::Size(
+-      SidePanelEntry::kSidePanelDefaultContentWidth + GetBorderInsets().width(),
+-      min_height);
++  int minimum_content_width = SidePanelEntry::kSidePanelDefaultContentWidth;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Avoid querying the UI during construction, before a border is installed.
++  if (GetBorder()) {
++    const auto* panel_ui = SidePanelUI::From(browser_view_->browser());
++    if (panel_ui && panel_ui->IsSidePanelEntryShowing(
++            SidePanelEntryKey(SidePanelEntryId::kExtension,
++                              aux::kAgentExtensionId))) {
++      minimum_content_width = 330;
++    }
++  }
++#endif
++  return gfx::Size(minimum_content_width + GetContentSizingInsets(this).width(),
++                   min_height);
+ }
+ 
+ bool SidePanel::IsClosing() {
+@@ -435,6 +558,10 @@ void SidePanel::AddHeaderView(std::unique_ptr<views::View> view) {
+   AddChildView(std::move(view));
+   header_view_->InsertAfterInFocusList(resize_area_);
+   header_view_->DeprecatedLayoutImmediately();
++  if (aux_card_) {
++    SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(header_view_->height(), 0, 0, 0)));
++    return;
++  }
+   // Update the border so that the insets include space for the header to be
+   // placed on top of the border area.
+   int top_inset = header_view_->height() - GetBorderInsets().top();
+@@ -443,7 +570,8 @@ void SidePanel::AddHeaderView(std::unique_ptr<views::View> view) {
+ }
+ 
+ void SidePanel::RemoveHeaderView() {
+-  SetBorder(views::CreateEmptyBorder(GetBorderInsets().set_top(0)));
++  SetBorder(views::CreateEmptyBorder(aux_card_ ? gfx::Insets()
++                                               : GetBorderInsets().set_top(0)));
+   if (header_view_) {
+     auto header_view = RemoveChildViewT(header_view_);
+     header_view_ = nullptr;
+@@ -455,8 +583,8 @@ gfx::Size SidePanel::GetContentSizeUpperBound() const {
+   const int side_panel_height =
+       height() > 0 ? height() : browser_view_->height();
+ 
+-  return gfx::Size(std::max(0, side_panel_width - GetBorderInsets().width()),
+-                   std::max(0, side_panel_height - GetBorderInsets().height()));
++  return gfx::Size(std::max(0, side_panel_width - GetContentSizingInsets(this).width()),
++                   std::max(0, side_panel_height - GetContentSizingInsets(this).height()));
+ }
+ 
+ void SidePanel::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+@@ -560,7 +688,7 @@ void SidePanel::RecordMetricsIfResized() {
+       return;
+     }
+ 
+-    int side_panel_contents_width = width() - GetBorderInsets().width();
++    int side_panel_contents_width = width() - GetContentSizingInsets(this).width();
+     int browser_window_width = browser_view_->width();
+     SidePanelMetrics::RecordSidePanelResizeMetrics(
+         id.value(), side_panel_contents_width, browser_window_width);

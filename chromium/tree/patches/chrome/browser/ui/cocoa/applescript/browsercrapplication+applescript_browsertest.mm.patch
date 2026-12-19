@@ -1,0 +1,50 @@
+diff --git a/chrome/browser/ui/cocoa/applescript/browsercrapplication+applescript_browsertest.mm b/chrome/browser/ui/cocoa/applescript/browsercrapplication+applescript_browsertest.mm
+index 0d1bb41735adb85175cced21ce6222d1c032aebc..8816b2ff06fa0bcc53819738252cb0abecd14056 100644
+--- a/chrome/browser/ui/cocoa/applescript/browsercrapplication+applescript_browsertest.mm
++++ b/chrome/browser/ui/cocoa/applescript/browsercrapplication+applescript_browsertest.mm
+@@ -5,6 +5,11 @@
+ #import <Foundation/Foundation.h>
+ 
+ #include "base/apple/foundation_util.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#import "chrome/browser/app_controller_mac.h"
++#include "chrome/test/base/testing_profile.h"
++#endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -94,6 +99,15 @@ IN_PROC_BROWSER_TEST_F(BrowserCrApplicationAppleScriptTest,
+   }
+ }
+ 
++// Out-of-range scripted close indexes are stale object specifiers, not crashes.
++IN_PROC_BROWSER_TEST_F(BrowserCrApplicationAppleScriptTest,
++                       RemoveWindowAtStaleIndex) {
++  const NSUInteger count = [NSApp appleScriptWindows].count;
++  [NSApp removeFromAppleScriptWindowsAtIndex:-1];
++  [NSApp removeFromAppleScriptWindowsAtIndex:static_cast<int>(count)];
++  EXPECT_EQ(count, [NSApp appleScriptWindows].count);
++}
++
+ // Check for object specifier of the root scripting object.
+ IN_PROC_BROWSER_TEST_F(BrowserCrApplicationAppleScriptTest, ObjectSpecifier) {
+   // Should always return nil to indicate its the root scripting object.
+@@ -118,3 +132,17 @@ IN_PROC_BROWSER_TEST_F(BrowserCrApplicationAppleScriptTest, BookmarkFolders) {
+       base::apple::ObjCCast<BookmarkFolderAppleScript>([NSApp bookmarksBar]);
+   EXPECT_NSEQ(@"Bookmarks Bar", bookmarks_bar.title);
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++IN_PROC_BROWSER_TEST_F(BrowserCrApplicationAppleScriptTest,
++                       BookmarkFoldersUseDefaultDataGroup) {
++  AppController* controller = AppController.sharedController;
++  Profile* previous = controller.lastProfileIfLoaded;
++  TestingProfile unregistered;
++  [controller setLastProfileForTesting:&unregistered];
++  EXPECT_NE(nil, [NSApp otherBookmarks]);
++  EXPECT_NE(nil, [NSApp bookmarksBar]);
++  EXPECT_NE(nil, [NSApp bookmarkFolders]);
++  [controller setLastProfileForTesting:previous];
++}
++#endif

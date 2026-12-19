@@ -1,0 +1,77 @@
+diff --git a/chrome/browser/sessions/exit_type_service.cc b/chrome/browser/sessions/exit_type_service.cc
+index 5b36888d9fff21e6a96d37f4b7831cfc5431d2ad..16de1a33dbdef11e8ef850482c4a2c02bfecb655 100644
+--- a/chrome/browser/sessions/exit_type_service.cc
++++ b/chrome/browser/sessions/exit_type_service.cc
+@@ -9,6 +9,8 @@
+ #include "base/memory/raw_ptr.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/exit_type_service_factory.h"
+ #include "chrome/browser/sessions/session_restore.h"
+@@ -102,12 +104,35 @@ class ExitTypeService::BrowserTabObserverImpl
+     browsers_.erase(iter);
+   }
+ 
++  void RebindAuxProfileSwitchObservation(BrowserWindowInterface* browser) {
++    OnBrowserClosed(browser);
++    if (browser->GetProfile() != service_->profile() ||
++        BrowserInitState::From(browser)->omit_from_session_restore() ||
++        !SessionService::IsRelevantWindowType(
++            WindowTypeForBrowserType(browser->GetType()))) {
++      return;
++    }
++    // The explicit switch is outside startup, even if this persistent native
++    // window was originally constructed by StartupCreator. Await a REAL later
++    // tab insertion, not the transaction's already-completed tab transplant.
++    browsers_.insert(browser);
++    browser->GetTabStripModel()->AddObserver(this);
++  }
++
+   // TabStripModelObserver:
+   void OnTabStripModelChanged(
+       TabStripModel* tab_strip_model,
+       const TabStripModelChange& change,
+       const TabStripSelectionChange& selection) override {
+     if (change.type() == TabStripModelChange::kInserted) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      for (BrowserWindowInterface* browser : browsers_) {
++        if (browser->GetTabStripModel() == tab_strip_model &&
++            static_cast<Browser*>(browser)->IsAuxProfileSwitchInProgress()) {
++          return;
++        }
++      }
++#endif
+       service_->OnTabAddedToNonStartupBrowser();
+     }
+   }
+@@ -169,6 +194,13 @@ void ExitTypeService::SetCurrentSessionExitType(ExitType exit_type) {
+     current_session_exit_type_ = exit_type;
+     profile_->GetPrefs()->SetString(prefs::kSessionExitType,
+                                     ExitTypeToSessionTypePrefValue(exit_type));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A session that ends cleanly after an Aux crash restore isn't a crash
++    // loop, so the next crash restores without asking again.
++    if (exit_type != ExitType::kCrashed) {
++      profile_->GetPrefs()->SetBoolean("aux.crash_restore_pending", false);
++    }
++#endif
+   }
+ }
+ 
+@@ -254,6 +286,13 @@ void ExitTypeService::CrashedLockDestroyed() {
+   }
+ }
+ 
++void ExitTypeService::RebindAuxProfileSwitchObservation(
++    BrowserWindowInterface* browser) {
++  if (browser_tab_observer_) {
++    browser_tab_observer_->RebindAuxProfileSwitchObservation(browser);
++  }
++}
++
+ void ExitTypeService::OnTabAddedToNonStartupBrowser() {
+   browser_tab_observer_.reset();
+   CheckUserAckedCrash();

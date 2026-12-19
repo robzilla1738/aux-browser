@@ -1,0 +1,92 @@
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+index 10168a24552b0fdf20bc84858cfbaa062bdc626c..df8db58bf0642b956280459f99f596fc93a5f2c0 100644
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -6,6 +6,7 @@ import("//build/config/chromebox_for_meetings/buildflags.gni")
+ import("//build/config/features.gni")
+ import("//build/config/ozone.gni")
+ import("//build/config/ui.gni")
++import("//chrome/browser/buildflags.gni")
+ import("//chrome/common/features.gni")
+ import("//components/enterprise/buildflags/buildflags.gni")
+ import("//components/guest_view/buildflags/buildflags.gni")
+@@ -20,6 +21,7 @@ import("//printing/buildflags/buildflags.gni")
+ import("//rlz/buildflags/buildflags.gni")
+ import("//services/screen_ai/buildflags/features.gni")
+ import("//testing/libfuzzer/fuzzer_test.gni")
++import("//testing/test.gni")
+ import("//third_party/protobuf/proto_library.gni")
+ import("//ui/webui/webui_features.gni")
+ 
+@@ -493,6 +495,7 @@ source_set("extensions") {
+     "//chrome/browser/ui/toolbar",
+   ]
+   deps = [
++    "//chrome/browser/aux:platform",
+     "//base",
+     "//chrome/app:command_ids",
+     "//chrome/app/theme:chrome_unscaled_resources",
+@@ -657,6 +660,7 @@ source_set("extensions") {
+     "//ui/shell_dialogs",
+   ]
+   public_deps = [
++    "//chrome/browser:buildflags",
+     "//chrome/browser/extensions/api/messaging",
+     "//chrome/browser/media/webrtc",
+     "//chrome/browser/supervised_user",
+@@ -675,8 +679,17 @@ source_set("extensions") {
+   }
+ 
+   if (is_mac) {
++    sources += [
++      "api/developer_private/aux_web_extension_manifest.cc",
++      "api/developer_private/aux_web_extension_manifest.h",
++    ]
++    deps += [ "//base/i18n:language_tag" ]
+     deps += [ "//chrome/browser/mac" ]
+   }
++
++  if (enable_aux_browser && is_mac) {
++    deps += [ "//chrome/browser/ui:aux_profile_search_headers" ]
++  }
+   if (enable_spellcheck) {
+     deps += [ "//chrome/browser/spellchecker" ]
+   }
+@@ -1810,7 +1823,9 @@ source_set("chrome_extensions_browser_client") {
+ 
+   deps = [
+     "//chrome/browser:browser_process",
++    "//chrome/browser:buildflags",
+     "//chrome/browser/app_mode",
++    "//chrome/browser/aux:agent_extension_pages",
+     "//chrome/browser/content_settings:content_settings_factory",
+     "//chrome/browser/download",
+     "//chrome/browser/enterprise/isolated_mode",
+@@ -3365,3 +3380,27 @@ source_set("interactive_ui_tests") {
+     }
+   }
+ }
++
++if (is_mac) {
++  test("aux_web_extension_manifest_test") {
++    sources = [
++      "api/developer_private/aux_web_extension_manifest.cc",
++      "api/developer_private/aux_web_extension_manifest.h",
++      "api/developer_private/aux_web_extension_manifest_test_main.cc",
++      "api/developer_private/aux_web_extension_manifest_unittest.cc",
++    ]
++    data_deps = [ "//chrome" ]
++    deps = [
++      "//base",
++      "//base/i18n:language_tag",
++      "//base/test:test_support",
++      "//chrome/common/extensions",
++      "//extensions/common",
++      "//extensions/common:common_constants",
++      "//extensions/common:mojom",
++      "//testing/gtest",
++      "//ui/base",
++      "//url",
++    ]
++  }
++}

@@ -1,0 +1,52 @@
+diff --git a/services/network/web_bundle/web_bundle_url_loader_factory.cc b/services/network/web_bundle/web_bundle_url_loader_factory.cc
+index ce417c9f2b8ebe6f9c7f613f7b157ed3768bb76e..1eaadb06e6b4307dfc961921c47be36268b33588 100644
+--- a/services/network/web_bundle/web_bundle_url_loader_factory.cc
++++ b/services/network/web_bundle/web_bundle_url_loader_factory.cc
+@@ -251,7 +251,7 @@ class WebBundleURLLoaderFactory::URLLoader : public mojom::URLLoader {
+                                std::nullopt);
+   }
+ 
+-  void OnFail(net::Error error) {
++  void OnFail(int error) {
+     client_->OnComplete(URLLoaderCompletionStatus(error));
+     deleteThis();
+   }
+@@ -660,9 +660,25 @@ void WebBundleURLLoaderFactory::OnBeforeSendHeadersComplete(
+     base::WeakPtr<URLLoader> loader,
+     int result,
+     const std::optional<net::HttpRequestHeaders>& headers,
+-    std::optional<base::DictValue> extended_net_log_events) {
++    std::optional<base::DictValue> extended_net_log_events,
++    const std::optional<GURL>& native_policy_redirect) {
+   if (!loader)
+     return;
++  if (native_policy_redirect) {
++    // This immutable exchange has no original URLRequest/CorsURLLoader job
++    // that can execute a native redirect. FollowRedirect is unsupported and
++    // changing the bundle lookup key would invent replacement authority.
++    web_bundle_handle_->OnWebBundleError(
++        mojom::WebBundleErrorType::kWebBundleRedirected,
++        "Native policy URL redirection of immutable WebBundle resources is "
++        "not supported.");
++    loader->OnFail(result == net::OK ? net::ERR_BLOCKED_BY_CLIENT : result);
++    return;
++  }
++  if (result != net::OK) {
++    loader->OnFail(result);
++    return;
++  }
+   QueueOrStartLoader(loader);
+ }
+ 
+@@ -806,6 +822,11 @@ void WebBundleURLLoaderFactory::OnHeadersReceivedComplete(
+     const std::optional<GURL>& preserve_fragment_on_redirect_url) {
+   if (!loader)
+     return;
++  // A trusted policy denial must not fall through to the immutable payload.
++  if (result != net::OK) {
++    loader->OnFail(result);
++    return;
++  }
+   SendResponseToLoader(loader, headers ? *headers : original_header,
+                        payload_offset, payload_length);
+ }

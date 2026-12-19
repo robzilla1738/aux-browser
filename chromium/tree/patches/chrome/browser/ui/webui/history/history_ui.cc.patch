@@ -1,0 +1,45 @@
+diff --git a/chrome/browser/ui/webui/history/history_ui.cc b/chrome/browser/ui/webui/history/history_ui.cc
+index 42ef2a2a5eb027b5ea976082e8fec2915e40e3c8..2fd2400d85480701acac1e9fbc0f87fb0b9431e6 100644
+--- a/chrome/browser/ui/webui/history/history_ui.cc
++++ b/chrome/browser/ui/webui/history/history_ui.cc
+@@ -20,6 +20,7 @@
+ #endif  // BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/page_image_service/image_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile_avatar_icon_util.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/ui_features.h"
+@@ -60,6 +61,9 @@ content::WebUIDataSource* CreateAndAddHistoryUIHTMLSource(Profile* profile) {
+   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
+       profile, chrome::kChromeUIHistoryHost);
+ 
++  source->AddBoolean("isAux", false);
++  source->AddString("auxAttribute", "");
++
+   source->AddBoolean("replaceSyncPromosWithSignInPromos",
+                      syncer::IsReplaceSyncPromosWithSignInPromosEnabled());
+ 
+@@ -169,6 +173,10 @@ HistoryUIConfig::HistoryUIConfig()
+ 
+ HistoryUIConfig::~HistoryUIConfig() = default;
+ 
++bool HistoryUIConfig::IsWebUIEnabled(content::BrowserContext* browser_context) {
++  return true;
++}
++
+ std::unique_ptr<content::WebUIController>
+ HistoryUIConfig::CreateWebUIController(content::WebUI* web_ui,
+                                        const GURL& url) {
+@@ -196,6 +204,11 @@ bool HistoryUIConfig::IsWebUIEnabled(content::BrowserContext* browser_context) {
+ HistoryUI::HistoryUI(content::WebUI* web_ui)
+     : ui::MojoWebUIController(web_ui, /*enable_chrome_send=*/true) {
+   Profile* profile = Profile::FromWebUI(web_ui);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The tab and its sidebar row read History from the navigation's start,
++  // as New Tab does, not chrome://history until the page's <title> arrives.
++  web_ui->OverrideTitle(l10n_util::GetStringUTF16(IDS_HISTORY_TITLE));
++#endif
+   content::WebUIDataSource* data_source =
+       CreateAndAddHistoryUIHTMLSource(profile);
+   history::InitializePlatformHandlers(web_ui, data_source);

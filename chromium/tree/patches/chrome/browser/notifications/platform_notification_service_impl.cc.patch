@@ -1,0 +1,69 @@
+diff --git a/chrome/browser/notifications/platform_notification_service_impl.cc b/chrome/browser/notifications/platform_notification_service_impl.cc
+index 22b4f188f263b1f64156b529b8a0dc670cb57eb4..347b712dfe81e5ee63ea2470aa4a79fe24dacf52 100644
+--- a/chrome/browser/notifications/platform_notification_service_impl.cc
++++ b/chrome/browser/notifications/platform_notification_service_impl.cc
+@@ -93,6 +93,10 @@
+ #include "components/safe_browsing/content/browser/notification_content_detection/notification_content_detection_service.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/notifications/aux_notification_inbox.h"
++#endif
++
+ using content::BrowserContext;
+ using content::BrowserThread;
+ using content::NotificationDatabaseData;
+@@ -221,6 +225,9 @@ PlatformNotificationServiceImpl::PlatformNotificationServiceImpl(
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+   CHECK(profile_, base::NotFatalUntil::M161);
+   HostContentSettingsMapFactory::GetForProfile(profile_)->AddObserver(this);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_inbox_ = std::make_unique<aux::NotificationInbox>(*profile_);
++#endif
+ }
+ 
+ PlatformNotificationServiceImpl::~PlatformNotificationServiceImpl() = default;
+@@ -228,6 +235,9 @@ PlatformNotificationServiceImpl::~PlatformNotificationServiceImpl() = default;
+ void PlatformNotificationServiceImpl::Shutdown() {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+   HostContentSettingsMapFactory::GetForProfile(profile_)->RemoveObserver(this);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_inbox_->Shutdown();
++#endif
+   // Clear the profile as we're not supposed to use it anymore.
+   profile_ = nullptr;
+ }
+@@ -241,6 +251,9 @@ void PlatformNotificationServiceImpl::OnContentSettingChanged(
+   if (!content_type_set.Contains(ContentSettingsType::NOTIFICATIONS))
+     return;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_inbox_->OnContentSettingChanged(primary_pattern, secondary_pattern);
++#endif
+   auto recorder = base::MakeRefCounted<RevokeDeleteCountRecorder>();
+   profile_->ForEachLoadedStoragePartition(
+       [&](content::StoragePartition* partition) {
+@@ -279,6 +292,11 @@ void PlatformNotificationServiceImpl::DisplayNotification(
+                                  notification_resources, document_url);
+   auto metadata = std::make_unique<NonPersistentNotificationMetadata>();
+   metadata->document_url = document_url;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_inbox_->SaveAndDispatch(notification_id, origin, document_url,
++      notification_data, notification_resources.image, false);
++  if (aux_inbox_->IsAiOnly(origin)) return;
++#endif
+ 
+   NotificationDisplayServiceFactory::GetForProfile(profile_)->Display(
+       NotificationHandler::Type::WEB_NON_PERSISTENT, notification,
+@@ -328,6 +346,11 @@ void PlatformNotificationServiceImpl::DisplayPersistentNotification(
+                                  notification_resources, service_worker_scope);
+   auto metadata = std::make_unique<PersistentNotificationMetadata>();
+   metadata->service_worker_scope = service_worker_scope;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_inbox_->SaveAndDispatch(notification_id, origin, service_worker_scope,
++      notification_data, notification_resources.image, true);
++  if (aux_inbox_->IsAiOnly(origin)) return;
++#endif
+ 
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+   if (safe_browsing::IsSafeBrowsingEnabled(*profile_->GetPrefs()) &&

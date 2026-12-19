@@ -1,0 +1,138 @@
+diff --git a/chrome/browser/ui/views/tabs/tab_strip_layout_helper.cc b/chrome/browser/ui/views/tabs/tab_strip_layout_helper.cc
+index 79f3ac07f2f1831df5cadf3b9bf359d30703c684..caf27663b069b8f224c8614112e6ed33ec6fdf75 100644
+--- a/chrome/browser/ui/views/tabs/tab_strip_layout_helper.cc
++++ b/chrome/browser/ui/views/tabs/tab_strip_layout_helper.cc
+@@ -5,11 +5,13 @@
+ #include "chrome/browser/ui/views/tabs/tab_strip_layout_helper.h"
+ 
+ #include <algorithm>
++#include <limits>
+ #include <optional>
+ #include <utility>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/tabs/tab_types.h"
+ #include "chrome/browser/ui/views/tabs/tab.h"
+ #include "chrome/browser/ui/views/tabs/tab_group_header.h"
+@@ -187,19 +189,24 @@ void TabStripLayoutHelper::SetActiveTab(
+ }
+ 
+ int TabStripLayoutHelper::CalculateMinimumWidth() {
+-  auto [bounds, layout_domain] = CalculateIdealBounds(0);
++  int trailing = 0;
++  auto [bounds, layout_domain] = CalculateIdealBounds(0, nullptr, &trailing);
+ 
+-  return bounds.empty() ? 0 : bounds.back().right();
++  return trailing;
+ }
+ 
+ int TabStripLayoutHelper::CalculatePreferredWidth() {
+-  auto [bounds, layout_domain] = CalculateIdealBounds(std::nullopt);
++  int trailing = 0;
++  auto [bounds, layout_domain] =
++      CalculateIdealBounds(std::nullopt, nullptr, &trailing);
+ 
+-  return bounds.empty() ? 0 : bounds.back().right();
++  return trailing;
+ }
+ 
+ int TabStripLayoutHelper::UpdateIdealBounds(int available_width) {
+-  auto [bounds, layout_domain] = CalculateIdealBounds(available_width);
++  int trailing = 0;
++  auto [bounds, layout_domain] =
++      CalculateIdealBounds(available_width, &aux_room_x_, &trailing);
+   CHECK_EQ(slots_.size(), bounds.size(), base::NotFatalUntil::M162);
+   tab_strip_layout_domain_ = layout_domain;
+ 
+@@ -236,11 +243,13 @@ int TabStripLayoutHelper::UpdateIdealBounds(int available_width) {
+     }
+   }
+ 
+-  return bounds.back().right();
++  return trailing;
+ }
+ 
+ std::pair<std::vector<gfx::Rect>, LayoutDomain>
+-TabStripLayoutHelper::CalculateIdealBounds(std::optional<int> available_width) {
++TabStripLayoutHelper::CalculateIdealBounds(std::optional<int> available_width,
++                                           std::vector<int>* aux_room_x,
++                                           int* trailing_x) {
+   const std::optional<int> active_tab_model_index =
+       controller_->GetActiveIndex();
+   const std::optional<int> active_tab_slot_index =
+@@ -280,7 +289,58 @@ TabStripLayoutHelper::CalculateIdealBounds(std::optional<int> available_width) {
+     tab_widths.emplace_back(state, size_info);
+   }
+ 
+-  return CalculateTabBounds(tab_widths, available_width);
++  // Aux: rooms between tabs, for what the strip shows that isn't a tab (pins
++  // that aren't open, the Space's folders). The tabs share what is left of
++  // the width, and each room takes its place before the tab it precedes, as
++  // one more slot would.
++  int rooms_width = 0;
++  for (const AuxRoom& room : aux_rooms_) {
++    rooms_width += room.advance;
++  }
++  auto result = CalculateTabBounds(
++      tab_widths, available_width.has_value()
++                      ? std::optional<int>(std::max(
++                            0, available_width.value() - rooms_width))
++                      : std::nullopt);
++  std::vector<gfx::Rect>& bounds = result.first;
++  // Where a slot after the last one would start, before any room moves it.
++  const int overlap = TabStyle::Get()->GetTabOverlap();
++  const int end = bounds.empty() ? 0 : bounds.back().right() - overlap;
++  if (aux_room_x) {
++    aux_room_x->assign(aux_rooms_.size(), 0);
++  }
++  int shift = 0;
++  size_t next_room = 0;
++  int model_index = 0;
++  const auto place_rooms_before = [&](int index, int x) {
++    while (next_room < aux_rooms_.size() &&
++           aux_rooms_[next_room].before <= index) {
++      if (aux_room_x) {
++        (*aux_room_x)[next_room] = x + shift;
++      }
++      shift += aux_rooms_[next_room].advance;
++      ++next_room;
++    }
++  };
++  for (size_t i = 0; i < bounds.size(); ++i) {
++    // A group header shares the model index of the tab that follows it, and a
++    // closing tab has none; rooms go before the first open slot at their index.
++    if (!slots_[i].state.IsClosed()) {
++      place_rooms_before(model_index, bounds[i].x());
++    }
++    bounds[i].Offset(shift, 0);
++    if (slots_[i].type == TabSlotView::ViewType::kTab &&
++        !slots_[i].state.IsClosed()) {
++      ++model_index;
++    }
++  }
++  place_rooms_before(std::numeric_limits<int>::max(), end);
++  if (trailing_x) {
++    // The last slot's edge, or the last room's with the overlap a slot keeps.
++    *trailing_x = std::max(bounds.empty() ? 0 : bounds.back().right(),
++                           shift > 0 ? end + shift + overlap : 0);
++  }
++  return result;
+ }
+ 
+ int TabStripLayoutHelper::GetSlotIndexForExistingTab(int model_index) const {
+@@ -416,6 +476,13 @@ std::optional<int> TabStripLayoutHelper::GetAdjacentSplitTab(
+ }
+ 
+ bool TabStripLayoutHelper::SlotIsCollapsedTab(int i) const {
++  // Aux: the strip shows the window's Space, so a tab of another Space takes
++  // no room, pinned or not.
++  if (slots_[i].type == TabSlotView::ViewType::kTab &&
++      views::AsViewClass<Tab>(slots_[i].view)->aux_hidden()) {
++    return true;
++  }
++
+   const std::optional<tab_groups::TabGroupId> focused_group =
+       controller_->GetFocusedGroup();
+ 

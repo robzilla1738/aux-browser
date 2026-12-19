@@ -1,0 +1,152 @@
+diff --git a/chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.cc b/chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.cc
+index 51a9db5ad97e914b1e82f02bcb284a28ff5b03e1..fc3cb056c574d505f2b14ec963e7580410a6e9ce 100644
+--- a/chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.cc
++++ b/chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.cc
+@@ -5,6 +5,12 @@
+ #include "chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.h"
+ 
+ #include <optional>
++#include "base/functional/bind.h"
++#include "base/task/single_thread_task_runner.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "content/public/browser/navigation_handle.h"
++#include "components/guest_contents/browser/guest_contents_handle.h"
++#include "chrome/browser/buildflags.h"
+ 
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/side_panel/side_panel_entry.h"
+@@ -22,9 +28,15 @@
+ namespace {
+ 
+ content::WebContents* GetContainingWebContents(views::View* view) {
+-  auto* web_view = view->GetViewByID(SidePanelWebUIView::kSidePanelWebViewId);
+-  CHECK(web_view);
+-  return views::AsViewClass<views::WebView>(web_view)->web_contents();
++  if (!view) {
++    return nullptr;
++  }
++  if (auto* web_view = views::AsViewClass<views::WebView>(view)) {
++    return web_view->web_contents();
++  }
++  auto* web_view = views::AsViewClass<views::WebView>(
++      view->GetViewByID(SidePanelWebUIView::kSidePanelWebViewId));
++  return web_view ? web_view->web_contents() : nullptr;
+ }
+ 
+ }  // namespace
+@@ -51,11 +63,17 @@ void WebUIBrowserSidePanelUI::Close(SidePanelEntryHideReason reason,
+ }
+ 
+ void WebUIBrowserSidePanelUI::Toggle(SidePanelEntryKey key,
+-                                     SidePanelOpenTrigger open_trigger) {}
++                                     SidePanelOpenTrigger open_trigger) {
++  if (IsSidePanelEntryShowing(key)) {
++    Close(SidePanelEntryHideReason::kSidePanelClosed, false);
++  } else {
++    SidePanelUI::Show(key, open_trigger);
++  }
++}
+ 
+ content::WebContents* WebUIBrowserSidePanelUI::GetWebContentsForTest(
+     SidePanelEntryId id) {
+-  return nullptr;
++  return GetWebContentsForId(id);
+ }
+ 
+ void WebUIBrowserSidePanelUI::ShowFrom(
+@@ -81,9 +99,9 @@ void WebUIBrowserSidePanelUI::SetNoDelaysForTesting(
+ 
+ content::WebContents* WebUIBrowserSidePanelUI::GetWebContentsForId(
+     SidePanelEntryId entry_id) const {
+-  // Current assumes one and only one side panel is showing.
+-  // TODO(webium): find web contents for entry_id.
+-  return GetContainingWebContents(current_side_panel_view_.get());
++  return current_key() && current_key()->key.id() == entry_id
++             ? GetContainingWebContents(current_side_panel_view_.get())
++             : nullptr;
+ }
+ 
+ void WebUIBrowserSidePanelUI::Show(
+@@ -96,6 +114,9 @@ void WebUIBrowserSidePanelUI::Show(
+   }
+ 
+   SidePanelEntry* entry = GetEntryForUniqueKey(input);
++  if (!entry) {
++    return;
++  }
+   if (IsSidePanelShowing() && *current_key() == input) {
+     waiter()->ResetLoadingEntryIfNecessary();
+ 
+@@ -112,7 +133,7 @@ void WebUIBrowserSidePanelUI::Show(
+   waiter()->WaitForEntry(
+       entry, base::BindOnce(&WebUIBrowserSidePanelUI::PopulateSidePanel,
+                             base::Unretained(this), suppress_animations, input,
+-                            /*open_trigger=*/std::nullopt));
++                            open_trigger));
+ }
+ 
+ void WebUIBrowserSidePanelUI::PopulateSidePanel(
+@@ -126,8 +147,7 @@ void WebUIBrowserSidePanelUI::PopulateSidePanel(
+     if (previous_entry) {
+       previous_entry->OnEntryWillHide(SidePanelEntryHideReason::kReplaced);
+ 
+-      // TODO(webium): Call previous_entry->OnEntryHidden() below when the entry
+-      // is swapped.
++      previous_entry->OnEntryHidden();
+ 
+       previous_entry->CacheView(std::move(current_side_panel_view_));
+       current_side_panel_view_.reset();
+@@ -143,6 +163,7 @@ void WebUIBrowserSidePanelUI::PopulateSidePanel(
+       views::kDetachedViewFocusManagerKey,
+       GetWebUIBrowserWindow()->widget()->GetFocusManager());
+   SetCurrentKey(unique_key);
++  Observe(unique_key.key.extension_id() ? GetContainingWebContents(current_side_panel_view_.get()) : nullptr);
+   GetWebUIBrowserWindow()->ShowSidePanel(entry->key());
+ 
+   if (auto* contextual_registry = GetActiveContextualRegistry()) {
+@@ -151,7 +172,7 @@ void WebUIBrowserSidePanelUI::PopulateSidePanel(
+ 
+   entry->OnEntryShown();
+ 
+-  // TODO(webium): notify previous Entry::OnEntryHidden() if applicable.
++  NotifyShownCallbacks();
+ 
+   // TODO(webium): lens side panel will be closed on opening other side panels.
+   // It observes the side panel opening using
+@@ -198,6 +219,7 @@ void WebUIBrowserSidePanelUI::OnSidePanelClosed() {
+     return;
+   }
+ 
++  Observe(nullptr);
+   SidePanelEntry* previous_entry = GetEntryForUniqueKey(*current_key());
+   SetCurrentKey(std::nullopt);
+   if (previous_entry) {
+@@ -214,8 +236,26 @@ void WebUIBrowserSidePanelUI::OnSidePanelClosed() {
+   SidePanelRegistry::From(browser())->ResetActiveEntry();
+ 
+   current_side_panel_view_.reset();
+-  // TODO(webium): Clear cached views for registry entries for global and
+-  // contextual registries.
++  SidePanelRegistry::From(browser())->ClearCachedEntryViews();
++  for (tabs::TabInterface* tab : *browser()->GetTabStripModel()) {
++    SidePanelRegistry::From(tab)->ClearCachedEntryViews();
++  }
++}
++
++void WebUIBrowserSidePanelUI::CheckGuestNavigation(content::NavigationHandle* navigation) {
++}
++void WebUIBrowserSidePanelUI::DidStartNavigation(content::NavigationHandle* navigation) {
++  CheckGuestNavigation(navigation);
++}
++void WebUIBrowserSidePanelUI::DidRedirectNavigation(content::NavigationHandle* navigation) {
++  CheckGuestNavigation(navigation);
++}
++void WebUIBrowserSidePanelUI::DidFinishNavigation(content::NavigationHandle* navigation) {
++}
++void WebUIBrowserSidePanelUI::CloseNavigatedGuest(base::UnguessableToken content_id) {
++  if (!web_contents() || guest_contents::GuestContentsHandle::CreateForWebContents(
++          web_contents())->id() != content_id) return;
++  Close(SidePanelEntryHideReason::kSidePanelClosed, true);
+ }
+ 
+ WebUIBrowserWindow* WebUIBrowserSidePanelUI::GetWebUIBrowserWindow() {

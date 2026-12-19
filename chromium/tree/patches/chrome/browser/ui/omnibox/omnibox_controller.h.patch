@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/omnibox/omnibox_controller.h b/chrome/browser/ui/omnibox/omnibox_controller.h
+index 5440bd9866029df6a4bdfdeaafa4121ac772ee7e..f120b07499b99e7f7065bde294f52877bef6e809 100644
+--- a/chrome/browser/ui/omnibox/omnibox_controller.h
++++ b/chrome/browser/ui/omnibox/omnibox_controller.h
+@@ -10,6 +10,7 @@
+ 
+ #include "base/callback_list.h"
+ #include "base/compiler_specific.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/sanitized_object.h"
+ #include "base/time/time.h"
+@@ -20,6 +21,7 @@
+ #include "components/search_engines/template_url_starter_pack_data.h"
+ 
+ class OmniboxClient;
++class LocationBarView;
+ class OmniboxView;
+ 
+ // This class controls the various services that can modify the content of the
+@@ -110,6 +112,15 @@ class OmniboxController : public AutocompleteController::Observer {
+   }
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  friend class LocationBarView;
++  // Retain controller/edit-model/popup identities. Only its actual owning
++  // location bar may replace profile-bound provider/client sources.
++  void RebindClientForAuxProfileSwitch(std::unique_ptr<OmniboxClient> client);
++#endif
++  void CreateAutocompleteController(
++      std::optional<base::TimeDelta> autocomplete_stop_timer_duration);
++
+   // Stores the bitmap, using `icon_url` as the key in
+   // `edit_model_->icon_bitmaps_` if provided, or `result_index` in
+   // `edit_model_->rich_suggestion_bitmaps_` otherwise.
+@@ -122,7 +133,8 @@ class OmniboxController : public AutocompleteController::Observer {
+   // counts as visible while it has suggestions.
+   void UpdatePopupVisibility();
+ 
+-  const std::unique_ptr<OmniboxClient> client_;
++  std::unique_ptr<OmniboxClient> client_;
++  const std::optional<base::TimeDelta> autocomplete_stop_timer_duration_;
+ 
+   std::unique_ptr<AutocompleteController> autocomplete_controller_;
+ 

@@ -1,0 +1,27 @@
+diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
+index f0c512664f53a8aeda397756dad0d7d5101f654d..418baa596767e7929618ab76c13fbc5643ffdff8 100644
+--- a/chrome/browser/browser_process_impl.cc
++++ b/chrome/browser/browser_process_impl.cc
+@@ -1033,6 +1033,11 @@ ProfileManager* BrowserProcessImpl::profile_manager() {
+   return profile_manager_.get();
+ }
+ 
++ProfileManager* BrowserProcessImpl::profile_manager_if_initialized() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  return profile_manager_.get();
++}
++
+ PrefService* BrowserProcessImpl::local_state() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   return local_state_.get();
+@@ -1389,7 +1394,9 @@ void BrowserProcessImpl::RegisterPrefs(PrefRegistrySimple* registry) {
+ 
+   registry->RegisterBooleanPref(metrics::prefs::kMetricsReportingEnabled,
+                                 GoogleUpdateSettings::GetCollectStatsConsent());
+-  registry->RegisterBooleanPref(prefs::kDevToolsRemoteDebuggingAllowed, true);
++  // Aux's in-process Profile broker does not require public remote debugging.
++  registry->RegisterBooleanPref(prefs::kDevToolsRemoteDebuggingAllowed,
++                                true);
+   registry->RegisterBooleanPref(prefs::kDevToolsRemoteDebuggingEnabled, false);
+ 
+ #if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DBUS)

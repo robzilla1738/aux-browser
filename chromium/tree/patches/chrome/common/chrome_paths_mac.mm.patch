@@ -1,0 +1,34 @@
+diff --git a/chrome/common/chrome_paths_mac.mm b/chrome/common/chrome_paths_mac.mm
+index 6829c9cb92c228dd19d44c9f739bf4595720cc2d..c4e4c4f9dcfcb278e68fc8f20febb1a8158d0246 100644
+--- a/chrome/common/chrome_paths_mac.mm
++++ b/chrome/common/chrome_paths_mac.mm
+@@ -11,6 +11,9 @@
+ #import "base/apple/bundle_locations.h"
+ #import "base/apple/foundation_util.h"
+ #include "base/base_paths.h"
++#if defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
++#include "chrome/common/chrome_paths.h"
++#endif
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/memory/free_deleter.h"
+@@ -108,6 +111,19 @@ void GetUserCacheDirectory(const base::FilePath& profile_dir,
+   base::FilePath cache_dir;
+   if (!base::PathService::Get(base::DIR_CACHE, &cache_dir))
+     return;
++#if defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
++  base::FilePath selected;
++  const auto native_user_root = app_data_dir.AppendASCII("Aux/User Data");
++  if (base::PathService::Get(chrome::DIR_USER_DATA, &selected) && selected == native_user_root &&
++      (profile_dir == selected || selected.IsParent(profile_dir))) {
++    auto native_cache = cache_dir.AppendASCII("Aux");
++    if (profile_dir == selected || selected.AppendRelativePath(profile_dir, &native_cache)) {
++      *result = native_cache;
++      return;
++    }
++    return;
++  }
++#endif
+   if (!app_data_dir.AppendRelativePath(profile_dir, &cache_dir))
+     return;
+ 

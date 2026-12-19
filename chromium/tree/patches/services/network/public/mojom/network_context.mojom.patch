@@ -1,0 +1,44 @@
+diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
+index 13555304ffcdc1decf9b5da8e86c09e75fa796e1..c5662c77aadb220782fc13401fe3585bc17dff69 100644
+--- a/services/network/public/mojom/network_context.mojom
++++ b/services/network/public/mojom/network_context.mojom
+@@ -186,13 +186,25 @@ interface CustomProxyConfigClient {
+   OnCustomProxyConfigUpdated(CustomProxyConfig proxy_config) => ();
+ };
+ 
++// Native connection provenance captured after stream selection. No renderer
++// request may supply these fields. Missing DNS data is unavailable, not proof
++// that the original hostname has no canonical alias.
++enum TrustedConnectionType { kDirect, kProxied, kCached, kCachedFromProxy };
++struct TrustedDnsCanonicalName { string query_host; string canonical_name; };
++struct TrustedConnectionInfo {
++  TrustedConnectionType type;
++  IPEndPoint endpoint;
++  TrustedDnsCanonicalName? canonical_name;
++};
++
+ // Sent by TrustedURLLoaderHeaderClient to perform modifications for a request.
+ interface TrustedHeaderClient {
+   // Allows modifying request headers before the request is sent.
+   OnBeforeSendHeaders(url.mojom.Url request_url, HttpRequestHeaders headers)
+       => (int32 result,
+           HttpRequestHeaders? headers,
+-          mojo_base.mojom.DictionaryValue? extended_net_log_events);
++          mojo_base.mojom.DictionaryValue? extended_net_log_events,
++          url.mojom.Url? native_policy_redirect);
+ 
+   // Allows modifying response headers, including sensitive headers such as
+   // set-cookie. This should only be used from a trusted process.
+@@ -208,6 +220,12 @@ interface TrustedHeaderClient {
+       => (int32 result,
+           string? headers,
+           url.mojom.Url? preserve_fragment_on_redirect_url);
++
++  // Admission after the original stream/peer is selected and before HTTP
++  // dispatch. A trusted selected URL is executed only by the original native
++  // job's temporary-redirect path, never by changing the selected socket.
++  OnConnected(url.mojom.Url request_url, TrustedConnectionInfo connection)
++      => (int32 result, url.mojom.Url? native_policy_redirect);
+ };
+ 
+ // Interface to allow modifying the full request and response headers. This

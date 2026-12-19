@@ -1,0 +1,23 @@
+diff --git a/content/browser/worker_host/shared_worker_service_impl.cc b/content/browser/worker_host/shared_worker_service_impl.cc
+index e54f1e6479149f995651baf116c9963b0f13fd7a..c29bae030c1ebf9e902813a652085279e0397a69 100644
+--- a/content/browser/worker_host/shared_worker_service_impl.cc
++++ b/content/browser/worker_host/shared_worker_service_impl.cc
+@@ -655,11 +655,13 @@ SharedWorkerHost* SharedWorkerServiceImpl::CreateWorker(
+                      std::move(cloned_outside_fetch_client_settings_object),
+                      std::move(outside_settings_reporter)));
+ 
+-  // Ensures that WorkerScriptFetcher::CreateAndStart() doesn't synchronously
+-  // destroy the SharedWorkerHost.
+-  CHECK(weak_host, base::NotFatalUntil::M160);
+-
+-  return host;
++  // WorkerScriptFetcher::CreateAndStart() reports its result from a later
++  // task, so the host is still alive here. Should that ever change, fail the
++  // connection instead of handing the caller a destroyed host.
++  if (!weak_host) {
++    return nullptr;
++  }
++  return weak_host.get();
+ }
+ 
+ void SharedWorkerServiceImpl::StartWorker(

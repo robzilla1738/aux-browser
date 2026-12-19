@@ -1,0 +1,97 @@
+diff --git a/chrome/browser/ui/browser_window/public/browser_window_features.h b/chrome/browser/ui/browser_window/public/browser_window_features.h
+index 2cc7c9a27c45943afb7e981672cb13f71af29c36..91d44a061c1237c0992011dac1b93c5c77adecb0 100644
+--- a/chrome/browser/ui/browser_window/public/browser_window_features.h
++++ b/chrome/browser/ui/browser_window/public/browser_window_features.h
+@@ -27,6 +27,7 @@
+ #include <memory>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/common/buildflags.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "ui/base/unowned_user_data/user_data_factory.h"
+@@ -90,6 +91,7 @@ class InstantController;
+ class IOSPromoController;
+ class LocationBarModel;
+ class MemorySaverOptInIPHController;
++class Profile;
+ class ProfileMenuCoordinator;
+ class OrganizerPanelController;
+ class ReadingListSidePanelCoordinator;
+@@ -115,6 +117,7 @@ class TabStripServiceFeature;
+ class TabsFromOtherDevicesSidePanelCoordinator;
+ class ToastService;
+ class TranslateController;
++namespace aux { class AuxOrganizationWindowController; }
+ class UnloadController;
+ class UpgradeNotificationController;
+ class VerticalTabIphController;
+@@ -276,9 +279,21 @@ class WebAppNotificationRecoveryController;
+ // TODO(crbug.com/481268779a): Remove existing public accessors.
+ class BrowserWindowFeatures {
+  public:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::AuxOrganizationWindowController* aux_organization_window_controller() const {
++    return aux_organization_window_controller_.get();
++  }
++#endif
+   BrowserWindowFeatures();
+   ~BrowserWindowFeatures();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Internal native owner entry; no UI/API trigger is registered. False also
++  // covers a real security gate that is not ready; no success is synthesized.
++  bool RunAuxProfileSwitch(Profile* target,
++                           bool* awaiting_cache_setup = nullptr);
++#endif
++
+   BrowserWindowFeatures(const BrowserWindowFeatures&) = delete;
+   BrowserWindowFeatures& operator=(const BrowserWindowFeatures&) = delete;
+ 
+@@ -305,6 +320,31 @@ class BrowserWindowFeatures {
+   static ui::UserDataFactoryWithOwner<BrowserWindowInterface>&
+   GetUserDataFactory();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Only the complete window-owned profile plan may call these private phases.
++  // Existing real constructors/destructors own their service and registry work.
++  bool CanPrepareAuxPrivateProfileServices(Profile* target) const;
++  void BeginAuxPrivateProfileServices(Profile* target);
++  void RebindAuxPrivateProfileServices();
++  void FinishAuxPrivateProfileServices();
++  void AbortAuxPrivateProfileServices();
++  struct AuxPrivateProfileServices {
++    bool active = false;
++    raw_ptr<Profile> source = nullptr;
++    bool had_instant = false;
++    bool had_keybindings = false;
++    bool had_extension_window = false;
++    bool had_cast = false;
++  } aux_private_profile_services_;
++#endif
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  struct AuxProfileSwitchProvider;
++  struct AuxProfileSwitchProviderDeleter {
++    void operator()(AuxProfileSwitchProvider*) const;
++  };
++#endif
++
+   // Members owned by all browser window types.
+   std::unique_ptr<UnloadController> unload_controller_;
+   std::unique_ptr<ActorBorderViewController> actor_border_view_controller_;
+@@ -564,6 +604,14 @@ class BrowserWindowFeatures {
+ 
+   raw_ptr<TabStripModel> tab_strip_model_;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  std::unique_ptr<aux::AuxOrganizationWindowController> aux_organization_window_controller_;
++  // Cancel transaction/rebuild weak tasks before profile-bound service fields
++  // retire. The private out-of-line provider adds no public Views dependency.
++  std::unique_ptr<AuxProfileSwitchProvider, AuxProfileSwitchProviderDeleter>
++      aux_profile_switch_provider_;
++#endif
++
+   // Embedder features. Must be declared last.
+   // Keep this member last to ensure embedder features are torn down first, in
+   // reverse order of initialization.

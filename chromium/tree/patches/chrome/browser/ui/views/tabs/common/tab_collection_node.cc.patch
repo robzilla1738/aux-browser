@@ -1,0 +1,26 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_collection_node.cc b/chrome/browser/ui/views/tabs/common/tab_collection_node.cc
+index 0d651c18cf0a348fe63eb4ce322a2ceb8125e065..fbe34d751cf18574a3ac75df913bbe9d6d14f820 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_node.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_node.cc
+@@ -8,6 +8,8 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/notreached.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_group_view.h"
+@@ -77,7 +79,12 @@ std::unique_ptr<views::View> TabCollectionNode::CreateViewForNode(
+     TabCollectionNode* node_for_view) {
+   switch (node_for_view->type()) {
+     case Type::TABSTRIP:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      return std::make_unique<TabStripView>(node_for_view,
++          node_for_view->orientation() == TabStripOrientation::kVertical);
++#else
+       return std::make_unique<TabStripView>(node_for_view);
++#endif
+     case Type::PINNED:
+       return std::make_unique<PinnedTabContainerView>(node_for_view);
+     case Type::UNPINNED:

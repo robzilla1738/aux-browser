@@ -1,0 +1,19 @@
+diff --git a/net/websockets/websocket_stream.cc b/net/websockets/websocket_stream.cc
+index c56b0a930398ba55b0c7cd5b3804263ef2c2917a..1784555d97829cfa1b750b71b191c20ba9e3390e 100644
+--- a/net/websockets/websocket_stream.cc
++++ b/net/websockets/websocket_stream.cc
+@@ -427,9 +427,12 @@ void Delegate::OnReceivedRedirect(URLRequest* request,
+   // is only internal.
+   GURL::Replacements replacements;
+   replacements.SetSchemeStr("wss");
+-  GURL expected_url = request->original_url().ReplaceComponents(replacements);
++  GURL expected_url =
++      request->WebSocketInternalUpgradeSource().ReplaceComponents(replacements);
++  const bool native_policy =
++      request->ConsumeConnectionPolicyRedirect(redirect_info);
+   if (redirect_info.new_method != "GET" ||
+-      redirect_info.new_url != expected_url) {
++      (!native_policy && redirect_info.new_url != expected_url)) {
+     // This should not happen.
+     DLOG(FATAL) << "Unauthorized WebSocket redirect to "
+                 << redirect_info.new_method << " "

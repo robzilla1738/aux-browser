@@ -1,0 +1,558 @@
+diff --git a/chrome/browser/resources/side_panel/read_anything/menus/font_size_menu.ts b/chrome/browser/resources/side_panel/read_anything/menus/font_size_menu.ts
+index cc41dae5eecfdcc159a262e22ab167646287a870..72739683d87bd27c750afcb9a682364a1ed818f2 100644
+--- a/chrome/browser/resources/side_panel/read_anything/menus/font_size_menu.ts
++++ b/chrome/browser/resources/side_panel/read_anything/menus/font_size_menu.ts
+@@ -2,19 +2,19 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-import '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
+ import '//resources/cr_elements/cr_button/cr_button.js';
++import '//resources/cr_elements/cr_icon/cr_icon.js';
+ import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
+ import '//resources/cr_elements/cr_lazy_render/cr_lazy_render_lit.js';
+ import '//resources/cr_elements/icons.html.js';
+ import '../app/icons.html.js';
+ 
+-import type {CrActionMenuElement} from '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
+ import type {CrLazyRenderLitElement} from '//resources/cr_elements/cr_lazy_render/cr_lazy_render_lit.js';
+ import {I18nMixinLit} from '//resources/cr_elements/i18n_mixin_lit.js';
+ import {WebUiListenerMixinLit} from '//resources/cr_elements/web_ui_listener_mixin_lit.js';
+ import {assert} from '//resources/js/assert.js';
+ import {loadTimeData} from '//resources/js/load_time_data.js';
++import {isRTL} from '//resources/js/util.js';
+ import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
+ import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
+ 
+@@ -22,7 +22,6 @@ import type {VisualBrowserProxy} from '../app/visual_browser_proxy.js';
+ import {VisualBrowserProxyImpl} from '../app/visual_browser_proxy.js';
+ import type {ShowAtConfigPrefs} from '../content/read_anything_types.js';
+ import {ToolbarEvent} from '../content/read_anything_types.js';
+-import {openMenu} from '../shared/common.js';
+ import {getNewIndex, isArrow} from '../shared/keyboard_util.js';
+ 
+ import {getCss} from './font_size_menu.css.js';
+@@ -31,18 +30,32 @@ import type {ToolbarMenu} from './menu_util.js';
+ 
+ export interface FontSizeMenuElement {
+   $: {
+-    lazyMenu: CrLazyRenderLitElement<CrActionMenuElement>,
++    lazyMenu: CrLazyRenderLitElement<HTMLDialogElement>,
+   };
+ }
+ 
++interface ThemeSwatchOption {
++  data: number;
++  title: string;
++  bg: string;
++  fg: string;
++}
++
++interface SegmentOption {
++  data: number;
++  title: string;
++}
++
+ // Max number of paragraph elements inside an aria-live region for
+-// announcing setting changes. Not clearing the element may make
+-// the announce block too big and waste memory. Trade-off is that every
+-// MAX_PARAGRAPHS_IN_ANNOUNCE_BLOCK font sizes, there is a chance the
+-// announcement won't happen the sixth time, if the change is too fast.
+-// It is unlikely someone will change the font size more than 5 times so
+-// this covers most use cases.
++// announcing setting changes.
+ const MAX_PARAGRAPHS_IN_ANNOUNCE_BLOCK = 5;
++// Delay before showing a theme swatch tooltip on hover/focus (300-500ms).
++const SWATCH_TOOLTIP_DELAY_MS = 400;
++const THEME_GRID_COLUMNS = 4;
++const VIEWPORT_INSET_PX = 12;
++const ANCHOR_GAP_PX = 4;
++const ACTIVE_CSS_CLASS = 'active';
++const OFFLINE_SYSTEM_FONTS = ['Sans-serif', 'Serif'];
+ 
+ const FontSizeMenuElementBase =
+     WebUiListenerMixinLit(I18nMixinLit(CrLitElement));
+@@ -64,22 +77,162 @@ export class FontSizeMenuElement extends FontSizeMenuElementBase implements
+   static override get properties() {
+     return {
+       fontSize: {type: Number},
++      theme: {type: Number},
++      font: {type: String},
++      lineSpacing: {type: Number},
++      letterSpacing: {type: Number},
++      columnWidth: {type: Number},
++      areFontsLoaded: {type: Boolean},
++      pageLanguage: {type: String},
++      fontOptions_: {type: Array},
++      themeOptions_: {type: Array},
++      lineSpacingOptions_: {type: Array},
++      letterSpacingOptions_: {type: Array},
++      columnWidthOptions_: {type: Array},
++      tooltipThemeIndex_: {type: Number},
+       webuiRoundedIconsEnabled_: {type: Boolean},
+     };
+   }
+ 
+   accessor fontSize: number = 0;
++  accessor theme: number = 0;
++  accessor font: string = '';
++  accessor lineSpacing: number = 0;
++  accessor letterSpacing: number = 0;
++  accessor columnWidth: number = 1;
++  accessor areFontsLoaded: boolean = false;
++  accessor pageLanguage: string = '';
++  protected accessor fontOptions_: string[] = [...OFFLINE_SYSTEM_FONTS];
++  protected accessor tooltipThemeIndex_: number = -1;
+   protected accessor webuiRoundedIconsEnabled_: boolean =
+       loadTimeData.getBoolean('webuiRoundedIconsEnabled');
+ 
+   private visualBrowserProxy_: VisualBrowserProxy =
+       VisualBrowserProxyImpl.getInstance();
++  private anchor_: HTMLElement|null = null;
+   // Announced once fontSize reflects the last +/- click. Clicks that don't
+   // change the size (already at the min or max) aren't announced.
+   private pendingAnnouncement_: string|null = null;
++  private tooltipTimer_: number|null = null;
++
++  // All 8 swatches reference the single source of truth in app.css
++  // (`--color-read-anything-background-*` / `--color-read-anything-foreground-*`).
++  protected accessor themeOptions_: ThemeSwatchOption[] = [
++    {
++      data: this.visualBrowserProxy_.getDefaultTheme(),
++      title: loadTimeData.getString('defaultColorTitle'),
++      bg: 'var(--color-sys-base-container-elevated, var(--aux-ground))',
++      fg: 'var(--color-toolbar-text, var(--color-sys-on-surface, var(--aux-text)))',
++    },
++    {
++      data: this.visualBrowserProxy_.getLightTheme(),
++      title: loadTimeData.getString('lightColorTitle'),
++      bg: 'var(--color-read-anything-background-light)',
++      fg: 'var(--color-read-anything-foreground-light)',
++    },
++    {
++      data: this.visualBrowserProxy_.getYellowTheme(),
++      title: loadTimeData.getString('yellowColorTitle'),
++      bg: 'var(--color-read-anything-background-yellow)',
++      fg: 'var(--color-read-anything-foreground-yellow)',
++    },
++    {
++      data: this.visualBrowserProxy_.getBlueTheme(),
++      title: loadTimeData.getString('blueColorTitle'),
++      bg: 'var(--color-read-anything-background-blue)',
++      fg: 'var(--color-read-anything-foreground-blue)',
++    },
++    {
++      data: this.visualBrowserProxy_.getLowContrastLightTheme(),
++      title: loadTimeData.getString('lowContrastLightColorTitle'),
++      bg: 'var(--color-read-anything-background-low-contrast-light)',
++      fg: 'var(--color-read-anything-foreground-low-contrast-light)',
++    },
++    {
++      data: this.visualBrowserProxy_.getDarkTheme(),
++      title: loadTimeData.getString('darkColorTitle'),
++      bg: 'var(--color-read-anything-background-dark)',
++      fg: 'var(--color-read-anything-foreground-dark)',
++    },
++    {
++      data: this.visualBrowserProxy_.getLowContrastDarkTheme(),
++      title: loadTimeData.getString('lowContrastDarkColorTitle'),
++      bg: 'var(--color-read-anything-background-low-contrast-dark)',
++      fg: 'var(--color-read-anything-foreground-low-contrast-dark)',
++    },
++    {
++      data: this.visualBrowserProxy_.getHighContrastTheme(),
++      title: loadTimeData.getString('highContrastColorTitle'),
++      bg: 'var(--color-read-anything-background-high-contrast)',
++      fg: 'var(--color-read-anything-foreground-high-contrast)',
++    },
++  ];
++
++  protected accessor lineSpacingOptions_: SegmentOption[] = [
++    {
++      data: this.visualBrowserProxy_.getStandardLineSpacing(),
++      title: loadTimeData.getString('lineSpacingStandardTitle'),
++    },
++    {
++      data: this.visualBrowserProxy_.getLooseLineSpacing(),
++      title: loadTimeData.getString('lineSpacingLooseTitle'),
++    },
++    {
++      data: this.visualBrowserProxy_.getVeryLooseLineSpacing(),
++      title: loadTimeData.getString('lineSpacingVeryLooseTitle'),
++    },
++  ];
++
++  protected accessor letterSpacingOptions_: SegmentOption[] = [
++    {
++      data: this.visualBrowserProxy_.getStandardLetterSpacing(),
++      title: loadTimeData.getString('letterSpacingStandardTitle'),
++    },
++    {
++      data: this.visualBrowserProxy_.getWideLetterSpacing(),
++      title: loadTimeData.getString('letterSpacingWideTitle'),
++    },
++    {
++      data: this.visualBrowserProxy_.getVeryWideLetterSpacing(),
++      title: loadTimeData.getString('letterSpacingVeryWideTitle'),
++    },
++  ];
++
++  protected accessor columnWidthOptions_: SegmentOption[] = [
++    {
++      data: this.visualBrowserProxy_.getNarrowColumnWidth(),
++      title: loadTimeData.getString('columnWidthNarrow'),
++    },
++    {
++      data: this.visualBrowserProxy_.getStandardColumnWidth(),
++      title: loadTimeData.getString('columnWidthStandard'),
++    },
++    {
++      data: this.visualBrowserProxy_.getWideColumnWidth(),
++      title: loadTimeData.getString('columnWidthWide'),
++    },
++  ];
++
++  override connectedCallback() {
++    super.connectedCallback();
++    this.updateFontOptions_();
++  }
++
++  override disconnectedCallback() {
++    this.clearTooltip_();
++    this.anchor_?.classList.remove(ACTIVE_CSS_CLASS);
++    this.anchor_ = null;
++    super.disconnectedCallback();
++  }
+ 
+   override updated(changedProperties: PropertyValues<this>) {
+     super.updated(changedProperties);
++    if (changedProperties.has('pageLanguage') ||
++        changedProperties.has('areFontsLoaded') ||
++        changedProperties.has('font')) {
++      this.updateFontOptions_();
++    }
++
+     if (!changedProperties.has('fontSize')) {
+       return;
+     }
+@@ -94,18 +247,138 @@ export class FontSizeMenuElement extends FontSizeMenuElementBase implements
+     this.keepFocus_();
+   }
+ 
+-  open(anchor: HTMLElement, showAtConfig?: ShowAtConfigPrefs) {
+-    openMenu(this.$.lazyMenu.get(), anchor, showAtConfig);
++  open(anchor: HTMLElement, _showAtConfig?: ShowAtConfigPrefs) {
++    this.updateFontOptions_();
++    const dialog = this.$.lazyMenu.get();
++    if (dialog.open) {
++      this.close();
++      return;
++    }
++    this.anchor_ = anchor;
++    anchor.classList.add(ACTIVE_CSS_CLASS);
++    dialog.showModal();
++    this.positionDialog_(dialog, anchor);
++    requestAnimationFrame(() => {
++      if (dialog.open) {
++        this.positionDialog_(dialog, anchor);
++        const activeSwatch = dialog.querySelector<HTMLElement>(
++            '.theme-swatch[aria-checked="true"]');
++        activeSwatch?.focus();
++      }
++    });
+   }
+ 
+   close() {
+-    this.$.lazyMenu.get().close();
++    this.clearTooltip_();
++    const dialog = this.$.lazyMenu.getIfExists();
++    if (dialog && dialog.open) {
++      dialog.close();
++    }
+   }
+ 
+-  get(): CrActionMenuElement {
++  get(): HTMLDialogElement {
+     return this.$.lazyMenu.get();
+   }
+ 
++  private positionDialog_(dialog: HTMLDialogElement, anchor: HTMLElement) {
++    const anchorRect = anchor.getBoundingClientRect();
++    const dialogWidth = dialog.offsetWidth || Math.min(268, window.innerWidth - 24);
++    const dialogHeight = dialog.offsetHeight || 0;
++    const minX = VIEWPORT_INSET_PX;
++    const maxX = Math.max(minX, window.innerWidth - VIEWPORT_INSET_PX - dialogWidth);
++    const preferredLeft = isRTL() ?
++        anchorRect.left :
++        anchorRect.right - dialogWidth;
++    const left = Math.min(maxX, Math.max(minX, preferredLeft));
++    let top = anchorRect.bottom + ANCHOR_GAP_PX;
++    if (dialogHeight > 0 && top + dialogHeight > window.innerHeight - VIEWPORT_INSET_PX) {
++      top = Math.max(
++          VIEWPORT_INSET_PX, window.innerHeight - VIEWPORT_INSET_PX - dialogHeight);
++    }
++    dialog.style.left = `${Math.round(left)}px`;
++    dialog.style.top = `${Math.round(top)}px`;
++    dialog.style.right = 'auto';
++  }
++
++  protected onDialogClick_(e: MouseEvent) {
++    const dialog = e.currentTarget as HTMLDialogElement;
++    if (e.target !== dialog) {
++      return;
++    }
++    const rect = dialog.getBoundingClientRect();
++    const inside = e.clientX >= rect.left && e.clientX <= rect.right &&
++        e.clientY >= rect.top && e.clientY <= rect.bottom;
++    if (!inside) {
++      this.close();
++    }
++  }
++
++  protected onDialogCancel_(e: Event) {
++    e.preventDefault();
++    this.close();
++  }
++
++  protected onDialogClose_() {
++    this.clearTooltip_();
++    const anchor = this.anchor_;
++    this.anchor_ = null;
++    if (anchor) {
++      anchor.classList.remove(ACTIVE_CSS_CLASS);
++      anchor.focus();
++    }
++  }
++
++  protected getPopoverAriaLabel_(): string {
++    return loadTimeData.getString('appearanceButtonLabel');
++  }
++
++  protected getThemeHeaderLabel_(): string {
++    const label = loadTimeData.getString('themeTitle');
++    const active = this.themeOptions_.find(o => o.data === this.theme) ||
++        this.themeOptions_[0]!;
++    return loadTimeData.getStringF('themeCurrentLabel', label, active.title);
++  }
++
++  protected getFontSizePercentLabel_(): string {
++    const defaultSize = this.visualBrowserProxy_.getDefaultFontSize();
++    const pct = defaultSize > 0 ?
++        Math.round((this.fontSize / defaultSize) * 100) :
++        100;
++    return `${pct}%`;
++  }
++
++  protected getSwatchTabIndex_(index: number): number {
++    const activeIdx = this.themeOptions_.findIndex(o => o.data === this.theme);
++    return index === (activeIdx >= 0 ? activeIdx : 0) ? 0 : -1;
++  }
++
++  protected getSegmentTabIndex_(
++      options: SegmentOption[], currentValue: number, index: number): number {
++    const activeIdx = options.findIndex(o => o.data === currentValue);
++    return index === (activeIdx >= 0 ? activeIdx : 0) ? 0 : -1;
++  }
++
++  protected selectedFont_(): string {
++    if (this.fontOptions_.includes(this.font)) {
++      return this.font;
++    }
++    return this.fontOptions_[0]!;
++  }
++
++  private updateFontOptions_() {
++    // Limit choices to offline-guaranteed system families (Sans-serif ->
++    // system-ui, Serif -> ui-serif), preserving a user's previously saved
++    // non-system font only if currently selected so prefs never silently drift.
++    const options = [...OFFLINE_SYSTEM_FONTS];
++    if (this.font && !options.includes(this.font)) {
++      const supported = this.visualBrowserProxy_.getSupportedFonts();
++      if (supported.includes(this.font)) {
++        options.push(this.font);
++      }
++    }
++    this.fontOptions_ = options;
++  }
++
+   protected isFontSizeDefault_(): boolean {
+     return this.fontSize === this.visualBrowserProxy_.getDefaultFontSize();
+   }
+@@ -131,6 +404,152 @@ export class FontSizeMenuElement extends FontSizeMenuElementBase implements
+     this.fire(ToolbarEvent.FONT_SIZE_RESET);
+   }
+ 
++  protected onThemeSwatchClick_(e: Event) {
++    const btn = e.currentTarget as HTMLElement;
++    const index = Number(btn.dataset['index']);
++    const option = this.themeOptions_[index];
++    if (option) {
++      this.fire(ToolbarEvent.THEME, {data: option.data});
++    }
++  }
++
++  protected onSwatchPointerenter_(e: Event) {
++    const index = Number((e.currentTarget as HTMLElement).dataset['index']);
++    this.scheduleTooltip_(index);
++  }
++
++  protected onSwatchPointerleave_() {
++    this.clearTooltip_();
++  }
++
++  protected onSwatchFocus_(e: Event) {
++    const index = Number((e.currentTarget as HTMLElement).dataset['index']);
++    this.scheduleTooltip_(index);
++  }
++
++  protected onSwatchBlur_() {
++    this.clearTooltip_();
++  }
++
++  private scheduleTooltip_(index: number) {
++    this.clearTooltip_();
++    this.tooltipTimer_ = window.setTimeout(() => {
++      this.tooltipThemeIndex_ = index;
++      this.tooltipTimer_ = null;
++    }, SWATCH_TOOLTIP_DELAY_MS);
++  }
++
++  private clearTooltip_() {
++    if (this.tooltipTimer_ !== null) {
++      clearTimeout(this.tooltipTimer_);
++      this.tooltipTimer_ = null;
++    }
++    this.tooltipThemeIndex_ = -1;
++  }
++
++  protected onThemeGridKeydown_(e: KeyboardEvent) {
++    const target = e.target as HTMLElement;
++    if (!target.classList.contains('theme-swatch')) {
++      return;
++    }
++    const count = this.themeOptions_.length;
++    const current = Number(target.dataset['index']);
++    const rtl = isRTL();
++    let next = -1;
++    switch (e.key) {
++      case 'ArrowRight':
++        next = (current + (rtl ? -1 : 1) + count) % count;
++        break;
++      case 'ArrowLeft':
++        next = (current + (rtl ? 1 : -1) + count) % count;
++        break;
++      case 'ArrowDown':
++        next = (current + THEME_GRID_COLUMNS) % count;
++        break;
++      case 'ArrowUp':
++        next = (current - THEME_GRID_COLUMNS + count) % count;
++        break;
++      case 'Home':
++        next = 0;
++        break;
++      case 'End':
++        next = count - 1;
++        break;
++      default:
++        return;
++    }
++    e.preventDefault();
++    e.stopPropagation();
++    const grid = e.currentTarget as HTMLElement;
++    const nextBtn =
++        grid.querySelector<HTMLElement>(`.theme-swatch[data-index="${next}"]`);
++    if (nextBtn) {
++      nextBtn.focus();
++      nextBtn.click();
++    }
++  }
++
++  protected onFontSelectChange_(e: Event) {
++    const select = e.currentTarget as HTMLSelectElement;
++    if (select.value) {
++      this.fire(ToolbarEvent.FONT, {data: select.value});
++    }
++  }
++
++  protected onLineSpacingClick_(e: Event) {
++    const val = Number((e.currentTarget as HTMLElement).dataset['value']);
++    this.fire(ToolbarEvent.LINE_SPACING, {data: val});
++  }
++
++  protected onLetterSpacingClick_(e: Event) {
++    const val = Number((e.currentTarget as HTMLElement).dataset['value']);
++    this.fire(ToolbarEvent.LETTER_SPACING, {data: val});
++  }
++
++  protected onColumnWidthClick_(e: Event) {
++    const val = Number((e.currentTarget as HTMLElement).dataset['value']);
++    this.fire(ToolbarEvent.COLUMN_WIDTH, {data: val});
++  }
++
++  protected onSegmentedKeydown_(e: KeyboardEvent) {
++    const group = e.currentTarget as HTMLElement;
++    const buttons =
++        Array.from(group.querySelectorAll<HTMLElement>('.segment-btn'));
++    const current = buttons.indexOf(e.target as HTMLElement);
++    if (current < 0 || buttons.length === 0) {
++      return;
++    }
++    const rtl = isRTL();
++    let next = -1;
++    switch (e.key) {
++      case 'ArrowRight':
++        next = (current + (rtl ? -1 : 1) + buttons.length) % buttons.length;
++        break;
++      case 'ArrowLeft':
++        next = (current + (rtl ? 1 : -1) + buttons.length) % buttons.length;
++        break;
++      case 'ArrowDown':
++        next = (current + 1) % buttons.length;
++        break;
++      case 'ArrowUp':
++        next = (current - 1 + buttons.length) % buttons.length;
++        break;
++      case 'Home':
++        next = 0;
++        break;
++      case 'End':
++        next = buttons.length - 1;
++        break;
++      default:
++        return;
++    }
++    e.preventDefault();
++    e.stopPropagation();
++    const nextBtn = buttons[next]!;
++    nextBtn.focus();
++    nextBtn.click();
++  }
++
+   private updateFontSize_(increase: boolean) {
+     this.pendingAnnouncement_ = this.i18n(
+         increase ? 'increaseFontSizeAnnouncement' :
+@@ -139,9 +558,8 @@ export class FontSizeMenuElement extends FontSizeMenuElementBase implements
+   }
+ 
+   private async keepFocus_() {
+-    const focusedElement = this.shadowRoot?.activeElement;
+-    if (focusedElement instanceof CrLitElement) {
+-      await this.$.lazyMenu.updateComplete;
++    const focusedElement = this.shadowRoot?.activeElement as CrLitElement;
++    if (focusedElement && focusedElement.updateComplete) {
+       await focusedElement.updateComplete;
+       if ('disabled' in focusedElement && focusedElement.disabled) {
+         focusedElement.focus();
+@@ -177,7 +595,12 @@ export class FontSizeMenuElement extends FontSizeMenuElementBase implements
+     if (!isArrow(e.key)) {
+       return;
+     }
++    const target = e.target as HTMLElement;
++    if (target.tagName === 'SELECT' || target.closest('[role="radiogroup"]')) {
++      return;
++    }
+     e.preventDefault();
++    e.stopPropagation();
+     const focusableElements =
+         Array.from(this.$.lazyMenu.get().querySelectorAll<HTMLElement>(
+             'cr-icon-button, cr-button'));

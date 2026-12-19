@@ -1,0 +1,42 @@
+diff --git a/chrome/browser/lens/region_search/lens_region_search_controller.h b/chrome/browser/lens/region_search/lens_region_search_controller.h
+index c27cb533d507283490822acd629bdde813a0901c..45a1b5f7ade8fd83ab7536c61ce9ae4fe363ee2f 100644
+--- a/chrome/browser/lens/region_search/lens_region_search_controller.h
++++ b/chrome/browser/lens/region_search/lens_region_search_controller.h
+@@ -5,8 +5,12 @@
+ #ifndef CHROME_BROWSER_LENS_REGION_SEARCH_LENS_REGION_SEARCH_CONTROLLER_H_
+ #define CHROME_BROWSER_LENS_REGION_SEARCH_LENS_REGION_SEARCH_CONTROLLER_H_
+ 
++#include <vector>
++
+ #include "base/functional/callback_forward.h"
+ #include "base/memory/raw_ptr.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/image_editor/screenshot_flow.h"
+ #include "components/lens/lens_metrics.h"
+ #include "content/public/browser/web_contents_observer.h"
+@@ -69,6 +73,12 @@ class LensRegionSearchController : public content::WebContentsObserver {
+   // The closed reason for this method is defaulted to the close button being
+   // clicked.
+   void Close();
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // No profile pointer is cached. The window owner must nevertheless refuse
++  // migration during actual capture callbacks, overlay UI or bubble retirement.
++  bool CanReleaseForAuxProfileSwitch() const;
++#endif
+   void Escape();
+ 
+   // Closes the UI overlay and user education bubble if shown with the specified
+@@ -150,6 +160,11 @@ class LensRegionSearchController : public content::WebContentsObserver {
+ 
+   base::WeakPtr<LensRegionSearchController> weak_this_;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool aux_capture_callback_running_ = false;
++  std::vector<base::WeakPtr<views::Widget>> aux_retiring_bubbles_;
++#endif
++
+   base::WeakPtrFactory<LensRegionSearchController> weak_factory_{this};
+ };
+ }  // namespace lens

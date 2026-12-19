@@ -1,0 +1,121 @@
+diff --git a/chrome/browser/ui/views/side_panel/side_panel_coordinator.cc b/chrome/browser/ui/views/side_panel/side_panel_coordinator.cc
+index 6da6bd809171e1d25794cd90ed712800d77d2371..f1e91068f7e72d99eb8cb029a901a67244c42df2 100644
+--- a/chrome/browser/ui/views/side_panel/side_panel_coordinator.cc
++++ b/chrome/browser/ui/views/side_panel/side_panel_coordinator.cc
+@@ -14,6 +14,15 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/component_bootstrap.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
++#endif
++#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#endif
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -59,9 +68,24 @@ SidePanelCoordinator::SidePanelCoordinator(BrowserWindowInterface* browser)
+ 
+ SidePanelCoordinator::~SidePanelCoordinator() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void SidePanelCoordinator::PreparePinningForAuxProfileSwitch() {
++  CHECK(side_panel_toolbar_pinning_controller_);
++  side_panel_toolbar_pinning_controller_->PrepareForAuxProfileSwitch();
++}
++
++void SidePanelCoordinator::RebindPinningForAuxProfileSwitch(
++    Profile* target_profile) {
++  CHECK(side_panel_toolbar_pinning_controller_);
++  side_panel_toolbar_pinning_controller_->RebindForAuxProfileSwitch(target_profile);
++}
++#endif
++
+ void SidePanelCoordinator::TearDownPreBrowserWindowDestruction() {
++  aux_window_tearing_down_ = true;
+   Close(SidePanelEntryHideReason::kSidePanelClosed,
+         /*suppress_animations=*/true);
++  ClearCachedEntryViews();
+   side_panel_toolbar_pinning_controller_.reset();
+ }
+ 
+@@ -130,9 +154,18 @@ void SidePanelCoordinator::Show(
+     const UniqueKey& input,
+     std::optional<SidePanelOpenTrigger> open_trigger,
+     bool suppress_animations) {
+-  // Side panel is not supported for non-normal browsers.
+   if (browser_->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // Only user extensions have a panel surface in Little Aux. The Agent
++    // and built-in browser panels still belong to a full browser window.
++    if (input.key.id() != SidePanelEntryId::kExtension ||
++        input.key.extension_id() == aux::kAgentExtensionId ||
++        aux::preview::GetKind(&*browser_) != aux::preview::Kind::kQuick) {
++      return;
++    }
++#else
+     return;
++#endif
+   }
+ 
+   SidePanelEntry* entry = GetEntryForUniqueKey(input);
+@@ -264,6 +297,15 @@ void SidePanelCoordinator::PopulateSidePanel(
+ 
+   side_panel->UpdateHorizontalAlignment(entry->key().id());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  const auto* vertical_tabs = tabs::VerticalTabStripStateController::From(&*browser_);
++  // Every extension's panel is the Agent's card: the same surface, gutter and
++  // corner beside the page, whichever way the tabs run.
++  side_panel->SetAuxCard(
++      entry->key().id() == SidePanelEntryId::kExtension ||
++      (entry->type() == SidePanelType::kToolbar && vertical_tabs &&
++       vertical_tabs->ShouldDisplayVerticalTabs()));
++#endif
+   if (entry->should_show_header()) {
+     side_panel->AddHeaderView(std::make_unique<SidePanelHeader>(
+         std::make_unique<SidePanelHeaderController>(
+@@ -432,6 +474,19 @@ void SidePanelCoordinator::OnViewVisibilityChanged(views::View* observed_view,
+   // callback inside current_entry->OnEntryHidden() is calling Close() to
+   // trigger race condition.
+   SidePanelEntry* previous_entry = GetEntryForUniqueKey(*current_key());
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The Agent stores drafts in the document's sessionStorage. Keep
++  // this exact global entry's view on a normal hide, never move its host to
++  // another profile or registry. Weak identity survives reentrant observers.
++  const bool retain_aux_agent =
++      !aux_window_tearing_down_ && !current_key()->tab_handle && previous_entry &&
++      previous_entry->key() ==
++          SidePanelEntryKey(SidePanelEntryId::kExtension, aux::kAgentExtensionId);
++  const auto aux_previous_entry =
++      previous_entry ? previous_entry->GetWeakPtr()
++                     : base::WeakPtr<SidePanelEntry>();
++  Profile* const aux_source_profile = browser_->GetProfile();
++#endif
+   SetCurrentKey(std::nullopt);
+   if (previous_entry) {
+     previous_entry->OnEntryHidden();
+@@ -451,7 +506,18 @@ void SidePanelCoordinator::OnViewVisibilityChanged(views::View* observed_view,
+   // exists.
+   auto* content_wrapper = side_panel->GetContentParentView();
+   if (!content_wrapper->children().empty()) {
+-    content_wrapper->RemoveChildViewT(content_wrapper->children().front());
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (retain_aux_agent && aux_previous_entry && !IsSidePanelShowing() &&
++        browser_->GetProfile() == aux_source_profile &&
++        SidePanelRegistry::From(browser())->GetEntryForKey(
++            aux_previous_entry->key()) == aux_previous_entry.get()) {
++      aux_previous_entry->CacheView(content_wrapper->RemoveChildViewT(
++          content_wrapper->children().front()));
++    } else
++#endif
++    {
++      content_wrapper->RemoveChildViewT(content_wrapper->children().front());
++    }
+   }
+   side_panel->RemoveHeaderView();
+   SidePanelMetrics::RecordSidePanelClosed(opened_timestamp());

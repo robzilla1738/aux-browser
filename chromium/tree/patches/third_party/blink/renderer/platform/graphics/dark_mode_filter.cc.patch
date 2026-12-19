@@ -1,0 +1,45 @@
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc b/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
+index 8a219011dc791c3deb8182c92a49e692183e44d1..76d48069410b41018154715b0fd3ee45d96581b1 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
+@@ -141,12 +141,14 @@ SkColor4f DarkModeFilter::AdjustDarkenColor(
+     const SkColor4f& color,
+     DarkModeFilter::ElementRole role,
+     const SkColor4f& contrast_background) {
+-  const SkColor4f& background = [&contrast_background]() {
+-    if (contrast_background == SkColors::kTransparent)
+-      return SkColor4f::FromColor(SK_ColorDark);
+-    else
+-      return contrast_background;
+-  }();
++  // Inverting transparent black can produce transparent white. Its
++  // invisible channels must not turn off contrast correction for a
++  // label or icon on the default dark canvas.
++  const SkColor4f background =
++      contrast_background.fA >= 1.0f
++          ? contrast_background
++          : SkColor4f::FromColor(color_utils::GetResultingPaintColor(
++                contrast_background.toSkColor(), SK_ColorDark));
+ 
+   switch (role) {
+     case ElementRole::kBorder: {
+@@ -160,6 +162,19 @@ SkColor4f DarkModeFilter::AdjustDarkenColor(
+       return AdjustDarkenColor(Color::FromSkColor4f(color).Dark().toSkColor4f(),
+                                role, background);
+     }
++    case ElementRole::kForeground: {
++      if (!immutable_.color_filter || color.fA <= 0.0f) {
++        return color;
++      }
++      // Enforce WCAG AA 4.5:1 contrast for text over dark backgrounds while
++      // preserving hue via LAB lightness lifting.
++      if (DarkModeColorClassifier::CalculateColorBrightness(
++              background.toSkColor()) >= 128) {
++        return color;
++      }
++      return immutable_.color_filter->AdjustColorForHigherConstrast(
++          color, background, color_utils::kMinimumReadableContrastRatio);
++    }
+     case ElementRole::kSelection: {
+       if (!immutable_.color_filter)
+         return color;

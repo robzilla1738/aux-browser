@@ -1,0 +1,100 @@
+diff --git a/content/browser/preloading/prerender/prerender_host_registry.cc b/content/browser/preloading/prerender/prerender_host_registry.cc
+index 84c6a27998a02abee76aec8c2eb06ea2e5f5cc5b..7d0b34ff8ba3cfa373b1ec583da85b2499fed2c8 100644
+--- a/content/browser/preloading/prerender/prerender_host_registry.cc
++++ b/content/browser/preloading/prerender/prerender_host_registry.cc
+@@ -40,12 +40,15 @@
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #include "content/common/frame.mojom.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/preloading.h"
+ #include "content/public/browser/preloading_data.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
++#include "content/public/common/content_client.h"
+ #include "net/base/load_flags.h"
+ #include "services/network/public/cpp/simple_url_loader.h"
+ #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+@@ -566,6 +569,16 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHost(
+   CHECK(attributes.initiator_web_contents);
+   auto& initiator_web_contents =
+       static_cast<WebContentsImpl&>(*attributes.initiator_web_contents);
++  const bool is_aux_ntp_prerender =
++      attributes.is_aux_ntp_prerender && attributes.IsBrowserInitiated() &&
++      attributes.trigger_type == PreloadingTriggerType::kEmbedder &&
++      &initiator_web_contents == web_contents() &&
++      initiator_web_contents.GetPrimaryFrameTree()
++          .root()
++          ->is_on_initial_empty_document() &&
++      GetContentClient()->browser()->IsAuxNewTabPagePrerenderingAllowed(
++          initiator_web_contents.GetBrowserContext(),
++          attributes.prerendering_url);
+   auto& prerender_web_contents = static_cast<WebContentsImpl&>(*web_contents());
+ 
+   PrerenderHostId prerender_host_id;
+@@ -633,6 +646,16 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHost(
+         NOTREACHED();
+     }
+ 
++    // A prerender loads on the Space's default partition, so a Ghost, as the
++    // initiator or the tab it would land in, never prerenders.
++    if (aux::ghost::IsGhost(&initiator_web_contents) ||
++        aux::ghost::IsGhost(&prerender_web_contents)) {
++      builder.RejectAsNotEligible(
++          attributes,
++          PrerenderFinalStatus::kPreloadingUnsupportedByWebContents);
++      return PrerenderHostId();
++    }
++
+     // Don't prerender when the initiator is in the background and its type is
+     // `kEmbedder`, as current implementation doesn't use `pending_prerenders_`
+     // when kEmbedder.
+@@ -641,7 +664,8 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHost(
+     // `pending_prerenders_`. The visibility of the initiator will be considered
+     // when trying to pop from `pending_prerenders_` on `StartPrerendering()`.
+     if (attributes.trigger_type == PreloadingTriggerType::kEmbedder &&
+-        initiator_web_contents.GetVisibility() == Visibility::HIDDEN) {
++        initiator_web_contents.GetVisibility() == Visibility::HIDDEN &&
++        !is_aux_ntp_prerender) {
+       builder.RejectAsNotEligible(attributes,
+                                   PrerenderFinalStatus::kTriggerBackgrounded);
+       return PrerenderHostId();
+@@ -676,7 +700,8 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHost(
+ 
+     // Allow prerendering only HTTP(S) scheme URLs. For redirection, this will
+     // be checked in PrerenderNavigationThrottle::WillStartOrRedirectRequest().
+-    if (!attributes.prerendering_url.SchemeIsHTTPOrHTTPS()) {
++    if (!attributes.prerendering_url.SchemeIsHTTPOrHTTPS() &&
++        !is_aux_ntp_prerender) {
+       builder.RejectAsNotEligible(
+           attributes, PrerenderFinalStatus::kInvalidSchemeNavigation);
+       return PrerenderHostId();
+@@ -690,7 +715,8 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHost(
+           attributes, PrerenderFinalStatus::kTriggerUrlHasEffectiveUrl);
+       return PrerenderHostId();
+     }
+-    if (SiteInstanceImpl::HasEffectiveURL(browser_context,
++    if (!is_aux_ntp_prerender &&
++        SiteInstanceImpl::HasEffectiveURL(browser_context,
+                                           attributes.prerendering_url)) {
+       builder.RejectAsNotEligible(
+           attributes, PrerenderFinalStatus::kPrerenderingUrlHasEffectiveUrl);
+@@ -993,6 +1019,15 @@ PrerenderHostId PrerenderHostRegistry::StartPrerendering(
+   auto prerender_host_it = prerender_host_by_id_.find(prerender_host_id);
+   CHECK(prerender_host_it != prerender_host_by_id_.end());
+   PrerenderHost& prerender_host = *prerender_host_it->second;
++  if (prerender_host.is_aux_ntp_prerender() &&
++      (prerender_host.trigger_type() != PreloadingTriggerType::kEmbedder ||
++       !GetContentClient()->browser()->IsAuxNewTabPagePrerenderingAllowed(
++           web_contents()->GetBrowserContext(),
++           prerender_host.GetInitialUrl()))) {
++    CancelHost(prerender_host.prerender_host_id(),
++               PrerenderFinalStatus::kInvalidSchemeNavigation);
++    return PrerenderHostId();
++  }
+   devtools_instrumentation::WillInitiatePrerender(
+       prerender_host.GetPrerenderFrameTree());
+   if (!prerender_host.StartPrerendering()) {

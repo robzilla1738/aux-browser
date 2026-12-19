@@ -1,0 +1,34 @@
+diff --git a/chrome/browser/web_applications/os_integration/mac/web_app_shortcut_creator.mm b/chrome/browser/web_applications/os_integration/mac/web_app_shortcut_creator.mm
+index a23c6e175ca40e4b3017734117e647c4358e1820..1289d67de878a700e554b1a804b740a6d9b16d0a 100644
+--- a/chrome/browser/web_applications/os_integration/mac/web_app_shortcut_creator.mm
++++ b/chrome/browser/web_applications/os_integration/mac/web_app_shortcut_creator.mm
+@@ -96,6 +96,17 @@ bool ShouldUseSystemAppIconMasking() {
+   return base::mac::MacOSMajorVersion() >= 26;
+ }
+ 
++bool IsInTrash(const base::FilePath& path) {
++  NSURLRelationship relationship = NSURLRelationshipOther;
++  return [NSFileManager.defaultManager
++             getRelationship:&relationship
++                 ofDirectory:NSTrashDirectory
++                    inDomain:0
++                 toItemAtURL:base::apple::FilePathToNSURL(path)
++                       error:nil] &&
++         relationship == NSURLRelationshipContains;
++}
++
+ BASE_FEATURE(kWebAppMaskableIconsOnMac, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ class WebAppShortcutCopierSyncCallHelper {
+@@ -638,7 +649,10 @@ std::vector<base::FilePath> WebAppShortcutCreator::GetAppBundlesByIdUnsorted()
+ 
+   std::vector<base::FilePath> bundle_paths;
+   for (const auto& bundle_info : bundle_infos) {
+-    bundle_paths.push_back(bundle_info.bundle_path());
++    // LaunchServices may still know a shim the person moved to the Trash.
++    if (!IsInTrash(bundle_info.bundle_path())) {
++      bundle_paths.push_back(bundle_info.bundle_path());
++    }
+   }
+   return bundle_paths;
+ }

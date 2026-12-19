@@ -1,0 +1,176 @@
+diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
+index e3026ddbf5698cd7a36d96ec09e46b0549ebcf1a..33ba666aca9f3ca4cd51c574720b5772549bdc92 100644
+--- a/chrome/browser/ui/browser.cc
++++ b/chrome/browser/ui/browser.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/browser.h"
+ 
++#include "chrome/browser/aux/aux_network_warmth.h"
++
+ #include <stddef.h>
+ 
+ #include <algorithm>
+@@ -13,6 +15,7 @@
+ #include <utility>
+ 
+ #include "base/base_paths.h"
++#include "base/check_op.h"
+ #include "base/check_deref.h"
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
+@@ -83,6 +86,7 @@
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/chrome_pages.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+@@ -611,9 +615,112 @@ void Browser::OnTabStripModelChanged(TabStripModel* tab_strip_model,
+   }
+ 
+   OnActiveTabChanged(change, selection);
++  aux::AuxNetworkWarmthService::ScheduleRecordForProfile(profile_);
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool Browser::DeferCloseForAuxProfileSwitch() {
++  if (!aux_profile_switch_in_progress_) {
++    return false;
++  }
++  aux_profile_switch_deferred_close_ = true;
++  return true;
++}
++
++void Browser::CommitAuxProfileSwitchIdentity(
++    Profile* target,
++    std::unique_ptr<ScopedProfileKeepAlive> prepared_keep_alive) {
++  CHECK(aux_profile_switch_in_progress_);
++  CHECK(aux_profile_switch_suppress_empty_);
++  CHECK_EQ(type_, TYPE_NORMAL);
++  CHECK(profile_->IsRegularProfile());
++  CHECK(target);
++  CHECK(target->IsRegularProfile());
++  CHECK_NE(profile_.get(), target);
++  CHECK(prepared_keep_alive);
++  CHECK_EQ(prepared_keep_alive->profile(), target);
++  CHECK(tab_strip_model_->empty());
++  CHECK(!IsDeleteScheduled());
++  // Called inside the manager's synchronous ownership-transfer closure. No
++  // view/controller callbacks are emitted until all authoritative identities
++  // agree. The window, SessionID, model and its delegate remain unchanged.
++  profile_keep_alive_ = std::move(prepared_keep_alive);
++  profile_ = target;
++  init_state_->RebindProfileForAuxProfileSwitch(
++      *target, base::PassKey<Browser>());
++  tab_strip_model_->RebindProfileForAuxProfileSwitch(
++      target, base::PassKey<Browser>());
++}
++
++uint32_t Browser::SuppressEmptyForAuxProfileSwitch() {
++  aux_profile_switch_suppress_empty_ = true;
++  return ++aux_profile_switch_generation_;
++}
++
++void Browser::PostClearAuxProfileSwitchEmptySuppression(uint32_t generation) {
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(&Browser::ClearAuxProfileSwitchEmptySuppression,
++                     weak_factory_.GetWeakPtr(), generation));
++}
++
++void Browser::CloseAuxProfileSwitchWorkspaces() {
++  const auto* owner_state = BrowserInitState::From(this);
++  if (!owner_state || owner_state->is_aux_profile_switch_cache()) {
++    return;
++  }
++  const uint64_t owner_id = owner_state->aux_profile_switch_workspace_id();
++  std::vector<base::WeakPtr<BrowserWindowInterface>> caches;
++  for (auto* window : GetAllBrowserWindowInterfaces()) {
++    const auto* state = BrowserInitState::From(window);
++    if (window != this && state && state->is_aux_profile_switch_cache() &&
++        state->aux_profile_switch_workspace_id() == owner_id &&
++        !window->IsDeleteScheduled()) {
++      caches.push_back(window->GetWeakPtr());
++    }
++  }
++  // Snapshot weak identities first: real close observers can remove peers.
++  for (const auto& weak : caches) {
++    if (!weak) {
++      continue;
++    }
++    auto* window = weak.get();
++    const auto* state = BrowserInitState::From(window);
++    auto* unload = UnloadController::From(window);
++    if (!state || !state->is_aux_profile_switch_cache() ||
++        state->aux_profile_switch_workspace_id() != owner_id || !unload ||
++        unload->is_attempting_to_close_browser() ||
++        unload->is_delete_scheduled()) {
++      continue;
++    }
++    // Positive role+owner identity comes only from the real desktop Browser
++    // cache factory. Never close an arbitrary same-profile user window.
++    auto* cache = static_cast<Browser*>(window);
++    if (auto* service = GetAppropriateSessionServiceForProfile(window)) {
++      service->WindowClosing(window->GetSessionID());
++    }
++    cache->SuppressEmptyForAuxProfileSwitch();
++    while (!cache->GetTabStripModel()->empty()) {
++      cache->GetTabStripModel()->DetachAndDeleteWebContentsAt(0);
++    }
++    // Post destruction after the close notification so observers can finish.
++    unload->OnWindowCloseComplete();
++  }
+ }
+ 
++void Browser::ClearAuxProfileSwitchEmptySuppression(uint32_t generation) {
++  if (generation == aux_profile_switch_generation_) {
++    aux_profile_switch_suppress_empty_ = false;
++  }
++}
++#endif
++
+ void Browser::TabStripEmpty() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_suppress_empty_) {
++    return;
++  }
++#endif
+   // A touch tab drag session may still be delivering OS touch events to this
+   // window's native widget. Destroying it mid-gesture would strand the drag, so
+   // let TabDragController take ownership of closing this browser once the drag
+@@ -653,6 +760,10 @@ void Browser::OnTabInsertedAt(WebContents* contents, int index) {
+   DUMP_WILL_BE_CHECK(!IsDeleteScheduled());
+ 
+   SetAsDelegate(contents, true);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  BrowserWebContentsDelegate::From(this)->AuxPopupTabMembershipChanged(contents,
++                                                                     true);
++#endif
+ 
+   // Disable pinch zooming in undocked dev tools window due to poor UX.
+   if (BrowserInitState::From(this)->create_params().app_name ==
+@@ -895,6 +1006,11 @@ void Browser::PersistFocusedTabGroup() {
+       tab_strip_model_->closing_all() || IsDeleteScheduled()) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_suppress_empty_) {
++    return;
++  }
++#endif
+   SessionService* service = SessionServiceFactory::GetForProfile(profile_);
+   if (service) {
+     std::optional<tab_groups::TabGroupId> focused_group =
+@@ -945,6 +1061,10 @@ void Browser::TabDetachedAtImpl(content::WebContents* contents,
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  BrowserWebContentsDelegate::From(this)->AuxPopupTabMembershipChanged(contents,
++                                                                     false);
++#endif
+   SetAsDelegate(contents, false);
+   BrowserUiController::From(this)->RemoveScheduledUpdatesFor(contents);
+ 

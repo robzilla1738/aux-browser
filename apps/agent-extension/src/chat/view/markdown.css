@@ -1,0 +1,824 @@
+/* Markdown rendering (streamdown + Aux typography): loaded with the Markdown renderer so pages without
+   rendered Markdown (empty chats, Chats list, Settings: General/Models, Mini popup launcher) do not pay
+   for Tailwind/streamdown styles before first paint. */
+@import 'tailwindcss' source(none);
+@import 'streamdown/styles.css';
+@source '../../../node_modules/streamdown/dist/*.js';
+
+@theme inline {
+  /* The renderer's page colour is the page as drawn: on glass the see-through ground, not the opaque shade (dev-95 Frosted). */
+  --color-background: var(--aux-ground);
+  --color-foreground: var(--aux-text);
+  --color-card: var(--aux-surface-1);
+  --color-card-foreground: var(--aux-text);
+  --color-popover: var(--aux-popover);
+  --color-popover-foreground: var(--aux-popover-text);
+  --color-muted: var(--aux-muted);
+  --color-muted-foreground: var(--aux-muted-text);
+  --color-secondary: var(--aux-secondary);
+  --color-secondary-foreground: var(--aux-secondary-text);
+  --color-accent: var(--aux-accent);
+  --color-accent-foreground: var(--aux-accent-text);
+  --color-primary: var(--aux-primary);
+  --color-primary-foreground: var(--aux-primary-text);
+  --color-border: var(--aux-border);
+  --color-input: var(--aux-border-input);
+  --color-ring: var(--aux-ring);
+  --color-destructive: var(--aux-destructive);
+  --color-sidebar: color-mix(in oklab, var(--aux-ground) 50%, transparent);
+  --color-sidebar-foreground: var(--aux-text);
+  --radius-sm: var(--aux-radius-sm);
+  --radius-md: var(--aux-radius-md);
+  --radius-lg: var(--aux-radius-lg);
+  --radius-xl: var(--aux-radius-xl);
+  --font-sans: var(--aux-font);
+  --font-mono: var(--aux-font-mono);
+}
+
+/* See THIRD_PARTY.md for applicable source credits. */
+
+.chat-markdown {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+  /* The reader's choice in Settings › Appearance (chat-width.ts), set on the chat's frame. */
+  line-height: var(--aux-chat-line-height);
+  overflow-wrap: break-word;
+}
+
+.chat-markdown > :first-child {
+  margin-top: 0;
+}
+
+.chat-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-markdown--document {
+  color: var(--aux-document-text);
+  line-height: 24px;
+}
+
+.chat-markdown.chat-markdown--document [data-streamdown='link'] {
+  color: var(--aux-text);
+  font-weight: var(--aux-weight-semibold);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.chat-markdown:not(.chat-markdown--document) :is(p, [data-streamdown='paragraph']) {
+  margin: 0 0 12px;
+}
+
+/* Headings: sized by level, set apart by weight and space; the deepest ones muted. A heading's own bottom margin is the
+   gap to what follows it. */
+.chat-markdown:not(.chat-markdown--document) :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--aux-text);
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+
+.chat-markdown:not(.chat-markdown--document) h1 {
+  margin: 28px 0 12px;
+  font-size: 17px;
+  font-weight: var(--aux-weight-semibold);
+}
+
+.chat-markdown:not(.chat-markdown--document) h2 {
+  margin: 24px 0 10px;
+  font-size: 15px;
+  font-weight: var(--aux-weight-semibold);
+}
+
+.chat-markdown:not(.chat-markdown--document) h3 {
+  margin: 20px 0 8px;
+  font-size: 14px;
+  font-weight: var(--aux-weight-semibold);
+}
+
+.chat-markdown:not(.chat-markdown--document) :is(h4, h5, h6) {
+  margin: 20px 0 8px;
+  color: var(--aux-muted-text);
+  font-size: 14px;
+  font-weight: var(--aux-weight-medium);
+}
+
+.chat-markdown:not(.chat-markdown--document) :is(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: 0;
+}
+
+.chat-markdown--document h1 {
+  font-size: 30px;
+  line-height: 36px;
+}
+
+.chat-markdown :is(strong, b, [data-streamdown='strong']) {
+  color: var(--aux-text);
+  font-weight: var(--aux-weight-semibold);
+}
+
+.chat-markdown {
+  --aux-chat-link: light-dark(#1d5ae6, #7cb8ff);
+  --aux-chat-path: light-dark(#6a32d8, #c3a6ff);
+  --aux-chat-chip-sheen: linear-gradient(light-dark(rgb(255 255 255 / 30%), rgb(255 255 255 / 4%)), transparent 60%);
+  --aux-chat-chip-edge: inset 0 0.5px 0 light-dark(rgb(255 255 255 / 70%), rgb(255 255 255 / 9%));
+}
+
+.chat-markdown [data-streamdown='link'] {
+  color: var(--aux-chat-link);
+  font-weight: inherit;
+  text-decoration: underline solid color-mix(in oklab, var(--aux-chat-link) 35%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  transition: text-decoration-color var(--aux-duration) var(--aux-ease);
+}
+
+.chat-markdown [data-streamdown='link']:hover {
+  text-decoration-color: currentColor;
+}
+
+/* A link to a file on this Mac is in the path's violet, as a path in the answer is: it opens there, not on the web. */
+.chat-markdown [data-streamdown='link'][data-file] {
+  --aux-chat-link: var(--aux-chat-path);
+}
+
+/* A link still being written has no address yet: nothing to press. */
+.chat-markdown [data-streamdown='link'][data-incomplete] {
+  cursor: text;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='link']:not([data-file], [data-incomplete], [data-footnote-ref], [data-footnote-backref])::before {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-inline-end: 4px;
+  background: currentColor;
+  vertical-align: -2px;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20'/%3E%3Cpath d='M2 12h20'/%3E%3C/svg%3E") center / contain no-repeat;
+  content: '';
+}
+
+/* A picture the reply holds (a `data:` address): never wider than the column or taller than 480, at its own shape. */
+.chat-markdown img {
+  max-width: 100%;
+  max-height: 480px;
+  height: auto;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+}
+
+/* Lists: the browser's own markers, muted, hung 32 in; an item 8 below the last. */
+.chat-markdown:not(.chat-markdown--document) :is([data-streamdown='unordered-list'], [data-streamdown='ordered-list']) {
+  margin: 8px 0 12px;
+  padding-inline-start: 32px;
+  list-style-position: outside;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='unordered-list'] {
+  list-style-type: disc;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='ordered-list'] {
+  list-style-type: decimal;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='list-item'] {
+  margin-bottom: 8px;
+  padding-block: 0;
+}
+
+/* An item of more than one paragraph keeps them apart, 8 between (Streamdown sets them inline, so they ran together);
+   the last leaves no gap of its own under the item. */
+.chat-markdown [data-streamdown='list-item'] > p {
+  display: block;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='list-item'] > p {
+  margin: 0 0 8px;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='list-item'] > p:last-child {
+  margin-bottom: 0;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='list-item'] :is([data-streamdown='unordered-list'], [data-streamdown='ordered-list']) {
+  margin: 4px 0;
+  padding-inline-start: 16px;
+}
+
+.chat-markdown ::marker {
+  color: var(--aux-muted-text);
+}
+
+.chat-markdown--document [data-streamdown='unordered-list'] {
+  padding-inline-start: 14px;
+  list-style: '•  ';
+}
+
+.chat-markdown--document [data-streamdown='ordered-list'] {
+  padding-inline-start: 12px;
+}
+
+/* A quote: a hairline at its start and the muted ink. */
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='blockquote'] {
+  margin: 16px 0;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--aux-border);
+  color: var(--aux-muted-text);
+  font-style: normal;
+}
+
+/* A rule is space, not a line. */
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='horizontal-rule'] {
+  height: 0;
+  margin: 28px 0;
+  border: 0;
+}
+
+/* Inline code: JetBrains Mono at 13, a faint wash of the text colour. A path is the code face in violet on a violet
+   wash, so a file reads as a file and never as a link. */
+.chat-markdown [data-streamdown='inline-code'] {
+  padding: 1px 5px;
+  border-radius: calc(5px * var(--aux-corner-extent));
+  background: var(--aux-chat-chip-sheen), color-mix(in oklab, var(--aux-text) 8%, transparent);
+  box-shadow: var(--aux-chat-chip-edge);
+  color: var(--aux-text);
+  font-family: var(--aux-font-mono);
+  font-size: 0.93em;
+  font-weight: var(--aux-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.chat-markdown [data-streamdown='inline-code'][data-inline-code-kind='path'] {
+  background: var(--aux-chat-chip-sheen), color-mix(in oklab, var(--aux-chat-path) 13%, transparent);
+  box-shadow: var(--aux-chat-chip-edge);
+  color: var(--aux-chat-path);
+}
+
+/* With ⌘ held, a path the chat can open reads as a link under the pointer, as a terminal's ⌘-clickable path does. */
+:root[data-command-held] .chat-markdown [data-inline-code-kind='path'][data-opens]:hover {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* A web address written as code still reads as an address: Aux blue in the code face, no wash. */
+.chat-markdown [data-streamdown='inline-code'][data-inline-code-kind='url'] {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--aux-chat-link);
+}
+
+.chat-markdown a [data-streamdown='inline-code'] {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+}
+
+.chat-markdown [data-sd-animate] {
+  animation-duration: 140ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-markdown [data-sd-animate],
+  .chat-markdown [data-sd-animate-marker]::marker {
+    animation: none;
+  }
+}
+
+/* Give arriving code the same padding as settled code. Links and URLs have no chip in either state. */
+.chat-markdown [data-streamdown='inline-code']:not(a *, [data-inline-code-kind='url']):has(> [data-sd-animate]) {
+  padding-inline: 0;
+  background: none;
+  box-shadow: none;
+
+  & > [data-sd-animate] {
+    background: color-mix(in oklab, var(--aux-text) 8%, transparent);
+    box-decoration-break: clone;
+  }
+
+  &[data-inline-code-kind='path'] > [data-sd-animate] {
+    background: color-mix(in oklab, var(--aux-chat-path) 13%, transparent);
+  }
+
+  & > [data-sd-animate]:first-child {
+    padding-inline-start: 5px;
+    border-start-start-radius: calc(5px * var(--aux-corner-extent));
+    border-end-start-radius: calc(5px * var(--aux-corner-extent));
+  }
+
+  & > [data-sd-animate]:last-child {
+    padding-inline-end: 5px;
+    border-start-end-radius: calc(5px * var(--aux-corner-extent));
+    border-end-end-radius: calc(5px * var(--aux-corner-extent));
+  }
+}
+
+/* Tables: a raised body in a muted frame that also holds the header, 13 on 16 with even figures, one hairline between
+   rows. */
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='table-wrapper'] {
+  margin: 16px 0;
+  padding: 2px;
+  border: 0;
+  border-radius: calc(8px * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-text) 4%, transparent);
+  box-shadow: inset 0 0 0 var(--aux-hairline) var(--aux-border);
+}
+
+/* The table's copy, download and full view wait in its top end corner, shown on hover or keyboard focus, as a code
+   block's do. */
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='table-wrapper'] {
+  position: relative;
+  gap: 0;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='table-wrapper'] > :first-child:not(table, [data-streamdown='table']) {
+  position: absolute;
+  z-index: 1;
+  top: 5px;
+  inset-inline-end: 6px;
+  padding: 1px 2px;
+  border-radius: calc(4px * var(--aux-corner-extent));
+  background: var(--aux-ground);
+  transition: opacity 150ms var(--aux-ease);
+}
+
+@media (hover: hover) {
+  .chat-markdown:not(.chat-markdown--document) [data-streamdown='table-wrapper'] > :first-child:not(table, [data-streamdown='table']) {
+    opacity: 0;
+  }
+
+  .chat-markdown:not(.chat-markdown--document) [data-streamdown='table-wrapper']:hover > :first-child,
+  .chat-markdown:not(.chat-markdown--document) [data-streamdown='table-wrapper'] > :first-child:focus-within {
+    opacity: 1;
+  }
+}
+
+.chat-markdown--document [data-streamdown='table-wrapper'] {
+  border-radius: calc(var(--aux-radius-xl) * var(--aux-corner-extent));
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='table'] {
+  width: 100%;
+  font-size: 13px;
+  line-height: 19px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='table-body'] {
+  background: var(--aux-ground);
+}
+
+.chat-markdown [data-streamdown='table-cell'],
+.chat-markdown [data-streamdown='table-header-cell'] {
+  min-width: 32px;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='table-header-cell'] {
+  padding: 8px 12px;
+  min-width: 14ch;
+  text-wrap: balance;
+  color: var(--aux-muted-text);
+  font-weight: var(--aux-weight-medium);
+  text-align: start;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='table-cell'] {
+  padding: 9px 12px;
+  text-align: start;
+  vertical-align: top;
+}
+
+.chat-markdown [data-streamdown='table-cell'][align='right'],
+.chat-markdown [data-streamdown='table-header-cell'][align='right'] {
+  text-align: right;
+}
+
+.chat-markdown--document [data-streamdown='table-cell'],
+.chat-markdown--document [data-streamdown='table-header-cell'] {
+  padding-inline: 12px;
+}
+
+.chat-markdown--document [data-streamdown='table-cell']:first-child,
+.chat-markdown--document [data-streamdown='table-header-cell']:first-child {
+  padding-inline-start: 0;
+}
+
+.chat-markdown [data-streamdown='table-row'] {
+  border-color: color-mix(in oklab, var(--aux-border) 60%, transparent);
+}
+
+/* Code blocks: one bordered frame, 13 on 20 in JetBrains Mono, 12 round the code. No header: the language is the code's
+   own business, and copy and download wait in the top end corner, shown on hover or keyboard focus over a fade of the
+   block's own fill, so the code under them softens instead of being cut. */
+.chat-markdown [data-streamdown='code-block'] {
+  position: relative;
+  gap: 0;
+  margin: 12px 0 20px;
+  padding: 0;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: calc(6px * var(--aux-corner-extent));
+  background: var(--aux-code-fill);
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='code-block-header'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+}
+
+.chat-markdown [data-streamdown='code-block'] > :has(> [data-streamdown='code-block-actions']) {
+  inset-block-start: 4px;
+  right: auto;
+  inset-inline-end: 4px;
+  z-index: 1;
+}
+
+.chat-markdown [data-streamdown='code-block-actions'] {
+  position: relative;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  backdrop-filter: none;
+  transition: opacity 150ms var(--aux-ease);
+}
+
+@media (hover: hover) {
+  .chat-markdown:not(.chat-markdown--document) [data-streamdown='code-block-actions'] {
+    opacity: 0;
+  }
+
+  .chat-markdown [data-streamdown='code-block']:hover [data-streamdown='code-block-actions'],
+  .chat-markdown [data-streamdown='code-block-actions']:focus-within {
+    opacity: 1;
+  }
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='code-block-actions']::before {
+  position: absolute;
+  z-index: -1;
+  inset: -3px -3px -8px -24px;
+  background: var(--aux-code-fill);
+  mask-image: linear-gradient(to right, transparent, #000 24px), linear-gradient(#000 calc(100% - 8px), transparent);
+  mask-composite: intersect;
+  pointer-events: none;
+  content: '';
+}
+
+.chat-markdown [data-streamdown='code-block-body'] {
+  min-width: 0;
+  padding: 12px;
+  border: 0;
+  background: none;
+  scrollbar-width: none;
+}
+
+.chat-markdown [data-streamdown='code-block-body'] :is(pre, code) {
+  font-family: var(--aux-font-mono);
+}
+
+.chat-markdown:not(.chat-markdown--document) [data-streamdown='code-block-body'] code > span {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.chat-markdown--wrap [data-streamdown='code-block-body'] pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-markdown--wrap [data-streamdown='code-block-body'] code > span[class*='counter-increment'] {
+  position: relative;
+  padding-inline-start: 3em;
+}
+
+.chat-markdown--wrap [data-streamdown='code-block-body'] code > span[class*='counter-increment']::before {
+  position: absolute;
+  inset-inline-start: 0;
+}
+
+.chat-markdown [data-streamdown='code-block-download-button'],
+.chat-markdown [data-streamdown='code-block-copy-button'] {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  color: var(--aux-muted-text);
+}
+
+.chat-markdown [data-streamdown='code-block-download-button']:hover,
+.chat-markdown [data-streamdown='code-block-copy-button']:hover {
+  background: var(--aux-muted);
+  color: var(--aux-text);
+}
+
+.chat-markdown [data-streamdown='code-block-download-button'] svg,
+.chat-markdown [data-streamdown='code-block-copy-button'] svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* A highlighted token's colour: Streamdown names it in --sdm-c and the dark theme's in --shiki-dark (its own
+   classes for them are Tailwind's, which Aux does not compile). */
+.chat-markdown [data-streamdown='code-block-body'] code > span > span {
+  color: light-dark(var(--sdm-c, currentColor), var(--shiki-dark, var(--sdm-c, currentColor)));
+}
+
+.chat-markdown--document [data-streamdown='code-block'] {
+  padding: 0;
+}
+
+.chat-markdown--document [data-streamdown='code-block-header'] {
+  height: auto;
+  padding: 8px 12px;
+}
+
+.chat-markdown--document [data-streamdown='code-block-body'] {
+  padding: 5px 10px 10px 8px;
+  border: 0;
+  background: none;
+}
+
+.chat-markdown--document [data-streamdown='code-block-body'] code > span {
+  font-size: 12px;
+  line-height: 17.5px;
+}
+
+/* ---- Static HTML islands, Worker Shiki code blocks, KaTeX math, Pele Mermaid SVG, Footnotes */
+
+.chat-markdown__island {
+  min-width: 0;
+}
+
+.chat-markdown > .chat-markdown__island:first-child > :first-child {
+  margin-top: 0;
+}
+
+.chat-markdown > .chat-markdown__island:last-child > :last-child {
+  margin-bottom: 0;
+}
+
+/* Worker-highlighted code blocks share the exact frame, hover action fade, and line-number rhythm. */
+.chat-code-actions-wrap {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  z-index: 1;
+}
+
+.chat-markdown [data-streamdown='code-block-actions'] {
+  display: inline-flex;
+  align-items: center;
+}
+
+.chat-markdown [data-streamdown='code-block-body'] pre {
+  margin: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.chat-code-line {
+  display: block;
+  min-height: 20px;
+}
+
+.chat-code--numbered {
+  counter-reset: aux-code-line;
+}
+
+.chat-code-line--numbered {
+  counter-increment: aux-code-line;
+}
+
+.chat-code-line--numbered::before {
+  display: inline-block;
+  width: 2.25em;
+  margin-inline-end: 12px;
+  color: var(--aux-muted-text);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  opacity: 0.65;
+  user-select: none;
+  content: counter(aux-code-line);
+}
+
+.chat-markdown--document .chat-code-line {
+  min-height: 17.5px;
+}
+
+.chat-markdown--wrap .chat-code-line--numbered {
+  position: relative;
+  padding-inline-start: 3em;
+}
+
+.chat-markdown--wrap .chat-code-line--numbered::before {
+  position: absolute;
+  inset-inline-start: 0;
+}
+
+/* KaTeX math (inline & display) matching Aux typography and calm horizontal scroll on wide equations. */
+.chat-math {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.chat-math-block {
+  margin: 14px 0;
+  padding: 6px 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  text-align: center;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.chat-math-block .katex-display {
+  margin: 0;
+}
+
+.chat-markdown .katex {
+  color: var(--aux-text);
+  font-size: 1.04em;
+}
+
+.chat-math__fallback {
+  font-family: var(--aux-font-mono);
+  font-size: 0.92em;
+  color: var(--aux-muted-text);
+}
+
+/* Zoomable Mermaid SVG diagrams (pele/lazy) mapped to Aux Light/Dark/Space tokens. */
+.chat-mermaid {
+  margin: 14px 0 20px;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: calc(8px * var(--aux-corner-extent));
+  background: var(--aux-code-fill);
+  overflow: hidden;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.chat-mermaid__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding-inline: 10px 6px;
+  border-bottom: var(--aux-hairline) solid var(--aux-border);
+  background: color-mix(in oklab, var(--aux-text) 3%, transparent);
+}
+
+.chat-mermaid__kind {
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 12px / 1 var(--aux-font);
+  text-transform: capitalize;
+}
+
+.chat-mermaid__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.chat-mermaid__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding-inline: 5px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-muted-text);
+  font: 12px / 1 var(--aux-font);
+  cursor: pointer;
+}
+
+.chat-mermaid__btn:hover {
+  background: var(--aux-muted);
+  color: var(--aux-text);
+}
+
+.chat-mermaid__btn[aria-pressed='true'] {
+  background: var(--aux-secondary);
+  color: var(--aux-text);
+}
+
+.chat-mermaid__btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.chat-mermaid__btn:focus-visible {
+  outline: 2px solid var(--aux-ring);
+  outline-offset: -2px;
+}
+
+.chat-mermaid__zoom {
+  min-width: 40px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-mermaid__viewport {
+  max-height: 460px;
+  padding: 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.chat-mermaid__canvas {
+  display: flex;
+  justify-content: center;
+  transform-origin: top left;
+  transition: transform 140ms var(--aux-ease);
+}
+
+.chat-mermaid__canvas svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.chat-mermaid__source {
+  margin: 0;
+  padding: 12px;
+  overflow-x: auto;
+  color: var(--aux-text);
+  font: 13px / 20px var(--aux-font-mono);
+}
+
+.chat-mermaid__loading {
+  padding: 16px 12px;
+  color: var(--aux-muted-text);
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-mermaid__canvas {
+    transition: none;
+  }
+}
+
+/* Extracted footnotes section (keeps block memoization alive for the body above). */
+.chat-footnotes {
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: var(--aux-hairline) solid var(--aux-border);
+  color: var(--aux-muted-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.chat-footnotes__list {
+  margin: 0;
+  padding-inline-start: 20px;
+}
+
+.chat-footnotes__item {
+  margin-bottom: 6px;
+}
+
+.chat-footnotes__body,
+.chat-footnotes__body > div,
+.chat-footnotes__body p {
+  display: inline;
+  margin: 0;
+}
+
+.chat-markdown a[data-footnote-ref] {
+  color: var(--aux-chat-link);
+  text-decoration: none;
+  font-weight: var(--aux-weight-medium);
+}
+
+.chat-markdown a[data-footnote-ref]:hover {
+  text-decoration: underline;
+}
+
+.chat-footnotes__backref {
+  margin-inline-start: 6px;
+  color: var(--aux-chat-link);
+  text-decoration: none;
+}
+
+.chat-footnotes__backref:hover {
+  text-decoration: underline;
+}

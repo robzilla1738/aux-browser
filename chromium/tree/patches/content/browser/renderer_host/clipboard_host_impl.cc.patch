@@ -1,0 +1,52 @@
+diff --git a/content/browser/renderer_host/clipboard_host_impl.cc b/content/browser/renderer_host/clipboard_host_impl.cc
+index 9cb3e7367a1060136e072dec9d82e865f3f8f3af..c34488528921663beef7137fde768ab2974d193d 100644
+--- a/content/browser/renderer_host/clipboard_host_impl.cc
++++ b/content/browser/renderer_host/clipboard_host_impl.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "content/browser/renderer_host/clipboard_host_impl.h"
+ 
++#include "base/no_destructor.h"
++#include "content/public/browser/aux_clipboard_binder.h"
++
+ #include <algorithm>
+ #include <memory>
+ #include <set>
+@@ -91,7 +94,10 @@ class FrameClipboardContext : public ClipboardHostImpl::Context {
+     return GetContentClient()->browser()->IsClipboardPasteAllowed(
+         &*render_frame_host_);
+   }
+-  bool CanWrite() override { return true; }
++  bool CanWrite() override {
++    return GetContentClient()->browser()->IsClipboardWriteAllowed(
++        &*render_frame_host_);
++  }
+ 
+   BrowserContext* GetBrowserContext() override {
+     return GetUserBrowserContext(*render_frame_host_);
+@@ -365,10 +371,25 @@ ClipboardHostImpl::ClipboardHostImpl(ServiceWorkerHost& service_worker_host)
+     : ClipboardHostImpl(std::make_unique<ServiceWorkerClipboardContext>(
+           service_worker_host)) {}
+ 
++namespace {
++AuxClipboardBinder& GetAuxClipboardBinder() {
++  static base::NoDestructor<AuxClipboardBinder> binder;
++  return *binder;
++}
++}  // namespace
++
++void SetAuxClipboardBinder(AuxClipboardBinder binder) {
++  GetAuxClipboardBinder() = std::move(binder);
++}
++
+ void ClipboardHostImpl::Create(
+     RenderFrameHost* render_frame_host,
+     mojo::PendingReceiver<blink::mojom::ClipboardHost> receiver) {
+   CHECK(render_frame_host);
++  if (const AuxClipboardBinder& binder = GetAuxClipboardBinder();
++      binder && binder.Run(render_frame_host, receiver)) {
++    return;
++  }
+   // The object is bound to the lifetime of |render_frame_host| and the mojo
+   // connection. See DocumentService for details.
+   base::MakeSelfDeleting<ClipboardHostDocumentHelper>(*render_frame_host,

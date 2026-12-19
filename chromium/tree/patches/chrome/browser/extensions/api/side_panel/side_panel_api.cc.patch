@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome/browser/extensions/api/side_panel/side_panel_api.cc
+index 99e9cc39ad41e6cd7e85d8dc5340500628f7df86..1d8bfa3763eef4e608c2f3076f888df6ef53fac2 100644
+--- a/chrome/browser/extensions/api/side_panel/side_panel_api.cc
++++ b/chrome/browser/extensions/api/side_panel/side_panel_api.cc
+@@ -8,10 +8,14 @@
+ 
+ #include "base/types/expected.h"
+ #include "base/values.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/common/extensions/api/side_panel.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "extensions/browser/extension_util.h"
++#endif
+ 
+ namespace extensions {
+ 
+@@ -72,8 +76,14 @@ ExtensionFunction::ResponseAction SidePanelOpenFunction::RunFunction() {
+   // Only available to extensions.
+   EXTENSION_FUNCTION_VALIDATE(extension());
+ 
+-  // `sidePanel.open()` requires a user gesture.
+-  if (!user_gesture()) {
++  // `sidePanel.open()` requires a user gesture, except for Aux's built-in
++  // trusted Agent extension when opening its docked sidebar from native
++  // triggers, shortcuts, or the Command Bar.
++  if (!user_gesture()
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      && !util::IsTrustedAuxAgentExtension(extension())
++#endif
++  ) {
+     return RespondNow(
+         Error("`sidePanel.open()` may only be called in "
+               "response to a user gesture."));

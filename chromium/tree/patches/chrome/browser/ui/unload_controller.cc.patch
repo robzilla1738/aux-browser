@@ -1,0 +1,133 @@
+diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
+index e359e9cc62b7ed934bb44b4c7fe7aeec0b799e12..6cefd33a30ab075c6688499fdd706b25160c6534 100644
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -4,6 +4,14 @@
+ 
+ #include "chrome/browser/ui/unload_controller.h"
+ 
++#include "chrome/browser/aux/aux_network_warmth.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_preview/aux_preview_ingress.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#endif
++
+ #include <algorithm>
+ 
+ #include "base/functional/bind.h"
+@@ -11,6 +19,7 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "chrome/browser/actor/actor_tab_close_skip_beforeunload_user_data.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/download/download_core_service.h"
+ #include "chrome/browser/download/download_core_service_factory.h"
+@@ -20,6 +29,11 @@
+ #include "chrome/browser/sessions/session_service_lookup.h"
+ #include "chrome/browser/sessions/tab_restore_service_factory.h"
+ #include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_profile_switch_session_rebuild.h"
++#endif
++#include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_live_tab_context.h"
+ #include "chrome/browser/ui/browser_manager_service.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+@@ -171,6 +185,17 @@ bool UnloadController::HandleBeforeClose() {
+ }
+ 
+ void UnloadController::OnWindowClosing() {
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An empty tab strip during a profile transfer is temporary. Wait
++  // until the transfer or rollback releases the close suppression.
++  if (BrowserInitState::From(browser_)) {
++    auto* browser = static_cast<Browser*>(browser_.get());
++    if (browser->aux_profile_switch_in_progress_ ||
++        browser->aux_profile_switch_suppress_empty_) {
++      return;
++    }
++  }
++#endif
+   // There may be situations where async tasks, such as
+   // UnloadController::ProcessPendingTabs, may call into OnWindowClosing() after
+   // deletion has already been scheduled and closed notifications have been
+@@ -184,6 +209,10 @@ void UnloadController::OnWindowClosing() {
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::ProfileSwitchSessionRebuild::FlushPendingBeforeClose();
++#endif
++  aux::AuxNetworkWarmthService::RecordForProfile(browser_->GetProfile());
+   // Don't use GetForProfileIfExisting here, we want to force creation of the
+   // session service so that user can restore what was open.
+   SessionServiceBase* service =
+@@ -316,6 +345,12 @@ bool UnloadController::CanCloseContents(content::WebContents* contents) const {
+       return false;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (!aux::preview::AllowCloseContents(contents)) {
++    return false;
++  }
++#endif
++
+   if (!web_app::IsTabClosable(
+           browser_->tab_strip_model(),
+           browser_->tab_strip_model()->GetIndexOfWebContents(contents))) {
+@@ -435,6 +470,12 @@ bool UnloadController::RunUnloadEventsHelper(content::WebContents* contents) {
+ 
+ bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
+                                          bool proceed) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (!proceed) {
++    if (auto* owner = aux::AuxOrganizationWindowController::FromBrowser(browser_))
++      owner->CancelManualUnload(contents);
++  }
++#endif
+   if (!proceed) {
+     DevToolsWindow::OnPageCloseCanceled(contents);
+ 
+@@ -686,6 +727,19 @@ void UnloadController::OnTabStripModelChanged(
+ }
+ 
+ void UnloadController::TabStripEmpty() {
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Detaching the last tab during an in-place profile transfer is not a
++  // browser close. Match OnWindowClosing() and the Browser's empty-strip
++  // suppression for the visible window and both genuine cache windows.
++  // In particular, do not poison their future close/switch admission state.
++  if (BrowserInitState::From(browser_)) {
++    auto* browser = static_cast<Browser*>(browser_.get());
++    if (browser->aux_profile_switch_in_progress_ ||
++        browser->aux_profile_switch_suppress_empty_) {
++      return;
++    }
++  }
++#endif
+   // Set state_ here, so that extensions, etc, do not attempt to add tabs to the
+   // browser before it closes.
+   if (state_ == State::kIdle) {
+@@ -1206,6 +1260,18 @@ void UnloadController::NotifyWindowCloseCancelled(
+ }
+ 
+ void UnloadController::OnWindowCloseComplete() {
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Once the user closes a window and its tabs have settled, close
++  // the cached workspaces owned by that window. Cache windows skip
++  // this step to avoid recursive close requests.
++  if (!is_delete_scheduled_) {
++    if (const auto* state = BrowserInitState::From(browser_);
++        state && !state->is_aux_profile_switch_cache() &&
++        browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++      static_cast<Browser*>(browser_.get())->CloseAuxProfileSwitchWorkspaces();
++    }
++  }
++#endif
+   // If there are no tabs, then a task will be scheduled (by views) to delete
+   // this Browser.
+   is_delete_scheduled_ = true;

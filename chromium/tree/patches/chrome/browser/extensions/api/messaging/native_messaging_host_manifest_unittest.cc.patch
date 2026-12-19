@@ -1,0 +1,107 @@
+diff --git a/chrome/browser/extensions/api/messaging/native_messaging_host_manifest_unittest.cc b/chrome/browser/extensions/api/messaging/native_messaging_host_manifest_unittest.cc
+index 809c379c096002d00226c54290a3fcd14f2009da..4ba951d53dee8ecc7351ee2de6f9aef2b69275b2 100644
+--- a/chrome/browser/extensions/api/messaging/native_messaging_host_manifest_unittest.cc
++++ b/chrome/browser/extensions/api/messaging/native_messaging_host_manifest_unittest.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/extensions/api/messaging/native_messaging_host_manifest.h"
+ 
++#include "base/base_paths.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
+@@ -11,8 +12,12 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/test/scoped_feature_list.h"
++#include "base/test/scoped_path_override.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/extensions/api/messaging/launch_context.h"
+ #include "chrome/common/chrome_features.h"
++#include "chrome/common/chrome_paths.h"
+ #include "extensions/common/url_pattern_set.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "url/gurl.h"
+@@ -203,4 +208,81 @@ TEST_F(NativeMessagingHostManifestTest, MatchAllOrigin) {
+   EXPECT_FALSE(error_message.empty());
+ }
+ 
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++TEST_F(NativeMessagingHostManifestTest,
++       FindManifestDiscoversChromiumFamilyHostsAndRespectsPriority) {
++  base::ScopedTempDir aux_user_dir;
++  base::ScopedTempDir aux_sys_dir;
++  base::ScopedTempDir app_data_dir;
++  ASSERT_TRUE(aux_user_dir.CreateUniqueTempDir());
++  ASSERT_TRUE(aux_sys_dir.CreateUniqueTempDir());
++  ASSERT_TRUE(app_data_dir.CreateUniqueTempDir());
++
++  base::ScopedPathOverride aux_user_override(
++      chrome::DIR_USER_NATIVE_MESSAGING, aux_user_dir.GetPath(), true, false);
++  base::ScopedPathOverride aux_sys_override(
++      chrome::DIR_NATIVE_MESSAGING, aux_sys_dir.GetPath(), true, false);
++  base::ScopedPathOverride app_data_override(
++      base::DIR_APP_DATA, app_data_dir.GetPath(), true, false);
++
++  const base::FilePath brave_dir =
++      app_data_dir.GetPath().AppendASCII("BraveSoftware/Brave-Browser/NativeMessagingHosts");
++  ASSERT_TRUE(base::CreateDirectory(brave_dir));
++  const base::FilePath brave_manifest = brave_dir.AppendASCII("com.8bit.bitwarden.json");
++  ASSERT_TRUE(base::WriteFile(brave_manifest, "{}"));
++
++  std::string error;
++  EXPECT_EQ(LaunchContext::FindManifestForTesting(
++                "com.8bit.bitwarden", /*allow_user_level_hosts=*/true, error),
++            brave_manifest);
++  EXPECT_TRUE(error.empty());
++
++  // User-level fallbacks must be skipped when user-level hosts are disallowed.
++  error.clear();
++  EXPECT_TRUE(LaunchContext::FindManifestForTesting(
++                  "com.8bit.bitwarden", /*allow_user_level_hosts=*/false, error)
++                  .empty());
++  EXPECT_FALSE(error.empty());
++
++  // Chromium takes precedence over Brave, and Chrome over Chromium.
++  const base::FilePath chromium_dir =
++      app_data_dir.GetPath().AppendASCII("Chromium/NativeMessagingHosts");
++  ASSERT_TRUE(base::CreateDirectory(chromium_dir));
++  const base::FilePath chromium_manifest =
++      chromium_dir.AppendASCII("com.8bit.bitwarden.json");
++  ASSERT_TRUE(base::WriteFile(chromium_manifest, "{}"));
++  error.clear();
++  EXPECT_EQ(LaunchContext::FindManifestForTesting(
++                "com.8bit.bitwarden", /*allow_user_level_hosts=*/true, error),
++            chromium_manifest);
++
++  const base::FilePath chrome_dir =
++      app_data_dir.GetPath().AppendASCII("Google/Chrome/NativeMessagingHosts");
++  ASSERT_TRUE(base::CreateDirectory(chrome_dir));
++  const base::FilePath chrome_manifest =
++      chrome_dir.AppendASCII("com.8bit.bitwarden.json");
++  ASSERT_TRUE(base::WriteFile(chrome_manifest, "{}"));
++  error.clear();
++  EXPECT_EQ(LaunchContext::FindManifestForTesting(
++                "com.8bit.bitwarden", /*allow_user_level_hosts=*/true, error),
++            chrome_manifest);
++
++  // Aux's own manifest takes precedence over all Chromium-family fallbacks.
++  const base::FilePath aux_manifest =
++      aux_user_dir.GetPath().AppendASCII("com.8bit.bitwarden.json");
++  ASSERT_TRUE(base::WriteFile(aux_manifest, "{}"));
++  error.clear();
++  EXPECT_EQ(LaunchContext::FindManifestForTesting(
++                "com.8bit.bitwarden", /*allow_user_level_hosts=*/true, error),
++            aux_manifest);
++
++  // Path-traversal host names must never match fallback directories.
++  error.clear();
++  EXPECT_TRUE(LaunchContext::FindManifestForTesting(
++                  "../Chromium/NativeMessagingHosts/com.8bit.bitwarden",
++                  /*allow_user_level_hosts=*/true, error)
++                  .empty());
++}
++#endif
++
+ }  // namespace extensions

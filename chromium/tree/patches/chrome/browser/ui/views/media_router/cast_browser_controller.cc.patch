@@ -1,0 +1,113 @@
+diff --git a/chrome/browser/ui/views/media_router/cast_browser_controller.cc b/chrome/browser/ui/views/media_router/cast_browser_controller.cc
+index b6df0f48fc304f4e6522610adcc0f941762c960e..a45821d91f7bfa8731f572c40e2ef0a47a5bc510 100644
+--- a/chrome/browser/ui/views/media_router/cast_browser_controller.cc
++++ b/chrome/browser/ui/views/media_router/cast_browser_controller.cc
+@@ -6,6 +6,12 @@
+ 
+ #include <algorithm>
+ 
++#include "base/check_op.h"
++#include "base/functional/bind.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/media_router/media_router_dialog_controller_views.h"
++
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_actions.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -57,18 +63,66 @@ CastBrowserController::~CastBrowserController() {
+   StopObservingMirroringMediaControllerHosts();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool CastBrowserController::CanReleaseForAuxProfileSwitch(
++    BrowserWindowInterface* browser) {
++  if (!browser || !browser->GetProfile()->IsRegularProfile()) {
++    return false;
++  }
++  if (auto* controller = From(browser);
++      controller && controller->aux_profile_callback_depth_) {
++    return false;
++  }
++  auto* model = browser->GetTabStripModel();
++  if (!model) {
++    return false;
++  }
++  for (int index = 0; index < model->count(); ++index) {
++    // Read existing tab-owned state only; never instantiate or close a dialog.
++    auto* dialog = MediaRouterDialogControllerViews::FromWebContents(
++        model->GetWebContentsAt(index));
++    if (dialog && !dialog->CanRelinquishForAuxProfileSwitch()) {
++      return false;
++    }
++  }
++  return true;
++}
++
++base::ScopedClosureRunner CastBrowserController::EnterAuxProfileCallback() {
++  ++aux_profile_callback_depth_;
++  return base::ScopedClosureRunner(base::BindOnce(
++      &CastBrowserController::LeaveAuxProfileCallback,
++      aux_weak_factory_.GetWeakPtr()));
++}
++
++void CastBrowserController::LeaveAuxProfileCallback() {
++  CHECK_GT(aux_profile_callback_depth_, 0u);
++  --aux_profile_callback_depth_;
++}
++#endif
++
++
+ void CastBrowserController::OnIssue(const media_router::Issue& issue) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+   issue_severity_ = issue.info().severity;
+   UpdateIcon();
+ }
+ 
+ void CastBrowserController::OnIssuesCleared() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+   issue_severity_.reset();
+   UpdateIcon();
+ }
+ 
+ void CastBrowserController::OnRoutesUpdated(
+     const std::vector<media_router::MediaRoute>& routes) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+   has_local_route_ =
+       std::ranges::contains(routes, true, &media_router::MediaRoute::is_local);
+   StopObservingMirroringMediaControllerHosts();
+@@ -86,12 +140,18 @@ void CastBrowserController::OnRoutesUpdated(
+ }
+ 
+ void CastBrowserController::OnFreezeInfoChanged() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+   UpdateIcon();
+ }
+ 
+ // TODO(crbug.com/375030079): Move this logic to the profile controller to avoid
+ // recalculating the icon for every browser.
+ void CastBrowserController::UpdateIcon() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+   auto* action_item = static_cast<actions::StatefulImageActionItem*>(
+       actions::ActionManager::Get().FindAction(
+           kActionRouteMedia,
+@@ -181,6 +241,9 @@ ToolbarButton* CastBrowserController::GetToolbarButton() const {
+ }
+ 
+ void CastBrowserController::ToggleDialog() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+   tabs::TabInterface* const tab = browser_->GetActiveTabInterface();
+   if (!tab || !tab->GetContents()) {
+     return;

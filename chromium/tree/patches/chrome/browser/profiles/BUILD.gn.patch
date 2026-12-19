@@ -1,0 +1,63 @@
+diff --git a/chrome/browser/profiles/BUILD.gn b/chrome/browser/profiles/BUILD.gn
+index b4ba2767a973db62482bdae5c46f6767d24df25b..daa520d9c6678a44e24b3952c014599cac8f1928 100644
+--- a/chrome/browser/profiles/BUILD.gn
++++ b/chrome/browser/profiles/BUILD.gn
+@@ -2,6 +2,7 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
++import("//chrome/browser/buildflags.gni")
+ import("//chrome/common/features.gni")
+ import("//chrome/common/request_header_integrity/buildflags.gni")
+ import("//components/captive_portal/core/features.gni")
+@@ -160,6 +161,11 @@ source_set("misc") {
+     "//ui/base",
+   ]
+ 
++  if (enable_aux_browser) {
++    # Interface only; initializer implementation stays in the existing full UI.
++    deps += [ "//chrome/browser/aux:profile_gate" ]
++  }
++
+   if (is_android) {
+     sources += [
+       "android/profile_manager_utils.cc",
+@@ -439,6 +445,7 @@ source_set("profile") {
+   deps = [
+     "//build:chromeos_buildflags",
+     "//chrome/browser:after_startup_task_utils",
++    "//chrome/browser:buildflags",
+     "//chrome/browser/browsing_data:constants",
+     "//chrome/common:buildflags",
+     "//chrome/common:constants",
+@@ -477,6 +484,13 @@ source_set("profile_manager") {
+     "profile_shortcut_manager.h",
+   ]
+ 
++  if (enable_aux_browser && is_mac) {
++    sources += [
++      "aux_async_profile_creation_admission.cc",
++      "aux_async_profile_creation_admission.h",
++    ]
++  }
++
+   deps = [
+     ":profile",
+     "//base",
+@@ -741,7 +755,15 @@ source_set("profiles_extra_parts") {
+ source_set("profiles_extra_parts_impl") {
+   sources = [ "chrome_browser_main_extra_parts_profiles.cc" ]
+ 
+-  deps = [
++  if (enable_aux_browser) {
++    deps = [ "//chrome/browser/aux:account_profile_updater",
++             "//chrome/browser/aux:shared_browser_settings",
++             "//chrome/browser:buildflags" ]
++  } else {
++    deps = []
++  }
++
++  deps += [
+     ":misc",
+     ":profile_manager",
+     ":profile_util",

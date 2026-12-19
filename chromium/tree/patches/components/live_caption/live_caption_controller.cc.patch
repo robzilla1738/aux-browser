@@ -1,0 +1,45 @@
+diff --git a/components/live_caption/live_caption_controller.cc b/components/live_caption/live_caption_controller.cc
+index ccc59d75cea1bb48808c33d9f335ec0a380c8b74..3e7f02267ee94d79e20ccea8a13f7e6ab0a23e86 100644
+--- a/components/live_caption/live_caption_controller.cc
++++ b/components/live_caption/live_caption_controller.cc
+@@ -22,6 +22,7 @@
+ #include "components/prefs/pref_change_registrar.h"
+ #include "components/soda/constants.h"
+ #include "components/soda/soda_installer.h"
++#include "components/soda/soda_util.h"
+ #include "components/sync_preferences/pref_service_syncable.h"
+ #include "media/base/media_switches.h"
+ 
+@@ -124,8 +125,10 @@ void LiveCaptionController::OnFirstListenerAdded() {
+ 
+   MaybeSetLiveCaptionLanguage();
+   if (base::FeatureList::IsEnabled(
+-          media::kLiveCaptionSpeechRecognitionSmallExpertModel)) {
+-    // SODA is not used when SpeechRecognitionSmallExpertModel is enabled.
++          media::kLiveCaptionSpeechRecognitionSmallExpertModel) ||
++      speech::UsesPlatformLiveCaption()) {
++    // SODA is not used when SpeechRecognitionSmallExpertModel is enabled, or
++    // when the platform's own recognizer captions.
+     return;
+   }
+   if (speech::SodaInstaller::GetInstance() &&
+@@ -141,7 +144,8 @@ void LiveCaptionController::OnFirstListenerAdded() {
+ void LiveCaptionController::OnLastListenerRemoved() {
+   // We might not have installed a listener, but that's okay.
+   if (base::FeatureList::IsEnabled(
+-          media::kLiveCaptionSpeechRecognitionSmallExpertModel)) {
++          media::kLiveCaptionSpeechRecognitionSmallExpertModel) ||
++      speech::UsesPlatformLiveCaption()) {
+     // SODA is not used when SpeechRecognitionSmallExpertModel is enabled.
+     return;
+   }
+@@ -155,7 +159,8 @@ void LiveCaptionController::OnLastListenerRemoved() {
+ 
+ void LiveCaptionController::OnLiveCaptionLanguageChanged() {
+   if (base::FeatureList::IsEnabled(
+-          media::kLiveCaptionSpeechRecognitionSmallExpertModel)) {
++          media::kLiveCaptionSpeechRecognitionSmallExpertModel) ||
++      speech::UsesPlatformLiveCaption()) {
+     // SODA is not used when SpeechRecognitionSmallExpertModel is enabled.
+     return;
+   }

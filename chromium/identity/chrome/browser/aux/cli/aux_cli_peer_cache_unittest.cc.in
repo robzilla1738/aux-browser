@@ -1,0 +1,465 @@
+// Copyright 2026 Aux Authors. BSD-3-Clause; see //LICENSE.
+// Unit and Security.framework tests for AuxCliPeerCache / SealedImages caching.
+#include "chrome/browser/aux/cli/AuxCliPeerCache.h"
+
+#include <Security/Security.h>
+#include <libproc.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/proc_info.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "testing/gtest/include/gtest/gtest.h"
+
+extern char** environ;
+
+namespace aux::cli {
+namespace {
+
+audit_token_t MakeToken(int pid, int version, uint32_t euid = 501) {
+  audit_token_t token{};
+  token.val[0] = euid;
+  token.val[1] = euid;
+  token.val[2] = 20;
+  token.val[3] = euid;
+  token.val[4] = 20;
+  token.val[5] = static_cast<uint32_t>(pid);
+  token.val[6] = 100001;
+  token.val[7] = static_cast<uint32_t>(version);
+  return token;
+}
+
+PeerBirth MakeBirth(int pid, int version, uint64_t sec = 1700000000,
+                    uint64_t usec = 12345) {
+  return PeerBirth{pid, version, sec, usec};
+}
+
+struct FakeHandle {
+  std::shared_ptr<std::atomic_bool> valid;
+  explicit operator bool() const { return valid != nullptr; }
+};
+
+struct CfSecCode {
+  SecCodeRef value = nullptr;
+  CfSecCode() = default;
+  explicit CfSecCode(SecCodeRef v) : value(v) {}
+  ~CfSecCode() {
+    if (value) CFRelease(value);
+  }
+  CfSecCode(CfSecCode&& other) noexcept : value(other.value) {
+    other.value = nullptr;
+  }
+  CfSecCode& operator=(CfSecCode&& other) noexcept {
+    if (this != &other) {
+      if (value) CFRelease(value);
+      value = other.value;
+      other.value = nullptr;
+    }
+    return *this;
+  }
+  CfSecCode(const CfSecCode&) = delete;
+  CfSecCode& operator=(const CfSecCode&) = delete;
+  explicit operator bool() const { return value != nullptr; }
+};
+
+TEST(AuxCliPeerCacheTest, SingleColdAcquisitionPerUniqueLivePeer) {
+  VerifiedPeerCache<FakeHandle> cache;
+  const auto token = MakeToken(4242, 7);
+  const auto birth = MakeBirth(4242, 7);
+  auto live = std::make_shared<std::atomic_bool>(true);
+  int acquires = 0;
+  int live_validates = 0;
+
+  for (int i = 0; i < 50; ++i) {
+    const bool ok = cache.Verify(
+        1, token, birth,
+        [&](const FakeHandle& h) {
+          ++live_validates;
+          return h.valid->load();
+        },
+        [&]() {
+          ++acquires;
+          return FakeHandle{live};
+        },
+        []() { return true; });
+    EXPECT_TRUE(ok);
+  }
+
+  EXPECT_EQ(acquires, 1);
+  EXPECT_EQ(live_validates, 49);
+  EXPECT_EQ(cache.misses(), 1u);
+  EXPECT_EQ(cache.hits(), 49u);
+  EXPECT_EQ(cache.rejections(), 0u);
+  EXPECT_EQ(cache.size(), 1u);
+}
+
+TEST(AuxCliPeerCacheTest, RejectsChangedPidVersion) {
+  VerifiedPeerCache<FakeHandle> cache;
+  auto live = std::make_shared<std::atomic_bool>(true);
+
+  ASSERT_TRUE(cache.Verify(
+      1, MakeToken(4242, 10), MakeBirth(4242, 10),
+      [](const FakeHandle& h) { return h.valid->load(); },
+      [&]() { return FakeHandle{live}; }, []() { return true; }));
+
+  // Same PID, incremented pidversion (e.g. execve or PID reuse): must miss
+  // cache and reject when cold validation fails.
+  int acquires = 0;
+  EXPECT_FALSE(cache.Verify(
+      1, MakeToken(4242, 11), MakeBirth(4242, 11),
+      [](const FakeHandle&) {
+        ADD_FAILURE() << "Must not hit cache for changed pidversion";
+        return true;
+      },
+      [&]() {
+        ++acquires;
+        return FakeHandle{nullptr};
+      },
+      []() { return true; }));
+  EXPECT_EQ(acquires, 1);
+  EXPECT_EQ(cache.hits(), 0u);
+  EXPECT_EQ(cache.rejections(), 1u);
+}
+
+TEST(AuxCliPeerCacheTest, RejectsTamperedAuditToken) {
+  VerifiedPeerCache<FakeHandle> cache;
+  auto live = std::make_shared<std::atomic_bool>(true);
+  const auto token = MakeToken(4242, 10, 501);
+  const auto birth = MakeBirth(4242, 10);
+
+  ASSERT_TRUE(cache.Verify(
+      1, token, birth, [](const FakeHandle& h) { return h.valid->load(); },
+      [&]() { return FakeHandle{live}; }, []() { return true; }));
+
+  // Identical PeerBirth, altered euid word in audit_token_t: must miss cache.
+  auto tampered = token;
+  tampered.val[1] = 502;
+  int acquires = 0;
+  EXPECT_FALSE(cache.Verify(
+      1, tampered, birth,
+      [](const FakeHandle&) {
+        ADD_FAILURE() << "Must not hit cache for altered audit_token_t";
+        return true;
+      },
+      [&]() {
+        ++acquires;
+        return FakeHandle{nullptr};
+      },
+      []() { return true; }));
+  EXPECT_EQ(acquires, 1);
+  EXPECT_EQ(cache.rejections(), 1u);
+}
+
+TEST(AuxCliPeerCacheTest, RejectsRecycledPidWithDifferentBirthAndEvictsStale) {
+  VerifiedPeerCache<FakeHandle> cache;
+  auto first = std::make_shared<std::atomic_bool>(true);
+  auto second = std::make_shared<std::atomic_bool>(true);
+
+  ASSERT_TRUE(cache.Verify(
+      1, MakeToken(5555, 1), MakeBirth(5555, 1, 1700000000, 100),
+      [](const FakeHandle& h) { return h.valid->load(); },
+      [&]() { return FakeHandle{first}; }, []() { return true; }));
+
+  // Different start timestamp on same PID -> cache miss, rejected if untrusted.
+  EXPECT_FALSE(cache.Verify(
+      1, MakeToken(5555, 1), MakeBirth(5555, 1, 1700000005, 100),
+      [](const FakeHandle&) {
+        ADD_FAILURE() << "Must not hit cache for different birth timestamp";
+        return true;
+      },
+      []() { return FakeHandle{nullptr}; }, []() { return true; }));
+
+  // Valid new process on same PID replaces stale PID entry (no duplicate).
+  ASSERT_TRUE(cache.Verify(
+      1, MakeToken(5555, 2), MakeBirth(5555, 2, 1700000005, 200),
+      [](const FakeHandle& h) { return h.valid->load(); },
+      [&]() { return FakeHandle{second}; }, []() { return true; }));
+  EXPECT_EQ(cache.size(), 1u);
+}
+
+TEST(AuxCliPeerCacheTest, EnforcesRoleIsolation) {
+  VerifiedPeerCache<FakeHandle> cache;
+  auto live = std::make_shared<std::atomic_bool>(true);
+  const auto token = MakeToken(7001, 3);
+  const auto birth = MakeBirth(7001, 3);
+
+  ASSERT_TRUE(cache.Verify(
+      0, token, birth, [](const FakeHandle& h) { return h.valid->load(); },
+      [&]() { return FakeHandle{live}; }, []() { return true; }));
+
+  // Role 0 (browser) entry must never satisfy Role 1 (CLI) verification.
+  EXPECT_FALSE(cache.Verify(
+      1, token, birth,
+      [](const FakeHandle&) {
+        ADD_FAILURE() << "Cross-role cache hit must never occur";
+        return true;
+      },
+      []() { return FakeHandle{nullptr}; }, []() { return true; }));
+  EXPECT_EQ(cache.hits(), 0u);
+  EXPECT_EQ(cache.rejections(), 1u);
+}
+
+TEST(AuxCliPeerCacheTest, EvictsAndRejectsWhenLiveValidationFails) {
+  VerifiedPeerCache<FakeHandle> cache;
+  auto live = std::make_shared<std::atomic_bool>(true);
+  const auto token = MakeToken(8001, 4);
+  const auto birth = MakeBirth(8001, 4);
+
+  ASSERT_TRUE(cache.Verify(
+      1, token, birth, [](const FakeHandle& h) { return h.valid->load(); },
+      [&]() { return FakeHandle{live}; }, []() { return true; }));
+  ASSERT_EQ(cache.size(), 1u);
+
+  // Process dies or loses CS_VALID: validate_handle fails -> evict & reject.
+  live->store(false);
+  EXPECT_FALSE(cache.Verify(
+      1, token, birth, [](const FakeHandle& h) { return h.valid->load(); },
+      []() {
+        ADD_FAILURE() << "Failed hit must fail closed without re-acquiring";
+        return FakeHandle{nullptr};
+      },
+      []() { return true; }));
+  EXPECT_EQ(cache.size(), 0u);
+  EXPECT_EQ(cache.rejections(), 1u);
+
+  // Subsequent attempt must miss cache (evicted) and reject when untrusted.
+  int acquires = 0;
+  EXPECT_FALSE(cache.Verify(
+      1, token, birth,
+      [](const FakeHandle&) {
+        ADD_FAILURE() << "Evicted entry must not remain in cache";
+        return true;
+      },
+      [&]() {
+        ++acquires;
+        return FakeHandle{nullptr};
+      },
+      []() { return true; }));
+  EXPECT_EQ(acquires, 1);
+}
+
+TEST(AuxCliPeerCacheTest, RejectsAndDoesNotCacheWhenConfirmBirthFails) {
+  VerifiedPeerCache<FakeHandle> cache;
+  auto live = std::make_shared<std::atomic_bool>(true);
+
+  EXPECT_FALSE(cache.Verify(
+      1, MakeToken(9001, 1), MakeBirth(9001, 1),
+      [](const FakeHandle& h) { return h.valid->load(); },
+      [&]() { return FakeHandle{live}; }, []() { return false; }));
+  EXPECT_EQ(cache.size(), 0u);
+  EXPECT_EQ(cache.misses(), 0u);
+  EXPECT_EQ(cache.rejections(), 1u);
+}
+
+TEST(AuxCliPeerCacheTest, RefusesCrossProcessFork) {
+  VerifiedPeerCache<FakeHandle> cache(getpid() + 1);
+  auto live = std::make_shared<std::atomic_bool>(true);
+
+  EXPECT_FALSE(cache.Verify(
+      1, MakeToken(9002, 1), MakeBirth(9002, 1),
+      [](const FakeHandle&) {
+        ADD_FAILURE() << "Must not validate across PID mismatch";
+        return true;
+      },
+      [&]() {
+        ADD_FAILURE() << "Must not acquire across PID mismatch";
+        return FakeHandle{live};
+      },
+      []() { return true; }));
+  EXPECT_EQ(cache.size(), 0u);
+  EXPECT_EQ(cache.rejections(), 1u);
+}
+
+TEST(AuxCliPeerCacheTest, BoundedLruEviction) {
+  VerifiedPeerCache<FakeHandle, 4> cache;
+  auto live = std::make_shared<std::atomic_bool>(true);
+
+  for (int pid = 1001; pid <= 1004; ++pid) {
+    ASSERT_TRUE(cache.Verify(
+        1, MakeToken(pid, 1), MakeBirth(pid, 1),
+        [](const FakeHandle& h) { return h.valid->load(); },
+        [&]() { return FakeHandle{live}; }, []() { return true; }));
+  }
+  EXPECT_EQ(cache.size(), 4u);
+
+  // Touch PID 1001 so PID 1002 becomes LRU.
+  ASSERT_TRUE(cache.Verify(
+      1, MakeToken(1001, 1), MakeBirth(1001, 1),
+      [](const FakeHandle& h) { return h.valid->load(); },
+      []() { return FakeHandle{nullptr}; }, []() { return true; }));
+  EXPECT_EQ(cache.hits(), 1u);
+
+  // Insert PID 1005 -> evicts PID 1002.
+  ASSERT_TRUE(cache.Verify(
+      1, MakeToken(1005, 1), MakeBirth(1005, 1),
+      [](const FakeHandle& h) { return h.valid->load(); },
+      [&]() { return FakeHandle{live}; }, []() { return true; }));
+  EXPECT_EQ(cache.size(), 4u);
+
+  // PID 1001 is still cached; PID 1002 was evicted.
+  EXPECT_TRUE(cache.Verify(
+      1, MakeToken(1001, 1), MakeBirth(1001, 1),
+      [](const FakeHandle& h) { return h.valid->load(); },
+      []() { return FakeHandle{nullptr}; }, []() { return true; }));
+  EXPECT_FALSE(cache.Verify(
+      1, MakeToken(1002, 1), MakeBirth(1002, 1),
+      [](const FakeHandle&) { return true; },
+      []() { return FakeHandle{nullptr}; }, []() { return true; }));
+}
+
+TEST(AuxCliPeerCacheTest, ThreadSafeConcurrentVerification) {
+  VerifiedPeerCache<FakeHandle, 8> cache;
+  auto live = std::make_shared<std::atomic_bool>(true);
+  std::vector<std::thread> threads;
+
+  for (int t = 0; t < 8; ++t) {
+    threads.emplace_back([&, t]() {
+      for (int i = 0; i < 200; ++i) {
+        const int pid = 2000 + ((t + i) % 4);
+        EXPECT_TRUE(cache.Verify(
+            1, MakeToken(pid, 1), MakeBirth(pid, 1),
+            [](const FakeHandle& h) { return h.valid->load(); },
+            [&]() { return FakeHandle{live}; }, []() { return true; }));
+      }
+    });
+  }
+  for (auto& thread : threads) thread.join();
+
+  EXPECT_EQ(cache.rejections(), 0u);
+  EXPECT_EQ(cache.hits() + cache.misses(), 1600u);
+  EXPECT_LE(cache.size(), 4u);
+}
+
+TEST(AuxCliPeerCacheTest, RealSecurityFrameworkRetainedAndRevokedOnKill) {
+  int in_pipe[2]{-1, -1};
+  ASSERT_EQ(pipe(in_pipe), 0);
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, in_pipe[0], STDIN_FILENO);
+  posix_spawn_file_actions_addclose(&actions, in_pipe[0]);
+  posix_spawn_file_actions_addclose(&actions, in_pipe[1]);
+
+  char path[] = "/bin/cat";
+  char* argv[] = {path, nullptr};
+  pid_t child = -1;
+  ASSERT_EQ(posix_spawn(&child, path, &actions, nullptr, argv, environ), 0);
+  posix_spawn_file_actions_destroy(&actions);
+  close(in_pipe[0]);
+
+  struct ChildGuard {
+    pid_t pid;
+    int write_fd;
+    ~ChildGuard() {
+      if (write_fd >= 0) close(write_fd);
+      if (pid > 0) {
+        kill(pid, SIGKILL);
+        int status = 0;
+        waitpid(pid, &status, 0);
+      }
+    }
+  } guard{child, in_pipe[1]};
+
+  proc_bsdinfo bsd{};
+  ASSERT_EQ(proc_pidinfo(child, PROC_PIDTBSDINFO, 0, &bsd, sizeof(bsd)),
+            static_cast<int>(sizeof(bsd)));
+  const auto token = MakeToken(child, 1, geteuid());
+  const auto birth =
+      MakeBirth(child, 1, bsd.pbi_start_tvsec, bsd.pbi_start_tvusec);
+
+  auto acquire_by_pid = [&](SecRequirementRef req) -> CfSecCode {
+    CFNumberRef pid_num =
+        CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &child);
+    const void* key = kSecGuestAttributePid;
+    const void* value = pid_num;
+    CFDictionaryRef attrs = CFDictionaryCreate(
+        kCFAllocatorDefault, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    SecCodeRef guest = nullptr;
+    const OSStatus copy_status =
+        SecCodeCopyGuestWithAttributes(nullptr, attrs, kSecCSDefaultFlags, &guest);
+    CFRelease(attrs);
+    CFRelease(pid_num);
+    if (copy_status != errSecSuccess || !guest) return {};
+    if (SecCodeCheckValidity(guest, kSecCSStrictValidate | (1U << 29), req) !=
+        errSecSuccess) {
+      CFRelease(guest);
+      return {};
+    }
+    return CfSecCode{guest};
+  };
+
+  VerifiedPeerCache<CfSecCode> cache;
+  constexpr SecCSFlags kFlags = kSecCSStrictValidate | (1U << 29);
+
+  // 1. Live signed /bin/cat acquires once, then hits cached SecCodeRef 10x.
+  for (int i = 0; i < 11; ++i) {
+    ASSERT_TRUE(cache.Verify(
+        1, token, birth,
+        [&](const CfSecCode& guest) {
+          return SecCodeCheckValidity(guest.value, kFlags, nullptr) ==
+                 errSecSuccess;
+        },
+        [&]() { return acquire_by_pid(nullptr); },
+        []() { return true; }));
+  }
+  EXPECT_EQ(cache.misses(), 1u);
+  EXPECT_EQ(cache.hits(), 10u);
+
+  // 2. Untrusted caller requirement (Aux CLI requirement against /bin/cat)
+  // MUST fail SecCodeCheckValidity and reject + evict!
+  CFStringRef req_text = CFSTR(
+      "anchor apple generic and identifier \"dev.aux.browser.cli\" and "
+      "certificate leaf[subject.OU] = \"@SIGNING_TEAM@\"");
+  SecRequirementRef aux_cli_req = nullptr;
+  ASSERT_EQ(SecRequirementCreateWithString(req_text, kSecCSDefaultFlags,
+                                           &aux_cli_req),
+            errSecSuccess);
+  EXPECT_FALSE(cache.Verify(
+      1, token, birth,
+      [&](const CfSecCode& guest) {
+        return SecCodeCheckValidity(guest.value, kFlags, aux_cli_req) ==
+               errSecSuccess;
+      },
+      [&]() { return acquire_by_pid(aux_cli_req); },
+      []() { return true; }));
+  CFRelease(aux_cli_req);
+  EXPECT_EQ(cache.size(), 0u);
+
+  // 3. Re-cache live /bin/cat, then SIGKILL + reap it: retained SecCodeRef
+  // MUST fail dynamic SecCodeCheckValidity and evict!
+  ASSERT_TRUE(cache.Verify(
+      1, token, birth,
+      [&](const CfSecCode& guest) {
+        return SecCodeCheckValidity(guest.value, kFlags, nullptr) ==
+               errSecSuccess;
+      },
+      [&]() { return acquire_by_pid(nullptr); },
+      []() { return true; }));
+  ASSERT_EQ(cache.size(), 1u);
+
+  kill(child, SIGKILL);
+  int wst = 0;
+  waitpid(child, &wst, 0);
+  guard.pid = -1;
+
+  EXPECT_FALSE(cache.Verify(
+      1, token, birth,
+      [&](const CfSecCode& guest) {
+        return SecCodeCheckValidity(guest.value, kFlags, nullptr) ==
+               errSecSuccess;
+      },
+      [&]() { return acquire_by_pid(nullptr); },
+      []() { return true; }));
+  EXPECT_EQ(cache.size(), 0u);
+}
+
+}  // namespace
+}  // namespace aux::cli

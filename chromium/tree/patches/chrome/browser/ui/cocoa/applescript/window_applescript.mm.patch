@@ -1,0 +1,115 @@
+diff --git a/chrome/browser/ui/cocoa/applescript/window_applescript.mm b/chrome/browser/ui/cocoa/applescript/window_applescript.mm
+index 9d001477fe93e349289cb44c7af13c3ba0ce05c8..d0fc1d7c27b5086f92ae906c37bbedc5df7c188b 100644
+--- a/chrome/browser/ui/cocoa/applescript/window_applescript.mm
++++ b/chrome/browser/ui/cocoa/applescript/window_applescript.mm
+@@ -5,12 +5,20 @@
+ #import "chrome/browser/ui/cocoa/applescript/window_applescript.h"
+ 
+ #include <memory>
++#import "chrome/browser/ui/cocoa/applescript/space_applescript.h"
++#include "chrome/browser/buildflags.h"
++#include "base/strings/string_number_conversions.h"
+ 
+ #import "base/apple/foundation_util.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/notreached.h"
+ #include "base/strings/sys_string_conversions.h"
+ #import "chrome/browser/app_controller_mac.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/profile_identity.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#endif
+ #import "chrome/browser/chrome_browser_application_mac.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+@@ -43,6 +51,23 @@
+ 
+ @end
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++namespace {
++
++bool IsAppleScriptProfileReady(Profile* profile) {
++  auto* manager = g_browser_process ? g_browser_process->profile_manager()
++                                    : nullptr;
++  if (!profile || !manager) {
++    return false;
++  }
++  auto* original = profile->GetOriginalProfile();
++  return manager->GetProfileByPath(original->GetPath()) == original &&
++         !aux::IsProfileCookieRestorePending(original);
++}
++
++}  // namespace
++#endif
++
+ @implementation WindowAppleScript {
+   // A note about lifetimes: It's not expected that this object will ever be
+   // deleted behind the back of this class. AppleScript does not hold onto
+@@ -59,8 +84,15 @@
+   NSScriptCommand* command = [NSScriptCommand currentCommand];
+   NSString* mode = command.evaluatedArguments[@"KeyDictionary"][@"mode"];
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A synchronous load can reenter profile initialization from an Apple
++  // event and initialize keyed services before the sync migration runs.
++  Profile* lastProfile = AppController.sharedController.lastProfileIfLoaded;
++  if (!IsAppleScriptProfileReady(lastProfile)) {
++#else
+   Profile* lastProfile = AppController.sharedController.lastProfile;
+   if (!lastProfile) {
++#endif
+     AppleScript::SetError(AppleScript::Error::kGetProfile);
+     return nil;
+   } else {
+@@ -85,10 +117,17 @@
+ }
+ 
+ - (instancetype)initWithProfile:(Profile*)aProfile {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (!IsAppleScriptProfileReady(aProfile)) {
++    AppleScript::SetError(AppleScript::Error::kGetProfile);
++    return nil;
++  }
++#else
+   if (!aProfile) {
+     self = nil;
+     return nil;
+   }
++#endif
+ 
+   if ((self = [super init])) {
+     // Since AppleScript requests can arrive at any time, including during
+@@ -131,6 +170,31 @@
+   return self;
+ }
+ 
++- (NSArray<SpaceAppleScript*>*)spaces {
++  NSArray<SpaceAppleScript*>* spaces =
++      [SpaceAppleScript spacesForBrowser:_browser.get()];
++  for (SpaceAppleScript* space in spaces) {
++    [space setContainer:self property:@"spaces"];
++  }
++  return spaces;
++}
++
++- (SpaceAppleScript*)activeSpace {
++  SpaceAppleScript* space =
++      [SpaceAppleScript activeSpaceForBrowser:_browser.get()];
++  [space setContainer:self property:@"spaces"];
++  return space;
++}
++
++- (void)setActiveSpace:(SpaceAppleScript*)space {
++  if ([space belongsToBrowser:_browser.get()] && [space focus]) {
++    return;
++  }
++  NSScriptCommand* command = [NSScriptCommand currentCommand];
++  command.scriptErrorNumber = -10000;
++  command.scriptErrorString = @"Choose an available Space in this window";
++}
++
+ - (NSWindow*)nativeHandle {
+   if (!_browser) {
+     return nil;

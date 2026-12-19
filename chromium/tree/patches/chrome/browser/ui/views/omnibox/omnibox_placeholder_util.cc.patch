@@ -1,0 +1,61 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
+index 907bc2b9c54d17261c3548bce9a00ca4147e5016..fa98336ccdf5e61bd2f2b1ac430e3b027d6a80fe 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_placeholder_util.cc
+@@ -8,12 +8,16 @@
+ 
+ #include "base/strings/strcat.h"
+ #include "base/time/time.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/ui/location_bar/location_bar.h"
++#include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/omnibox/browser/autocomplete_controller.h"
+ #include "components/omnibox/browser/autocomplete_provider_client.h"
++#include "components/omnibox/browser/location_bar_model.h"
+ #include "components/omnibox/browser/omnibox_client.h"
+ #include "components/omnibox/browser/omnibox_field_trial.h"
+ #include "components/omnibox/browser/omnibox_pref_names.h"
+@@ -76,6 +80,19 @@ void ComputePlaceholderText(
+   } else if (ShouldInstallContextualTasksPlaceholderText(controller)) {
+     // For Contextual Tasks page, use the page title as placeholder text.
+     out_placeholder_text = client->GetTitle();
++  } else if (client->IsChromeOmniboxClient() &&
++             static_cast<const ChromeOmniboxClient*>(client)
++                 ->GetLocationBar() &&
++             static_cast<const ChromeOmniboxClient*>(client)
++                 ->GetLocationBar()
++                 ->GetLocationBarModel() &&
++             !static_cast<const ChromeOmniboxClient*>(client)
++                  ->GetLocationBar()
++                  ->GetLocationBarModel()
++                  ->ShouldDisplayURL()) {
++    // The new tab page shows its own hint.
++    out_placeholder_text =
++        l10n_util::GetStringUTF16(IDS_NTP_SEARCH_BOX_PLACEHOLDER_ASK_OR_TYPE);
+   } else if (const auto* default_provider =
+                  client->GetTemplateURLService()->GetDefaultSearchProvider()) {
+     // Otherwise, if a DSE is set, use the DSE placeholder text.
+@@ -116,6 +133,11 @@ bool ShouldShowPlaceholderText(const OmniboxController& controller,
+   if (!controller.edit_model()->is_caret_visible()) {
+     return !controller.edit_model()->is_keyword_selected();
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux keeps its placeholder in the empty field while it has focus: "Search
++  // or type a URL", or "Search…" after Tab chose a site.
++  return true;
++#else
+ 
+   // If the omnibox is focused, only show the AIM placeholder if its conditions
+   // are met:
+@@ -126,6 +148,7 @@ bool ShouldShowPlaceholderText(const OmniboxController& controller,
+ 
+   // Hide the AIM placeholder when the AIM button is focused.
+   return !controller.edit_model()->GetPopupSelection().IsButtonFocused();
++#endif
+ }
+ 
+ bool ShouldUseDimPlaceholderColor(OmniboxController& controller) {

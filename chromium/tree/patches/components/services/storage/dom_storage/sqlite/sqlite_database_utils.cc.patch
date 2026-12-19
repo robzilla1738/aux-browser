@@ -1,0 +1,77 @@
+diff --git a/components/services/storage/dom_storage/sqlite/sqlite_database_utils.cc b/components/services/storage/dom_storage/sqlite/sqlite_database_utils.cc
+index a99c75ee0b9f18dfff58133a517e5da1ac0c8e22..768d33448c6bdec30dd661bb923a7ed0fa2f6559 100644
+--- a/components/services/storage/dom_storage/sqlite/sqlite_database_utils.cc
++++ b/components/services/storage/dom_storage/sqlite/sqlite_database_utils.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "sql/database.h"
+ #include "sql/meta_table.h"
++#include "sql/statement.h"
+ #include "sql/transaction.h"
+ 
+ namespace storage::sqlite {
+@@ -81,6 +82,64 @@ OpenDatabase(const base::FilePath& database_path,
+   return std::make_tuple(std::move(database), std::move(meta_table));
+ }
+ 
++DbStatus SyncDatabaseForAuxMigration(sql::Database& database) {
++  if (!database.is_open() || database.HasActiveTransactions()) {
++    return DbStatus::IOError("Aux sync requires an open idle SQLite backend");
++  }
++  {
++    sql::Statement mode(database.GetUniqueStatement("PRAGMA journal_mode"));
++    if (!mode.Step() || mode.ColumnString(0) != "wal") {
++      return DbStatus::IOError("Aux sync requires an existing WAL database");
++    }
++  }
++  int previous_mode;
++  {
++    sql::Statement mode(database.GetUniqueStatement("PRAGMA synchronous"));
++    if (!mode.Step()) {
++      return storage::FromSqliteCode(database);
++    }
++    previous_mode = mode.ColumnInt(0);
++    if (previous_mode < 0 || previous_mode > 3) {
++      return DbStatus::IOError("Unsupported SQLite synchronous mode");
++    }
++  }
++  // A checkpoint may skip xSync when earlier OFF-mode checkpointing already
++  // backfilled every page. Sync existing files before truncating that WAL.
++  if (!database.SyncOpenFilesForAuxMigration()) {
++    return DbStatus::IOError("SQLite migration pre-checkpoint sync failed");
++  }
++  // Do not weaken FULL/EXTRA. OFF/NORMAL temporarily become FULL so a
++  // completed checkpoint requests a real WAL/database sync from the VFS.
++  const bool change_mode = previous_mode < 2;
++  DbStatus result = DbStatus::OK();
++  if (change_mode && !database.Execute("PRAGMA synchronous=FULL")) {
++    result = storage::FromSqliteCode(database);
++  }
++  if (result.ok()) {
++    sql::Statement mode(database.GetUniqueStatement("PRAGMA synchronous"));
++    if (!mode.Step() || mode.ColumnInt(0) < 2) {
++      result = DbStatus::IOError("SQLite did not enable migration sync");
++    }
++  }
++  // The mode query is finalized before checkpointing. TRUNCATE refuses busy
++  // readers instead of reporting a partial passive checkpoint as completion.
++  if (result.ok() && !database.CheckpointDatabase(/*truncate=*/true)) {
++    result = storage::FromSqliteCode(database);
++  }
++  if (result.ok() && !database.SyncOpenFilesForAuxMigration()) {
++    result = DbStatus::IOError("SQLite migration post-checkpoint sync failed");
++  }
++  // Capture checkpoint errors before this call overwrites SQLite's last code.
++  // Restore the ordinary policy even on failure; restoration failure remains
++  // an unknown migration outcome and cannot authorize profile activation.
++  if (change_mode &&
++      !(previous_mode == 0 ? database.Execute("PRAGMA synchronous=OFF")
++                          : database.Execute("PRAGMA synchronous=NORMAL"))) {
++    return DbStatus::IOError("Could not restore SQLite sync policy");
++  }
++  return result;
++}
++
+ DbStatus DestroyDatabase(const base::FilePath& database_path) {
+   CHECK(!database_path.empty());
+   CHECK(database_path.IsAbsolute());

@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/ui/views/frame/multi_contents_resize_area.h b/chrome/browser/ui/views/frame/multi_contents_resize_area.h
+index 460c40a7c5033c97ace6c442d347d7ebab13a82f..7798c40c98c1a8587a5f37fb2a6a90677406d606 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_resize_area.h
++++ b/chrome/browser/ui/views/frame/multi_contents_resize_area.h
+@@ -5,11 +5,13 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_MULTI_CONTENTS_RESIZE_AREA_H_
+ #define CHROME_BROWSER_UI_VIEWS_FRAME_MULTI_CONTENTS_RESIZE_AREA_H_
+ 
++#include <cstdint>
+ #include "base/memory/raw_ptr.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+ #include "ui/base/interaction/element_identifier.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/views/controls/resize_area.h"
++#include "ui/views/controls/resize_area_delegate.h"
+ #include "ui/views/focus/focus_manager.h"
+ #include "ui/views/view.h"
+ 
+@@ -46,16 +48,24 @@ class MultiContentsResizeHandle : public views::View,
+ 
+ // ResizeArea meant to draw in between WebContents within a MultiContentsView,
+ // and responsiveness to key events via a focusable MultiContentsResizeHandle.
+-class MultiContentsResizeArea : public views::ResizeArea {
++class MultiContentsResizeArea : public views::ResizeArea,
++                                public views::ResizeAreaDelegate {
+   METADATA_HEADER(MultiContentsResizeArea, ResizeArea)
+ 
+  public:
+-  static constexpr int kHandleResizeAxisPadding = 6;
++  // 4 + 2: the gap between panes matches the 6 DIP card inset.
++  static constexpr int kHandleResizeAxisPadding = 2;
+   static constexpr int kHandleResizeAxisSize = 4;
++  // The divider takes the pointer this far into each pane, so the thin gap
++  // is easy to grab without making it look wider.
++  static constexpr int kHitOutset = 3;
+ 
+   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kMultiContentsResizeAreaElementId);
+ 
+-  explicit MultiContentsResizeArea(MultiContentsView* multi_contents_view);
++  explicit MultiContentsResizeArea(MultiContentsView* multi_contents_view,
++                                   uint32_t branch_node = 0);
++  uint32_t branch_node() const { return branch_node_; }
++  void OnResize(int amount, bool done) override;
+ 
+   void SetLayout(split_tabs::SplitTabLayout layout);
+ 
+@@ -78,6 +88,7 @@ class MultiContentsResizeArea : public views::ResizeArea {
+   std::pair<int, int> GetAccessibleAlertStringIds();
+ 
+   raw_ptr<MultiContentsView> multi_contents_view_;
++  const uint32_t branch_node_;
+   raw_ptr<MultiContentsResizeHandle> resize_handle_;
+ 
+   raw_ptr<views::FlexLayout> flex_layout_manager_;

@@ -1,0 +1,115 @@
+diff --git a/chrome/browser/ui/views/page_info/page_info_bubble_view.cc b/chrome/browser/ui/views/page_info/page_info_bubble_view.cc
+index 9711ed59ceeb46d86641e3fd1d0d25f97ad1364b..1cda02687ffdf109c50a2abcc5aeca3ea6a85c18 100644
+--- a/chrome/browser/ui/views/page_info/page_info_bubble_view.cc
++++ b/chrome/browser/ui/views/page_info/page_info_bubble_view.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <memory>
+ 
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/page_info/page_info_features.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/ui/browser_window.h"
+@@ -42,12 +43,26 @@
+ #include "extensions/common/constants.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "ui/base/models/image_model.h"
++#include "ui/color/color_id.h"
++#include "ui/gfx/vector_icon_types.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/controls/label.h"
++#endif
++
+ using bubble_anchor_util::AnchorConfiguration;
+ using bubble_anchor_util::GetPageInfoAnchorConfiguration;
+ using bubble_anchor_util::GetPageInfoAnchorRect;
+ 
+ namespace {
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/tabs/aux_new_tab_mark.inc"
++#endif
++
+ bool IsExtensionPageInfoBubble(const GURL& url,
+                                content::WebContents* web_contents) {
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+@@ -126,7 +141,17 @@ InternalPageInfoBubbleView::InternalPageInfoBubbleView(
+                              PageInfoBubbleViewBase::BUBBLE_INTERNAL_PAGE,
+                              web_contents) {
+   int text = IDS_PAGE_INFO_INTERNAL_PAGE;
+-  if (IsExtensionPageInfoBubble(url, web_contents)) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux's own pages (New Tab, chats, Settings) are served by Aux's Agent
++  // extension, but they are Aux's, as chrome:// pages are Chrome's: they read as
++  // a secure Aux page, not as some extension's.
++  const bool is_aux_page = aux::IsAgentExtensionUrl(url);
++#else
++  constexpr bool is_aux_page = false;
++#endif
++  if (is_aux_page) {
++    text = IDS_PAGE_INFO_INTERNAL_PAGE;
++  } else if (IsExtensionPageInfoBubble(url, web_contents)) {
+     text = IDS_PAGE_INFO_EXTENSION_PAGE;
+   } else if (url.SchemeIs(content::kViewSourceScheme)) {
+     text = IDS_PAGE_INFO_VIEW_SOURCE_PAGE;
+@@ -145,14 +170,46 @@ InternalPageInfoBubbleView::InternalPageInfoBubbleView(
+     CHECK(url.SchemeIs(content::kChromeUIScheme));
+   }
+ 
++  const int preferred_width = ChromeLayoutProvider::Get()->GetDistanceMetric(
++      views::DISTANCE_BUBBLE_PREFERRED_WIDTH);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // As Aux's other popups (its site panel): a plain pane, as wide as its line,
++  // holding the words (beside the Aux mark on Aux's own pages) with no title
++  // bar or close button; a press outside or Escape closes it. The words stay
++  // the bubble's title for assistive technology.
++  constexpr int kInset = 12;
++  constexpr int kMarkSize = 16;
++  constexpr int kGap = 8;
++  SetTitle(text);
++  SetShowTitle(false);
++  SetShowCloseButton(false);
++  set_margins(gfx::Insets(kInset));
++  set_corner_radius(aux::frame_metrics::PopoverRadius());
++  views::BubbleDialogDelegateView::CreateBubble(this);
++  auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), kGap));
++  layout->set_cross_axis_alignment(
++      views::BoxLayout::CrossAxisAlignment::kCenter);
++  int words_width = preferred_width - 2 * kInset;
++  if (is_aux_page) {
++    AddChildView(std::make_unique<views::ImageView>(ui::ImageModel::FromVectorIcon(
++        kAuxNewTabMarkIcon, ui::kColorLabelForeground, kMarkSize)));
++    words_width -= kMarkSize + kGap;
++  }
++  auto* words =
++      AddChildView(std::make_unique<views::Label>(l10n_util::GetStringUTF16(text)));
++  words->SetMultiLine(true);
++  words->SetMaximumWidth(words_width);
++  words->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  SizeToContents();
++#else
+   // Title insets assume there is content (and thus have no bottom padding). Use
+   // dialog insets to get the bottom margin back.
+   set_frame_margins({.contents = gfx::Insets(),
+                      .title = ChromeLayoutProvider::Get()->GetInsetsMetric(
+                          views::INSETS_DIALOG)});
+ 
+-  set_fixed_width(ChromeLayoutProvider::Get()->GetDistanceMetric(
+-      views::DISTANCE_BUBBLE_PREFERRED_WIDTH));
++  set_fixed_width(preferred_width);
+ 
+   SetTitle(text);
+ 
+@@ -173,6 +230,7 @@ InternalPageInfoBubbleView::InternalPageInfoBubbleView(
+   // TODO(crbug.com/343325197) Remove this SizeToContents() once this bug is
+   // fixed.
+   SizeToContents();
++#endif
+ }
+ 
+ InternalPageInfoBubbleView::~InternalPageInfoBubbleView() = default;

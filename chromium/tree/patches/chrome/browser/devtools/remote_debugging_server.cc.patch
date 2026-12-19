@@ -1,0 +1,225 @@
+diff --git a/chrome/browser/devtools/remote_debugging_server.cc b/chrome/browser/devtools/remote_debugging_server.cc
+index 084c1427a65384a4cf8bb55c52a816cdaa9e9750..1baf6cf256e7f48709a26e7e03654460553f0f66 100644
+--- a/chrome/browser/devtools/remote_debugging_server.cc
++++ b/chrome/browser/devtools/remote_debugging_server.cc
+@@ -21,6 +21,8 @@
+ #include "base/types/expected.h"
+ #include "build/branding_buildflags.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/aux/aux_development_build.h"
++#include "chrome/browser/aux/browser_platform.h"
+ #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/devtools/features.h"
+@@ -30,6 +32,7 @@
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/prefs/pref_change_registrar.h"
++#include "chrome/browser/buildflags.h"
+ #include "components/prefs/pref_service.h"
+ #include "content/public/browser/devtools_agent_host.h"
+ #include "content/public/browser/devtools_socket_factory.h"
+@@ -44,6 +47,7 @@
+ #include "ui/base/resource/resource_bundle.h"
+ 
+ namespace {
++RemoteDebuggingServer* g_aux_remote_debugging_server = nullptr;
+ 
+ bool g_tethering_enabled = false;
+ 
+@@ -158,7 +162,7 @@ class TCPServerSocketFactoryWithPortFallback : public TCPServerSocketFactory {
+ };
+ 
+ // Returns true, or a reason why remote debugging is not allowed.
+-base::expected<bool, RemoteDebuggingServer::NotStartedReason>
++[[maybe_unused]] base::expected<bool, RemoteDebuggingServer::NotStartedReason>
+ IsRemoteDebuggingAllowed(const std::optional<bool>& is_default_user_data_dir,
+                          PrefService* local_state) {
+   if (!local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed)) {
+@@ -297,6 +301,7 @@ void RemoteDebuggingServer::EnableDefaultUserDataDirCheckForTesting() {
+ RemoteDebuggingServer::RemoteDebuggingServer() = default;
+ 
+ RemoteDebuggingServer::~RemoteDebuggingServer() {
++  if (g_aux_remote_debugging_server == this) g_aux_remote_debugging_server = nullptr;
+   // Ensure Profile is alive, because the whole DevTools subsystem
+   // accesses it during shutdown.
+   CHECK(g_browser_process->profile_manager(), base::NotFatalUntil::M161);
+@@ -304,6 +309,15 @@ RemoteDebuggingServer::~RemoteDebuggingServer() {
+ }
+ 
+ void RemoteDebuggingServer::StopServer() {
++  // BrowserProcess's managed-policy observer also requests a stop. Keep this
++  // on the same Aux lifecycle so it cannot erase the real stop-completion
++  // receipt or acknowledge while an earlier listener thread is still closing.
++  if (g_aux_remote_debugging_server == this && pref_change_registrar_ &&
++      !pref_change_registrar_->prefs()->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed)) {
++    ReconcileAuxServer();
++    StopPipeHandler();
++    return;
++  }
+   StopHttpServer();
+   StopPipeHandler();
+ }
+@@ -335,6 +349,19 @@ void RemoteDebuggingServer::StopPipeHandler() {
+ base::expected<std::unique_ptr<RemoteDebuggingServer>,
+                RemoteDebuggingServer::NotStartedReason>
+ RemoteDebuggingServer::GetInstance(PrefService* local_state) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The independently authenticated local listener owns browser automation.
++  // A stored user disable or managed policy still overrides its default.
++  if (local_state->FindPreference(prefs::kDevToolsRemoteDebuggingEnabled)
++          ->IsDefaultValue()) {
++    local_state->SetDefaultPrefValue(prefs::kDevToolsRemoteDebuggingEnabled,
++                                    base::Value(true));
++  }
++  // Command-line debugging switches never create an unfiltered Aux listener.
++  auto aux_server = base::WrapUnique(new RemoteDebuggingServer());
++  aux_server->ObserveAuxPreferences(local_state);
++  return aux_server;
++#else
+   if (!local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed)) {
+     return base::unexpected(NotStartedReason::kDisabledByPolicy);
+   }
+@@ -421,4 +448,142 @@ RemoteDebuggingServer::GetInstance(PrefService* local_state) {
+   }
+ 
+   return base::unexpected(NotStartedReason::kNotRequested);
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER)
++}
++
++void RemoteDebuggingServer::ObserveAuxPreferences(PrefService* local_state) {
++  g_aux_remote_debugging_server = this;
++  pref_change_registrar_ = std::make_unique<PrefChangeRegistrar>();
++  pref_change_registrar_->Init(local_state);
++  aux_cdp_authority_subscription_ =
++      aux::BrowserPlatform::Get().ObserveBrowserCdpAuthority(base::BindRepeating(
++          &RemoteDebuggingServer::OnAuxCdpAuthorityReady,
++          weak_factory_.GetWeakPtr()));
++  for (const char* pref : {prefs::kDevToolsRemoteDebuggingEnabled,
++                           prefs::kDevToolsRemoteDebuggingAllowed}) {
++    pref_change_registrar_->Add(pref, base::BindRepeating(
++        &RemoteDebuggingServer::ReconcileAuxServer, weak_factory_.GetWeakPtr()));
++  }
++  ReconcileAuxServer();
++}
++base::DictValue RemoteDebuggingServer::AuxState() {
++  base::DictValue result;
++  auto* server = g_aux_remote_debugging_server;
++  if (!server || !server->pref_change_registrar_) {
++    result.Set("available", false); result.Set("enabled", false);
++    result.Set("managed", false); result.Set("allowed", false); result.Set("canChange", false);
++    result.Set("state", "unavailable"); result.Set("address", base::Value());
++    result.Set("port", base::Value()); return result;
++  }
++  auto* prefs_service = server->pref_change_registrar_->prefs();
++  const bool allowed = prefs_service->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed);
++  const bool enabled = prefs_service->GetBoolean(prefs::kDevToolsRemoteDebuggingEnabled);
++  const bool managed = prefs_service->FindPreference(prefs::kDevToolsRemoteDebuggingAllowed)->IsManaged() ||
++      prefs_service->FindPreference(prefs::kDevToolsRemoteDebuggingEnabled)->IsManaged();
++  const std::string address = content::DevToolsAgentHost::GetRemoteDebuggingServerAddress();
++  const GURL endpoint("http://" + address);
++  const bool listening = server->aux_phase_ == AuxPhase::kListening &&
++      endpoint.is_valid() && endpoint.IntPort() > 0;
++  result.Set("available", true); result.Set("enabled", enabled);
++  result.Set("managed", managed); result.Set("allowed", allowed);
++  result.Set("canChange", !prefs_service->FindPreference(prefs::kDevToolsRemoteDebuggingEnabled)->IsManaged() &&
++      (enabled || allowed || !prefs_service->FindPreference(prefs::kDevToolsRemoteDebuggingAllowed)->IsManaged()));
++  result.Set("state", managed && !allowed ? "managed-disabled" :
++      server->aux_phase_ == AuxPhase::kStarting ? "starting" :
++      server->aux_phase_ == AuxPhase::kStopping ? "stopping" :
++      server->aux_phase_ == AuxPhase::kFailed ? "failed" : listening ? "listening" : "off");
++  result.Set("address", listening ? base::Value(address) : base::Value());
++  result.Set("port", listening ? base::Value(endpoint.IntPort()) : base::Value());
++  return result;
++}
++void RemoteDebuggingServer::SetAuxEnabled(bool enabled, base::OnceCallback<void(bool)> callback) {
++  auto* server = g_aux_remote_debugging_server;
++  if (!server || server->aux_requests_.size() >= 64) { std::move(callback).Run(false); return; }
++  auto* local_state = server->pref_change_registrar_->prefs();
++  const auto* allowed_pref = local_state->FindPreference(prefs::kDevToolsRemoteDebuggingAllowed);
++  const auto* enabled_pref = local_state->FindPreference(prefs::kDevToolsRemoteDebuggingEnabled);
++  if ((enabled && allowed_pref->IsManaged() && !local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed)) ||
++      (enabled_pref->IsManaged() && enabled != local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingEnabled))) {
++    std::move(callback).Run(false); return;
++  }
++  server->aux_requests_.push_back({enabled, std::move(callback)});
++  server->aux_mutating_prefs_ = true;
++  if (enabled && !allowed_pref->IsManaged())
++    local_state->SetBoolean(prefs::kDevToolsRemoteDebuggingAllowed, true);
++  local_state->SetBoolean(prefs::kDevToolsRemoteDebuggingEnabled, enabled);
++  if (!enabled && !allowed_pref->IsManaged())
++    local_state->SetBoolean(prefs::kDevToolsRemoteDebuggingAllowed, false);
++  server->aux_mutating_prefs_ = false;
++  server->ReconcileAuxServer();
++}
++void RemoteDebuggingServer::CompleteAuxRequests() {
++  const bool desired = pref_change_registrar_->prefs()->GetBoolean(prefs::kDevToolsRemoteDebuggingEnabled) &&
++      pref_change_registrar_->prefs()->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed);
++  if (aux_phase_ == AuxPhase::kStarting || aux_phase_ == AuxPhase::kStopping) return;
++  auto requests = std::move(aux_requests_);
++  for (auto& request : requests)
++    std::move(request.callback).Run(request.enabled == desired &&
++        (desired ? aux_phase_ == AuxPhase::kListening : aux_phase_ == AuxPhase::kOff));
++}
++void RemoteDebuggingServer::OnAuxCdpAuthorityReady() {
++  // Startup can reach us before the daemon has loaded its installation key.
++  // Retry only when that real authority becomes available, never unfiltered.
++  if (aux_phase_ == AuxPhase::kFailed) {
++    aux_phase_ = AuxPhase::kOff;
++  }
++  ReconcileAuxServer();
++}
++void RemoteDebuggingServer::ReconcileAuxServer() {
++  if (aux_mutating_prefs_) return;
++  const bool desired = pref_change_registrar_->prefs()->GetBoolean(prefs::kDevToolsRemoteDebuggingEnabled) &&
++      pref_change_registrar_->prefs()->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed);
++  if (aux_phase_ == AuxPhase::kStopping) return;
++  if (!desired && aux_phase_ != AuxPhase::kOff) {
++    aux_phase_ = AuxPhase::kStopping;
++    const uint64_t epoch = ++aux_epoch_;
++    content::DevToolsAgentHost::StopRemoteDebuggingServer(base::BindOnce(
++        [](base::WeakPtr<RemoteDebuggingServer> server, uint64_t epoch) {
++          if (!server || server->aux_epoch_ != epoch) return;
++          server->aux_phase_ = AuxPhase::kOff;
++          server->ReconcileAuxServer();
++        }, weak_factory_.GetWeakPtr(), epoch));
++    return;
++  }
++  if (desired && aux_phase_ == AuxPhase::kOff) {
++    auto request_filter = aux::BrowserPlatform::Get().CreateBrowserCdpFilter(aux::development::kBrowserCdpPort);
++    if (!request_filter) {
++      aux_phase_ = AuxPhase::kFailed;
++      CompleteAuxRequests();
++      return;
++    }
++    aux_phase_ = AuxPhase::kStarting;
++    const uint64_t epoch = ++aux_epoch_;
++    content::DevToolsAgentHost::StartRemoteDebuggingServer(
++        std::make_unique<TCPServerSocketFactory>(aux::development::kBrowserCdpPort),
++        base::FilePath(), base::FilePath(),
++        content::DevToolsAgentHost::RemoteDebuggingServerMode::kDefault,
++        base::BindOnce([](base::WeakPtr<RemoteDebuggingServer> server,
++                         uint64_t epoch, std::string address) {
++          if (!server || server->aux_epoch_ != epoch) return;
++          if (address.empty()) {
++            // A failed bind may still own a handler thread. Drain it before
++            // reporting failure or allowing another toggle to start a listener.
++            server->aux_phase_ = AuxPhase::kStopping;
++            content::DevToolsAgentHost::StopRemoteDebuggingServer(base::BindOnce(
++                [](base::WeakPtr<RemoteDebuggingServer> owner, uint64_t epoch) {
++                  if (!owner || owner->aux_epoch_ != epoch) return;
++                  owner->aux_phase_ = AuxPhase::kFailed;
++                  if (!owner->pref_change_registrar_->prefs()->GetBoolean(prefs::kDevToolsRemoteDebuggingEnabled) ||
++                      !owner->pref_change_registrar_->prefs()->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed))
++                    owner->aux_phase_ = AuxPhase::kOff;
++                  owner->CompleteAuxRequests();
++                }, server, epoch));
++          } else {
++            server->aux_phase_ = AuxPhase::kListening;
++            server->CompleteAuxRequests();
++          }
++        }, weak_factory_.GetWeakPtr(), epoch), std::move(request_filter));
++    return;
++  }
++  CompleteAuxRequests();
+ }

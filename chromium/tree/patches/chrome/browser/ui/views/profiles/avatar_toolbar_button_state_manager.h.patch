@@ -1,0 +1,89 @@
+diff --git a/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.h b/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.h
+index d69cf4af0e151e67253348bd38b69db483f40e41..8530f8407b418e6d2717b3aabc124f8a7d060f82 100644
+--- a/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.h
++++ b/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_PROFILES_AVATAR_TOOLBAR_BUTTON_STATE_MANAGER_H_
+ #define CHROME_BROWSER_UI_VIEWS_PROFILES_AVATAR_TOOLBAR_BUTTON_STATE_MANAGER_H_
+ 
++#include "base/memory/weak_ptr.h"
+ #include <optional>
+ #include <string>
+ 
+@@ -12,6 +13,8 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile_attributes_storage.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/views/profiles/avatar_toolbar_button_types.h"
+@@ -237,6 +240,12 @@ class AvatarToolbarButtonStateManager
+   // updates, which will try to access the `StateManager`.
+   void InitializeStates();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool CanRebindForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch(Profile* target_profile);
++#endif
++
+   BrowserWindowInterface* browser() const { return browser_; }
+ 
+   // Returns the active state provider. This is guaranteed to be non-null after
+@@ -255,6 +264,10 @@ class AvatarToolbarButtonStateManager
+   void NotifyBlur();
+   void NotifyButtonPressed();
+   void NotifyIconUpdated();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  void NotifyAuxSourceInvalidated();
++  void NotifyAuxTextUpdated();
++#endif
+   void NotifyIPHPromoChanged(bool has_promo);
+ 
+   // Special setter for the explicit state as it is controlled externally.
+@@ -301,6 +314,11 @@ class AvatarToolbarButtonStateManager
+ #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+ 
+  private:
++  // Record only profile-owned provider coordinators separately, preserving the
++  // permanent externally registered state observer list and its ordering.
++  void RestoreAuxInitializing(bool previous);
++  void RegisterProfileObserver(Observer* observer);
++
+   // Creates all main states and attach listeners.
+   void CreateStatesAndListeners(BrowserWindowInterface* browser);
+ 
+@@ -365,6 +383,7 @@ class AvatarToolbarButtonStateManager
+ 
+   bool is_updating_ = false;
+   bool is_initializing_ = false;
++  bool update_deferred_during_initialization_ = false;
+   bool was_update_requested_ = false;
+ 
+   base::ScopedObservation<signin::IdentityManager,
+@@ -378,7 +397,7 @@ class AvatarToolbarButtonStateManager
+       subscription_eligibility::SubscriptionEligibilityService::Observer>
+       subscription_service_observation_{this};
+ 
+-  const raw_ref<Profile> profile_;
++  raw_ref<Profile> profile_;
+ 
+   // Gaia Id of the account that was signed in from having it's choice
+   // remembered following a web sign-in event but waiting for the available
+@@ -386,8 +405,14 @@ class AvatarToolbarButtonStateManager
+   GaiaId gaia_id_for_signin_choice_remembered_;
+ 
+   std::vector<raw_ref<Observer>> state_manager_observers_;
++  std::vector<raw_ref<Observer>> profile_state_manager_observers_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool aux_profile_switch_prepared_ = false;
++#endif
+ 
+   base::WeakPtrFactory<AvatarToolbarButtonStateManager> weak_ptr_factory_{this};
++
++  base::WeakPtrFactory<AvatarToolbarButtonStateManager> aux_mutation_weak_factory_{this};
+ };
+ 
+ void SigninDetectionServiceFactoryEnsureFactoryBuilt();

@@ -1,0 +1,49 @@
+diff --git a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
+index 726dcae86fb13a7471c66353190991a21e1ba6fa..e7f885cbc4eaafdeeac38297c0d0cfa723bdda86 100644
+--- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
++++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
+@@ -14,6 +14,7 @@
+ #include "base/notimplemented.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/autofill/autofill_offer_manager_factory.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/feature_engagement/tracker_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/autofill/payments/create_card_unmask_prompt_view.h"
+@@ -81,6 +82,10 @@
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
+ #include "url/gurl.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/android/preferences/autofill/settings_navigation_helper.h"
+ #include "chrome/browser/keyboard_accessory/android/manual_filling_controller.h"
+@@ -874,6 +879,12 @@ void ChromePaymentsAutofillClient::ShowMandatoryReauthOptInConfirmation() {
+ }
+ 
+ bool ChromePaymentsAutofillClient::IsAutofillPaymentMethodsEnabled() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost offers, saves and uploads no card or IBAN of its Space.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return false;
++  }
++#endif
+   if (!autofill_payment_methods_supported_ ||
+       !prefs::IsAutofillPaymentMethodsEnabled(
+           Profile::FromBrowserContext(web_contents()->GetBrowserContext())
+@@ -916,6 +927,12 @@ ChromePaymentsAutofillClient::GetMerchantPromoCodeManager() {
+ }
+ 
+ AutofillOfferManager* ChromePaymentsAutofillClient::GetAutofillOfferManager() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is shown none of its Space's card offers, as in Incognito.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return nullptr;
++  }
++#endif
+   return AutofillOfferManagerFactory::GetForBrowserContext(
+       web_contents()->GetBrowserContext());
+ }

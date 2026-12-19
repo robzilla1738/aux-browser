@@ -1,0 +1,68 @@
+diff --git a/base/process/kill_mac.cc b/base/process/kill_mac.cc
+index 6e2ca0df42ca9d2e0b83bbb4ef8187feb86febc1..0cf0ce6119bcaaba37421bb3ca1c09f283e088d8 100644
+--- a/base/process/kill_mac.cc
++++ b/base/process/kill_mac.cc
+@@ -19,11 +19,12 @@ namespace base {
+ namespace {
+ 
+ // Reap |child| process. This call blocks until completion.
+-void BlockingReap(pid_t child) {
++AuxChildReapEvidence BlockingReap(pid_t child) {
+   const pid_t result = HANDLE_EINTR(waitpid(child, NULL, 0));
+   if (result == -1) {
+     DPLOG(ERROR) << "waitpid(" << child << ", NULL, 0)";
+   }
++  return result == child ? AuxChildReapEvidence::reaped : AuxChildReapEvidence::unknown;
+ }
+ 
+ }  // namespace
+@@ -65,7 +66,7 @@ void BlockingReap(pid_t child) {
+ // to wait on a process that's not even a child is also a problem: kqueue will
+ // work in that case, but waitpid won't, and killing a non-child might not be
+ // the best approach.
+-void WaitForChildToDie(pid_t child, int timeout) {
++AuxChildReapEvidence WaitForChildToDieWithAuxEvidence(pid_t child, int timeout) {
+   DCHECK_GT(child, 0);
+   DCHECK_GT(timeout, 0);
+ 
+@@ -103,7 +104,7 @@ void WaitForChildToDie(pid_t child, int timeout) {
+           // the child. A result of -1 indicates case 2. The child has already
+           // been reaped. In both of these cases, no further action is
+           // necessary.
+-          return;
++          return result == child ? AuxChildReapEvidence::reaped : AuxChildReapEvidence::unknown;
+         }
+ 
+         // |result| is 0, indicating case 3. The process will be waitable in
+@@ -138,8 +139,7 @@ void WaitForChildToDie(pid_t child, int timeout) {
+             (event.ident == static_cast<uintptr_t>(child))) {
+           // The process is dead or dying. This won't block for long, if at
+           // all.
+-          BlockingReap(child);
+-          return;
++          return BlockingReap(child);
+         } else {
+           DLOG(ERROR) << "kevent (wait " << child
+                       << "): unexpected event: fflags=" << event.fflags
+@@ -159,11 +159,20 @@ void WaitForChildToDie(pid_t child, int timeout) {
+   } else {
+     // The child is definitely on the way out now. BlockingReap won't need to
+     // wait for long, if at all.
+-    BlockingReap(child);
++    return BlockingReap(child);
+   }
++  return AuxChildReapEvidence::unknown;
++}
++
++void WaitForChildToDie(pid_t child, int timeout) {
++  WaitForChildToDieWithAuxEvidence(child, timeout);
+ }
+ 
+ #if !BUILDFLAG(IS_IOS)
++AuxChildReapEvidence EnsureProcessTerminatedWithAuxReapEvidence(Process process) {
++  return WaitForChildToDieWithAuxEvidence(process.Pid(), 2);
++}
++
+ void EnsureProcessTerminated(Process process) {
+   constexpr int kWaitBeforeKillSeconds = 2;
+   WaitForChildToDie(process.Pid(), kWaitBeforeKillSeconds);

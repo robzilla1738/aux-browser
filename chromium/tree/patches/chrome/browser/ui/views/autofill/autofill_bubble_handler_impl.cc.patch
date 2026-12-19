@@ -1,0 +1,250 @@
+diff --git a/chrome/browser/ui/views/autofill/autofill_bubble_handler_impl.cc b/chrome/browser/ui/views/autofill/autofill_bubble_handler_impl.cc
+index 7afe3769f3ef16624e61ff2486b17dfb61763bb0..e0c1eb292f8e301c717be63f289ea02464b6f9d1 100644
+--- a/chrome/browser/ui/views/autofill/autofill_bubble_handler_impl.cc
++++ b/chrome/browser/ui/views/autofill/autofill_bubble_handler_impl.cc
+@@ -35,7 +35,6 @@
+ #include "chrome/browser/ui/views/autofill/save_address_profile_view.h"
+ #include "chrome/browser/ui/views/autofill/update_address_profile_view.h"
+ #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
+-#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+ #include "components/autofill/core/browser/foundations/autofill_client.h"
+ #include "components/autofill/core/browser/payments/virtual_card_enrollment_manager.h"
+ #include "components/autofill/core/browser/ui/payments/virtual_card_enroll_bubble_controller.h"
+@@ -53,13 +52,13 @@ namespace {
+ 
+ template <typename View, typename... Args>
+   requires(std::derived_from<View, AutofillLocationBarBubble>)
+-View* ShowBubble(ToolbarButtonProvider* toolbar_button_provider,
+-                 std::optional<actions::ActionId> action_id,
+-                 ui::ElementIdentifier highlight_element,
+-                 bool is_user_gesture,
+-                 Args&&... args) {
+-  views::BubbleAnchor const anchor_view =
+-      toolbar_button_provider->GetBubbleAnchor(action_id);
++View* ShowBubble(
++    const AutofillBubbleHandlerImpl::AnchorProvider& anchor_provider,
++    std::optional<actions::ActionId> action_id,
++    ui::ElementIdentifier highlight_element,
++    bool is_user_gesture,
++    Args&&... args) {
++  views::BubbleAnchor const anchor_view = anchor_provider.Run(action_id);
+   auto bubble =
+       std::make_unique<View>(anchor_view, std::forward<Args>(args)...);
+   // Handle anchors for icon highlighting.
+@@ -84,11 +83,11 @@ View* ShowBubble(ToolbarButtonProvider* toolbar_button_provider,
+ 
+ template <typename View, typename... Args>
+   requires std::derived_from<View, AutofillLocationBarBubble>
+-View* ShowAddressProfileBubble(ToolbarButtonProvider* toolbar_button_provider,
+-                               bool is_user_gesture,
+-                               Args&&... args) {
+-  return ShowBubble<View>(toolbar_button_provider,
+-                          kActionShowAddressesBubbleOrPage,
++View* ShowAddressProfileBubble(
++    const AutofillBubbleHandlerImpl::AnchorProvider& anchor_provider,
++    bool is_user_gesture,
++    Args&&... args) {
++  return ShowBubble<View>(anchor_provider, kActionShowAddressesBubbleOrPage,
+                           kAutofillAddressPageActionElementId, is_user_gesture,
+                           std::forward<Args>(args)...);
+ }
+@@ -97,8 +96,8 @@ View* ShowAddressProfileBubble(ToolbarButtonProvider* toolbar_button_provider,
+ 
+ AutofillBubbleHandlerImpl::AutofillBubbleHandlerImpl(
+     BrowserWindowInterface* browser,
+-    ToolbarButtonProvider* toolbar_button_provider)
+-    : toolbar_button_provider_(toolbar_button_provider),
++    AnchorProvider anchor_provider)
++    : anchor_provider_(std::move(anchor_provider)),
+       scoped_user_data_(browser->GetUnownedUserDataHost(), *this) {}
+ 
+ AutofillBubbleHandlerImpl::~AutofillBubbleHandlerImpl() = default;
+@@ -115,12 +114,12 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowSaveCreditCardBubble(
+     case PaymentsBubbleType::kUploadCardholderNameUpdate:
+     case PaymentsBubbleType::kUploadInProgress:
+       return ShowBubble<SaveCardOfferBubbleViews>(
+-          toolbar_button_provider_, kActionShowPaymentsBubbleOrPage,
++          anchor_provider_, kActionShowPaymentsBubbleOrPage,
+           kAutofillSavePaymentsPageActionElementId, is_user_gesture,
+           web_contents, controller);
+     case PaymentsBubbleType::kManageCards:
+       return ShowBubble<SaveCardManageCardsBubbleViews>(
+-          toolbar_button_provider_, kActionShowPaymentsBubbleOrPage,
++          anchor_provider_, kActionShowPaymentsBubbleOrPage,
+           kAutofillSavePaymentsPageActionElementId, is_user_gesture,
+           web_contents, controller);
+     case PaymentsBubbleType::kUploadComplete:
+@@ -140,12 +139,12 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowIbanBubble(
+     case IbanBubbleType::kUploadSave:
+     case IbanBubbleType::kUploadInProgress:
+       return ShowBubble<SaveIbanBubbleView>(
+-          toolbar_button_provider_, kActionShowPaymentsBubbleOrPage,
++          anchor_provider_, kActionShowPaymentsBubbleOrPage,
+           kAutofillSavePaymentsPageActionElementId, is_user_gesture,
+           web_contents, controller);
+     case IbanBubbleType::kManageSavedIban:
+       return ShowBubble<ManageSavedIbanBubbleView>(
+-          toolbar_button_provider_, kActionShowPaymentsBubbleOrPage,
++          anchor_provider_, kActionShowPaymentsBubbleOrPage,
+           kAutofillSavePaymentsPageActionElementId, is_user_gesture,
+           web_contents, controller);
+     case IbanBubbleType::kUploadCompleted:
+@@ -160,7 +159,7 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowOfferNotificationBubble(
+     OfferNotificationBubbleController* controller,
+     bool is_user_gesture) {
+   return ShowBubble<OfferNotificationBubbleViews>(
+-      toolbar_button_provider_, kActionOffersAndRewardsForPage,
++      anchor_provider_, kActionOffersAndRewardsForPage,
+       kOfferNotificationChipElementId, is_user_gesture, web_contents,
+       controller);
+ }
+@@ -170,16 +169,15 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowSaveAddressProfileBubble(
+     std::unique_ptr<SaveAddressBubbleController> controller,
+     bool is_user_gesture) {
+   return ShowAddressProfileBubble<SaveAddressProfileView>(
+-      toolbar_button_provider_, is_user_gesture, std::move(controller),
+-      web_contents);
++      anchor_provider_, is_user_gesture, std::move(controller), web_contents);
+ }
+ 
+ #if BUILDFLAG(ENABLE_DICE_SUPPORT)
+ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowAddressSignInPromo(
+     content::WebContents* web_contents,
+     const AutofillProfile& autofill_profile) {
+-  views::BubbleAnchor anchor = toolbar_button_provider_->GetBubbleAnchor(
+-      kActionShowAddressesBubbleOrPage);
++  views::BubbleAnchor anchor =
++      anchor_provider_.Run(kActionShowAddressesBubbleOrPage);
+   AddressSignInPromoView* bubble =
+       new AddressSignInPromoView(anchor, web_contents, autofill_profile);
+   if (!bubble_anchor_util::IsHighlightable(anchor)) {
+@@ -196,7 +194,7 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowSaveAutofillAiDataBubble(
+     content::WebContents* web_contents,
+     AutofillAiImportDataController* controller) {
+   return ShowBubble<AutofillAiImportDataBubbleView>(
+-      toolbar_button_provider_, kActionShowAddressesBubbleOrPage,
++      anchor_provider_, kActionShowAddressesBubbleOrPage,
+       kAutofillAddressPageActionElementId, /*is_user_gesture=*/false,
+       web_contents, controller);
+ }
+@@ -206,7 +204,7 @@ AutofillBubbleHandlerImpl::ShowAutofillAiLocalSaveNotification(
+     content::WebContents* web_contents,
+     AutofillAiImportDataController* controller) {
+   return ShowBubble<AutofillAiLocalSaveNotificationView>(
+-      toolbar_button_provider_, kActionShowAddressesBubbleOrPage,
++      anchor_provider_, kActionShowAddressesBubbleOrPage,
+       kAutofillAddressPageActionElementId, /*is_user_gesture=*/false,
+       web_contents, controller);
+ }
+@@ -216,8 +214,7 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowUpdateAddressProfileBubble(
+     std::unique_ptr<UpdateAddressBubbleController> controller,
+     bool is_user_gesture) {
+   return ShowAddressProfileBubble<UpdateAddressProfileView>(
+-      toolbar_button_provider_, is_user_gesture, std::move(controller),
+-      web_contents);
++      anchor_provider_, is_user_gesture, std::move(controller), web_contents);
+ }
+ 
+ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowFilledCardInformationBubble(
+@@ -225,7 +222,7 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowFilledCardInformationBubble(
+     FilledCardInformationBubbleController* controller,
+     bool is_user_gesture) {
+   return ShowBubble<FilledCardInformationBubbleViews>(
+-      toolbar_button_provider_, kActionFilledCardInformation,
++      anchor_provider_, kActionFilledCardInformation,
+       kAutofillFilledCardInformationPageActionElementId, is_user_gesture,
+       web_contents, controller);
+ }
+@@ -234,8 +231,7 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowVirtualCardEnrollBubble(
+     content::WebContents* web_contents,
+     VirtualCardEnrollBubbleController* controller,
+     bool is_user_gesture) {
+-  views::BubbleAnchor anchor =
+-      toolbar_button_provider_->GetBubbleAnchor(kActionVirtualCardEnroll);
++  views::BubbleAnchor anchor = anchor_provider_.Run(kActionVirtualCardEnroll);
+   VirtualCardEnrollBubbleViews* bubble =
+       new VirtualCardEnrollBubbleViews(anchor, web_contents, controller);
+ 
+@@ -263,8 +259,7 @@ AutofillBubbleBase*
+ AutofillBubbleHandlerImpl::ShowVirtualCardEnrollConfirmationBubble(
+     content::WebContents* web_contents,
+     VirtualCardEnrollBubbleController* controller) {
+-  views::BubbleAnchor anchor =
+-      toolbar_button_provider_->GetBubbleAnchor(kActionVirtualCardEnroll);
++  views::BubbleAnchor anchor = anchor_provider_.Run(kActionVirtualCardEnroll);
+   base::OnceCallback<void(PaymentsUiClosedReason)> callback =
+       controller->GetOnBubbleClosedCallback();
+   const SavePaymentMethodAndVirtualCardEnrollConfirmationUiParams& ui_params =
+@@ -280,8 +275,7 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowMandatoryReauthBubble(
+     MandatoryReauthBubbleController* controller,
+     bool is_user_gesture,
+     MandatoryReauthBubbleType bubble_type) {
+-  auto anchor =
+-      toolbar_button_provider_->GetBubbleAnchor(kActionAutofillMandatoryReauth);
++  auto anchor = anchor_provider_.Run(kActionAutofillMandatoryReauth);
+ 
+   switch (bubble_type) {
+     case MandatoryReauthBubbleType::kOptIn: {
+@@ -313,8 +307,8 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowMandatoryReauthBubble(
+ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowSaveCardConfirmationBubble(
+     content::WebContents* web_contents,
+     SaveCardBubbleController* controller) {
+-  views::BubbleAnchor anchor = toolbar_button_provider_->GetBubbleAnchor(
+-      kActionShowPaymentsBubbleOrPage);
++  views::BubbleAnchor anchor =
++      anchor_provider_.Run(kActionShowPaymentsBubbleOrPage);
+   base::OnceCallback<void(PaymentsUiClosedReason)> callback =
+       controller->GetOnBubbleClosedCallback();
+ 
+@@ -329,8 +323,8 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowSaveCardConfirmationBubble(
+ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowSaveIbanConfirmationBubble(
+     content::WebContents* web_contents,
+     IbanBubbleController* controller) {
+-  views::BubbleAnchor anchor = toolbar_button_provider_->GetBubbleAnchor(
+-      kActionShowPaymentsBubbleOrPage);
++  views::BubbleAnchor anchor =
++      anchor_provider_.Run(kActionShowPaymentsBubbleOrPage);
+   base::OnceCallback<void(PaymentsUiClosedReason)> callback =
+       controller->GetOnBubbleClosedCallback();
+ 
+@@ -344,9 +338,8 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowOmniboxAutofillBubble(
+     content::WebContents* web_contents,
+     OmniboxAutofillBubbleController* controller) {
+   return ShowBubble<OmniboxAutofillBubbleView>(
+-      toolbar_button_provider_, kActionAutofillPayment,
+-      kAutofillPaymentIconElementId, /*is_user_gesture=*/true, web_contents,
+-      controller);
++      anchor_provider_, kActionAutofillPayment, kAutofillPaymentIconElementId,
++      /*is_user_gesture=*/true, web_contents, controller);
+ }
+ 
+ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowPaymentsChurnedUsersBubble(
+@@ -354,7 +347,7 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowPaymentsChurnedUsersBubble(
+     PaymentsChurnedUsersBubbleController* controller,
+     bool is_user_gesture) {
+   return ShowBubble<PaymentsChurnedUsersBubbleView>(
+-      toolbar_button_provider_, kActionShowPaymentsChurnedUsersBubble,
++      anchor_provider_, kActionShowPaymentsChurnedUsersBubble,
+       kPaymentsChurnedUsersBubbleId, is_user_gesture, web_contents, controller);
+ }
+ 
+@@ -362,8 +355,8 @@ AutofillBubbleBase*
+ AutofillBubbleHandlerImpl::ShowPaymentsChurnedUsersConfirmationBubble(
+     content::WebContents* web_contents,
+     PaymentsChurnedUsersBubbleController* controller) {
+-  views::BubbleAnchor anchor = toolbar_button_provider_->GetBubbleAnchor(
+-      kActionShowPaymentsChurnedUsersBubble);
++  views::BubbleAnchor anchor =
++      anchor_provider_.Run(kActionShowPaymentsChurnedUsersBubble);
+   base::OnceCallback<void(PaymentsUiClosedReason)> callback =
+       controller->GetConfirmationBubbleClosedCallback();
+ 
+@@ -377,7 +370,7 @@ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowWalletReminderNoticeBubble(
+     WalletReminderNoticeBubbleController* controller,
+     bool is_user_gesture) {
+   return ShowBubble<WalletReminderNoticeBubbleView>(
+-      toolbar_button_provider_, kActionWalletReminderNotice,
++      anchor_provider_, kActionWalletReminderNotice,
+       kPageActionWalletReminderNoticeElementId, is_user_gesture, web_contents,
+       controller);
+ }

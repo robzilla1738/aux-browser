@@ -1,0 +1,47 @@
+diff --git a/chrome/browser/ui/toasts/toast_controller.h b/chrome/browser/ui/toasts/toast_controller.h
+index 81c1b18c894e3183415e8c62506e24f9e8457898..93001134cfc29a38706cae110c202685f936381b 100644
+--- a/chrome/browser/ui/toasts/toast_controller.h
++++ b/chrome/browser/ui/toasts/toast_controller.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_TOASTS_TOAST_CONTROLLER_H_
+ #define CHROME_BROWSER_UI_TOASTS_TOAST_CONTROLLER_H_
+ 
++#include "base/memory/weak_ptr.h"
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -100,6 +101,8 @@ class ToastController : public views::WidgetObserver,
+ 
+   void Init();
+   bool IsShowingToast() const;
++  // Includes queued/closing ownership and callbacks, not just the current ID.
++  bool HasPendingToastWork() const;
+   bool CanShowToast(ToastId id) const;
+   std::optional<ToastId> GetCurrentToastId() const;
+ 
+@@ -142,6 +145,8 @@ class ToastController : public views::WidgetObserver,
+   static constexpr base::TimeDelta kToastWithActionTimeout = base::Seconds(8);
+ 
+  private:
++  void LeaveAuxMutation();
++
+   void OnActiveTabChanged(BrowserWindowInterface* browser_interface);
+   void QueueToast(ToastParams params);
+   void ShowToast(ToastParams params);
+@@ -175,6 +180,7 @@ class ToastController : public views::WidgetObserver,
+   base::ScopedClosureRunner currently_showing_toast_close_callback_;
+   base::OneShotTimer toast_close_timer_;
+   bool is_omnibox_popup_showing_ = false;
++  int toast_mutation_depth_ = 0;
+ 
+   // Subscription to be notified when the browser window enters fullscreen.
+   base::CallbackListSubscription fullscreen_subscription_;
+@@ -197,6 +203,8 @@ class ToastController : public views::WidgetObserver,
+ 
+   std::optional<ui::ScopedUnownedUserData<ToastController>>
+       scoped_unowned_user_data_;
++
++  base::WeakPtrFactory<ToastController> aux_mutation_weak_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_TOASTS_TOAST_CONTROLLER_H_

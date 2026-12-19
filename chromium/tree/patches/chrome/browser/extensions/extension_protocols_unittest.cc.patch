@@ -1,0 +1,74 @@
+diff --git a/chrome/browser/extensions/extension_protocols_unittest.cc b/chrome/browser/extensions/extension_protocols_unittest.cc
+index cefe218b4710788c8b6e1d56de3253777f539505..a146dd30129d81c482c41c5318fb221364e0da2e 100644
+--- a/chrome/browser/extensions/extension_protocols_unittest.cc
++++ b/chrome/browser/extensions/extension_protocols_unittest.cc
+@@ -26,6 +26,8 @@
+ #include "base/test/values_test_util.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/extensions/chrome_content_verifier_delegate.h"
+ #include "chrome/browser/extensions/chrome_extensions_browser_client.h"
+ #include "chrome/browser/extensions/test_extension_system.h"
+@@ -730,6 +732,60 @@ TEST_F(ExtensionProtocolsTest, ResourceRequestResponseHeaders) {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// The Agent extension's sandboxed pages draw model-written HTML, so they are
++// served with an empty connection allowlist. Its MCP App page and its other
++// pages are not, and neither is another extension's sandboxed page.
++TEST_F(ExtensionProtocolsTest, AuxAgentSandboxedPageDeniesNetworkConnections) {
++  const auto with_sandboxed_page = [](const std::string& name,
++                                      const std::string& id) {
++    ExtensionBuilder builder(name);
++    builder
++        .SetManifestKey("sandbox",
++                        base::DictValue().Set(
++                            "pages", base::ListValue()
++                                         .Append("test.dat")
++                                         .Append("aux-mcp-frame.html")))
++        .SetPath(GetTestPath("response_headers"))
++        .SetLocation(mojom::ManifestLocation::kComponent);
++    if (!id.empty()) {
++      builder.SetID(id);
++    }
++    return builder.Build();
++  };
++  scoped_refptr<const Extension> agent =
++      with_sandboxed_page("Agent", aux::kAgentExtensionId);
++  scoped_refptr<const Extension> other = with_sandboxed_page("Other", "");
++  AddExtension(agent, false, false);
++  AddExtension(other, false, false);
++
++  const auto load = [&](const Extension& extension, const char* path) {
++    return RequestOrLoad(extension.GetResourceURL(path),
++                         network::mojom::RequestDestination::kIframe);
++  };
++  {
++    auto get_result = load(*agent, "test.dat");
++    EXPECT_EQ(net::OK, get_result.result());
++    EXPECT_EQ("()", get_result.GetResponseHeaderByName("Connection-Allowlist"));
++  }
++  {
++    auto get_result = load(*agent, "aux-mcp-frame.html");
++    EXPECT_EQ(net::OK, get_result.result());
++    EXPECT_FALSE(get_result.HeaderIsPresent("Connection-Allowlist"));
++  }
++  {
++    auto get_result = load(*agent, "background.js");
++    EXPECT_EQ(net::OK, get_result.result());
++    EXPECT_FALSE(get_result.HeaderIsPresent("Connection-Allowlist"));
++  }
++  {
++    auto get_result = load(*other, "test.dat");
++    EXPECT_EQ(net::OK, get_result.result());
++    EXPECT_FALSE(get_result.HeaderIsPresent("Connection-Allowlist"));
++  }
++}
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER)
++
+ // Tests that request for background script returns a few expected response
+ // headers.
+ TEST_F(ExtensionProtocolsTest, BackgroundScriptRequestResponseHeaders) {

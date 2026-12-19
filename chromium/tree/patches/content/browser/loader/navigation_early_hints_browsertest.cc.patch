@@ -1,0 +1,96 @@
+diff --git a/content/browser/loader/navigation_early_hints_browsertest.cc b/content/browser/loader/navigation_early_hints_browsertest.cc
+index 8a928d085312ed1d4e96a31be8e1b1861112d529..3b1450b882f7f5f1a56bff347cf86f7b86aad83f 100644
+--- a/content/browser/loader/navigation_early_hints_browsertest.cc
++++ b/content/browser/loader/navigation_early_hints_browsertest.cc
+@@ -22,6 +22,7 @@
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/content_browser_test.h"
++#include "content/public/test/content_browser_test_content_browser_client.h"
+ #include "content/public/test/content_browser_test_utils.h"
+ #include "content/public/test/content_mock_cert_verifier.h"
+ #include "content/public/test/prerender_test_util.h"
+@@ -45,6 +46,7 @@
+ #include "services/network/public/cpp/network_switches.h"
+ #include "services/network/public/mojom/early_hints.mojom.h"
+ #include "services/network/public/mojom/link_header.mojom.h"
++#include "third_party/blink/public/common/loader/url_loader_throttle.h"
+ 
+ namespace content {
+ 
+@@ -148,6 +150,40 @@ class PreconnectListener
+   base::WeakPtrFactory<PreconnectListener> weak_ptr_factory_;
+ };
+ 
++// Cancels the request synchronously inside ThrottlingURLLoader::Start(), so
++// the preload completes before Start() returns.
++class CancelAtStartThrottle final : public blink::URLLoaderThrottle {
++ public:
++  void WillStartRequest(network::ResourceRequest*, bool*) override {
++    delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT);
++  }
++};
++
++class CancelPreloadAtStartBrowserClient final
++    : public ContentBrowserTestContentBrowserClient {
++ public:
++  explicit CancelPreloadAtStartBrowserClient(const GURL& blocked_url)
++      : blocked_url_(blocked_url) {}
++
++  std::vector<std::unique_ptr<blink::URLLoaderThrottle>>
++  CreateURLLoaderThrottles(
++      const network::ResourceRequest& request,
++      BrowserContext* browser_context,
++      const base::RepeatingCallback<WebContents*()>& wc_getter,
++      NavigationUIData* navigation_ui_data,
++      FrameTreeNodeId frame_tree_node_id,
++      std::optional<int64_t> navigation_id) override {
++    std::vector<std::unique_ptr<blink::URLLoaderThrottle>> throttles;
++    if (request.url == blocked_url_) {
++      throttles.push_back(std::make_unique<CancelAtStartThrottle>());
++    }
++    return throttles;
++  }
++
++ private:
++  const GURL blocked_url_;
++};
++
+ }  // namespace
+ 
+ // Most tests use EmbeddedTestServer but this uses QuicSimpleTestServer because
+@@ -897,6 +933,34 @@ IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsTest,
+   EXPECT_EQ(it->second.error_code.value(), net::ERR_INTERNET_DISCONNECTED);
+ }
+ 
++// A throttle that cancels an Early Hints preload inside Start() used to
++// complete it before NavigationEarlyHintsManager recorded it as in flight
++// (a failed CHECK in OnPreloadComplete() and a preload that never finished).
++IN_PROC_BROWSER_TEST_F(NavigationEarlyHintsTest, CanceledPreloadAtStart) {
++  const GURL preloaded_url =
++      net::QuicSimpleTestServer::GetFileURL(kHintedScriptPath);
++  CancelPreloadAtStartBrowserClient browser_client(preloaded_url);
++  ResponseEntry entry = CreatePageEntryWithHintedScript(net::HTTP_OK);
++  RegisterResponse(entry);
++
++  // The page still loads the script itself; only the preload is blocked.
++  EXPECT_TRUE(NavigateToURLAndWaitTitle(
++      net::QuicSimpleTestServer::GetFileURL(kPageWithHintedScriptPath),
++      "Done"));
++  PreloadedResources preloads = WaitForPreloadedResources();
++  ASSERT_EQ(preloads.size(), 1UL);
++  auto it = preloads.find(preloaded_url);
++  ASSERT_NE(it, preloads.end());
++  EXPECT_FALSE(it->second.was_canceled);
++  ASSERT_TRUE(it->second.error_code.has_value());
++  EXPECT_EQ(it->second.error_code.value(), net::ERR_BLOCKED_BY_CLIENT);
++  EXPECT_FALSE(GetEarlyHintsManager(static_cast<RenderFrameHostImpl*>(
++                                        shell()
++                                            ->web_contents()
++                                            ->GetPrimaryMainFrame()))
++                   ->HasInflightPreloads());
++}
++
+ class NavigationEarlyHintsAddressSpaceTest : public NavigationEarlyHintsTest {
+  public:
+   NavigationEarlyHintsAddressSpaceTest() = default;

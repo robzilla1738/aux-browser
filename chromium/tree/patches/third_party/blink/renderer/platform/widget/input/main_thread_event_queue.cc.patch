@@ -1,0 +1,100 @@
+diff --git a/third_party/blink/renderer/platform/widget/input/main_thread_event_queue.cc b/third_party/blink/renderer/platform/widget/input/main_thread_event_queue.cc
+index 5822f1e2c1b827a9a78ad2e7c0aaa689a758d726..a8222396da2f4bc23fe154d0fc9b93a9027ea3df 100644
+--- a/third_party/blink/renderer/platform/widget/input/main_thread_event_queue.cc
++++ b/third_party/blink/renderer/platform/widget/input/main_thread_event_queue.cc
+@@ -212,7 +212,8 @@ class QueuedWebInputEvent : public MainThreadEventQueueTask {
+       if (touch_event->dispatch_type ==
+           WebInputEvent::DispatchType::kEventNonBlocking) {
+         RunCallbacks(mojom::blink::InputEventResultState::kNotConsumed,
+-                     event_->latency_info(), nullptr, std::nullopt);
++                     event_->latency_info(), nullptr, std::nullopt,
++                     std::nullopt);
+       }
+     }
+ 
+@@ -224,7 +225,7 @@ class QueuedWebInputEvent : public MainThreadEventQueueTask {
+       // The |callback| won't be run, so our stored |callback_| should run
+       // indicating error.
+       HandledEvent(queue, mojom::blink::InputEventResultState::kNotConsumed,
+-                   event_->latency_info(), nullptr, std::nullopt);
++                   event_->latency_info(), nullptr, std::nullopt, std::nullopt);
+     }
+   }
+ 
+@@ -232,8 +233,10 @@ class QueuedWebInputEvent : public MainThreadEventQueueTask {
+                     mojom::blink::InputEventResultState ack_result,
+                     const ui::LatencyInfo& latency_info,
+                     mojom::blink::DidOverscrollParamsPtr overscroll,
+-                    std::optional<cc::TouchAction> touch_action) {
+-    RunCallbacks(ack_result, latency_info, std::move(overscroll), touch_action);
++                    std::optional<cc::TouchAction> touch_action,
++                    std::optional<NativeMouseLinkObservation> native_link) {
++    RunCallbacks(ack_result, latency_info, std::move(overscroll), touch_action,
++                 std::move(native_link));
+ 
+     // TODO(dtapuska): Change the scheduler API to take into account number of
+     // events processed.
+@@ -296,10 +299,12 @@ class QueuedWebInputEvent : public MainThreadEventQueueTask {
+   }
+ 
+  private:
+-  void RunCallbacks(mojom::blink::InputEventResultState ack_result,
+-                    const ui::LatencyInfo& latency_info,
+-                    mojom::blink::DidOverscrollParamsPtr overscroll,
+-                    const std::optional<cc::TouchAction>& touch_action) {
++  void RunCallbacks(
++      mojom::blink::InputEventResultState ack_result,
++      const ui::LatencyInfo& latency_info,
++      mojom::blink::DidOverscrollParamsPtr overscroll,
++      const std::optional<cc::TouchAction>& touch_action,
++      std::optional<NativeMouseLinkObservation> native_link = std::nullopt) {
+     // callback_ is null if we have already run it, in cases
+     // 1. the event had been a blocking touchmove before it was unblocked;
+     // 2. the event is an non-blocking event, and its callback was called when
+@@ -307,7 +312,7 @@ class QueuedWebInputEvent : public MainThreadEventQueueTask {
+     //    the event.
+     if (callback_) {
+       std::move(callback_).Run(ack_result, latency_info, std::move(overscroll),
+-                               touch_action);
++                               touch_action, std::move(native_link));
+     }
+ 
+     if (!blocking_coalesced_callbacks_.empty()) {
+@@ -316,7 +321,8 @@ class QueuedWebInputEvent : public MainThreadEventQueueTask {
+       for (auto& callback : blocking_coalesced_callbacks_) {
+         coalesced_latency_info.set_trace_id(callback.second);
+         std::move(callback.first)
+-            .Run(ack_result, coalesced_latency_info, nullptr, std::nullopt);
++            .Run(ack_result, coalesced_latency_info, nullptr, std::nullopt,
++                 std::nullopt);
+       }
+       blocking_coalesced_callbacks_.clear();
+     }
+@@ -598,7 +604,7 @@ void MainThreadEventQueue::HandleEvent(
+ 
+   if (callback) {
+     std::move(callback).Run(ack_result, cloned_latency_info, nullptr,
+-                            std::nullopt);
++                            std::nullopt, std::nullopt);
+   }
+ }
+ 
+@@ -868,7 +874,8 @@ void MainThreadEventQueue::QueueEvent(
+   if (unblocked_callback_info) {
+     std::move(unblocked_callback_info->callback)
+         .Run(mojom::blink::InputEventResultState::kSetNonBlocking,
+-             unblocked_callback_info->latency_info, nullptr, std::nullopt);
++             unblocked_callback_info->latency_info, nullptr, std::nullopt,
++             std::nullopt);
+   }
+ }
+ 
+@@ -1086,7 +1093,7 @@ void MainThreadEventQueue::UnblockQueuedBlockingTouchEventsIfNeeded(
+   for (auto& callback_info : callbacks) {
+     std::move(callback_info.callback)
+         .Run(mojom::blink::InputEventResultState::kNotConsumed,
+-             callback_info.latency_info, nullptr, std::nullopt);
++             callback_info.latency_info, nullptr, std::nullopt, std::nullopt);
+   }
+ }
+ 

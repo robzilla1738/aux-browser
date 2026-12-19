@@ -1,0 +1,123 @@
+diff --git a/chrome/browser/ui/extensions/extension_side_panel_coordinator.cc b/chrome/browser/ui/extensions/extension_side_panel_coordinator.cc
+index 6a91110fc21429625b9d6eccc24d6f7c1160f779..52b5b25c1c5155311c6dd2f22c12d2b1abdd93e8 100644
+--- a/chrome/browser/ui/extensions/extension_side_panel_coordinator.cc
++++ b/chrome/browser/ui/extensions/extension_side_panel_coordinator.cc
+@@ -4,6 +4,13 @@
+ 
+ #include "chrome/browser/ui/extensions/extension_side_panel_coordinator.h"
+ 
++#include "base/check.h"
++#include "base/task/single_thread_task_runner.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/component_bootstrap.h"
++#endif
++#include "base/check_op.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -12,11 +19,16 @@
+ #include "chrome/browser/ui/side_panel/side_panel_registry.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/common/extensions/api/side_panel.h"
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/component_bootstrap.h"
++#endif
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/web_contents.h"
+ #include "extensions/browser/extension_icon_placeholder.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/common/constants.h"
+ #include "extensions/common/extension.h"
+ #include "extensions/common/manifest_handlers/icons_handler.h"
+@@ -137,6 +149,16 @@ bool ExtensionSidePanelCoordinator::IsGlobalCoordinator() const {
+   return browser_ != nullptr;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void ExtensionSidePanelCoordinator::PrepareForAuxProfileSwitch() {
++  CHECK(!for_tab_);
++  CHECK(browser_);
++  CHECK_EQ(browser_->GetProfile(), profile_);
++  scoped_service_observation_.Reset();
++  weak_factory_.InvalidateWeakPtrs();
++}
++#endif
++
+ void ExtensionSidePanelCoordinator::DeregisterEntry() {
+   scoped_entry_observation_.Reset();
+   // Deregister synchronously closes the side panel if this entry is showing.
+@@ -253,8 +275,14 @@ void ExtensionSidePanelCoordinator::CreateAndRegisterEntry() {
+   // this coordinator is destroyed before the view is created. Use a
+   // `ScopedObservation` to watch the entry, which lets us track when the panel
+   // is shown or hidden in order to manage state and dispatch events.
++  auto panel_type = GetPanelType();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Every extension's panel is a card beside the page, as the Agent's is,
++  // rather than a slab inside the page's own card.
++  panel_type = SidePanelType::kToolbar;
++#endif
+   auto entry = std::make_unique<SidePanelEntry>(
+-      GetPanelType(), GetEntryKey(),
++      panel_type, GetEntryKey(),
+       base::BindRepeating(
+           [](base::WeakPtr<ExtensionSidePanelCoordinator> coordinator,
+              SidePanelEntryScope& scope) -> SidePanelNativeView {
+@@ -266,10 +294,36 @@ void ExtensionSidePanelCoordinator::CreateAndRegisterEntry() {
+           weak_factory_.GetWeakPtr()),
+       /*default_content_width_callback=*/base::NullCallback());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The Agent panel owns its New chat header and panel controls.
++  // Keep Chromium's header for other extensions that rely on those controls.
++  if (extensions::util::IsTrustedAuxAgentExtension(extension_.get())) {
++    entry->set_should_show_header(false);
++  }
++#endif
++
+   scoped_entry_observation_.Observe(entry.get());
+   // This is only called when no entry is registered for this key, so the
+   // reference acquired above always pairs with a registered entry.
+   CHECK(registry_->Register(std::move(entry)));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The Agent panel loads in the background once the window has settled, so
++  // its first opening shows the chat at once instead of an empty panel while
++  // its page loads. Later openings reuse the view a hide keeps.
++  if (extensions::util::IsTrustedAuxAgentExtension(extension_.get())) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<ExtensionSidePanelCoordinator> coordinator) {
++              if (!coordinator || coordinator->host_) return;
++              SidePanelEntry* agent =
++                  coordinator->registry_->GetEntryForKey(coordinator->GetEntryKey());
++              if (agent && !agent->CachedView()) agent->CacheView(agent->GetContent());
++            },
++            weak_factory_.GetWeakPtr()),
++        base::Seconds(2));
++  }
++#endif
+ }
+ 
+ SidePanelNativeView ExtensionSidePanelCoordinator::CreateView(
+@@ -323,8 +377,15 @@ void ExtensionSidePanelCoordinator::OnEntryShown(SidePanelEntry* entry) {
+ void ExtensionSidePanelCoordinator::OnEntryWillHide(
+     SidePanelEntry* entry,
+     SidePanelEntryHideReason reason) {
+-  if (entry->key() != GetEntryKey() ||
+-      reason != SidePanelEntryHideReason::kReplaced) {
++  bool notify_on_hide = reason == SidePanelEntryHideReason::kReplaced;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The Aux global Agent can keep its view while closed to retain draft
++  // sessionStorage. Closure events must not depend on destroying that view.
++  notify_on_hide |= IsGlobalCoordinator() &&
++                    extensions::util::IsTrustedAuxAgentExtension(extension_.get()) &&
++                    reason == SidePanelEntryHideReason::kSidePanelClosed;
++#endif
++  if (entry->key() != GetEntryKey() || !notify_on_hide) {
+     return;
+   }
+ 

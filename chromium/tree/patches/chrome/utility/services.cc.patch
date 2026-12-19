@@ -1,0 +1,56 @@
+diff --git a/chrome/utility/services.cc b/chrome/utility/services.cc
+index 648d54cb843e8b20c1e7489bece5179d04657bcc..0fc5392043672d39e3fd26ba73a85a94cbfd25a1 100644
+--- a/chrome/utility/services.cc
++++ b/chrome/utility/services.cc
+@@ -8,6 +8,7 @@
+ #include <utility>
+ 
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/common/request_header_integrity/buildflags.h"
+ #include "chrome/services/file_util/buildflags.h"
+ #include "chrome/services/speech/buildflags/buildflags.h"
+@@ -35,6 +36,7 @@
+ #include "services/passage_embeddings/passage_embeddings_service.h"
+ #include "ui/accessibility/accessibility_features.h"
+ 
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "chrome/services/readaloud/read_aloud_playback_controller.h"  // nogncheck
+ #endif  // BUILDFLAG(IS_ANDROID)
+@@ -160,6 +162,10 @@ static_assert(BUILDFLAG(ENABLE_PRINTING), "ChromeOS Ash must enable Printing");
+ #include "components/on_device_translation/service/on_device_translation_service.h"
+ #endif  // BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/utility/aux/firefox_profile_decoder.h"
++#endif
++
+ namespace {
+ 
+ auto RunFilePatcher(mojo::PendingReceiver<patch::mojom::FilePatcher> receiver) {
+@@ -501,6 +507,14 @@ RunReadAloudPlaybackControllerFactory(
+ }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
++#if BUILDFLAG(IS_MAC)
++auto RunAuxFirefoxProfileDecoder(
++    mojo::PendingReceiver<chrome::mojom::AuxFirefoxProfileDecoder> receiver) {
++  return std::make_unique<aux::FirefoxProfileDecoder>(std::move(receiver));
++}
++#endif
++
++
+ }  // namespace
+ 
+ void RegisterElevatedMainThreadServices(mojo::ServiceFactory& services) {
+@@ -513,6 +527,9 @@ void RegisterElevatedMainThreadServices(mojo::ServiceFactory& services) {
+ }
+ 
+ void RegisterMainThreadServices(mojo::ServiceFactory& services) {
++#if BUILDFLAG(IS_MAC)
++  services.Add(RunAuxFirefoxProfileDecoder);
++#endif
+   services.Add(RunFilePatcher);
+   services.Add(RunUnzipper);
+   services.Add(RunCSVPasswordParser);

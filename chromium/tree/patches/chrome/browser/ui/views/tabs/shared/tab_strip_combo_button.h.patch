@@ -1,0 +1,50 @@
+diff --git a/chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.h b/chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.h
+index ceed122b0f125949a852ac78e61bd3ae80479551..531752bdd96b373c6fd302ce0a3cedac773dbfe2 100644
+--- a/chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.h
++++ b/chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_TABS_SHARED_TAB_STRIP_COMBO_BUTTON_H_
+ #define CHROME_BROWSER_UI_VIEWS_TABS_SHARED_TAB_STRIP_COMBO_BUTTON_H_
+ 
++#include "chrome/browser/buildflags.h"
+ #include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+@@ -51,11 +52,16 @@ class TabStripComboButton : public views::View,
+     kVerticalTabStrip,
+   };
+ 
++  // Choose which controls to create. Existing callers get both
++  // unless they explicitly request a different combination.
++  enum class Buttons { kNone, kTabGroups, kTabSearch, kBoth };
++
+   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kTabSearchUnpinMenuItem);
+   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kEverythingMenuUnpinMenuItem);
+ 
+   explicit TabStripComboButton(BrowserWindowInterface* browser,
+-                               Context context);
++                               Context context,
++                               Buttons buttons = Buttons::kBoth);
+   TabStripComboButton(const TabStripComboButton&) = delete;
+   TabStripComboButton& operator=(const TabStripComboButton&) = delete;
+   ~TabStripComboButton() override;
+@@ -63,6 +69,10 @@ class TabStripComboButton : public views::View,
+   void SetOrientation(views::LayoutOrientation orientation);
+ 
+   TabStripFlatEdgeButton* start_button() { return start_button_; }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux may create the container with Buttons::kNone.
++  bool HasButtons() const { return start_button_ || end_button_; }
++#endif
+   TabStripFlatEdgeButton* end_button() { return end_button_; }
+ 
+   // views::ContextMenuController:
+@@ -114,6 +124,8 @@ class TabStripComboButton : public views::View,
+ 
+   void UpdateStyles();
+ 
++  void UpdateContainerVisibility();
++
+   void OnMenuClosed();
+ 
+   void MaybeHideTabSearchButton();

@@ -1,0 +1,76 @@
+diff --git a/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc b/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
+index 05f5ffe42f51891eca9e8c01718453fefb9e5fb8..9b3344b711372638ea2bbd34b76a9494c0eb035f 100644
+--- a/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
++++ b/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc
+@@ -4,12 +4,16 @@
+ 
+ #include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
+ 
++#include <algorithm>
++
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/location_bar/location_bar.h"
+ #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
+ #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/collaboration_messaging_tab_data.h"
+ #include "chrome/browser/ui/tabs/tab_data.h"
++#include "chrome/browser/ui/tabs/split_tab_util.h"
++#include "base/strings/string_number_conversions.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -84,7 +88,8 @@ bool ShouldUpdateAccessibleName(const TabData& old_data,
+ 
+ std::u16string GetAccessibleTabLabel(const TabInterface* tab,
+                                      bool is_for_tab,
+-                                     const TabData* tab_data) {
++                                     const TabData* tab_data,
++                                     const std::u16string* displayed_group) {
+   const BrowserWindowInterface* bwi = tab->GetBrowserWindowInterface();
+   if (!bwi) {
+     return std::u16string();
+@@ -112,19 +117,33 @@ std::u16string GetAccessibleTabLabel(const TabInterface* tab,
+ 
+     const split_tabs::SplitTabData* split_data =
+         tab_strip_model->GetSplitData(split.value());
+-    const std::vector<tabs::TabInterface*> tabs_in_split =
+-        split_data->ListTabs();
+-
+-    int tab_index_in_split = std::distance(
+-        tabs_in_split.begin(),
+-        std::find(tabs_in_split.begin(), tabs_in_split.end(), tab));
+-    title = l10n_util::GetStringFUTF16(
+-        GetAccessibleTabLabelFormatStringForSplit(
+-            split_data->visual_data()->split_layout(), tab_index_in_split),
+-        title);
++    const auto tabs_in_split = split_tabs::GetTabsInVisualOrder(*split_data);
++    const auto member = std::ranges::find(tabs_in_split, tab);
++    if (member != tabs_in_split.end()) {
++      const size_t position = std::distance(tabs_in_split.begin(), member);
++      if (tabs_in_split.size() > 2) {
++        title = l10n_util::GetStringFUTF16(
++            IDS_TAB_AX_LABEL_SPLIT_TAB_PANE_FORMAT, title,
++            base::NumberToString16(position + 1),
++            base::NumberToString16(tabs_in_split.size()));
++      } else {
++        const auto& visual = *split_data->visual_data();
++        const auto layout = visual.pane_tree()
++            ? (visual.pane_tree()->Find(visual.pane_tree()->root())->axis == split_tabs::SplitPaneTree::Axis::kHorizontal
++                   ? split_tabs::SplitTabLayout::kSideBySide : split_tabs::SplitTabLayout::kStacked)
++            : visual.split_layout();
++        title = l10n_util::GetStringFUTF16(
++            GetAccessibleTabLabelFormatStringForSplit(layout, static_cast<int>(position)), title);
++      }
++    }
+   }
+ 
+-  if (const std::optional<tab_groups::TabGroupId> group = tab->GetGroup()) {
++  // Agent sessions aggregate physical groups. Announce the same controller
++  // as the header directly above this row, even while a group is retained.
++  if (displayed_group) {
++    title = l10n_util::GetStringFUTF16(IDS_TAB_AX_LABEL_NAMED_GROUP_FORMAT,
++                                       title, *displayed_group);
++  } else if (const std::optional<tab_groups::TabGroupId> group = tab->GetGroup()) {
+     std::u16string group_title = tab_strip_model->group_model()
+                                      ->GetTabGroup(group.value())
+                                      ->visual_data()

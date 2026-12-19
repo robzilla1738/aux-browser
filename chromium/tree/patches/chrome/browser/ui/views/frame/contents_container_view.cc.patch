@@ -1,0 +1,325 @@
+diff --git a/chrome/browser/ui/views/frame/contents_container_view.cc b/chrome/browser/ui/views/frame/contents_container_view.cc
+index a4780823228f9b629cb9afa092650a7258550660..a903ececc4a9123ca49611ecc81cca2e379ac3a8 100644
+--- a/chrome/browser/ui/views/frame/contents_container_view.cc
++++ b/chrome/browser/ui/views/frame/contents_container_view.cc
+@@ -21,11 +21,17 @@
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/view_ids.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_developer_bar.h"
++#include "chrome/browser/ui/views/frame/aux_devtools_layout.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#endif
+ #include "chrome/browser/ui/views/frame/contents_capture_border_view.h"
+ #include "chrome/browser/ui/views/frame/contents_container_outline.h"
+ #include "chrome/browser/ui/views/frame/contents_separator.h"
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/views/frame/scrim_view.h"
+ #include "chrome/browser/ui/views/frame/tab_modal_dialog_host.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+@@ -54,9 +60,59 @@
+ #endif
+ 
+ namespace {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++constexpr int kSplitViewContentPadding = 0;
++#else
+ constexpr int kSplitViewContentPadding = 4;
++#endif
++static_assert(ContentsContainerView::kSplitViewInnerInset ==
++              kSplitViewContentPadding + ContentsContainerOutline::kThickness);
+ constexpr int kNewTabFooterSeparatorHeight = 1;
+ constexpr int kNewTabFooterHeight = 56;
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Computes the single visible rectangle of docked DevTools in DevTools' local
++// coordinates when `contents_rect` cleanly occupies one side of `devtools_rect`
++// (docked right, left, or bottom in either LTR or RTL). Returns nullopt when
++// DevTools covers the whole area or surrounds `contents_rect` on multiple sides
++// (such as Device Emulation mode, where DevTools' gray stage is intentional).
++std::optional<gfx::Rect> ComputeDockedDevToolsVisibleRect(
++    const gfx::Rect& devtools_rect,
++    const gfx::Rect& contents_rect) {
++  if (devtools_rect.IsEmpty() || contents_rect.IsEmpty() ||
++      !devtools_rect.Contains(contents_rect) ||
++      contents_rect == devtools_rect) {
++    return std::nullopt;
++  }
++  // Contents on the left, DevTools docked on the right (or mirrored in RTL).
++  if (contents_rect.x() == devtools_rect.x() &&
++      contents_rect.y() == devtools_rect.y() &&
++      contents_rect.height() == devtools_rect.height() &&
++      contents_rect.right() < devtools_rect.right()) {
++    return gfx::Rect(contents_rect.right() - devtools_rect.x(), 0,
++                     devtools_rect.right() - contents_rect.right(),
++                     devtools_rect.height());
++  }
++  // Contents on the right, DevTools docked on the left (or mirrored in RTL).
++  if (contents_rect.right() == devtools_rect.right() &&
++      contents_rect.y() == devtools_rect.y() &&
++      contents_rect.height() == devtools_rect.height() &&
++      contents_rect.x() > devtools_rect.x()) {
++    return gfx::Rect(0, 0, contents_rect.x() - devtools_rect.x(),
++                     devtools_rect.height());
++  }
++  // Contents on top, DevTools docked on the bottom.
++  if (contents_rect.x() == devtools_rect.x() &&
++      contents_rect.y() == devtools_rect.y() &&
++      contents_rect.width() == devtools_rect.width() &&
++      contents_rect.bottom() < devtools_rect.bottom()) {
++    return gfx::Rect(0, contents_rect.bottom() - devtools_rect.y(),
++                     devtools_rect.width(),
++                     devtools_rect.bottom() - contents_rect.bottom());
++  }
++  return std::nullopt;
++}
++#endif
+ }  // namespace
+ 
+ ContentsContainerView::ContentsContainerView(BrowserView* browser_view)
+@@ -85,6 +141,9 @@ ContentsContainerView::ContentsContainerView(BrowserView* browser_view)
+   contents_view_ = AddChildView(
+       std::make_unique<ContentsWebView>(browser_view->GetProfile()));
+   contents_view_->SetID(VIEW_ID_TAB_CONTAINER);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  developer_bar_ = AddChildView(std::make_unique<aux::DeveloperBar>(contents_view_));
++#endif
+ 
+   if (base::FeatureList::IsEnabled(ntp_features::kNtpFooter)) {
+     new_tab_footer_view_separator_ =
+@@ -181,6 +240,9 @@ ContentsContainerView::~ContentsContainerView() {
+ 
+ std::vector<views::View*> ContentsContainerView::GetAccessiblePanes() {
+   std::vector<views::View*> accessible_panes;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (developer_bar_->GetVisible()) accessible_panes.push_back(developer_bar_);
++#endif
+   if (contents_view_->GetVisible()) {
+     accessible_panes.push_back(contents_view_);
+   }
+@@ -193,6 +255,21 @@ std::vector<views::View*> ContentsContainerView::GetAccessiblePanes() {
+   return accessible_panes;
+ }
+ 
++void ContentsContainerView::SetAuxCardOutline(bool show) {
++  if (!is_in_split_)
++    container_outline_->SetVisible(show);
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// static
++std::optional<gfx::Rect>
++ContentsContainerView::ComputeAuxDockedDevToolsVisibleRectForTesting(
++    const gfx::Rect& devtools_rect,
++    const gfx::Rect& contents_rect) {
++  return ComputeDockedDevToolsVisibleRect(devtools_rect, contents_rect);
++}
++#endif
++
+ void ContentsContainerView::UpdateBorderAndOverlay(bool is_in_split,
+                                                    bool is_active,
+                                                    bool is_highlighted) {
+@@ -204,7 +281,11 @@ void ContentsContainerView::UpdateBorderAndOverlay(bool is_in_split,
+       SetBorder(nullptr);
+       UpdateBorderRoundedCorners();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      mini_toolbar_->LeaveAuxSplit();
++#else
+       mini_toolbar_->SetVisible(false);
++#endif
+       container_outline_->SetVisible(false);
+       if (capture_contents_border_view_) {
+         capture_contents_border_view_->SetIsInSplit(false);
+@@ -212,8 +293,7 @@ void ContentsContainerView::UpdateBorderAndOverlay(bool is_in_split,
+     }
+   } else {
+     if (split_changed) {
+-      SetBorder(views::CreateEmptyBorder(gfx::Insets(
+-          kSplitViewContentPadding + ContentsContainerOutline::kThickness)));
++      SetBorder(views::CreateEmptyBorder(gfx::Insets(kSplitViewInnerInset)));
+       UpdateBorderRoundedCorners();
+     }
+ 
+@@ -276,13 +356,20 @@ void ContentsContainerView::SetBorderRoundedCornersFrom(
+                    : content_rounded_corners;
+ 
+   contents_view_->SetBackgroundRadii(radii);
++  // The Mac holder's layer is a child of ContentsWebView's solid background
++  // layer. Round their composite once. Clipping both multiplies edge coverage
++  // and leaves a pinched seam on contrasting page and window backgrounds.
++#if !BUILDFLAG(ENABLE_AUX_BROWSER) || !BUILDFLAG(IS_MAC)
+   contents_view_->holder()->SetNativeViewCornerRadii(radii);
++#endif
+   contents_scrim_view_->SetRoundedCorners(corner_radii);
+ 
+   if (new_tab_footer_view_) {
+     new_tab_footer_view_->SetBackgroundRadii(content_lower_rounded_corners);
++#if !BUILDFLAG(ENABLE_AUX_BROWSER) || !BUILDFLAG(IS_MAC)
+     new_tab_footer_view_->holder()->SetNativeViewCornerRadii(
+         content_lower_rounded_corners);
++#endif
+   }
+ 
+   if (actor_overlay_web_view_) {
+@@ -315,12 +402,20 @@ void ContentsContainerView::ChildVisibilityChanged(View* child) {
+       !rounded_corner_radii_.IsEmpty()) {
+     UpdateBorderRoundedCorners();
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (child == devtools_web_view_) {
++    InvalidateLayout();
++  }
++#endif
+ }
+ 
+ void ContentsContainerView::Layout(PassKey pass_key) {
+   LayoutSuperclass<views::View>(this);
+ 
+   UpdateContentsClip();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  UpdateAuxDevToolsClip();
++#endif
+ }
+ 
+ views::View::Views ContentsContainerView::GetChildrenInZOrder() {
+@@ -363,10 +458,23 @@ void ContentsContainerView::ApplyWatermarkSettings(
+                                                   outline_color, font_size);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++int ContentsContainerView::DeveloperBarHeight() const {
++  if (!developer_bar_ || !developer_bar_->ShowInPane() ||
++      browser_view_->browser()->GetType() != BrowserWindowInterface::TYPE_NORMAL)
++    return 0;
++  return (is_in_split_ || browser_view_->IsAuxSidebarNavigationHosted() ||
++          browser_view_->IsAuxMinimalUiEnabled()) ? aux::DeveloperBar::kHeight : 0;
++}
++#endif
++
+ void ContentsContainerView::UpdateDevToolsDockedPlacement() {
+   DevToolsDockedPlacement placement = DevToolsDockedPlacement::kUnknown;
+   gfx::Rect contents_view_bounds = GetContentsViewBounds();
+-  const gfx::Rect& container_bounds = GetContentsBounds();
++  gfx::Rect container_bounds = GetContentsBounds();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  container_bounds.Inset(gfx::Insets().set_top(DeveloperBarHeight()));
++#endif
+ 
+   // If contents_webview has the same bounds as webview_container, it either
+   // means that devtools are not open or devtools are open in a separate
+@@ -461,6 +569,39 @@ void ContentsContainerView::UpdateContentsClip() {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void ContentsContainerView::UpdateAuxDevToolsClip() {
++  // Docked DevTools spans the full container behind `contents_view_`. When
++  // `contents_view_` is transparent (New Tab / Aux pages over an Aura Space
++  // gradient or glass surface) and DevTools is a plain dock strip (right, left,
++  // or bottom), clip DevTools to its own strip so its opaque backing never
++  // bleeds through the page. Device Emulation keeps Chromium's gray stage.
++  // Re-mirror the applied child bounds back to physical (unmirrored) layer
++  // coordinates because `CalculateProposedLayout` pre-mirrored them for RTL.
++  gfx::Rect clip_rect;
++  if (devtools_web_view_->GetVisible() && !strategy_.hide_inspected_contents() &&
++      contents_view_->aux_uses_transparent_background()) {
++    const gfx::Rect physical_devtools =
++        GetMirroredRect(devtools_web_view_->bounds());
++    const gfx::Rect physical_contents = GetMirroredRect(GetContentsViewBounds());
++    if (auto visible_devtools = ComputeDockedDevToolsVisibleRect(
++            physical_devtools, physical_contents)) {
++      clip_rect = *visible_devtools;
++    }
++  }
++  bool changed = devtools_web_view_->holder()->SetNativeViewClipRect(clip_rect);
++  if (auto* const layer = devtools_web_view_->layer()) {
++    if (layer->clip_rect() != clip_rect) {
++      layer->SetClipRect(clip_rect);
++      changed = true;
++    }
++  }
++  if (changed) {
++    devtools_web_view_->SchedulePaint();
++  }
++}
++#endif
++
+ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+     const views::SizeBounds& size_bounds) const {
+   views::ProposedLayout layouts;
+@@ -478,25 +619,44 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+   }
+ 
+   gfx::Rect full_contents_bounds = GetContentsBounds();
++  // The page fills its split pane. Position the floating control over
++  // its top edge while the pointer is near.
++  bool aux_pill = false;
++  int pill_top = MultiContentsViewMiniToolbar::kAuxPillTop;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux_pill = is_in_split_;
++  const int bar_height = DeveloperBarHeight();
++  pill_top += bar_height;
++  layouts.child_layouts.emplace_back(developer_bar_.get(), bar_height > 0,
++      gfx::Rect(full_contents_bounds.x(), full_contents_bounds.y(),
++                full_contents_bounds.width(), bar_height));
++  full_contents_bounds.Inset(gfx::Insets().set_top(bar_height));
++#endif
+   gfx::Rect devtools_bounds;
+   // The area contents excluding devtools is drawn (ie |contents_view_|,
+   // |new_tab_footer_view_|, etc).
+   gfx::Rect non_devtools_contents_bounds;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::LayoutDockedDevTools(strategy_, full_contents_bounds, &devtools_bounds,
++                          &non_devtools_contents_bounds);
++#else
+   ApplyDevToolsContentsResizingStrategy(strategy_, full_contents_bounds,
+                                         &devtools_bounds,
+                                         &non_devtools_contents_bounds);
++#endif
+   gfx::Rect contents_view_bounds = non_devtools_contents_bounds;
+ 
+   // DevTools cares about the specific position, so we have to compensate RTL
+   // layout here.
++  const gfx::Rect mirrored_devtools_rect = GetMirroredRect(devtools_bounds);
+   layouts.child_layouts.emplace_back(
+       devtools_web_view_.get(), devtools_web_view_->GetVisible(),
+-      GetMirroredRect(devtools_bounds),
++      mirrored_devtools_rect,
+       views::SizeBounds(full_contents_bounds.size()));
+   layouts.child_layouts.emplace_back(
+       devtools_scrim_view_.get(), devtools_scrim_view_->GetVisible(),
+-      GetMirroredRect(devtools_bounds),
++      mirrored_devtools_rect,
+       views::SizeBounds(full_contents_bounds.size()));
+ 
+   if (new_tab_footer_view_) {
+@@ -606,15 +766,20 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+     // the outline. Shrink the available space by corner radius to ensure we
+     // have space to draw it at the corners.
+     views::SizeBounds available_space(width, height);
+-    available_space.Enlarge(-ContentsContainerOutline::kCornerRadius,
+-                            -ContentsContainerOutline::kCornerRadius);
++    available_space.Enlarge(-ContentsContainerOutline::CornerRadius(),
++                            -ContentsContainerOutline::CornerRadius());
+     gfx::Size mini_toolbar_size =
+         mini_toolbar_->GetPreferredSize(available_space);
+     const int offset_x = width - mini_toolbar_size.width();
+     const int offset_y = height - mini_toolbar_size.height();
+     const gfx::Rect mini_toolbar_rect =
+-        gfx::Rect(offset_x, offset_y, mini_toolbar_size.width(),
+-                  mini_toolbar_size.height());
++        aux_pill
++            ? gfx::Rect((width - std::min(width, mini_toolbar_size.width())) / 2,
++                        pill_top,
++                        std::min(width, mini_toolbar_size.width()),
++                        mini_toolbar_size.height())
++            : gfx::Rect(offset_x, offset_y, mini_toolbar_size.width(),
++                        mini_toolbar_size.height());
+     layouts.child_layouts.emplace_back(
+         mini_toolbar_.get(), mini_toolbar_->GetVisible(), mini_toolbar_rect);
+   }

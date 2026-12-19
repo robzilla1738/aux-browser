@@ -1,0 +1,130 @@
+diff --git a/chrome/browser/ui/webui_browser/webui_browser_ui.cc b/chrome/browser/ui/webui_browser/webui_browser_ui.cc
+index a334f467b158c77378e264e8a259a938651618cf..e5fe2178e020c75f04bd2ec63cb64d7b27fb81d6 100644
+--- a/chrome/browser/ui/webui_browser/webui_browser_ui.cc
++++ b/chrome/browser/ui/webui_browser/webui_browser_ui.cc
+@@ -3,12 +3,41 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/webui_browser/webui_browser_ui.h"
++#include "chrome/browser/ui/browser_command_controller.h"
++#include "chrome/browser/ui/toolbar/back_forward_menu_model.h"
++#include "ui/views/controls/menu/menu_model_adapter.h"
++#include "ui/views/controls/menu/menu_runner.h"
+ 
++#include <algorithm>
+ #include <array>
+ 
+ #include "base/containers/to_vector.h"
++#include <cmath>
++#include <utility>
++#include <variant>
++#include <vector>
++
++#include "base/containers/span.h"
++#include "base/files/file_util.h"
++#include "base/base64.h"
++#include "base/functional/bind.h"
++#include "base/memory/ref_counted_memory.h"
++#include "base/task/thread_pool.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/shell_integration.h"
++#include "printing/buildflags/buildflags.h"
++#include "content/public/browser/host_zoom_map.h"
++#include "third_party/blink/public/common/page/page_zoom.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/uuid.h"
+ #include "base/notimplemented.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/contextual_search/contextual_search_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/bookmarks/bookmark_bar_controller.h"
+@@ -37,6 +66,7 @@
+ #include "chrome/grit/tab_strip_api_resources_map.h"
+ #include "chrome/grit/webui_browser_resources.h"
+ #include "chrome/grit/webui_browser_resources_map.h"
++#include "net/base/filename_util.h"
+ #include "chrome/grit/webui_toolbar_shared_resources.h"
+ #include "chrome/grit/webui_toolbar_shared_resources_map.h"
+ #include "components/contextual_search/contextual_search_service.h"
+@@ -46,7 +76,12 @@
+ #include "components/surface_embed/browser/surface_embed_handle.h"
+ #include "components/surface_embed/common/features.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/surface_embed_connector.h"
++#include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_ui.h"
+ #include "content/public/browser/web_ui_data_source.h"
+ #include "services/network/public/mojom/content_security_policy.mojom.h"
+@@ -55,9 +90,13 @@
+ #include "ui/webui/tracked_element/tracked_element_handler.h"
+ #include "ui/webui/tracked_element/tracked_element_handler_document_singleton.h"
+ #include "ui/webui/webui_util.h"
++#include "url/origin.h"
++#include "url/gurl.h"
+ 
+ namespace {
+ 
++
++
+ std::string SidePanelEntryIdToTitle(SidePanelEntryId id) {
+   // TODO(webium): Ideally, the titles should be added to SIDE_PANEL_ENTRY_IDS
+   // macros in chrome/browser/ui/side_panel/side_panel_entry_id.h, and
+@@ -83,9 +122,11 @@ std::string SidePanelEntryIdToTitle(SidePanelEntryId id) {
+ 
+ }  // namespace
+ 
++
+ WebUIBrowserUIConfig::WebUIBrowserUIConfig()
+     : DefaultWebUIConfig(content::kChromeUIScheme,
+-                         chrome::kChromeUIWebuiBrowserHost) {}
++                         chrome::kChromeUIWebuiBrowserHost) {
++}
+ 
+ bool WebUIBrowserUIConfig::IsWebUIEnabled(
+     content::BrowserContext* browser_context) {
+@@ -107,7 +148,6 @@ WebUIBrowserUI::WebUIBrowserUI(content::WebUI* web_ui)
+ 
+   webui::SetBrowserWindowInterface(web_ui->GetWebContents(), browser_);
+ 
+-  // Set up the chrome://webui-browser source.
+   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
+       web_ui->GetWebContents()->GetBrowserContext(),
+       chrome::kChromeUIWebuiBrowserHost);
+@@ -171,7 +211,8 @@ WebUIBrowserUI::WebUIBrowserUI(content::WebUI* web_ui)
+   }
+ }
+ 
+-WebUIBrowserUI::~WebUIBrowserUI() = default;
++WebUIBrowserUI::~WebUIBrowserUI() {
++}
+ 
+ void WebUIBrowserUI::BindInterface(
+     mojo::PendingReceiver<webui_browser::mojom::PageHandlerFactory> receiver) {
+@@ -179,6 +220,7 @@ void WebUIBrowserUI::BindInterface(
+   page_factory_receiver_.Bind(std::move(receiver));
+ }
+ 
++
+ void WebUIBrowserUI::BindInterface(
+     mojo::PendingReceiver<bookmark_bar::mojom::PageHandlerFactory> receiver) {
+   bookmark_bar_page_factory_receiver_.reset();
+@@ -320,6 +362,9 @@ void WebUIBrowserUI::ShowSidePanel(SidePanelEntryKey side_panel_entry_key) {
+       browser_window()->GetWebUIBrowserSidePanelUI();
+   content::WebContents* web_contents =
+       side_panel_ui->GetWebContentsForId(side_panel_entry_key.id());
++  if (!web_contents) {
++    return;
++  }
+   web_contents->SetColorProviderSource(browser_window());
+   CHECK(web_contents);
+   auto* embedded_handle =

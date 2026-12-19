@@ -1,0 +1,308 @@
+diff --git a/chrome/browser/ui/cocoa/applescript/bookmark_folder_applescript.mm b/chrome/browser/ui/cocoa/applescript/bookmark_folder_applescript.mm
+index ba478ef3693608a91167113e8c5349ce74e073e5..1ef9e17250896d3c38df3b6056f4c4b6a6763542 100644
+--- a/chrome/browser/ui/cocoa/applescript/bookmark_folder_applescript.mm
++++ b/chrome/browser/ui/cocoa/applescript/bookmark_folder_applescript.mm
+@@ -4,10 +4,16 @@
+ 
+ #import "chrome/browser/ui/cocoa/applescript/bookmark_folder_applescript.h"
+ 
++#include <optional>
++
+ #include "base/strings/sys_string_conversions.h"
++#include "chrome/browser/buildflags.h"
+ #import "chrome/browser/ui/cocoa/applescript/bookmark_item_applescript.h"
+ #import "chrome/browser/ui/cocoa/applescript/constants_applescript.h"
+ #include "chrome/browser/ui/cocoa/applescript/error_applescript.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_space_bookmarks.h"
++#endif
+ #include "components/bookmarks/browser/bookmark_model.h"
+ #include "components/bookmarks/common/bookmark_metrics.h"
+ #include "url/gurl.h"
+@@ -15,6 +21,23 @@
+ using bookmarks::BookmarkModel;
+ using bookmarks::BookmarkNode;
+ 
++namespace {
++
++bool IsAppleScriptFolder(const BookmarkNode& node) {
++  if (!node.is_folder()) {
++    return false;
++  }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Space backing folders are storage for the sidebar's Spaces, not ordinary
++  // Other Bookmarks folders a script may rearrange or delete.
++  return !aux::IsSpaceBookmarkFolder(node);
++#else
++  return true;
++#endif
++}
++
++}  // namespace
++
+ // /!\ Warning
+ //
+ // The design of the AppleScript dictionary with regards to bookmarks is
+@@ -65,23 +88,31 @@ using bookmarks::BookmarkNode;
+     atBookmarkManagerPosition:(size_t)position;
+ 
+ // Returns the position of a bookmark folder within the current bookmark folder
+-// which consists of bookmark folders as well as bookmark items.
+-- (size_t)bookmarkManagerPositionOfFolderAt:(size_t)index;
++// which consists of bookmark folders as well as bookmark items. When `allowEnd`
++// is YES, an index equal to the visible folder count maps to `children().size()`.
++- (std::optional<size_t>)bookmarkManagerPositionOfFolderAt:(size_t)index
++                                                  allowEnd:(BOOL)allowEnd;
+ 
+ // Returns the position of a bookmark item within the current bookmark folder
+-// which consists of bookmark folders as well as bookmark items.
+-- (size_t)bookmarkManagerPositionOfItemAt:(size_t)index;
++// which consists of bookmark folders as well as bookmark items. When `allowEnd`
++// is YES, an index equal to the visible item count maps to `children().size()`.
++- (std::optional<size_t>)bookmarkManagerPositionOfItemAt:(size_t)index
++                                                allowEnd:(BOOL)allowEnd;
+ 
+ @end
+ 
+ @implementation BookmarkFolderAppleScript
+ 
+ - (NSArray<BookmarkFolderAppleScript*>*)bookmarkFolders {
++  const BookmarkNode* bookmarkNode = self.bookmarkNode;
++  if (!bookmarkNode) {
++    return @[];
++  }
+   NSMutableArray<BookmarkFolderAppleScript*>* bookmarkFolders =
+-      [NSMutableArray arrayWithCapacity:self.bookmarkNode->children().size()];
++      [NSMutableArray arrayWithCapacity:bookmarkNode->children().size()];
+ 
+-  for (const auto& node : self.bookmarkNode->children()) {
+-    if (!node->is_folder()) {
++  for (const auto& node : bookmarkNode->children()) {
++    if (!IsAppleScriptFolder(*node)) {
+       continue;
+     }
+ 
+@@ -96,10 +127,14 @@ using bookmarks::BookmarkNode;
+ }
+ 
+ - (NSArray<BookmarkItemAppleScript*>*)bookmarkItems {
++  const BookmarkNode* bookmarkNode = self.bookmarkNode;
++  if (!bookmarkNode) {
++    return @[];
++  }
+   NSMutableArray<BookmarkItemAppleScript*>* bookmarkItems =
+-      [NSMutableArray arrayWithCapacity:self.bookmarkNode->children().size()];
++      [NSMutableArray arrayWithCapacity:bookmarkNode->children().size()];
+ 
+-  for (const auto& node : self.bookmarkNode->children()) {
++  for (const auto& node : bookmarkNode->children()) {
+     if (!node->is_url()) {
+       continue;
+     }
+@@ -115,14 +150,23 @@ using bookmarks::BookmarkNode;
+ }
+ 
+ - (void)insertInBookmarkFolders:(BookmarkFolderAppleScript*)bookmarkFolder {
++  const BookmarkNode* bookmarkNode = self.bookmarkNode;
++  if (!bookmarkNode) {
++    return;
++  }
+   [self insertFolder:bookmarkFolder
+-      atBookmarkManagerPosition:self.bookmarkNode->children().size()];
++      atBookmarkManagerPosition:bookmarkNode->children().size()];
+ }
+ 
+ - (void)insertInBookmarkFolders:(BookmarkFolderAppleScript*)bookmarkFolder
+                         atIndex:(size_t)index {
+-  [self insertFolder:bookmarkFolder
+-      atBookmarkManagerPosition:[self bookmarkManagerPositionOfFolderAt:index]];
++  std::optional<size_t> position =
++      [self bookmarkManagerPositionOfFolderAt:index allowEnd:YES];
++  if (!position) {
++    AppleScript::SetError(AppleScript::Error::kWrongIndex);
++    return;
++  }
++  [self insertFolder:bookmarkFolder atBookmarkManagerPosition:*position];
+ }
+ 
+ - (void)insertFolder:(BookmarkFolderAppleScript*)bookmarkFolder
+@@ -131,12 +175,17 @@ using bookmarks::BookmarkNode;
+                       property:AppleScript::kBookmarkFoldersProperty];
+ 
+   BookmarkModel* model = self.bookmarkModel;
+-  if (!model) {
++  const BookmarkNode* parent = self.bookmarkNode;
++  if (!model || !parent) {
++    return;
++  }
++  if (position > parent->children().size()) {
++    AppleScript::SetError(AppleScript::Error::kWrongIndex);
+     return;
+   }
+ 
+   const BookmarkNode* node = model->AddFolder(
+-      self.bookmarkNode, position,
++      parent, position,
+       /*title=*/std::u16string(), /*meta_info=*/nullptr,
+       /*creation_time=*/std::nullopt, bookmarkFolder.bookmarkGUID);
+   if (!node) {
+@@ -148,26 +197,40 @@ using bookmarks::BookmarkNode;
+ }
+ 
+ - (void)removeFromBookmarkFoldersAtIndex:(size_t)index {
+-  size_t position = [self bookmarkManagerPositionOfFolderAt:index];
+-
+   BookmarkModel* model = self.bookmarkModel;
+-  if (!model) {
++  const BookmarkNode* parent = self.bookmarkNode;
++  if (!model || !parent) {
++    return;
++  }
++  std::optional<size_t> position =
++      [self bookmarkManagerPositionOfFolderAt:index allowEnd:NO];
++  if (!position || *position >= parent->children().size()) {
++    AppleScript::SetError(AppleScript::Error::kWrongIndex);
+     return;
+   }
+ 
+-  model->Remove(self.bookmarkNode->children()[position].get(),
++  model->Remove(parent->children()[*position].get(),
+                 bookmarks::metrics::BookmarkEditSource::kUser, FROM_HERE);
+ }
+ 
+ - (void)insertInBookmarkItems:(BookmarkItemAppleScript*)bookmarkItem {
++  const BookmarkNode* bookmarkNode = self.bookmarkNode;
++  if (!bookmarkNode) {
++    return;
++  }
+   [self insertItem:bookmarkItem
+-      atBookmarkManagerPosition:self.bookmarkNode->children().size()];
++      atBookmarkManagerPosition:bookmarkNode->children().size()];
+ }
+ 
+ - (void)insertInBookmarkItems:(BookmarkItemAppleScript*)bookmarkItem
+                       atIndex:(size_t)index {
+-  [self insertItem:bookmarkItem
+-      atBookmarkManagerPosition:[self bookmarkManagerPositionOfItemAt:index]];
++  std::optional<size_t> position =
++      [self bookmarkManagerPositionOfItemAt:index allowEnd:YES];
++  if (!position) {
++    AppleScript::SetError(AppleScript::Error::kWrongIndex);
++    return;
++  }
++  [self insertItem:bookmarkItem atBookmarkManagerPosition:*position];
+ }
+ 
+ - (void)insertItem:(BookmarkItemAppleScript*)bookmarkItem
+@@ -175,7 +238,12 @@ using bookmarks::BookmarkNode;
+   [bookmarkItem setContainer:self property:AppleScript::kBookmarkItemsProperty];
+ 
+   BookmarkModel* model = self.bookmarkModel;
+-  if (!model) {
++  const BookmarkNode* parent = self.bookmarkNode;
++  if (!model || !parent) {
++    return;
++  }
++  if (position > parent->children().size()) {
++    AppleScript::SetError(AppleScript::Error::kWrongIndex);
+     return;
+   }
+ 
+@@ -186,7 +254,7 @@ using bookmarks::BookmarkNode;
+   }
+ 
+   const BookmarkNode* node = model->AddURL(
+-      self.bookmarkNode, position, /*title=*/std::u16string(), url,
++      parent, position, /*title=*/std::u16string(), url,
+       /*meta_info=*/nullptr, /*creation_time=*/std::nullopt,
+       bookmarkItem.bookmarkGUID, /*added_by_user=*/true);
+   if (!node) {
+@@ -198,43 +266,64 @@ using bookmarks::BookmarkNode;
+ }
+ 
+ - (void)removeFromBookmarkItemsAtIndex:(size_t)index {
+-  size_t position = [self bookmarkManagerPositionOfItemAt:index];
+-
+   BookmarkModel* model = self.bookmarkModel;
+-  if (!model) {
++  const BookmarkNode* parent = self.bookmarkNode;
++  if (!model || !parent) {
++    return;
++  }
++  std::optional<size_t> position =
++      [self bookmarkManagerPositionOfItemAt:index allowEnd:NO];
++  if (!position || *position >= parent->children().size()) {
++    AppleScript::SetError(AppleScript::Error::kWrongIndex);
+     return;
+   }
+ 
+-  model->Remove(self.bookmarkNode->children()[position].get(),
++  model->Remove(parent->children()[*position].get(),
+                 bookmarks::metrics::BookmarkEditSource::kUser, FROM_HERE);
+ }
+ 
+-- (size_t)bookmarkManagerPositionOfFolderAt:(size_t)index {
+-  // Traverse through all the child nodes until the required node is found and
+-  // return its position.
+-  // AppleScript is 1-based therefore index is incremented by 1.
+-  ++index;
+-  size_t count = 0;
+-  while (index) {
+-    if (self.bookmarkNode->children()[count++]->is_folder()) {
+-      --index;
++- (std::optional<size_t>)bookmarkManagerPositionOfFolderAt:(size_t)index
++                                                  allowEnd:(BOOL)allowEnd {
++  const BookmarkNode* parent = self.bookmarkNode;
++  if (!parent) {
++    return std::nullopt;
++  }
++  const auto& children = parent->children();
++  size_t seen = 0;
++  for (size_t i = 0; i < children.size(); ++i) {
++    if (IsAppleScriptFolder(*children[i])) {
++      if (seen == index) {
++        return i;
++      }
++      ++seen;
+     }
+   }
+-  return count - 1;
++  if (allowEnd && seen == index) {
++    return children.size();
++  }
++  return std::nullopt;
+ }
+ 
+-- (size_t)bookmarkManagerPositionOfItemAt:(size_t)index {
+-  // Traverse through all the child nodes until the required node is found and
+-  // return its position.
+-  // AppleScript is 1-based therefore index is incremented by 1.
+-  ++index;
+-  size_t count = 0;
+-  while (index) {
+-    if (self.bookmarkNode->children()[count++]->is_url()) {
+-      --index;
++- (std::optional<size_t>)bookmarkManagerPositionOfItemAt:(size_t)index
++                                                allowEnd:(BOOL)allowEnd {
++  const BookmarkNode* parent = self.bookmarkNode;
++  if (!parent) {
++    return std::nullopt;
++  }
++  const auto& children = parent->children();
++  size_t seen = 0;
++  for (size_t i = 0; i < children.size(); ++i) {
++    if (children[i]->is_url()) {
++      if (seen == index) {
++        return i;
++      }
++      ++seen;
+     }
+   }
+-  return count - 1;
++  if (allowEnd && seen == index) {
++    return children.size();
++  }
++  return std::nullopt;
+ }
+ 
+ @end

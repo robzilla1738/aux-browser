@@ -1,0 +1,73 @@
+diff --git a/chrome/browser/extensions/extension_browser_window_helper.cc b/chrome/browser/extensions/extension_browser_window_helper.cc
+index ab11a7517cac4042de867b991e5dd19344864965..8765020dfc4d72e8ec678c5bd35a5cb950668cc1 100644
+--- a/chrome/browser/extensions/extension_browser_window_helper.cc
++++ b/chrome/browser/extensions/extension_browser_window_helper.cc
+@@ -5,8 +5,10 @@
+ #include "chrome/browser/extensions/extension_browser_window_helper.h"
+ 
+ #include "base/check_deref.h"
++#include "base/check_op.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_muted_utils.h"
+ #include "chrome/common/url_constants.h"
+@@ -105,10 +107,57 @@ ExtensionBrowserWindowHelper::ExtensionBrowserWindowHelper(
+ 
+ ExtensionBrowserWindowHelper::~ExtensionBrowserWindowHelper() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool ExtensionBrowserWindowHelper::CanPrepareForAuxProfileSwitch() const {
++  return !aux_profile_switch_source_ &&
++         browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         browser_->GetProfile()->IsRegularProfile() &&
++         registry_observation_.IsObservingSource(
++             ExtensionRegistry::Get(browser_->GetProfile()));
++}
++
++void ExtensionBrowserWindowHelper::PrepareForAuxProfileSwitch() {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  aux_profile_switch_source_ = browser_->GetProfile()->GetWeakPtr();
++  // Old registry unload events must not close tabs after identity has moved.
++  registry_observation_.Reset();
++}
++
++void ExtensionBrowserWindowHelper::RebindForAuxProfileSwitch(
++    Profile* target_profile) {
++  CHECK(aux_profile_switch_source_);
++  CHECK(!registry_observation_.IsObserving());
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  CHECK_EQ(browser_->GetProfile(), target_profile);
++  auto* tabs = TabListInterface::From(&browser_.get());
++  CHECK(tabs);
++  CHECK_EQ(tabs->GetTabCount(), 0);
++  registry_observation_.Observe(ExtensionRegistry::Get(target_profile));
++  aux_profile_switch_source_.reset();
++}
++
++void ExtensionBrowserWindowHelper::AbortAuxProfileSwitch() {
++  CHECK(aux_profile_switch_source_);
++  CHECK_EQ(browser_->GetProfile(), aux_profile_switch_source_.get());
++  CHECK(!registry_observation_.IsObserving());
++  // Core rollback has already restored the actual source tabs. This observer
++  // owns no tab transfer; the target-only empty-model guard must remain intact.
++  registry_observation_.Observe(ExtensionRegistry::Get(browser_->GetProfile()));
++  aux_profile_switch_source_.reset();
++}
++#endif
++
+ void ExtensionBrowserWindowHelper::OnExtensionUnloaded(
+     content::BrowserContext* browser_context,
+     const Extension* extension,
+     UnloadedExtensionReason reason) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (!registry_observation_.IsObserving() ||
++      browser_context != browser_->GetProfile()) {
++    return;
++  }
++#endif
+   // Clean up any tabs from |extension|, unless it was terminated. In the
+   // terminated case (as when the extension crashed), we let the sad tabs stay.
+   if (reason != extensions::UnloadedExtensionReason::TERMINATE)

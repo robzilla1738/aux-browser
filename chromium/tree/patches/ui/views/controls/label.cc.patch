@@ -1,0 +1,75 @@
+diff --git a/ui/views/controls/label.cc b/ui/views/controls/label.cc
+index 9b169bd8c15955946df6974048b0f2b89dff82e3..541fcfcb07fdb6af6a846da373e0c41c9b911bc8 100644
+--- a/ui/views/controls/label.cc
++++ b/ui/views/controls/label.cc
+@@ -39,12 +39,14 @@
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/accessibility/views_utilities_aura.h"
+ #include "ui/views/background.h"
++#include "ui/views/controls/label_layer_policy.h"
+ #include "ui/views/controls/menu/menu_runner.h"
+ #include "ui/views/focus/focus_manager.h"
+ #include "ui/views/property_effects.h"
+ #include "ui/views/selection_controller.h"
+ #include "ui/views/style/typography_provider.h"
+ #include "ui/views/views_features.h"
++#include "ui/views/widget/widget.h"
+ 
+ namespace {
+ 
+@@ -69,6 +71,8 @@ bool IsOpaque(SkColor color) {
+ 
+ namespace views {
+ 
++DEFINE_UI_CLASS_PROPERTY_KEY(bool, kAdaptLabelAntialiasingToLayer, false)
++
+ DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(CascadingProperty<SkColor>,
+                                    kCascadingLabelEnabledColor)
+ 
+@@ -970,8 +974,8 @@ int Label::GetFontListY() const {
+ void Label::PaintText(gfx::Canvas* canvas) {
+   MaybeBuildDisplayText();
+ 
+-  if (display_text_) {
+-    display_text_->Draw(canvas);
++  if (!display_text_) {
++    return;
+   }
+ 
+ #if !BUILDFLAG(IS_CHROMEOS)
+@@ -979,8 +983,9 @@ void Label::PaintText(gfx::Canvas* canvas) {
+   // this check (to correctly idenfify more paints-on-opaque cases), refactoring
+   // parents to use background() or by fixing subpixel-rendering issues that the
+   // DCHECK detects.
+-  if (!display_text_ || display_text_->subpixel_rendering_suppressed() ||
++  if (display_text_->subpixel_rendering_suppressed() ||
+       skip_subpixel_rendering_opacity_check_) {
++    display_text_->Draw(canvas);
+     return;
+   }
+ 
+@@ -1004,6 +1009,16 @@ void Label::PaintText(gfx::Canvas* canvas) {
+     }
+ 
+     if (view->layer()) {
++      // The theme color can be opaque even when the composited surface
++      // isn't. A transient layer may change between paints, so keep the
++      // requested text mode for the next frame.
++      if (!view->layer()->fills_bounds_opaquely() && GetWidget() &&
++          GetWidget()->GetProperty(kAdaptLabelAntialiasingToLayer)) {
++        display_text_->set_subpixel_rendering_suppressed(true);
++        display_text_->Draw(canvas);
++        display_text_->set_subpixel_rendering_suppressed(false);
++        return;
++      }
+       // If we aren't painted to an opaque background, we must paint to an
+       // opaque layer.
+       CHECK(view->layer()->fills_bounds_opaquely(), base::NotFatalUntil::M163);
+@@ -1011,6 +1026,7 @@ void Label::PaintText(gfx::Canvas* canvas) {
+     }
+   }
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
++  display_text_->Draw(canvas);
+ }
+ 
+ void Label::OnBoundsChanged(const gfx::Rect& previous_bounds) {

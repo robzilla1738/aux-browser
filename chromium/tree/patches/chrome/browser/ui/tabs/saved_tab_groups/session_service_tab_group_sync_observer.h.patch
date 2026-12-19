@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/ui/tabs/saved_tab_groups/session_service_tab_group_sync_observer.h b/chrome/browser/ui/tabs/saved_tab_groups/session_service_tab_group_sync_observer.h
+index 2b06ec745c86a25cbebb7a646b79647e1fcd45a8..7be710513682746b74428208a7c212545ca4e405 100644
+--- a/chrome/browser/ui/tabs/saved_tab_groups/session_service_tab_group_sync_observer.h
++++ b/chrome/browser/ui/tabs/saved_tab_groups/session_service_tab_group_sync_observer.h
+@@ -5,10 +5,14 @@
+ #ifndef CHROME_BROWSER_UI_TABS_SAVED_TAB_GROUPS_SESSION_SERVICE_TAB_GROUP_SYNC_OBSERVER_H_
+ #define CHROME_BROWSER_UI_TABS_SAVED_TAB_GROUPS_SESSION_SERVICE_TAB_GROUP_SYNC_OBSERVER_H_
+ 
++#include <cstdint>
+ #include <optional>
+ #include <string>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "components/saved_tab_groups/public/saved_tab_group.h"
+ #include "components/saved_tab_groups/public/tab_group_sync_service.h"
+ #include "components/saved_tab_groups/public/types.h"
+@@ -40,7 +44,21 @@ class SessionServiceTabGroupSyncObserver
+   SessionServiceTabGroupSyncObserver& operator=(
+       const SessionServiceTabGroupSyncObserver&) = delete;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Preserve the model/session identity; suppress real persistence while tabs
++  // move and attach only to the actual target profile's sync service.
++  bool CanBeginAuxProfileSwitch() const;
++  uint64_t BeginAuxProfileSwitch();
++  void RebindAuxProfileSwitch(Profile* target_profile);
++  void EndAuxProfileSwitch(uint64_t generation);
++  void AbortAuxProfileSwitch(uint64_t generation, Profile* source_profile);
++#endif
++
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  void LeaveAuxMutation();
++#endif
++
+   // Overridden from tab_groups::TabGroupSyncService::Observer
+   void OnTabGroupAdded(const tab_groups::SavedTabGroup& group,
+                        tab_groups::TriggerSource source) override;
+@@ -77,6 +95,12 @@ class SessionServiceTabGroupSyncObserver
+ 
+   // The service providing data for SavedTabGroups.
+   raw_ptr<TabGroupSyncService> service_ = nullptr;
++
++  raw_ptr<Profile> aux_switch_source_profile_ = nullptr;
++  int aux_callback_depth_ = 0;
++  bool aux_profile_switch_paused_ = false;
++  uint64_t aux_profile_switch_generation_ = 0;
++  base::WeakPtrFactory<SessionServiceTabGroupSyncObserver> aux_mutation_weak_factory_{this};
+ };
+ 
+ }  // namespace tab_groups

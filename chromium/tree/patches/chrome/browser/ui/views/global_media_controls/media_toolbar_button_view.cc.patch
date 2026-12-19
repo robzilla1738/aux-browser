@@ -1,0 +1,67 @@
+diff --git a/chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.cc b/chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.cc
+index e246b8db037949469c3a002c10b3c29ed323d607..8282ae903ed6bd7827271d3e64d2245eb10185e5 100644
+--- a/chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.cc
++++ b/chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/global_media_controls/media_toolbar_button_view.h"
+ 
++#include "chrome/browser/profiles/profile.h"
+ #include "build/build_config.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+@@ -68,6 +69,42 @@ MediaToolbarButtonView::~MediaToolbarButtonView() {
+   controller_.reset();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool MediaToolbarButtonView::CanPrepareForAuxProfileSwitch(
++    Profile* target) const {
++  return target && target->IsRegularProfile() &&
++         browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         !aux_profile_switch_paused_ && !IsMenuShowing() &&
++         !MediaDialogView::IsShowing() &&
++         MediaNotificationServiceFactory::GetForProfile(target);
++}
++
++void MediaToolbarButtonView::PrepareForAuxProfileSwitch() {
++  CHECK(!aux_profile_switch_paused_);
++  CHECK(!IsMenuShowing());
++  CHECK(!MediaDialogView::IsShowing());
++  aux_profile_switch_paused_ = true;
++  // Real destruction unregisters from the old MediaItemManager. It may call
++  // Hide on this same button, whose permanent observer list must survive.
++  controller_.reset();
++}
++
++void MediaToolbarButtonView::RebindForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_paused_);
++  CHECK(!controller_);
++  CHECK(browser_->GetProfile()->IsRegularProfile());
++  service_ = MediaNotificationServiceFactory::GetForProfile(
++      browser_->GetProfile());
++  CHECK(service_);
++  if (context_menu_) {
++    context_menu_->RebindForAuxProfileSwitch(*browser_->GetProfile());
++  }
++  aux_profile_switch_paused_ = false;
++  controller_ = std::make_unique<MediaToolbarButtonController>(
++      this, service_->media_item_manager());
++}
++#endif
++
+ void MediaToolbarButtonView::Show() {
+   SetVisible(true);
+   PreferredSizeChanged();
+@@ -111,6 +148,11 @@ void MediaToolbarButtonView::MaybeShowStopCastingPromo() {
+ }
+ 
+ void MediaToolbarButtonView::ButtonPressed() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_paused_) {
++    return;
++  }
++#endif
+   if (MediaDialogView::IsShowing()) {
+     MediaDialogView::HideDialog();
+   } else {

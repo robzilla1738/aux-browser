@@ -1,0 +1,114 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager_unittest.cc b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager_unittest.cc
+index edb07e001f3900aec351b71b23083d2a423329c4..58fa143430ccda75c6ed42fd16b8556c5514166d 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager_unittest.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager_unittest.cc
+@@ -37,6 +37,7 @@ class MockAnimatingLayoutManagerDelegate
+     ON_CALL(*this, ShouldAnimateLayout).WillByDefault(testing::Return(true));
+   }
+   MOCK_METHOD(bool, IsViewDragging, (const views::View&), (const, override));
++  MOCK_METHOD(bool, IsSelfAnimatingChild, (const views::View&), (const, override));
+   MOCK_METHOD(bool,
+               ShouldAnimateOpacityForAddAndRemove,
+               (const views::View&),
+@@ -263,6 +264,51 @@ TEST_P(TabCollectionAnimatingLayoutManagerTest, AddChild) {
+                                           : gfx::Rect(20, 0, 20, 100));
+ }
+ 
++TEST_P(TabCollectionAnimatingLayoutManagerTest,
++       RapidVerticalAddsContinueFromPaintedHeightAndOpacity) {
++  if (animation_axis() !=
++      TabCollectionAnimatingLayoutManager::AnimationAxis::kVertical) {
++    return;
++  }
++  gfx::ScopedAnimationDurationScaleMode normal_duration_mode(
++      gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
++  ON_CALL(*layout_manager_delegate(), ShouldAnimateOpacityForAddAndRemove)
++      .WillByDefault(testing::Return(true));
++  SetLayoutManager(std::make_unique<TabCollectionAnimatingLayoutManager>(
++      std::make_unique<TestLayoutManager>(animation_axis()),
++      *layout_manager_delegate(), animation_coordinator(), animation_axis(),
++      /*animate_host_size=*/true));
++  widget()->SetBounds(gfx::Rect(0, 0, 100, 100));
++  auto append = [&]() {
++    auto* view = host_view()->AddChildView(std::make_unique<views::View>());
++    host_view()->InvalidateLayout();
++    widget()->LayoutRootViewIfNecessary();
++    return view;
++  };
++  append();
++  task_environment()->FastForwardBy(base::Seconds(1));
++  widget()->LayoutRootViewIfNecessary();
++  auto* second = append();
++  task_environment()->FastForwardBy(base::Milliseconds(75));
++  widget()->LayoutRootViewIfNecessary();
++
++  ASSERT_TRUE(second->layer());
++  const float alpha = second->layer()->opacity();
++  const int height = layout_manager()->GetPreferredSize(host_view()).height();
++  ASSERT_GT(alpha, 0.f);
++  ASSERT_LT(alpha, 1.f);
++  ASSERT_GT(height, 20);
++  ASSERT_LT(height, 40);
++  auto* third = append();
++  EXPECT_FLOAT_EQ(second->layer()->opacity(), alpha);
++  EXPECT_EQ(layout_manager()->GetPreferredSize(host_view()).height(), height);
++  EXPECT_LE(third->y(), height);
++  task_environment()->FastForwardBy(base::Seconds(1));
++  widget()->LayoutRootViewIfNecessary();
++  EXPECT_EQ(third->bounds(), gfx::Rect(0, 40, 100, 20));
++  EXPECT_EQ(layout_manager()->GetPreferredSize(host_view()).height(), 60);
++}
++
+ TEST_P(TabCollectionAnimatingLayoutManagerTest,
+        PreferredSizeDuringSwapAnimation) {
+   // Use standard duration for frame-by-frame observation.
+@@ -1213,6 +1259,49 @@ TEST_P(TabCollectionAnimatingLayoutManagerTest,
+   ASSERT_FALSE(layout_manager()->is_animating());
+ }
+ 
++// Self-animating children (like Aux AgentSessionTabsView) resize monotonically
++// on each frame without triggering a competing container animation or
++// oscillating bounds.
++TEST_P(TabCollectionAnimatingLayoutManagerTest,
++       SelfAnimatingChildSnapsWithoutCompetingAnimation) {
++  if (std::get<1>(GetParam()) !=
++      TabCollectionAnimatingLayoutManager::AnimationAxis::kVertical) {
++    return;
++  }
++  gfx::ScopedAnimationDurationScaleMode normal_duration_mode(
++      gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
++
++  widget()->SetBounds(gfx::Rect(0, 0, 100, 400));
++  auto* const top_tab =
++      host_view()->AddChildView(std::make_unique<views::View>());
++  top_tab->SetPreferredSize(gfx::Size(100, 32));
++  auto* const agent_group =
++      host_view()->AddChildView(std::make_unique<views::View>());
++  agent_group->SetPreferredSize(gfx::Size(100, 32));
++  auto* const bottom_tab =
++      host_view()->AddChildView(std::make_unique<views::View>());
++  bottom_tab->SetPreferredSize(gfx::Size(100, 32));
++
++  ON_CALL(*layout_manager_delegate(), IsSelfAnimatingChild(testing::Ref(*agent_group)))
++      .WillByDefault(testing::Return(true));
++
++  host_view()->InvalidateLayout();
++  widget()->LayoutRootViewIfNecessary();
++  task_environment()->FastForwardBy(base::Seconds(1));
++  widget()->LayoutRootViewIfNecessary();
++  ASSERT_FALSE(layout_manager()->is_animating());
++
++  // Simulate frame-by-frame collapse/expand ticks of a 180ms SlideAnimation.
++  for (int h : {80, 160, 240, 160, 80, 32}) {
++    agent_group->SetPreferredSize(gfx::Size(100, h));
++    host_view()->InvalidateLayout();
++    widget()->LayoutRootViewIfNecessary();
++    EXPECT_FALSE(layout_manager()->is_animating());
++    EXPECT_EQ(agent_group->bounds(), gfx::Rect(0, 32, 100, h));
++    EXPECT_EQ(bottom_tab->bounds(), gfx::Rect(0, 32 + h, 100, 32));
++  }
++}
++
+ INSTANTIATE_TEST_SUITE_P(
+     All,
+     TabCollectionAnimatingLayoutManagerTest,

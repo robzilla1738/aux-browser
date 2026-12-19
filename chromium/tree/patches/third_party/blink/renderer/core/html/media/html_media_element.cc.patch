@@ -1,0 +1,27 @@
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
+index 9d95c6731d31983b2a59aaffb5b73d386370d704..721331a9f4cf287aa67aa6bdc23add3260cbb298 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -2994,6 +2994,9 @@ void HTMLMediaElement::SetPaused(bool paused) {
+     return;
+   }
+   paused_ = paused;
++  if (!paused) {
++    paused_because_hidden_ = false;
++  }
+   PseudoStateChanged(CSSSelector::kPseudoPaused);
+   PseudoStateChanged(CSSSelector::kPseudoPlaying);
+   PseudoStateChanged(CSSSelector::kPseudoBuffering);
+@@ -3348,6 +3351,12 @@ void HTMLMediaElement::PauseInternal(WebMediaPlayer::PauseReason pause_reason) {
+ 
+   can_autoplay_ = false;
+ 
++  // Hiding keeps a pause that the page or the person made their own.
++  const bool hidden =
++      pause_reason == WebMediaPlayer::PauseReason::kPageHidden ||
++      pause_reason == WebMediaPlayer::PauseReason::kFrameHidden;
++  paused_because_hidden_ = hidden && (!paused_ || paused_because_hidden_);
++
+   if (!paused_) {
+     SetPaused(true);
+     ScheduleTimeupdateEvent(false);

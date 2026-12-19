@@ -1,0 +1,175 @@
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac.h b/content/browser/renderer_host/render_widget_host_view_mac.h
+index 119556d1bfc0fa79e75b2eb0bf1c67d10701c52b..6e7f4b384744edb6a72bae6c2e07a8bec30c537f 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac.h
++++ b/content/browser/renderer_host/render_widget_host_view_mac.h
+@@ -8,6 +8,8 @@
+ #import <Cocoa/Cocoa.h>
+ 
+ #include <optional>
++#include <map>
++#include <memory>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -16,6 +18,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "components/viz/common/surfaces/surface_id.h"
+@@ -213,7 +216,8 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+   blink::mojom::PointerLockResult LockPointer(bool) override;
+   blink::mojom::PointerLockResult ChangePointerLock(bool) override;
+   void UnlockPointer() override;
+-  // Checks if the window is key, in addition to "focused".
++  // Checks if the window is key, in addition to "focused", or that the
++  // page's lock would be its own (IsPointerLockVirtual).
+   bool CanBePointerLocked() override;
+   // Checks if the window is key, in addition to "focused".
+   bool AccessibilityHasFocus() override;
+@@ -261,6 +265,10 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+       gfx::PointF* transformed_point) override;
+   viz::FrameSinkId GetRootFrameSinkId() override;
+   viz::SurfaceId GetCurrentSurfaceId() const override;
++  viz::SurfaceId GetAuxPersonCaptureSurfaceId() const override;
++  void CopyAuxPersonCaptureSurface(const viz::SurfaceId& surface,
++      const std::vector<viz::SurfaceId>& required_surfaces, const std::vector<uint32_t>& required_tokens, base::TimeDelta timeout,
++      base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) override;
+ 
+   // TextInputManager::Observer implementation.
+   void OnUpdateTextInputStateCalled(TextInputManager* text_input_manager,
+@@ -365,10 +373,13 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+       const input::NativeWebKeyboardEvent& key_event,
+       const ui::LatencyInfo& latency_info,
+       std::vector<blink::mojom::EditCommandPtr> commands) override;
+-  void RouteOrProcessMouseEvent(const blink::WebMouseEvent& web_event) override;
++  void RouteOrProcessMouseEvent(
++      const blink::WebMouseEvent& web_event,
++      remote_cocoa::mojom::NativeInputEventPtr native_input = nullptr) override;
+   void RouteOrProcessTouchEvent(const blink::WebTouchEvent& web_event) override;
+   void RouteOrProcessWheelEvent(
+-      const blink::WebMouseWheelEvent& web_event) override;
++      const blink::WebMouseWheelEvent& web_event,
++      remote_cocoa::mojom::NativeInputEventPtr native_input = nullptr) override;
+   void ForwardMouseEvent(const blink::WebMouseEvent& web_event) override;
+   void ForwardWheelEvent(const blink::WebMouseWheelEvent& web_event) override;
+   void PinchEvent(blink::WebGestureEvent event,
+@@ -388,6 +399,29 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+   void OnWindowFrameInScreenChanged(
+       const gfx::Rect& window_frame_in_screen_dip) override;
+   void OnScreenInfosChanged(const display::ScreenInfos& screen_infos) override;
++  void AdmitNativeInputEvent(
++      remote_cocoa::mojom::NativeInputEventPtr input) override;
++  base::CallbackListSubscription ObserveEmbeddedNativeInputAdmissionRetirement(
++      RenderWidgetHostViewBase* child,
++      const WeakDocumentPtr& document,
++      base::RepeatingClosure callback) override;
++  bool HasEmbeddedNativeInputAdmission(
++      RenderWidgetHostViewBase* child,
++      const WeakDocumentPtr& document) const override;
++  void AwaitEmbeddedNativeInputAdmission(
++      RenderWidgetHostViewBase* child,
++      const WeakDocumentPtr& document,
++      base::OnceCallback<void(bool)> callback) override;
++  void RetireEmbeddedNativeInputAdmission(
++      RenderWidgetHostViewBase* child) override;
++  base::CallbackListSubscription ObserveNativeInputAdmissionRetirement(
++      const WeakDocumentPtr& document,
++      base::RepeatingClosure callback) override;
++  bool HasNativeInputAdmissionForDocument(
++      const content::WeakDocumentPtr& document) const override;
++  void AwaitNativeInputAdmissionForDocument(
++      const content::WeakDocumentPtr& document,
++      base::OnceCallback<void(bool)> callback) override;
+   void BeginKeyboardEvent() override;
+   void EndKeyboardEvent() override;
+   void ForwardKeyboardEventWithCommands(
+@@ -396,11 +430,13 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+       bool skip_if_unhandled,
+       std::vector<blink::mojom::EditCommandPtr> commands) override;
+   void RouteOrProcessMouseEvent(
+-      std::unique_ptr<blink::WebCoalescedInputEvent> event) override;
++      std::unique_ptr<blink::WebCoalescedInputEvent> event,
++      remote_cocoa::mojom::NativeInputEventPtr native_input = nullptr) override;
+   void RouteOrProcessTouchEvent(
+       std::unique_ptr<blink::WebCoalescedInputEvent> event) override;
+   void RouteOrProcessWheelEvent(
+-      std::unique_ptr<blink::WebCoalescedInputEvent> event) override;
++      std::unique_ptr<blink::WebCoalescedInputEvent> event,
++      remote_cocoa::mojom::NativeInputEventPtr native_input = nullptr) override;
+   void ForwardMouseEvent(
+       std::unique_ptr<blink::WebCoalescedInputEvent> event) override;
+   void ForwardWheelEvent(
+@@ -549,7 +585,12 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+   ~RenderWidgetHostViewMac() override;
+ 
+  private:
++  // Whether the WebContents' delegate keeps a pointer lock to the page
++  // (WebContentsDelegate::IsPointerLockVirtual).
++  bool IsPointerLockVirtual();
++
+   friend class RenderWidgetHostViewMacTest;
++  friend class NativeInputAcknowledgementTestPeer;
+   friend class MockPointerLockRenderWidgetHostView;
+   FRIEND_TEST_ALL_PREFIXES(RenderWidgetHostViewMacTest, GetPageTextForSpeech);
+ 
+@@ -738,6 +779,9 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+   // is locked.
+   bool pointer_lock_unadjusted_movement_ = false;
+ 
++  // The lock is the page's alone (WebContentsDelegate::IsPointerLockVirtual):
++  // the NSView's cursor is left as it is.
++  bool pointer_lock_virtual_ = false;
+ 
+   // Remote accessibility objects corresponding to the NSWindow that this is
+   // displayed to the user in.
+@@ -773,6 +817,47 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+   base::OneShotTimer update_windows_timer_;
+ 
+   bool disconnected_ = false;
++  struct EmbeddedNativeInputBinding {
++    base::WeakPtr<RenderWidgetHostViewBase> child;
++    WeakDocumentPtr document;
++    uint64_t epoch = 0;
++    bool ready = false;
++    std::vector<base::OnceCallback<void(bool)>> callbacks;
++    base::RepeatingClosureList retirement_observers;
++    base::OneShotTimer timer;
++  };
++  bool EmbeddedNativeInputDocumentCurrent(
++      RenderWidgetHostViewBase* child,
++      const WeakDocumentPtr& document) const;
++  void FinishEmbeddedNativeInputBinding(const std::string& binding, bool ready);
++  void RetireEmbeddedNativeInputBinding(const std::string& binding);
++  void AdmitNativeInputToWidget(
++      RenderWidgetHostImpl* widget,
++      const remote_cocoa::mojom::NativeInputEvent& input);
++  base::OnceCallback<void(input::RenderWidgetHostViewInput*)>
++  NativeInputDispatch(remote_cocoa::mojom::NativeInputEventPtr input);
++  uint64_t native_input_epoch_ = 0;
++  std::map<std::string, std::unique_ptr<EmbeddedNativeInputBinding>>
++      embedded_native_input_bindings_;
++
++  base::OnceClosureList native_input_retirement_observers_;
++  struct NativeInputAdmissionWaiter {
++    std::string binding;
++    content::WeakDocumentPtr document;
++    base::OnceCallback<void(bool)> callback;
++    base::OneShotTimer timer;
++  };
++  void FinishNativeInputAdmissionWaiter(const std::string& id);
++  void FinishNativeInputAdmissionWaiters(bool ready);
++  std::map<std::string, std::unique_ptr<NativeInputAdmissionWaiter>>
++      native_input_waiters_;
++  void RetireNativeInputBinding();
++  void PublishNativeInputBinding();
++  std::string native_input_binding_;
++  content::WeakDocumentPtr native_input_document_;
++  bool native_input_ready_ = false;
++  // Friend-only one-shot transport hold, after the genuine NSView ACK. It
++  // retains the unchanged original-document completion, never authority.
+ 
+   // Factory used to safely scope delayed calls to ShutdownHost().
+   base::WeakPtrFactory<RenderWidgetHostViewMac> weak_factory_;

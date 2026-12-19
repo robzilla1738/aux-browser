@@ -1,0 +1,44 @@
+diff --git a/chrome/browser/content_settings/sound_content_setting_observer.cc b/chrome/browser/content_settings/sound_content_setting_observer.cc
+index 5d0f0f28ec8cd7f24692a1143941495e23fc1d8a..8e3faf7b5002142ab9d3edb234e5190e934fa286 100644
+--- a/chrome/browser/content_settings/sound_content_setting_observer.cc
++++ b/chrome/browser/content_settings/sound_content_setting_observer.cc
+@@ -6,6 +6,10 @@
+ 
+ #include "base/functional/bind.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/actor/agent_surface.h"
++#endif
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+@@ -122,6 +126,15 @@ void SoundContentSettingObserver::OnContentSettingChanged(
+ }
+ 
+ void SoundContentSettingObserver::MuteOrUnmuteIfNecessary() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Site sound preferences must not unmute an agent-owned background page.
++  if (aux::actor::IsAgentSurface(web_contents())) {
++    if (!web_contents()->IsAudioMuted()) {
++      SetTabAudioMuted(web_contents(), true, TabMutedReason::kAgentGroup, {});
++    }
++    return;
++  }
++#endif
+   bool mute = GetCurrentContentSetting() == CONTENT_SETTING_BLOCK;
+ 
+   // We don't want to overwrite TabMutedReason with no change.
+@@ -130,6 +143,12 @@ void SoundContentSettingObserver::MuteOrUnmuteIfNecessary() {
+ 
+   TabMutedReason reason = GetTabAudioMutedReason(web_contents());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (!mute && reason == TabMutedReason::kAgentGroup) {
++    return;
++  }
++#endif
++
+   // Do not override the decisions of an extension.
+   if (reason == TabMutedReason::kExtension) {
+     return;

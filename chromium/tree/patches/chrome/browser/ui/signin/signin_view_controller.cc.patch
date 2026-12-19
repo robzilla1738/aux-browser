@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/ui/signin/signin_view_controller.cc b/chrome/browser/ui/signin/signin_view_controller.cc
+index 3acf6ca809f0494e14be21529eefece723a0283b..8bfecb27a90930b30ddd005ffd1c81a57577f915 100644
+--- a/chrome/browser/ui/signin/signin_view_controller.cc
++++ b/chrome/browser/ui/signin/signin_view_controller.cc
+@@ -18,6 +18,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/signin/account_preview_data_service_factory.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+@@ -1049,3 +1050,28 @@ Profile* SigninViewController::GetProfile() {
+ TabStripModel* SigninViewController::GetTabStripModel() {
+   return &tab_strip_model_.get();
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool SigninViewController::CanPrepareForAuxProfileSwitch() const {
++  return browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      browser_->GetProfile()->IsRegularProfile() && !dialog_ && !bubble_widget_
++#if BUILDFLAG(ENABLE_DICE_SUPPORT)
++      && !new_tab_web_contents_observer_
++#endif
++      ;
++}
++
++void SigninViewController::PrepareForAuxProfileSwitch() {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  // Do not cancel or fabricate completion of an active sign-in flow.
++  weak_ptr_factory_.InvalidateWeakPtrs();
++}
++
++void SigninViewController::RebindForAuxProfileSwitch(Profile& target) {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  CHECK(target.IsRegularProfile());
++  CHECK_EQ(browser_->GetProfile(), &target);
++  CHECK(browser_->GetTabStripModel()->empty());
++  profile_ = target;
++}
++#endif

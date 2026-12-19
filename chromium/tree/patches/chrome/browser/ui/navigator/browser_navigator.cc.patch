@@ -1,0 +1,208 @@
+diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
+index 3dd21b8a25d8f5153d21d6cfe3bfbb9968b258f5..30349ad5b0f8abc9687aef6f2afc95c07774d042 100644
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -24,6 +24,7 @@
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/apps/link_capturing/link_capturing_tab_data.h"
+ #include "chrome/browser/browser_about_handler.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/prefs/incognito_mode_prefs.h"
+@@ -88,6 +89,17 @@
+ #include "ui/display/screen.h"
+ #include "url/url_constants.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/aux/ntp_prerender_service.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_prefs.h"
++#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
++#include "components/tabs/public/tab_group.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #error This file should only be included on desktop.
+ #endif  // BUILDFLAG(IS_ANDROID)
+@@ -580,10 +592,50 @@ std::unique_ptr<content::WebContents> CreateTargetContents(
+   // subsequent navigation is cross-process (i.e. cross-SiteInstance), then it
+   // will stay in the same BrowsingInstance (creating frame proxies as needed)
+   // preserving the requested opener relationship along the way.
+-  scoped_refptr<content::SiteInstance> initial_site_instance_for_new_contents =
+-      params.opener ? params.opener->GetSiteInstance()
+-                    : tab_util::GetSiteInstanceForNewTab(
+-                          params.browser->GetProfile(), url);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // A page opened from a Ghost stays in that Ghost's jar. A Ghost opener
++  // already carries its jar; otherwise the requesting page's is used.
++  std::optional<content::StoragePartitionConfig> ghost_config;
++  if (!params.opener) {
++    content::SiteInstance* ghost_source = nullptr;
++    if (aux::ghost::IsGhost(params.source_site_instance.get())) {
++      ghost_source = params.source_site_instance.get();
++    } else if ((params.is_renderer_initiated ||
++                params.started_from_context_menu) &&
++               aux::ghost::IsGhost(params.source_contents.get())) {
++      ghost_source = params.source_contents->GetSiteInstance();
++    }
++    if (ghost_source) {
++      ghost_config =
++          ghost_source->GetSecurityPrincipal().GetStoragePartitionConfig();
++    }
++  }
++  if (!ghost_config &&
++      params.disposition ==
++          ui::mojom::WindowOpenDisposition::kNewForegroundTab &&
++      !params.is_renderer_initiated && !params.opener &&
++      !params.post_data && params.extra_headers.empty() &&
++      ui::PageTransitionCoreTypeIs(params.transition,
++                                   ui::PAGE_TRANSITION_TYPED)) {
++    if (auto warm = aux::TakePrerenderedNewTab(params.browser, url)) {
++      return warm;
++    }
++  }
++#endif
++  scoped_refptr<content::SiteInstance> initial_site_instance_for_new_contents;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (ghost_config) {
++    initial_site_instance_for_new_contents =
++        content::SiteInstance::CreateForFixedStoragePartition(
++            params.browser->GetProfile(), url, *ghost_config);
++  } else
++#endif
++  {
++    initial_site_instance_for_new_contents =
++        params.opener ? params.opener->GetSiteInstance()
++                      : tab_util::GetSiteInstanceForNewTab(
++                            params.browser->GetProfile(), url);
++  }
+ 
+   WebContents::CreateParams create_params(
+       params.browser->GetProfile(), initial_site_instance_for_new_contents);
+@@ -995,6 +1047,79 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+     params->window_action = NavigateParams::WindowAction::kShowWindowInactive;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // With vertical tabs, a new tab the person opens from a page lands next to
++  // the page it came from; Agent pages open at the edge new tabs are added
++  // to. Placement the caller chose (an index or a forced index) stands.
++  bool aux_skip_focused_group = false;
++  if (source_browser == params->browser && params->tabstrip_index == -1 &&
++      !(params->tabstrip_add_types & AddTabTypes::ADD_FORCE_INDEX) &&
++      !params->is_renderer_initiated &&
++      (params->disposition ==
++           ui::mojom::WindowOpenDisposition::kNewForegroundTab ||
++       params->disposition ==
++           ui::mojom::WindowOpenDisposition::kNewBackgroundTab)) {
++    const auto* vertical_tabs =
++        tabs::VerticalTabStripStateController::From(params->browser);
++    const PrefService* local_state =
++        g_browser_process ? g_browser_process->local_state() : nullptr;
++    if (vertical_tabs && vertical_tabs->ShouldDisplayVerticalTabs() &&
++        local_state &&
++        local_state->FindPreference(tabs::kAuxVerticalTabInsertionPosition)) {
++      const bool insert_at_top =
++          local_state->GetString(tabs::kAuxVerticalTabInsertionPosition) !=
++          "bottom";
++      TabStripModel* tab_strip_model = params->browser->GetTabStripModel();
++      if (aux::IsAgentExtensionUrl(params->url)) {
++        params->tabstrip_add_types |= AddTabTypes::ADD_INHERIT_OPENER;
++        params->tabstrip_index =
++            insert_at_top ? tab_strip_model->IndexOfFirstNonPinnedTab()
++                          : tab_strip_model->count();
++        params->tabstrip_add_types |= AddTabTypes::ADD_FORCE_INDEX;
++        params->group.reset();
++        aux_skip_focused_group = true;
++      } else if (insert_at_top) {
++        params->tabstrip_add_types |= AddTabTypes::ADD_INHERIT_OPENER;
++        const int source_index =
++            params->source_contents ? tab_strip_model->GetIndexOfWebContents(
++                                          params->source_contents)
++                                    : TabStripModel::kNoTab;
++        if (source_index != TabStripModel::kNoTab) {
++          const std::optional<tab_groups::TabGroupId> source_group =
++              tab_strip_model->GetTabGroupForTab(source_index);
++          const TabGroup* collapsed_group = nullptr;
++          if (source_group.has_value()) {
++            if (TabGroupModel* group_model = tab_strip_model->group_model();
++                group_model && group_model->ContainsTabGroup(*source_group)) {
++              const TabGroup* tab_group =
++                  group_model->GetTabGroup(*source_group);
++              if (tab_group && tab_group->visual_data() &&
++                  tab_group->visual_data()->is_collapsed()) {
++                collapsed_group = tab_group;
++              }
++            }
++          }
++          if (!collapsed_group) {
++            params->tabstrip_index = source_index;
++            params->tabstrip_add_types |= AddTabTypes::ADD_FORCE_INDEX;
++            if (source_group.has_value() && !params->group.has_value()) {
++              params->group = source_group;
++            }
++          } else if (params->group != source_group) {
++            // A collapsed group stays closed: the tab goes just above it,
++            // unless the caller asked for that group itself.
++            params->tabstrip_index =
++                static_cast<int>(collapsed_group->ListTabs().start());
++            params->tabstrip_add_types |= AddTabTypes::ADD_FORCE_INDEX;
++            params->group.reset();
++            aux_skip_focused_group = true;
++          }
++        }
++      }
++    }
++  }
++#endif
++
+   // Determine if the navigation was user initiated. If it was, we need to
+   // inform the target WebContents, and we may need to update the UI.
+   bool user_initiated =
+@@ -1136,11 +1261,22 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+       }
+ 
+       std::optional<tab_groups::TabGroupId> group = params->group;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      if (aux::ghost::IsGhost(contents_to_navigate_or_insert)) {
++        params->tabstrip_add_types &= ~AddTabTypes::ADD_PINNED;
++        group.reset();
++      } else if (!(params->tabstrip_add_types & AddTabTypes::ADD_PINNED)) {
++        if (!group.has_value() && !aux_skip_focused_group) {
++          group = params->browser->GetTabStripModel()->GetFocusedGroup();
++        }
++      }
++#else
+       if (!(params->tabstrip_add_types & AddTabTypes::ADD_PINNED)) {
+         if (!group.has_value()) {
+           group = params->browser->GetTabStripModel()->GetFocusedGroup();
+         }
+       }
++#endif
+       // The navigation should insert a new tab into the target Browser.
+       params->browser->GetTabStripModel()->AddTab(
+           std::move(tab_to_insert), params->tabstrip_index, params->transition,
+@@ -1162,8 +1298,17 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+             params->source_contents ? tabs::TabInterface::MaybeGetFromContents(
+                                           params->source_contents)
+                                     : active_tab;
+-        if (new_tab_index != TabStripModel::kNoTab && active_tab &&
+-            active_tab != new_tab && !active_tab->IsSplit() &&
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++        // A Ghost is never split: a split request into or beside a Ghost
++        // opens the new tab on its own.
++        const bool split_with_ghost =
++            aux::ghost::IsGhost(contents_to_navigate_or_insert) ||
++            (active_tab && aux::ghost::IsGhost(active_tab->GetContents()));
++#else
++        constexpr bool split_with_ghost = false;
++#endif
++        if (!split_with_ghost && new_tab_index != TabStripModel::kNoTab &&
++            active_tab && active_tab != new_tab && !active_tab->IsSplit() &&
+             (!source_tab || !source_tab->IsSplit())) {
+           // For window.open() split tab requests, apply the position and size
+           // hints. Otherwise, use the default visual data.

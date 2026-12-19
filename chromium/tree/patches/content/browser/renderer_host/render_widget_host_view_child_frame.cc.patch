@@ -1,0 +1,64 @@
+diff --git a/content/browser/renderer_host/render_widget_host_view_child_frame.cc b/content/browser/renderer_host/render_widget_host_view_child_frame.cc
+index bc38b01558efd818c2e35a17a81b6b38f011cd0f..98f1175cafc369c0d0fa8ddd17a94d10683a0211 100644
+--- a/content/browser/renderer_host/render_widget_host_view_child_frame.cc
++++ b/content/browser/renderer_host/render_widget_host_view_child_frame.cc
+@@ -121,10 +121,51 @@ void RenderWidgetHostViewChildFrame::
+   selection_controller_client_.reset();
+ }
+ 
++base::CallbackListSubscription
++RenderWidgetHostViewChildFrame::ObserveNativeInputAdmissionRetirement(
++    const WeakDocumentPtr& document,
++    base::RepeatingClosure callback) {
++  auto* root = GetRootRenderWidgetHostView();
++  if (!root || !HasNativeInputAdmissionForDocument(document)) {
++    return {};
++  }
++  return root->ObserveEmbeddedNativeInputAdmissionRetirement(
++      this, document, std::move(callback));
++}
++bool RenderWidgetHostViewChildFrame::HasNativeInputAdmissionForDocument(
++    const WeakDocumentPtr& document) const {
++  auto* root = GetRootRenderWidgetHostView();
++  return root &&
++         root->HasEmbeddedNativeInputAdmission(
++             const_cast<RenderWidgetHostViewChildFrame*>(this), document);
++}
++void RenderWidgetHostViewChildFrame::AwaitNativeInputAdmissionForDocument(
++    const WeakDocumentPtr& document,
++    base::OnceCallback<void(bool)> callback) {
++  if (auto* root = GetRootRenderWidgetHostView()) {
++    root->AwaitEmbeddedNativeInputAdmission(this, document,
++                                            std::move(callback));
++  } else {
++    std::move(callback).Run(false);
++  }
++}
++void RenderWidgetHostViewChildFrame::RetireNativeInputAdmission() {
++  if (auto* root = GetRootRenderWidgetHostView()) {
++    root->RetireEmbeddedNativeInputAdmission(this);
++  }
++}
++void RenderWidgetHostViewChildFrame::OnOldViewDidNavigatePreCommit() {
++  RetireNativeInputAdmission();
++}
++void RenderWidgetHostViewChildFrame::DidEnterBackForwardCache() {
++  RetireNativeInputAdmission();
++}
++
+ void RenderWidgetHostViewChildFrame::SetFrameConnector(
+     FrameConnector* frame_connector) {
+   if (frame_connector_ == frame_connector)
+     return;
++  RetireNativeInputAdmission();
+ 
+   if (frame_connector_) {
+     DestroyUnboundedSurfaceForThisView();
+@@ -636,6 +677,7 @@ void RenderWidgetHostViewChildFrame::ShutdownAndDisconnect() {
+     return;
+   }
+   disconnected_ = true;
++  RetireNativeInputAdmission();
+ 
+   weak_factory_.InvalidateWeakPtrs();
+ 

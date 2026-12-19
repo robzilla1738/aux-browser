@@ -1,0 +1,65 @@
+diff --git a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
+index 410e992a792fb1a433d0a18a5ee62a6bc4c6af62..cd324e00da880af0b9ff18e2acae1e4b783e7275 100644
+--- a/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
++++ b/third_party/blink/renderer/core/css/properties/longhands/longhands_custom.cc
+@@ -2566,9 +2566,14 @@ const CSSValue* Color::CSSValueFromComputedStyleInternal(
+     return GetCSSPropertyInternalForcedColor().CSSValueFromComputedStyle(
+         style, nullptr, allow_visited_style, value_phase);
+   }
+-  return cssvalue::CSSColor::Create(allow_visited_style
+-                                        ? style.VisitedDependentColor(*this)
+-                                        : style.GetCurrentColor());
++  if (allow_visited_style) {
++    return cssvalue::CSSColor::Create(style.VisitedDependentColor(*this));
++  }
++  if (value_phase == CSSValuePhase::kResolvedValue &&
++      style.ColorSchemeForced()) {
++    return cssvalue::CSSColor::Create(style.GetLightSchemeCurrentColor());
++  }
++  return cssvalue::CSSColor::Create(style.GetCurrentColor());
+ }
+ 
+ void Color::ApplyInitial(StyleResolverState& state) const {
+@@ -2577,6 +2582,7 @@ void Color::ApplyInitial(StyleResolverState& state) const {
+   builder.SetColorIsInherited(false);
+   builder.SetColorIsCurrentColor(false);
+   builder.SetColorIsDerivedFromParent(false);
++  builder.SetColorIsInitialColorScheme(true);
+   builder.ClearAnimatedSource(CSSPropertyID::kColor);
+ }
+ 
+@@ -2598,6 +2604,9 @@ void Color::ApplyInherit(StyleResolverState& state) const {
+   }
+   builder.SetColorIsInherited(true);
+   builder.SetColorIsCurrentColor(state.ParentStyle()->ColorIsCurrentColor());
++  builder.SetColorIsInitialColorScheme(
++      !builder.ShouldPreserveParentColor() &&
++      state.ParentStyle()->ColorIsInitialColorScheme());
+ }
+ 
+ void Color::ApplyValue(StyleResolverState& state,
+@@ -2608,6 +2617,7 @@ void Color::ApplyValue(StyleResolverState& state,
+     DCHECK_EQ(state.GetElement(), state.GetDocument().documentElement());
+     builder.SetColor(builder.InitialColorForColorScheme());
+     builder.SetColorIsDerivedFromParent(false);
++    builder.SetColorIsInitialColorScheme(true);
+     builder.ClearAnimatedSource(CSSPropertyID::kColor);
+   } else {
+     StyleColor color = StyleBuilderConverter::ConvertStyleColor(state, value);
+@@ -2636,6 +2646,8 @@ void Color::ApplyValue(StyleResolverState& state,
+         // originating element's color (see HighlightStyleUtils), so the
+         // animated source does not need to be tracked here.
+         builder.SetColor(state.OriginatingElementStyle()->Color());
++        builder.SetColorIsInitialColorScheme(
++            state.OriginatingElementStyle()->ColorIsInitialColorScheme());
+         builder.ClearAnimatedSource(CSSPropertyID::kColor);
+       }
+       return;
+@@ -2644,6 +2656,7 @@ void Color::ApplyValue(StyleResolverState& state,
+       builder.ClearAnimatedSource(CSSPropertyID::kColor);
+     }
+     builder.SetColor(color);
++    builder.SetColorIsInitialColorScheme(false);
+   }
+   builder.SetColorIsInherited(false);
+   builder.SetColorIsCurrentColor(false);

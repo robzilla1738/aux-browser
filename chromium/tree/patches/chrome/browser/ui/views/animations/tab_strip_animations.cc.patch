@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/ui/views/animations/tab_strip_animations.cc b/chrome/browser/ui/views/animations/tab_strip_animations.cc
+index b2ad73ad5067f2e799dc730bf9aa4ad9818dd953..02526314375a332747c4abc07a04105b30f3de87 100644
+--- a/chrome/browser/ui/views/animations/tab_strip_animations.cc
++++ b/chrome/browser/ui/views/animations/tab_strip_animations.cc
+@@ -10,6 +10,11 @@
+ 
+ DEFINE_SAFE_CAST_TARGET(TabStripAnimations)
+ 
++namespace {
++// The sidebar flyout: symmetric, so closing retraces opening exactly.
++constexpr gfx::Tween::Type kHoverFlyoutTween = gfx::Tween::EASE_IN_OUT_2;
++}  // namespace
++
+ DEFINE_CLASS_BROWSER_ANIMATION_GROUP(TabStripAnimations, kVerticalTabStrip);
+ 
+ // Want to ensure every motion gets performance logging.
+@@ -105,7 +110,7 @@ TabStripAnimations::GroupInfos TabStripAnimations::GenerateAnimations() const {
+       // the supported platforms.
+       Motion(kExpandOnHover,
+              TotalDurationMs(browser_animations::kShortExpandShowMs),
+-             browser_animations::kShortExpandTween,
++             kHoverFlyoutTween,
+              Animate(kTabStripHoverWidth, FromValue(0.0), ToValue(1.0)),
+              Animate(kTopCorner, FromValue(DefaultValue()), ToValue(-1.0)),
+              Animate(kBottomCorner, FromValue(1.0), ToValue(-1.0)),
+@@ -113,19 +118,20 @@ TabStripAnimations::GroupInfos TabStripAnimations::GenerateAnimations() const {
+                       Transition::kStartAtOldValue,
+                       Segment(StartMs(0),
+                               EndMs(browser_animations::kShortExpandFadeMs),
+-                              ToValue(1.0),
+-                              browser_animations::kShortExpandFadeInTween))),
++                              ToValue(1.0), gfx::Tween::EASE_OUT))),
++      // Closing is opening played backwards: the same length and a symmetric
++      // curve, the fade at the end where opening has it at the start, so a
++      // pointer coming back mid-close turns it around without a jump.
+       Motion(kCollapseOnHover,
+-             TotalDurationMs(browser_animations::kShortExpandHideMs),
+-             browser_animations::kShortExpandTween,
++             TotalDurationMs(browser_animations::kShortExpandShowMs),
++             kHoverFlyoutTween,
+              Animate(kTabStripHoverWidth, FromValue(1.0), ToValue(0.0)),
+              Animate(kTopCorner, FromValue(-1.0), ToValue(DefaultValue())),
+              Animate(kBottomCorner, FromValue(-1.0), ToValue(1.0)),
+              Sequence(kTabStripHoverOpacity, StartingValue(1.0),
+                       Transition::kStartAtOldValue,
+-                      Segment(StartMs(browser_animations::kShortExpandHideMs -
++                      Segment(StartMs(browser_animations::kShortExpandShowMs -
+                                       browser_animations::kShortExpandFadeMs),
+-                              EndMs(browser_animations::kShortExpandHideMs),
+-                              ToValue(0.0),
+-                              browser_animations::kShortExpandFadeOutTween)))));
++                              EndMs(browser_animations::kShortExpandShowMs),
++                              ToValue(0.0), gfx::Tween::EASE_IN)))));
+ }

@@ -1,0 +1,583 @@
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 1289aceab092fc63029505440315fb241c4f5c1c..1b953fda53e8a64d67d62f972d3c183e0f7bc95e 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3,6 +3,15 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/chrome_content_browser_client.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/aux_dark_pages.h"  // nogncheck
++#include "chrome/browser/ui/aux_preview/aux_preview_ingress.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_navigation_throttle.h"
++#endif
++#include "chrome/browser/extensions/api/aux_adblock/filter_hooks.h"
++#include "chrome/browser/extensions/api/aux_adblock/filter_url_loader_factory.h"
+ 
+ #include <algorithm>
+ #include <iterator>
+@@ -77,6 +86,7 @@
+ #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
+ #include "chrome/browser/btm/btm_browser_signin_detector.h"
+ #include "chrome/browser/btm/stateful_bounce_counter.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/child_process_host_flags.h"
+ #include "chrome/browser/chrome_browser_main.h"
+ #include "chrome/browser/chrome_content_browser_client_binder_policies.h"
+@@ -231,6 +241,19 @@
+ #include "chrome/browser/webauthn/chrome_web_authentication_delegate_base.h"
+ #include "chrome/browser/webauthn/webauthn_pref_names.h"
+ #include "chrome/common/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/aux/ntp_prerender_service.h"
++#include "chrome/browser/aux/web_store_identity_proxy.h"
++#include "chrome/browser/aux/actor/agent_surface.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#if defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++#include "chrome/browser/aux/AuxBrowserNetworkPaths.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/AuxContentPolicyBinding.h"
++#endif
++#endif
++#endif
+ #include "chrome/common/channel_info.h"
+ #include "chrome/common/chrome_constants.h"
+ #include "chrome/common/chrome_content_client.h"
+@@ -948,6 +971,7 @@ bool IsIsolatedWebAppUrl(const GURL& url) {
+ }
+ #endif
+ 
++
+ // Handles the rewriting of the new tab page URL based on group policy.
+ bool HandleNewTabPageLocationOverride(
+     GURL* url,
+@@ -1518,6 +1542,15 @@ bool IsActorActingOnWebContents(WebContents* web_contents) {
+   return actor_service->GetActingActorTaskForWebContents(web_contents) !=
+          nullptr;
+ }
++
++// An acting task that Chromium's actor limits apply to: never an AuxActor
++// task (ActorKeyedService::GetRestrictedActingTaskForWebContents).
++bool IsRestrictedActorActingOnWebContents(WebContents* web_contents) {
++  auto* actor_service =
++      actor::ActorKeyedService::Get(web_contents->GetBrowserContext());
++  return actor_service &&
++         actor_service->GetRestrictedActingTaskForWebContents(web_contents);
++}
+ #endif
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE) && !BUILDFLAG(IS_ANDROID)
+@@ -1611,6 +1644,9 @@ ChromeContentBrowserClient::ChromeContentBrowserClient() {
+ 
+   extra_parts_.push_back(
+       std::make_unique<ChromeContentBrowserClientPerformanceManagerPart>());
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  extra_parts_.push_back(aux::dark_pages::CreateBrowserClientPart());
++#endif
+ }
+ 
+ ChromeContentBrowserClient::~ChromeContentBrowserClient() {
+@@ -2958,6 +2994,25 @@ void MaybeAppendBlinkSettingsSwitchForFieldTrial(
+                                   base::JoinString(blink_settings, ","));
+ }
+ 
++// Disable wins when both switches are set, so a private renderer stays off
++// even if the browser command line already enabled WebMCP.
++void AppendBlinkRuntimeFeature(base::CommandLine* command_line,
++                               const char* switch_name,
++                               std::string_view feature) {
++  const std::string existing = command_line->GetSwitchValueASCII(switch_name);
++  if (existing.empty()) {
++    command_line->AppendSwitchASCII(switch_name, feature);
++    return;
++  }
++  for (std::string_view piece : base::SplitStringPiece(
++           existing, ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++    if (piece == feature) {
++      return;
++    }
++  }
++  command_line->AppendSwitchASCII(switch_name, existing + "," + std::string(feature));
++}
++
+ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
+                                              PrefService* prefs) {
+   PrefService* local_state = g_browser_process->local_state();
+@@ -3214,6 +3269,16 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+         // switches. Per-profile settings reach these WebUIs via WebPreferences
+         // instead.
+         if (!profile->IsTopChromeWebUIProfile()) {
++          // WebMCP is experimental in Blink: the base feature does not expose
++          // document.modelContext. Turn the runtime feature on only for a
++          // normal Profile. Private windows get the disable switch instead.
++          if (profile->IsOffTheRecord()) {
++            AppendBlinkRuntimeFeature(command_line,
++                                      switches::kDisableBlinkFeatures, "WebMCP");
++          } else {
++            AppendBlinkRuntimeFeature(command_line,
++                                      switches::kEnableBlinkFeatures, "WebMCP");
++          }
+           AppendExtraCommandLineSwitchesFromPrefs(command_line,
+                                                   profile->GetPrefs());
+ #if BUILDFLAG(ENABLE_WEBUI_NTP)
+@@ -4508,6 +4573,41 @@ bool ChromeContentBrowserClient::IsUnboundedElementAllowedForSubframesOf(
+   return search::IsNewTabPageOrigin(origin);
+ }
+ 
++void ChromeContentBrowserClient::OnNativeTrustedMouseDownLink(
++    content::RenderFrameHost* frame,
++    const GURL& actual_href) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::preview::TrustedMouseDownLink(frame, actual_href);
++#endif
++
++}
++void ChromeContentBrowserClient::ReviewNativePopupCreation(
++    content::RenderFrameHost* opener,
++    const GURL& target_url,
++    WindowOpenDisposition disposition,
++    bool effective_user_gesture,
++    bool opener_suppressed,
++    base::OnceCallback<void(bool)> callback) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The pressed link's new tab or window opens in Peek instead.
++  if (aux::preview::MaybePeekPopup(opener, target_url, disposition,
++                                   effective_user_gesture, opener_suppressed)) {
++    std::move(callback).Run(false);
++    return;
++  }
++#endif
++
++  std::move(callback).Run(true);
++}
++void ChromeContentBrowserClient::OnNativePopupCreated(
++    content::RenderFrameHost* opener,
++    const content::WeakDocumentPtr& original_document,
++    content::WebContents* created,
++    const GURL& target_url,
++    WindowOpenDisposition disposition,
++    bool user_gesture,
++    bool opener_suppressed) {
++}
+ bool ChromeContentBrowserClient::CanCreateWindow(
+     RenderFrameHost* opener,
+     const GURL& opener_url,
+@@ -4524,6 +4624,8 @@ bool ChromeContentBrowserClient::CanCreateWindow(
+     bool* no_javascript_access) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+   CHECK(opener, base::NotFatalUntil::M163);
++  if (!AllowUninspectableNetworkTransport(opener->GetBrowserContext(),
++      opener, "speculation")) return false;
+ 
+   content::WebContents* web_contents =
+       content::WebContents::FromRenderFrameHost(opener);
+@@ -5241,7 +5343,12 @@ bool ChromeContentBrowserClient::
+              std::tie(prefs.preferred_color_scheme,
+                       prefs.preferred_root_scrollbar_color_scheme) ||
+          GetRootScrollbarThemeColor(&web_contents) !=
+-             prefs.root_scrollbar_theme_color;
++             prefs.root_scrollbar_theme_color
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++         // Dark pages "On when Aux is dark" follows the window's color mode.
++         || aux::dark_pages::NeedsUpdate(web_contents)
++#endif
++      ;
+ }
+ 
+ ui::ColorProviderKey::ForcedColors
+@@ -5254,6 +5361,50 @@ ChromeContentBrowserClient::GetForcedColorsForWebContents(
+ 
+ void ChromeContentBrowserClient::BrowserURLHandlerCreated(
+     BrowserURLHandler* handler) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  handler->AddHandlerPair(
++      [](GURL* url, content::BrowserContext*) {
++        const bool aux_scheme = url->SchemeIs("aux");
++        if (!aux_scheme || url->has_username() ||
++            url->has_password() || url->has_port()) {
++          return false;
++        }
++        std::string target_host;
++        if (url->host() == "adblock-internals") {
++          target_host = "adblock-internals";
++#if BUILDFLAG(IS_MAC)
++        } else if ((url->host() == "credits" || url->host() == "history") &&
++                   url->path() == "/") {
++          target_host = url->host();
++        } else if (url->host() == "settings" &&
++                   (url->path() == "/appearance" ||
++                    url->path() == "/content" ||
++                    url->path() == "/security")) {
++          target_host = "settings";
++#endif
++        } else {
++          return false;
++        }
++        GURL::Replacements rewrite;
++        rewrite.SetSchemeStr("chrome");
++        rewrite.SetHostStr(target_host);
++        *url = url->ReplaceComponents(rewrite);
++        return true;
++      },
++      BrowserURLHandler::null_handler());
++  // A typed aux://chat, aux://project or aux://continue arrives here as
++  // chrome: (url_fixer.cc) and opens in Aux's app page. Web pages can't request
++  // chrome: URLs, so only the person's own navigations get here.
++  handler->AddHandlerPair(
++      [](GURL* url, content::BrowserContext*) {
++        if (!url->SchemeIs(content::kChromeUIScheme)) return false;
++        GURL page = aux::AgentLinkPage(*url);
++        if (!page.is_valid()) return false;
++        *url = std::move(page);
++        return true;
++      },
++      BrowserURLHandler::null_handler());
++#endif
+   // The group policy NTP URL handler must be registered before the other NTP
+   // URL handlers below. Also register it before the "parts" handlers, so the
+   // NTP policy takes precedence over extensions that override the NTP.
+@@ -5264,6 +5415,7 @@ void ChromeContentBrowserClient::BrowserURLHandlerCreated(
+     part->BrowserURLHandlerCreated(handler);
+   }
+ 
++
+   // Handler to rewrite chrome://about and chrome://sync URLs.
+   handler->AddHandlerPair(&HandleChromeAboutAndChromeSyncRewrite,
+                           BrowserURLHandler::null_handler());
+@@ -5810,11 +5962,23 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+ 
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::preview::NavigationThrottle::MaybeCreateAndAdd(registry);
++#endif
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_adblock::AddNavigationThrottle(registry);
++  aux::actor::AddNavigationThrottle(registry);
++#endif
+   CreateAndAddChromeThrottlesForNavigation(registry);
+ }
+ 
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+     content::NavigationThrottleRegistry& registry) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::preview::NavigationThrottle::MaybeCreateAndAdd(registry);
++#endif
++
+   CreateAndAddChromeThrottlesForCommitWithoutUrlLoader(registry);
+ }
+ 
+@@ -5831,7 +5995,6 @@ ChromeContentBrowserClient::CreateCommitDeferringConditionsForNavigation(
+           ->IsTopChromeWebUIProfile()) {
+     return conditions;
+   }
+-
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+   MaybeAddCondition(
+       safe_browsing::MaybeCreateCommitDeferringCondition(*navigation_handle),
+@@ -6293,6 +6456,10 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+   if (profile->IsTopChromeWebUIProfile()) {
+     return result;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  result.push_back(aux_adblock::CreateRequestThrottle(
++      browser_context, wc_getter, frame_tree_node_id));
++#endif
+ 
+   ChromeNavigationUIData* chrome_navigation_ui_data =
+       static_cast<ChromeNavigationUIData*>(navigation_ui_data);
+@@ -6440,6 +6607,8 @@ ChromeContentBrowserClient::CreateURLLoaderThrottlesForKeepAlive(
+     result.push_back(std::move(contextual_tasks_throttle));
+   }
+ 
++
++
+   return result;
+ }
+ 
+@@ -6462,8 +6631,14 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
+       is_guest =
+           !!extensions::WebViewGuest::FromFrameTreeNodeId(frame_tree_node_id);
+ #endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // A Ghost loads extension pages as an Incognito tab would.
++      return extensions::CreateExtensionNavigationURLLoaderFactory(
++          browser_context, is_guest, aux::ghost::IsGhost(web_contents));
++#else
+       return extensions::CreateExtensionNavigationURLLoaderFactory(
+           browser_context, is_guest);
++#endif
+     }
+ 
+     return {};
+@@ -7013,6 +7188,17 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+   }
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A page's own subresource loads meet the network rules here.
++  aux_adblock::MaybeProxyURLLoaderFactory(browser_context, frame, type,
++                                          request_initiator, isolation_info,
++                                          factory_builder);
++  // The Chrome Web Store's own requests are sent as it expects of Chrome.
++  aux::web_store::MaybeProxyURLLoaderFactory(
++      frame, type, request_initiator, navigation_response_task_runner,
++      factory_builder);
++#endif
++
+   // Install the HTTP Header Injection proxying factory.
+   enterprise_custom_headers::HttpHeaderInjectionProxyingURLLoaderFactory::
+       MaybeProxyRequest(browser_context, factory_builder);
+@@ -7021,6 +7207,7 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+       frame, type == URLLoaderFactoryType::kNavigation, request_initiator,
+       isolation_info, factory_builder);
+ 
++
+ #if BUILDFLAG(ENABLE_CAPTIVE_PORTAL_DETECTION)
+   if (disable_secure_dns) {
+     WebContents* web_contents = WebContents::FromRenderFrameHost(frame);
+@@ -7163,6 +7350,21 @@ ChromeContentBrowserClient::
+   return prefetch_handler;
+ }
+ 
++bool ChromeContentBrowserClient::AllowUninspectableNetworkTransport(
++    content::BrowserContext* context, content::RenderFrameHost* frame,
++    const std::string& kind) {
++  return true;
++}
++
++void ChromeContentBrowserClient::CheckWebSocketConnection(content::RenderFrameHost* frame, content::ChildProcessId process_id, const GURL& url,
++    const url::Origin& original_origin, const net::IsolationInfo& original_isolation,
++    mojo::PendingRemote<network::mojom::TrustedHeaderClient> headers,
++    WebSocketConnectionCheck callback) {
++  auto* original_process = content::RenderProcessHost::FromID(process_id);
++  const bool allowed = original_process && AllowUninspectableNetworkTransport(original_process->GetBrowserContext(), frame, "websocket");
++  std::move(callback).Run(allowed, std::move(headers), url);
++}
++
+ bool ChromeContentBrowserClient::WillInterceptWebSocket(
+     content::RenderFrameHost* frame) {
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+@@ -7207,6 +7409,13 @@ void ChromeContentBrowserClient::CreateWebSocket(
+     mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
+         handshake_client,
+     content::ContentBrowserClient::WebSocketOptions options) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_adblock::BlockWebSocket(frame, url)) {
++    mojo::Remote<network::mojom::WebSocketHandshakeClient> client(std::move(handshake_client));
++    client->OnFailure("Blocked by Aux filtering", net::ERR_BLOCKED_BY_CLIENT, -1);
++    return;
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   // TODO(crbug.com/40195467): Request w/o a frame also should be proxied.
+   if (!frame) {
+@@ -7320,6 +7529,46 @@ void ChromeContentBrowserClient::ConfigureNetworkContextParams(
+     network_context_params->accept_language =
+         std::string(GetApplicationLocale().tag_string());
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux::web_store::AllowIdentityHeaders(network_context_params);
++#endif
++}
++
++std::shared_ptr<const content::AuxSandboxLaunchBinding>
++ChromeContentBrowserClient::CaptureAuxSandboxLaunchBinding(
++    const base::CommandLine& command) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  return aux::peer::CaptureContentPolicyBinding(command);
++#else
++  return nullptr;
++#endif
++}
++
++bool ChromeContentBrowserClient::CanCreateNetworkContext(
++    content::BrowserContext* context,
++    const network::mojom::NetworkContextParams& params) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  // Inspect the actual final paths, including Local State kDiskCacheDir and
++  // DevTools overrides. Never widen roots held by already-running children.
++  std::vector<std::string> paths;
++  if (params.file_paths) {
++    const auto& files = *params.file_paths;
++    const auto append = [&paths](const auto& directory) {
++      if (directory) paths.push_back(directory->path().value());
++    };
++    append(files.shared_dictionary_directory);
++    append(files.http_cache_directory);
++    append(files.no_vary_search_directory);
++    append(files.logical_invalidation_directory);
++    if (!files.data_directory.path().empty())
++      paths.push_back(files.data_directory.path().value());
++    if (files.unsandboxed_data_path)
++      paths.push_back(files.unsandboxed_data_path->value());
++  }
++  return aux::peer::CanCreateContainedBrowserNetworkContext(paths);
++#else
++  return true;
++#endif
+ }
+ 
+ std::vector<base::FilePath>
+@@ -7578,6 +7827,14 @@ ChromeContentBrowserClient::CreateLoginDelegate(
+     bool do_not_prompt_for_login,
+     content::GuestPageHolder* guest,
+     content::LoginDelegate::LoginAuthRequiredCallback auth_required_callback) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An agent surface's sign-in prompt goes to its agent, never to a dialog in
++  // the user's window.
++  if (auto held = aux::actor::CreateLoginDelegate(web_contents, auth_info, url,
++                                                  auth_required_callback)) {
++    return std::move(*held);
++  }
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Negotiate challenge is handled via GSSAPI library, which can not receive
+   // external credentials. However, on ChromeOS we can suggest the user to
+@@ -7696,9 +7953,9 @@ bool ChromeContentBrowserClient::HandleExternalProtocol(
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+   content::WebContents* web_contents = web_contents_getter.Run();
+-  if (web_contents && IsActorActingOnWebContents(web_contents)) {
++  if (web_contents && IsRestrictedActorActingOnWebContents(web_contents)) {
+     // If actor is active, bail out early to prevent it from launching external
+-    // applications.
++    // applications. Aux: an AuxActor task opens them as its owner would.
+     return false;
+   }
+ #endif  //! BUILDFLAG(IS_ANDROID)
+@@ -7758,6 +8015,24 @@ ChromeContentBrowserClient::MaybeGetScopedPictureInPictureTucker(
+   return base::ScopedClosureRunner();
+ }
+ 
++std::optional<url::Origin>
++ChromeContentBrowserClient::GetAdmittedNonNetworkOpaqueOrigin(
++    content::NavigationHandle& navigation) {
++  return std::nullopt;
++}
++
++bool ChromeContentBrowserClient::RequiresCurrentAutoPictureInPictureAuthority() const {
++  return false;
++}
++
++void ChromeContentBrowserClient::OnNativeManualDocumentPictureInPicture(
++    content::RenderFrameHost& frame) {
++}
++
++void ChromeContentBrowserClient::WillDispatchNativeInput(
++    const content::NativePlatformInputAdmission& admission) {
++}
++
+ media::PictureInPictureEventsInfo::AutoPipInfo
+ ChromeContentBrowserClient::GetAutoPipInfo(
+     const content::WebContents& web_contents) const {
+@@ -8341,6 +8616,13 @@ content::BrowserContext* ChromeContentBrowserClient::GetUserBrowserContext(
+ bool ChromeContentBrowserClient::IsClipboardPasteAllowed(
+     content::RenderFrameHost* render_frame_host) {
+   CHECK(render_frame_host, base::NotFatalUntil::M163);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Agent pages act with user activation; they never read the user's
++  // clipboard.
++  if (aux::actor::RefuseClipboardRead(render_frame_host)) {
++    return false;
++  }
++#endif
+ 
+   // Standard web pages must hold frame focus to read clipboard data,
+   // preventing background tabs and subframes from scraping the clipboard.
+@@ -8459,6 +8741,16 @@ void ChromeContentBrowserClient::IsClipboardPasteAllowedByPolicy(
+ #endif  // BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+ }
+ 
++bool ChromeContentBrowserClient::IsClipboardWriteAllowed(
++    content::RenderFrameHost* render_frame_host) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Nor overwrite it.
++  return !aux::actor::RefuseClipboardWrite(render_frame_host);
++#else
++  return true;
++#endif
++}
++
+ void ChromeContentBrowserClient::IsClipboardCopyAllowedByPolicy(
+     const content::ClipboardEndpoint& source,
+     const ui::ClipboardMetadata& metadata,
+@@ -8977,6 +9269,13 @@ bool ChromeContentBrowserClient::IsFindInPageDisabledForOrigin(
+ std::unique_ptr<content::AnchorElementPreconnectDelegate>
+ ChromeContentBrowserClient::CreateAnchorElementPreconnectDelegate(
+     content::RenderFrameHost& render_frame_host) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // AnchorElementPreloader preconnects through the profile's default
++  // partition; a Ghost's link presses reach none of its Space's sockets.
++  if (aux::ghost::IsGhost(&render_frame_host)) {
++    return nullptr;
++  }
++#endif
+   return std::make_unique<AnchorElementPreloader>(render_frame_host);
+ }
+ 
+@@ -8996,6 +9295,17 @@ ChromeContentBrowserClient::CreatePrerenderWebContentsDelegate() {
+   return std::make_unique<PrerenderWebContentsDelegateImpl>();
+ }
+ 
++bool ChromeContentBrowserClient::IsAuxNewTabPagePrerenderingAllowed(
++    content::BrowserContext* browser_context,
++    const GURL& url) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return aux::IsEligibleNtpPrerenderUrl(
++      Profile::FromBrowserContext(browser_context), url);
++#else
++  return false;
++#endif
++}
++
+ void ChromeContentBrowserClient::OnWebContentsCreated(
+     content::WebContents* web_contents) {
+   // NOTE: Please don't add additional code to this method - attaching universal
+@@ -9039,6 +9349,8 @@ void ChromeContentBrowserClient::OnKeepaliveTimerFired(
+ 
+ bool ChromeContentBrowserClient::ShouldPreconnectNavigation(
+     content::RenderFrameHost* render_frame_host) {
++  if (!AllowUninspectableNetworkTransport(render_frame_host->GetBrowserContext(),
++      render_frame_host, "speculation")) return false;
+   content::BrowserContext* browser_context =
+       render_frame_host->GetBrowserContext();
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+@@ -10023,7 +10335,8 @@ bool ChromeContentBrowserClient::ShouldDisallowCredentialRequest(
+   if (!base::FeatureList::IsEnabled(password_manager::features::kActorLogin)) {
+     return false;
+   }
+-  return IsActorActingOnWebContents(web_contents);
++  // Aux: an AuxActor task uses the owner's passkeys and passwords.
++  return IsRestrictedActorActingOnWebContents(web_contents);
+ }
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+@@ -10032,7 +10345,8 @@ bool ChromeContentBrowserClient::IsFileSystemAccessApiFilePickerAllowed(
+ #if !BUILDFLAG(IS_ANDROID)
+   if (base::FeatureList::IsEnabled(
+           actor::kGlicBlockFileSystemAccessApiFilePicker)) {
+-    return !IsActorActingOnWebContents(web_contents);
++    // Aux: the page's own file picker opens for an AuxActor task.
++    return !IsRestrictedActorActingOnWebContents(web_contents);
+   }
+ #endif
+   return true;
+@@ -10171,6 +10485,13 @@ void ChromeContentBrowserClient::UpdateCorsExemptHeaderForPrefetch(
+ 
+ bool ChromeContentBrowserClient::IsFullscreenAllowedForUnfocusedWebContents(
+     content::WebContents* unfocused_web_contents) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Fullscreen in an agent surface stays inside it, so its tab needn't have
++  // the user's focus.
++  if (aux::actor::IsAgentSurface(unfocused_web_contents)) {
++    return true;
++  }
++#endif
+   guest_view::GuestViewBase* guest =
+       guest_view::GuestViewBase::FromWebContents(unfocused_web_contents);
+   if (!guest) {

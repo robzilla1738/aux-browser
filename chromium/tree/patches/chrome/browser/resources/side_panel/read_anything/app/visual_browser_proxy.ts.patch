@@ -1,0 +1,94 @@
+diff --git a/chrome/browser/resources/side_panel/read_anything/app/visual_browser_proxy.ts b/chrome/browser/resources/side_panel/read_anything/app/visual_browser_proxy.ts
+index 93ad0abfe675b0946d15cd6a13fada82e1a5ff1d..b204bd022f8b94a07d3f32780bfd8ddfd8000740 100644
+--- a/chrome/browser/resources/side_panel/read_anything/app/visual_browser_proxy.ts
++++ b/chrome/browser/resources/side_panel/read_anything/app/visual_browser_proxy.ts
+@@ -15,6 +15,10 @@ export interface OriginalPageMetrics {
+ // settings (such as fonts, line and letter spacing, color themes, line focus,
+ // and presentation states) in Read Anything.
+ export interface VisualBrowserProxy {
++  onAuxChromeGeometryChanged: ChromeEvent<
++      (windowStyle: string, panelGutter: number, cardRadius: number,
++       popoverRadius: number, popoverInset: number,
++       popoverRowRadius: number) => void>;
+   onPinStateReceived: ChromeEvent<(pinState: boolean) => void>;
+   onPresentationStateReceived: ChromeEvent<(presentationState: number) => void>;
+   restoreSettingsFromPrefs: ChromeEvent<() => void>;
+@@ -57,6 +61,10 @@ export interface VisualBrowserProxy {
+   getLetterSpacing(): number;
+   getLetterSpacingValue(letterSpacing: number): number;
+ 
++  getNarrowColumnWidth(): number;
++  getStandardColumnWidth(): number;
++  getWideColumnWidth(): number;
++  getColumnWidth(): number;
+   getDefaultTheme(): number;
+   getLightTheme(): number;
+   getDarkTheme(): number;
+@@ -87,6 +95,7 @@ export interface VisualBrowserProxy {
+   onFontChange(font: string): void;
+   onLineSpacingChange(value: number): void;
+   onLetterSpacingChange(value: number): void;
++  onColumnWidthChange(value: number): void;
+   onThemeChange(theme: number): void;
+   onLineFocusChanged(value: number, lastNonDisabledValue: number): void;
+   onLinksEnabledToggled(): void;
+@@ -102,12 +111,25 @@ export interface VisualBrowserProxy {
+ }
+ 
+ export class VisualBrowserProxyImpl implements VisualBrowserProxy {
++  onAuxChromeGeometryChanged = new EventForwarder<
++      (windowStyle: string, panelGutter: number, cardRadius: number,
++       popoverRadius: number, popoverInset: number,
++       popoverRowRadius: number) => void>();
+   onPinStateReceived = new EventForwarder<(pinState: boolean) => void>();
+   onPresentationStateReceived =
+       new EventForwarder<(presentationState: number) => void>();
+   restoreSettingsFromPrefs = new EventForwarder<() => void>();
+ 
+   constructor() {
++    chrome.readingMode.onAuxChromeGeometryChanged =
++        (windowStyle: string, panelGutter: number, cardRadius: number,
++         popoverRadius: number, popoverInset: number,
++         popoverRowRadius: number) => {
++          this.onAuxChromeGeometryChanged.forward(
++              windowStyle, panelGutter, cardRadius, popoverRadius,
++              popoverInset, popoverRowRadius);
++        };
++
+     chrome.readingMode.onPinStateReceived = (pinState: boolean) => {
+       this.onPinStateReceived.forward(pinState);
+     };
+@@ -233,6 +255,22 @@ export class VisualBrowserProxyImpl implements VisualBrowserProxy {
+     return chrome.readingMode.getLetterSpacingValue(letterSpacing);
+   }
+ 
++  getNarrowColumnWidth(): number {
++    return chrome.readingMode.narrowColumnWidth;
++  }
++
++  getStandardColumnWidth(): number {
++    return chrome.readingMode.standardColumnWidth;
++  }
++
++  getWideColumnWidth(): number {
++    return chrome.readingMode.wideColumnWidth;
++  }
++
++  getColumnWidth(): number {
++    return chrome.readingMode.columnWidth;
++  }
++
+   getDefaultTheme(): number {
+     return chrome.readingMode.defaultTheme;
+   }
+@@ -329,6 +367,10 @@ export class VisualBrowserProxyImpl implements VisualBrowserProxy {
+     chrome.readingMode.onLetterSpacingChange(value);
+   }
+ 
++  onColumnWidthChange(value: number): void {
++    chrome.readingMode.onColumnWidthChange(value);
++  }
++
+   onThemeChange(theme: number): void {
+     chrome.readingMode.onThemeChange(theme);
+   }

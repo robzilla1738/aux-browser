@@ -1,0 +1,236 @@
+diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
+index 6424570c58bda18da47b6b7359afd428f40c5ea8..b9ce4e2db37fde003810acf9767b065cd2991683 100644
+--- a/third_party/blink/renderer/core/css/style_engine.cc
++++ b/third_party/blink/renderer/core/css/style_engine.cc
+@@ -37,6 +37,7 @@
+ #include "base/hash/hash.h"
+ #include "base/rand_util.h"
+ #include "third_party/blink/public/mojom/timing/resource_timing.mojom-blink.h"
++#include "third_party/blink/renderer/core/css/aux_cosmetic_filter.h"
+ #include "third_party/blink/renderer/core/css/cascade_layer_map.h"
+ #include "third_party/blink/renderer/core/css/cascade_layered.h"
+ #include "third_party/blink/renderer/core/css/check_pseudo_has_cache_scope.h"
+@@ -130,6 +131,7 @@
+ #include "third_party/blink/renderer/core/view_transition/view_transition_utils.h"
+ #include "third_party/blink/renderer/platform/fonts/font_selector.h"
+ #include "third_party/blink/renderer/platform/geometry/physical_size.h"
++#include "third_party/blink/renderer/platform/graphics/dark_mode_color_classifier.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/instrumentation/histogram.h"
+ #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
+@@ -364,6 +366,48 @@ void StyleEngine::RemoveInjectedSheet(const StyleSheetKey& key,
+   }
+ }
+ 
++void StyleEngine::AppendInjectedUserSheetQuiet(const StyleSheetKey& key,
++                                               StyleSheetContents* sheet) {
++  injected_user_style_sheets_.push_back(std::make_pair(
++      key, MakeGarbageCollected<CSSStyleSheet>(sheet, *document_)));
++}
++
++void StyleEngine::RemoveInjectedUserSheetQuiet(const StyleSheetKey& key) {
++  const auto& it = std::ranges::find(
++      std::views::reverse(injected_user_style_sheets_), key,
++      &std::pair<StyleSheetKey, Member<CSSStyleSheet>>::first);
++  if (it != injected_user_style_sheets_.rend()) {
++    injected_user_style_sheets_.erase(std::next(it).base());
++  }
++}
++
++bool StyleEngine::SetAuxCosmeticFilter(
++    uint64_t generic_id,
++    uint32_t max_generic_count,
++    const Vector<String>& generic_exceptions) {
++  AuxCosmeticIndex* index = GetCachedAuxCosmeticIndex(generic_id);
++  if (!index) {
++    return false;
++  }
++  ClearAuxCosmeticFilter();
++  if (max_generic_count == 0) {
++    return true;
++  }
++  aux_cosmetic_filter_ = MakeGarbageCollected<AuxDocumentCosmeticFilter>(
++      index, max_generic_count, GetDocument().InQuirksMode(),
++      generic_exceptions);
++  aux_cosmetic_filter_->ActivateOnDocument(GetDocument(), *this);
++  return true;
++}
++
++void StyleEngine::ClearAuxCosmeticFilter() {
++  if (!aux_cosmetic_filter_) {
++    return;
++  }
++  aux_cosmetic_filter_->RemoveInjectedSheets(*this);
++  aux_cosmetic_filter_ = nullptr;
++}
++
+ CSSStyleSheet& StyleEngine::CreateInspectorStyleSheet() {
+   auto* contents = MakeGarbageCollected<StyleSheetContents>(
+       MakeGarbageCollected<CSSParserContext>(*document_));
+@@ -650,6 +694,10 @@ void StyleEngine::PrepareUpdateActiveStyleSheetsInShadow(
+ void StyleEngine::UpdateActiveUserStyleSheets() {
+   DCHECK(user_style_dirty_);
+ 
++  if (aux_cosmetic_filter_) {
++    aux_cosmetic_filter_->FlushPendingRules(*this);
++  }
++
+   ActiveStyleSheetVector new_active_sheets;
+   for (auto& sheet : injected_user_style_sheets_) {
+     // TODO: Support mixins in user stylesheets.
+@@ -1137,6 +1185,7 @@ void StyleEngine::DidDetach() {
+   environment_variables_ = nullptr;
+   style_containment_scope_tree_ = nullptr;
+   inspector_style_sheet_list_.clear();
++  aux_cosmetic_filter_ = nullptr;
+ }
+ 
+ bool StyleEngine::ClearFontFaceCacheAndAddUserFonts(
+@@ -4314,6 +4363,7 @@ void StyleEngine::UpdateStyleAndLayoutTree() {
+ 
+   UpdateViewportStyle();
+ 
++  bool color_scheme_changed = false;
+   if (GetDocument().documentElement()) {
+     UpdateViewportSize();
+     NthIndexCache nth_index_cache(GetDocument());
+@@ -4322,6 +4372,30 @@ void StyleEngine::UpdateStyleAndLayoutTree() {
+       SCOPED_BLINK_UMA_HISTOGRAM_TIMER_HIGHRES("Style.RecalcTime");
+       Element* viewport_defining = GetDocument().ViewportDefiningElement();
+       RecalcStyle();
++      if (force_dark_mode_enabled_) {
++        const bool is_already_dark = ComputePageIsAlreadyDark();
++        if (is_already_dark != page_is_already_dark_) {
++          page_is_already_dark_ = is_already_dark;
++          color_scheme_changed = true;
++          if (resolver_) {
++            resolver_->InvalidateMatchedPropertiesCache();
++          }
++          {
++            base::AutoReset<bool> allow_dirty(
++                &allow_mark_style_dirty_from_recalc_, true);
++            MarkAllElementsForStyleRecalc(StyleChangeReasonForTracing::Create(
++                style_change_reason::kPlatformColorChange));
++          }
++          if (Element* root = GetDocument().documentElement();
++              root && root->NeedsStyleRecalc()) {
++            style_recalc_root_.Update(nullptr, root);
++            RecalcStyle();
++          }
++          if (auto* view = GetDocument().GetLayoutView()) {
++            view->InvalidatePaintForViewAndDescendants();
++          }
++        }
++      }
+       if (viewport_defining != GetDocument().ViewportDefiningElement()) {
+         ViewportDefiningElementDidChange();
+       }
+@@ -4343,7 +4417,7 @@ void StyleEngine::UpdateStyleAndLayoutTree() {
+   } else {
+     style_recalc_root_.Clear();
+   }
+-  UpdateColorSchemeBackground();
++  UpdateColorSchemeBackground(color_scheme_changed);
+   GetStyleResolver().PropagateStyleToViewport();
+ }
+ 
+@@ -4593,7 +4667,7 @@ void StyleEngine::UpdateColorScheme() {
+   }
+   mojom::blink::PreferredContrast old_preferred_contrast = preferred_contrast_;
+   preferred_contrast_ = settings->GetPreferredContrast();
+-  bool old_force_dark_mode_enabled = force_dark_mode_enabled_;
++  const bool old_effective_force_dark = GetForceDarkModeEnabled();
+   force_dark_mode_enabled_ = settings->GetForceDarkModeEnabled();
+   bool media_feature_override_color_scheme = false;
+   bool media_feature_override_contrast = false;
+@@ -4646,16 +4720,81 @@ void StyleEngine::UpdateColorScheme() {
+     force_dark_mode_enabled_ = false;
+   }
+ 
++  if (!force_dark_mode_enabled_) {
++    page_is_already_dark_ = false;
++  }
++
+   if (forced_colors_ != old_forced_colors ||
+       preferred_color_scheme_ != old_preferred_color_scheme ||
+       preferred_contrast_ != old_preferred_contrast ||
+-      force_dark_mode_enabled_ != old_force_dark_mode_enabled) {
++      GetForceDarkModeEnabled() != old_effective_force_dark) {
+     PlatformColorsChanged();
+   }
+ 
+   UpdateColorSchemeMetrics();
+ }
+ 
++bool StyleEngine::ComputePageIsAlreadyDark() const {
++  Element* root = GetDocument().documentElement();
++  if (!root) {
++    return false;
++  }
++  const ComputedStyle* root_style = root->GetComputedStyle();
++  if (!root_style) {
++    return false;
++  }
++  HTMLBodyElement* body = GetDocument().FirstBodyElement();
++  const ComputedStyle* body_style = body ? body->GetComputedStyle() : nullptr;
++
++  auto extract_authored_opaque_bg =
++      [](const ComputedStyle* style) -> std::optional<Color> {
++    if (!style) {
++      return std::nullopt;
++    }
++    const StyleColor& bg = style->BackgroundColor();
++    if (bg.IsSystemColorIncludingDeprecated()) {
++      return std::nullopt;
++    }
++    const Color current_color = style->GetLightSchemeCurrentColor();
++    const Color resolved = bg.ResolveForColorScheme(
++        current_color, mojom::blink::ColorScheme::kLight);
++    if (resolved.Alpha() < 0.85f) {
++      return std::nullopt;
++    }
++    return resolved;
++  };
++
++  std::optional<Color> canvas_bg = extract_authored_opaque_bg(body_style);
++  if (!canvas_bg) {
++    canvas_bg = extract_authored_opaque_bg(root_style);
++  }
++  if (!canvas_bg) {
++    return false;
++  }
++
++  const int bg_brightness = DarkModeColorClassifier::CalculateColorBrightness(
++      canvas_bg->toSkColor4f().toSkColor());
++  if (bg_brightness >= 96) {
++    return false;
++  }
++
++  // If the page explicitly authored a dark text color on its canvas background,
++  // keep forced dark mode active rather than treating it as a dark theme.
++  // Checking ColorIsInitialColorScheme() + kLight resolution makes this
++  // predicate invariant to page_is_already_dark_, preventing oscillation.
++  const ComputedStyle* text_style = body_style ? body_style : root_style;
++  if (!text_style->ColorIsInitialColorScheme()) {
++    const Color authored_fg = text_style->GetLightSchemeCurrentColor();
++    if (authored_fg.Alpha() > 0.0f &&
++        DarkModeColorClassifier::CalculateColorBrightness(
++            authored_fg.toSkColor4f().toSkColor()) < 128) {
++      return false;
++    }
++  }
++
++  return true;
++}
++
+ void StyleEngine::UpdateColorSchemeMetrics() {
+   const Settings* settings = GetDocument().GetSettings();
+   if (settings->GetForceDarkModeEnabled()) {
+@@ -4949,6 +5088,7 @@ void StyleEngine::Trace(Visitor* visitor) const {
+   visitor->Trace(injected_user_style_sheets_);
+   visitor->Trace(injected_author_style_sheets_);
+   visitor->Trace(active_user_style_sheets_);
++  visitor->Trace(aux_cosmetic_filter_);
+   visitor->Trace(keyframes_rule_map_);
+   visitor->Trace(font_palette_values_rule_map_);
+   visitor->Trace(user_counter_style_map_);

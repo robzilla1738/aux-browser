@@ -1,0 +1,46 @@
+diff --git a/net/base/connection_endpoint_metadata.cc b/net/base/connection_endpoint_metadata.cc
+index 03cff875825bbd3ac25130a4c8cce9e9da1c34fa..8c1af707ec39a1f0a69366bce4466966893b307a 100644
+--- a/net/base/connection_endpoint_metadata.cc
++++ b/net/base/connection_endpoint_metadata.cc
+@@ -43,9 +43,10 @@ ConnectionEndpointMetadata::ConnectionEndpointMetadata(
+ bool ConnectionEndpointMetadata::operator<(
+     const ConnectionEndpointMetadata& other) const {
+   return std::tie(supported_protocol_alpns, ech_config_list, target_name,
+-                  trust_anchor_ids) <
++                  trust_anchor_ids, dns_canonical_names) <
+          std::tie(other.supported_protocol_alpns, other.ech_config_list,
+-                  other.target_name, other.trust_anchor_ids);
++                  other.target_name, other.trust_anchor_ids,
++                  other.dns_canonical_names);
+ }
+ 
+ base::Value ConnectionEndpointMetadata::ToValue() const {
+@@ -71,6 +72,10 @@ base::Value ConnectionEndpointMetadata::ToValue() const {
+     dict.Set(kTrustAnchorIDsKey, std::move(trust_anchor_ids_list));
+   }
+ 
++  if (!dns_canonical_names.empty()) {
++    dict.Set("dns_canonical_names",
++             DnsCanonicalNamesToValue(dns_canonical_names));
++  }
+   return base::Value(std::move(dict));
+ }
+ 
+@@ -124,6 +129,17 @@ std::optional<ConnectionEndpointMetadata> ConnectionEndpointMetadata::FromValue(
+     }
+   }
+ 
++  if (const auto* names_value = dict->Find("dns_canonical_names")) {
++    const auto* names = names_value->GetIfDict();
++    if (!names) {
++      return std::nullopt;
++    }
++    const auto restored = DnsCanonicalNamesFromValue(*names);
++    if (!restored) {
++      return std::nullopt;
++    }
++    metadata.dns_canonical_names = *restored;
++  }
+   return metadata;
+ }
+ 

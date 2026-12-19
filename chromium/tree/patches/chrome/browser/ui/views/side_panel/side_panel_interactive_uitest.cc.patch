@@ -1,0 +1,106 @@
+diff --git a/chrome/browser/ui/views/side_panel/side_panel_interactive_uitest.cc b/chrome/browser/ui/views/side_panel/side_panel_interactive_uitest.cc
+index ed4024ad9963ff127171758e812480a1b0e57592..3a55d9e1738f706b9a4628f6f08e5cb556387907 100644
+--- a/chrome/browser/ui/views/side_panel/side_panel_interactive_uitest.cc
++++ b/chrome/browser/ui/views/side_panel/side_panel_interactive_uitest.cc
+@@ -4,14 +4,15 @@
+ 
+ #include "chrome/browser/ui/views/side_panel/side_panel.h"
+ 
++#include <functional>
+ #include <memory>
+-
+ #include "base/test/bind.h"
+ #include "base/test/gtest_util.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+@@ -42,6 +43,7 @@
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
+ #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
++#include "chrome/common/pref_names.h"
+ #include "chrome/common/read_anything/read_anything.mojom.h"
+ #include "chrome/common/webui_url_constants.h"
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+@@ -70,6 +72,7 @@
+ #include "ui/events/event.h"
+ #include "ui/events/types/event_type.h"
+ #include "ui/gfx/animation/animation_test_api.h"
++#include "ui/gfx/geometry/vector2d.h"
+ #include "ui/views/animation/ink_drop.h"
+ #include "ui/views/animation/ink_drop_state.h"
+ #include "ui/views/controls/focus_ring.h"
+@@ -82,6 +85,7 @@
+ #include "ui/views/layout/fill_layout.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/widget/widget.h"
+ #include "url/gurl.h"
+ 
+ class SidePanelInteractiveTest : public InteractiveBrowserTest {
+@@ -279,6 +283,60 @@ IN_PROC_BROWSER_TEST_F(SidePanelInteractiveTest,
+       WaitForHide(kSidePanelResizeHandleElementId));
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++IN_PROC_BROWSER_TEST_F(SidePanelInteractiveTest,
++                       BorderlessCardDividerDragsOnBothSides) {
++  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelReadyIndicatorId);
++  auto disable_rich_animation =
++      gfx::AnimationTestApi::SetRichAnimationRenderMode(
++          gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
++
++  auto* const browser_view = BrowserView::GetBrowserViewForBrowser(browser());
++  SidePanel* const panel = browser_view->side_panel();
++  gfx::Point drag_destination;
++  int starting_width = 0;
++  RunTestSequence(
++      RegisterAndShowBasicSidePanel(kSidePanelReadyIndicatorId),
++      Do([&]() {
++        panel->SetAuxCard(true);
++        panel->RemoveHeaderView();
++      }));
++
++  for (const bool right_aligned : {true, false}) {
++    SCOPED_TRACE(right_aligned);
++    RunTestSequence(
++        Do([&]() {
++          browser()->GetProfile()->GetPrefs()->SetBoolean(
++              prefs::kSidePanelHorizontalAlignment, right_aligned);
++          panel->SetPanelWidth(panel->GetMinimumSize().width());
++          browser_view->DeprecatedLayoutImmediately();
++        }),
++        CheckView(kSidePanelResizeAreaElementId,
++                  [&](views::SidePanelResizeArea* area) {
++                    const gfx::Rect bounds = area->GetBoundsInScreen();
++                    const gfx::Rect panel_bounds = panel->GetBoundsInScreen();
++                    EXPECT_EQ(bounds.width(), 8);
++                    EXPECT_EQ(right_aligned ? bounds.x() : bounds.right(),
++                              right_aligned ? panel_bounds.x()
++                                            : panel_bounds.right());
++                    gfx::Point point = bounds.CenterPoint();
++                    auto* const root = area->GetWidget()->GetRootView();
++                    views::View::ConvertPointFromScreen(root, &point);
++                    starting_width = panel_bounds.width();
++                    drag_destination = bounds.CenterPoint() +
++                                       gfx::Vector2d(right_aligned ? -40 : 40,
++                                                     0);
++                    return root->GetEventHandlerForPoint(point) == area;
++                  }),
++        MoveMouseTo(kSidePanelResizeAreaElementId),
++        DragMouseTo(std::ref(drag_destination)),
++        CheckView(kSidePanelElementId, [&](SidePanel* resized_panel) {
++          return resized_panel->width() > starting_width;
++        }));
++  }
++}
++#endif
++
+ // Test case for menus that only appear with the kSidePanelPinning feature
+ // enabled.
+ class PinnedSidePanelInteractiveTest : public InteractiveFeaturePromoTest {

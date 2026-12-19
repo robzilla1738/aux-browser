@@ -1,0 +1,32 @@
+diff --git a/content/browser/web_contents/web_contents_view_mac.mm b/content/browser/web_contents/web_contents_view_mac.mm
+index 09380afc8aedd8603591262187b261c3fc0daa0b..70b0bfaeb9e8e1c906ab41cddc0bfa2d2445857b 100644
+--- a/content/browser/web_contents/web_contents_view_mac.mm
++++ b/content/browser/web_contents/web_contents_view_mac.mm
+@@ -542,6 +542,7 @@ bool WebContentsViewMac::CloseTabAfterEventTrackingIfNeeded() {
+     return false;
+   }
+ 
++  deferred_embedding_close_.Reset();
+   deferred_close_weak_ptr_factory_.InvalidateWeakPtrs();
+   auto weak_ptr = deferred_close_weak_ptr_factory_.GetWeakPtr();
+   CFRunLoopPerformBlock(CFRunLoopGetCurrent(), kCFRunLoopDefaultMode, ^{
+@@ -551,6 +552,19 @@ bool WebContentsViewMac::CloseTabAfterEventTrackingIfNeeded() {
+   return true;
+ }
+ 
++bool WebContentsViewMac::DeferEmbeddingCloseIfNeeded(base::OnceClosure continuation) {
++  if (!base::message_pump_apple::IsHandlingSendEvent()) return false;
++  deferred_close_weak_ptr_factory_.InvalidateWeakPtrs();
++  deferred_embedding_close_ = std::move(continuation);
++  auto weak_ptr = deferred_close_weak_ptr_factory_.GetWeakPtr();
++  CFRunLoopPerformBlock(CFRunLoopGetCurrent(), kCFRunLoopDefaultMode, ^{
++    if (!weak_ptr || !weak_ptr->deferred_embedding_close_) return;
++    auto original = std::move(weak_ptr->deferred_embedding_close_);
++    std::move(original).Run();
++  });
++  return true;
++}
++
+ void WebContentsViewMac::CloseTab() {
+   web_contents_->Close();
+ }

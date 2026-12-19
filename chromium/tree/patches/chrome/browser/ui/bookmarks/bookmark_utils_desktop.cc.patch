@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/ui/bookmarks/bookmark_utils_desktop.cc b/chrome/browser/ui/bookmarks/bookmark_utils_desktop.cc
+index 8111eff2348a5a46165362a20d054bc454513e9a..c50350da0f277488164f5804374d7a96f3ee439d 100644
+--- a/chrome/browser/ui/bookmarks/bookmark_utils_desktop.cc
++++ b/chrome/browser/ui/bookmarks/bookmark_utils_desktop.cc
+@@ -18,6 +18,7 @@
+ #include "base/metrics/user_metrics.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+ #include "chrome/browser/bookmarks/url_and_id.h"
+ #include "chrome/browser/prefs/incognito_mode_prefs.h"
+@@ -487,6 +488,16 @@ bool ConfirmDeleteBookmarkNode(gfx::NativeWindow window,
+ }
+ 
+ void ShowBookmarkAllTabsDialog(BrowserWindowInterface* browser) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  std::vector<BookmarkEditor::EditDetails::BookmarkData> tabs;
++  GetURLsAndFoldersForOpenTabs(browser, &tabs);
++  ShowBookmarkAllTabsDialog(browser, std::move(tabs));
++}
++
++void ShowBookmarkAllTabsDialog(
++    BrowserWindowInterface* browser,
++    std::vector<BookmarkEditor::EditDetails::BookmarkData> tabs) {
++#endif
+   Profile* profile = browser->GetProfile();
+   BookmarkModel* model = BookmarkModelFactory::GetForBrowserContext(profile);
+   CHECK(model && model->loaded(), base::NotFatalUntil::M162);
+@@ -495,7 +506,11 @@ void ShowBookmarkAllTabsDialog(BrowserWindowInterface* browser) {
+   BookmarkEditor::EditDetails details =
+       BookmarkEditor::EditDetails::AddFolder(parent, parent->children().size());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  details.bookmark_data.children = std::move(tabs);
++#else
+   GetURLsAndFoldersForOpenTabs(browser, &(details.bookmark_data.children));
++#endif
+   CHECK(!details.bookmark_data.children.empty(), base::NotFatalUntil::M162);
+   BookmarkEditor::Show(browser->GetWindow()->GetNativeWindow(), profile,
+                        details, BookmarkEditor::SHOW_TREE,

@@ -1,0 +1,109 @@
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+index 959e8b76e724cf0ed50f7c465a5de77422c74eef..f288fd1a057c10efb56f568066be66e296c9d8e2 100644
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_vertical_layout.cc
+@@ -6,11 +6,13 @@
+ 
+ #include <algorithm>
+ #include <optional>
++#include <vector>
+ 
+ #include "base/numerics/safe_conversions.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_group_view.h"
++#include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
+ #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -20,10 +22,6 @@
+ #include "ui/views/view.h"
+ #include "ui/views/view_utils.h"
+ 
+-namespace {
+-constexpr int kTabVerticalPadding = 2;
+-}  // namespace
+-
+ UnpinnedTabContainerViewVerticalLayout::
+     UnpinnedTabContainerViewVerticalLayout() = default;
+ UnpinnedTabContainerViewVerticalLayout::
+@@ -32,12 +30,17 @@ UnpinnedTabContainerViewVerticalLayout::
+ gfx::Size UnpinnedTabContainerViewVerticalLayout::GetMinimumSize(
+     const views::View* host) const {
+   if (!UnpinnedTabContainerView().collection_node_) {
+-    return gfx::Size();
++    return gfx::Size(
++        GetLayoutConstant(LayoutConstant::kVerticalTabMinWidth), 0);
+   }
+ 
+   std::optional<tab_groups::TabGroupId> focused_group_id = GetFocusedGroupId();
+ 
+-  int num_children = 0;
++  const auto* agent_tabs = UnpinnedTabContainerView().agent_session_tabs_view();
++  int num_children = agent_tabs && agent_tabs->GetVisible() &&
++                             !focused_group_id.has_value()
++                         ? 1
++                         : 0;
+   for (const auto* child :
+        UnpinnedTabContainerView().collection_node_->GetDirectChildren()) {
+     bool should_show = true;
+@@ -56,7 +59,7 @@ gfx::Size UnpinnedTabContainerViewVerticalLayout::GetMinimumSize(
+   const int min_height =
+       base::ClampCeil(GetLayoutConstant(LayoutConstant::kVerticalTabHeight) *
+                       std::min(1.5f, static_cast<float>(num_children))) +
+-      (num_children > 1 ? kTabVerticalPadding : 0);
++      (num_children > 1 ? 4 : 0) + (num_children > 0 ? 1 : 0);
+   return gfx::Size(GetLayoutConstant(LayoutConstant::kVerticalTabMinWidth),
+                    min_height);
+ }
+@@ -70,16 +73,29 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+     return layouts;
+   }
+ 
+-  const auto children =
+-      UnpinnedTabContainerView().collection_node_->GetDirectChildren();
++  std::vector<views::View*> children;
++  for (auto* child :
++       UnpinnedTabContainerView().collection_node_->GetDirectChildren()) {
++    children.push_back(child);
++  }
++  if (auto* agent_tabs = UnpinnedTabContainerView().agent_session_tabs_view()) {
++    children.insert(children.begin(), agent_tabs);
++  }
+ 
+   int width = 0;
+-  int height = 0;
++  int height = 1;
++  int visible_children = 0;
+   int dragged_view_bottom = 0;
+   auto collapse_state = UnpinnedTabContainerView().GetTabStripCollapseState();
+ 
++  // Only the externally scrolled sidebar uses the eight-pixel inset.
++  // Use Chromium’s standard padding in other tab strips.
++  const auto* strip =
++      views::AsViewClass<TabStripView>(UnpinnedTabContainerView().parent());
+   const int horizontal_padding =
+-      GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
++      strip && strip->external_scroll_view()
++          ? 8
++          : GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+ 
+   for (auto* child : children) {
+     int x =
+@@ -125,13 +141,12 @@ UnpinnedTabContainerViewVerticalLayout::CalculateProposedLayout(
+ 
+     bounds.set_y(drag_data ? drag_data->offset.y() : height);
+     layouts.child_layouts.emplace_back(child, true, bounds);
+-    height += bounds.height() + kTabVerticalPadding;
++    height += bounds.height() + 4;
++    ++visible_children;
+     width = std::max(width, bounds.width() + bounds.x());
+   }
+ 
+-  if (height > 0) {
+-    height -= kTabVerticalPadding;
+-  }
++  height = visible_children ? height + 4 : 0;
+ 
+   if (UnpinnedTabContainerView().IsHandlingDrag()) {
+     dragged_view_bottom =

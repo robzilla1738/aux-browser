@@ -1,0 +1,173 @@
+diff --git a/chrome/browser/ui/webui/help/version_updater_mac.mm b/chrome/browser/ui/webui/help/version_updater_mac.mm
+index 57648956faf5058fada6b02abd3301deebb5a295..41822abe762d9cd974d798359994d3767d3c5ed3 100644
+--- a/chrome/browser/ui/webui/help/version_updater_mac.mm
++++ b/chrome/browser/ui/webui/help/version_updater_mac.mm
+@@ -24,6 +24,7 @@
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
+ #include "base/version.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/updater/updater.h"
+ #include "chrome/browser/upgrade_detector/upgrade_detector.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -33,6 +34,138 @@
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/l10n/l10n_util_mac.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#import "chrome/browser/aux_sparkle_updater.h"  // nogncheck
++
++#include <optional>
++
++#include "base/memory/weak_ptr.h"
++#include "base/strings/sys_string_conversions.h"
++
++namespace {
++
++NSNotificationName const kAuxSparkleStateDidChangeNotification =
++    @"AuxSparkleUpdaterStateDidChangeNotification";
++
++VersionUpdater::Status StatusForSparkle(NSString* status) {
++  if ([status isEqualToString:@"updated"]) {
++    return VersionUpdater::Status::UPDATED;
++  }
++  if ([status isEqualToString:@"update_available"]) {
++    return VersionUpdater::Status::NEED_PERMISSION_TO_UPDATE;
++  }
++  if ([status isEqualToString:@"updating"]) {
++    return VersionUpdater::Status::UPDATING;
++  }
++  if ([status isEqualToString:@"nearly_updated"]) {
++    return VersionUpdater::Status::NEARLY_UPDATED;
++  }
++  if ([status isEqualToString:@"deferred"]) {
++    return VersionUpdater::Status::DEFERRED;
++  }
++  if ([status isEqualToString:@"failed"]) {
++    return VersionUpdater::Status::FAILED;
++  }
++  if ([status isEqualToString:@"checking"]) {
++    return VersionUpdater::Status::CHECKING;
++  }
++  // Map "idle", "disabled", and unrecognized states out of CHECKING so About
++  // never gets stuck in an infinite checking spinner.
++  return VersionUpdater::Status::DISABLED;
++}
++
++// Sparkle updates Aux, as it does from Settings and the app menu. Google's
++// updater never runs.
++class VersionUpdaterMac : public VersionUpdater {
++ public:
++  VersionUpdaterMac() = default;
++  VersionUpdaterMac(const VersionUpdaterMac&) = delete;
++  VersionUpdaterMac& operator=(const VersionUpdaterMac&) = delete;
++  ~VersionUpdaterMac() override { StopObserving(); }
++
++  void CheckForUpdate(StatusCallback status_callback,
++                      PromoteCallback promote_callback) override {
++    if (promote_callback) {
++      promote_callback.Run(VersionUpdater::PromotionState::PROMOTE_HIDDEN);
++    }
++    weak_factory_.InvalidateWeakPtrs();
++    StopObserving();
++    last_status_.reset();
++    last_message_.clear();
++    status_callback_ = std::move(status_callback);
++
++    AuxSparkleUpdater* updater =
++        [NSClassFromString(@"AuxSparkleUpdater") sharedUpdater];
++    if (!updater || !updater.available) {
++      ReportStatus(VersionUpdater::Status::DISABLED, std::u16string());
++      return;
++    }
++
++    base::WeakPtr<VersionUpdaterMac> weak = weak_factory_.GetWeakPtr();
++    observer_ = [NSNotificationCenter.defaultCenter
++        addObserverForName:kAuxSparkleStateDidChangeNotification
++                    object:updater
++                     queue:nil
++                usingBlock:^(NSNotification* notification) {
++                  if (!weak) {
++                    return;
++                  }
++                  NSDictionary* info = notification.userInfo;
++                  NSString* status =
++                      [info[@"status"] isKindOfClass:NSString.class]
++                          ? info[@"status"]
++                          : nil;
++                  NSString* detail =
++                      [info[@"detail"] isKindOfClass:NSString.class]
++                          ? info[@"detail"]
++                          : nil;
++                  weak->OnSparkleState(status, detail);
++                }];
++
++    ReportStatus(VersionUpdater::Status::CHECKING, std::u16string());
++    [updater checkForUpdatesFromSettings:NO
++                                   reply:^(NSString* status, NSString* detail) {
++                                     if (weak) {
++                                       weak->OnSparkleState(status, detail);
++                                     }
++                                   }];
++  }
++  void PromoteUpdater() override {}
++
++ private:
++  void StopObserving() {
++    if (observer_) {
++      [NSNotificationCenter.defaultCenter removeObserver:observer_];
++      observer_ = nil;
++    }
++  }
++
++  void OnSparkleState(NSString* status, NSString* detail) {
++    const std::u16string message =
++        detail ? base::SysNSStringToUTF16(detail) : std::u16string();
++    ReportStatus(StatusForSparkle(status), message);
++  }
++
++  void ReportStatus(VersionUpdater::Status status,
++                    const std::u16string& message) {
++    if (!status_callback_) {
++      return;
++    }
++    if (last_status_ == status && last_message_ == message) {
++      return;
++    }
++    last_status_ = status;
++    last_message_ = message;
++    status_callback_.Run(status, 0, false, false, std::string(), 0, message);
++  }
++
++  StatusCallback status_callback_;
++  std::optional<VersionUpdater::Status> last_status_;
++  std::u16string last_message_;
++  id __strong observer_ = nil;
++  base::WeakPtrFactory<VersionUpdaterMac> weak_factory_{this};
++};
++#else
+ namespace {
+ 
+ int GetDownloadProgress(int64_t downloaded_bytes, int64_t total_bytes) {
+@@ -129,8 +262,21 @@ class VersionUpdaterMac : public VersionUpdater {
+   void PromoteUpdater() override { updater::SetUpSystemUpdater(); }
+ };
+ 
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER)
+ }  // namespace
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++namespace aux {
++
++void ShowAvailableBrowserUpdate() {
++  AuxSparkleUpdater* updater =
++      [NSClassFromString(@"AuxSparkleUpdater") sharedUpdater];
++  [updater checkForUpdatesFromSettings:YES reply:^(NSString*, NSString*) {}];
++}
++
++}  // namespace aux
++#endif
++
+ std::unique_ptr<VersionUpdater> VersionUpdater::Create(
+     content::WebContents* /* web_contents */) {
+   return base::WrapUnique(new VersionUpdaterMac());

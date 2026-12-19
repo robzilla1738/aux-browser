@@ -1,0 +1,137 @@
+diff --git a/chrome/browser/profiles/profile_impl.cc b/chrome/browser/profiles/profile_impl.cc
+index 5683a13745480d73b1e58fed084d69bc0f285de1..80fc7dfc58f43f4c0121523cd6067b520ca69d15 100644
+--- a/chrome/browser/profiles/profile_impl.cc
++++ b/chrome/browser/profiles/profile_impl.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/profiles/profile_impl.h"
+ 
++
+ #include <stddef.h>
+ 
+ #include <memory>
+@@ -118,6 +119,13 @@
+ #include "chrome/browser/webid/federated_identity_permission_context.h"
+ #include "chrome/browser/webid/federated_identity_permission_context_factory.h"
+ #include "chrome/common/buildflags.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/profile_gate.h"
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/profiles/aux_async_profile_creation_admission.h"
++#endif
+ #include "chrome/common/channel_info.h"
+ #include "chrome/common/chrome_constants.h"
+ #include "chrome/common/chrome_features.h"
+@@ -485,6 +493,10 @@ ProfileImpl::ProfileImpl(
+       start_time_(base::Time::Now()),
+       delegate_(delegate) {
+   TRACE_EVENT0("browser,startup", "ProfileImpl::ctor");
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (create_mode == CreateMode::kAsynchronous)
++    aux::ObserveAsyncProfileInitializationStarted(this);
++#endif
+   DCHECK(!path.empty()) << "Using an empty path will attempt to write "
+                         << "profile files to the root directory!";
+ 
+@@ -983,6 +995,10 @@ void ProfileImpl::DoFinalInit(CreateMode create_mode) {
+   // third-party cookie deprecation must be created with the profile, but after
+   // the initialization of the OriginTrialsControllerDelegate, as it depends on
+   // it.
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (create_mode == CreateMode::kAsynchronous)
++    aux::ObserveAsyncProfileInitializationFinished(this);
++#endif
+ }
+ 
+ base::FilePath ProfileImpl::last_selected_directory() {
+@@ -994,6 +1010,9 @@ void ProfileImpl::set_last_selected_directory(const base::FilePath& path) {
+ }
+ 
+ ProfileImpl::~ProfileImpl() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::ObserveAsyncProfileInitializationAbandoned(this);
++#endif
+   MaybeSendDestroyedNotification();
+ 
+ #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+@@ -1127,10 +1146,49 @@ std::vector<Profile*> ProfileImpl::GetAllOffTheRecordProfiles() {
+   return raw_otr_profiles;
+ }
+ 
++bool ProfileImpl::ObserveAuxOTRDestruction(
++    Profile* child, base::OnceCallback<void(bool)> callback) {
++  if (!child || !child->IsOffTheRecord() || !callback)
++    return false;
++  const OTRProfileID id = child->GetOTRProfileID();
++  const auto entry = otr_profiles_.find(id);
++  if (!id.IsDevTools() || entry == otr_profiles_.end() ||
++      entry->second.get() != child || aux_otr_destruction_callbacks_.contains(id))
++    return false;
++  aux_otr_destruction_callbacks_.emplace(id, std::move(callback));
++  return true;
++}
++
++void ProfileImpl::CancelAuxOTRDestruction(Profile* child) {
++  if (!child || !child->IsOffTheRecord())
++    return;
++  const OTRProfileID id = child->GetOTRProfileID();
++  const auto entry = otr_profiles_.find(id);
++  if (entry != otr_profiles_.end() && entry->second.get() == child)
++    aux_otr_destruction_callbacks_.erase(id);
++}
++
+ void ProfileImpl::DestroyOffTheRecordProfile(Profile* otr_profile) {
+   CHECK(otr_profile);
+   OTRProfileID profile_id = otr_profile->GetOTRProfileID();
+   CHECK(HasOffTheRecordProfile(profile_id), base::NotFatalUntil::M162);
++  base::OnceCallback<void(bool)> aux_destroyed;
++  auto aux_pending = aux_otr_destruction_callbacks_.find(profile_id);
++  if (aux_pending != aux_otr_destruction_callbacks_.end()) {
++    aux_destroyed = std::move(aux_pending->second);
++    aux_otr_destruction_callbacks_.erase(aux_pending);
++  }
++  bool aux_storage_memory_only = false;
++  if (aux_destroyed) {
++    aux_storage_memory_only = otr_profile->IsOffTheRecord() &&
++                              profile_id.IsDevTools() &&
++                              otr_profile->GetLoadedStoragePartitionCount() > 0;
++    otr_profile->ForEachLoadedStoragePartition(
++        [&aux_storage_memory_only](content::StoragePartition* partition) {
++          aux_storage_memory_only &=
++              partition->HasAuxMemoryOnlyStorageConfiguration();
++        });
++  }
+   otr_profiles_.erase(profile_id);
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   // Extensions are only supported on primary OTR profile.
+@@ -1143,6 +1201,10 @@ void ProfileImpl::DestroyOffTheRecordProfile(Profile* otr_profile) {
+     pref_value_map->ClearAllIncognitoSessionOnlyPreferences();
+   }
+ #endif
++  // Completion may reenter or destroy this parent. Keep it after all parent
++  // accesses as well as the actual child destructor above.
++  if (aux_destroyed)
++    std::move(aux_destroyed).Run(aux_storage_memory_only);
+ }
+ 
+ bool ProfileImpl::HasOffTheRecordProfile(const OTRProfileID& otr_profile_id) {
+@@ -1237,6 +1299,17 @@ void ProfileImpl::OnSyncToSigninMigrationMaybeCompleted(
+ 
+   g_browser_process->profile_manager()->InitProfileUserPrefs(this);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Actual PrefService setup is complete; initialize only the genuinely fresh
++  // admitted store before keyed services and extension UI can observe its ID.
++  // The existing initializer preserves nonempty/ambiguous state and reports
++  // queued persistence only, never durable completion or task authority.
++  const auto aux_profile_alive = GetWeakPtr();
++  aux::InitializeFreshProfileIdentity(this);
++  if (!aux_profile_alive)
++    return;
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   arc::ArcServiceLauncher::Get()->MaybeSetProfile(this);
+ #endif

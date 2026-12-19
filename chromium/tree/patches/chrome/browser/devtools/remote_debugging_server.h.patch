@@ -1,0 +1,47 @@
+diff --git a/chrome/browser/devtools/remote_debugging_server.h b/chrome/browser/devtools/remote_debugging_server.h
+index 1049841026b2bbf9270609da8e93aae983f5f820..adeeae70ad1a2e0a5254b8ddbbfb720cb959887d 100644
+--- a/chrome/browser/devtools/remote_debugging_server.h
++++ b/chrome/browser/devtools/remote_debugging_server.h
+@@ -8,7 +8,10 @@
+ #include <stdint.h>
+ 
+ #include <memory>
++#include <vector>
++#include "base/values.h"
+ 
++#include "base/callback_list.h"
+ #include "base/files/file_path.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/types/expected.h"
+@@ -41,6 +44,10 @@ class RemoteDebuggingServer {
+                         NotStartedReason>
+   GetInstance(PrefService* local_state);
+ 
++  // Aux browser-owned server remains present while the user setting is off.
++  static base::DictValue AuxState();
++  static void SetAuxEnabled(bool enabled, base::OnceCallback<void(bool)> callback);
++
+   static void EnableTetheringForDebug();
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+@@ -76,9 +83,20 @@ class RemoteDebuggingServer {
+ 
+  private:
+   void MaybeStartOrStopServerForPrefChange();
++  void ObserveAuxPreferences(PrefService* local_state);
++  void ReconcileAuxServer();
++  void OnAuxCdpAuthorityReady();
++  void CompleteAuxRequests();
++  enum class AuxPhase { kOff, kStarting, kListening, kStopping, kFailed };
++  AuxPhase aux_phase_ = AuxPhase::kOff;
++  uint64_t aux_epoch_ = 0;
++  bool aux_mutating_prefs_ = false;
++  struct AuxRequest { bool enabled; base::OnceCallback<void(bool)> callback; };
++  std::vector<AuxRequest> aux_requests_;
+   void StartHttpServerInApprovalModeWithPort(const base::FilePath& output_dir,
+                                              int port);
+ 
++  base::CallbackListSubscription aux_cdp_authority_subscription_;
+   std::unique_ptr<PrefChangeRegistrar> pref_change_registrar_;
+   // Used by MaybeStartOrStopServerForPrefChange to ensure that the server is
+   // only started once.

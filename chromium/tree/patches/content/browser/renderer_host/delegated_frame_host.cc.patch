@@ -1,0 +1,55 @@
+diff --git a/content/browser/renderer_host/delegated_frame_host.cc b/content/browser/renderer_host/delegated_frame_host.cc
+index bae6522a45bfa9f5623ddac6df7f6660de37b1a4..677616db9b5971494ede39b0bcf7cb3f9b649f79 100644
+--- a/content/browser/renderer_host/delegated_frame_host.cc
++++ b/content/browser/renderer_host/delegated_frame_host.cc
+@@ -183,6 +183,25 @@ void DelegatedFrameHost::CopyFromCompositingSurface(
+           std::move(callback), std::move(keep_surface_alive)));
+ }
+ 
++void DelegatedFrameHost::CopyAuxPersonCaptureSurface(const viz::SurfaceId& surface,
++      const std::vector<viz::SurfaceId>& required_surfaces, const std::vector<uint32_t>& required_tokens,
++    base::TimeDelta timeout, base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
++  if (!surface.is_valid() || required_surfaces.empty() || required_surfaces.front() != surface || surface != GetCurrentSurfaceId() || !CanCopyFromCompositingSurface()) {
++    std::move(callback).Run(base::unexpected(CopyFromSurfaceError::kUnknownVizError)); return;
++  }
++  ui::Compositor::ScopedKeepSurfaceAliveCallback keep_alive;
++  if (compositor_) keep_alive = compositor_->TakeScopedKeepSurfaceAliveCallback(surface);
++  CopyFromCompositingSurfaceInternal(gfx::Rect(), gfx::Size(), surface,
++      viz::CopyOutputRequest::ResultFormat::RGBA, viz::CopyOutputRequest::ResultDestination::kSystemMemory,
++      /*is_copy_request_secure=*/false, timeout,
++      base::BindOnce([](base::OnceCallback<void(const content::CopyFromSurfaceResult&)> done,
++          ui::Compositor::ScopedKeepSurfaceAliveCallback keep_alive,
++          std::unique_ptr<viz::CopyOutputResult> result) {
++        if (keep_alive) std::move(keep_alive).RunAndReset();
++        std::move(done).Run(ToCopyFromSurfaceResult(result->ScopedAccessSkBitmap().GetOutScopedBitmapAndMetadata()));
++      }, std::move(callback), std::move(keep_alive)), true, required_surfaces, required_tokens);
++}
++
+ void DelegatedFrameHost::CopyFromCompositingSurfaceAsTexture(
+     const gfx::Rect& src_subrect,
+     const gfx::Size& output_size,
+@@ -209,10 +228,14 @@ void DelegatedFrameHost::CopyFromCompositingSurfaceInternal(
+     viz::CopyOutputRequest::ResultDestination destination,
+     bool is_copy_request_secure,
+     base::TimeDelta timeout,
+-    viz::CopyOutputRequest::CopyOutputRequestCallback callback) {
++    viz::CopyOutputRequest::CopyOutputRequestCallback callback, bool exact_surface,
++    const std::vector<viz::SurfaceId>& required_surfaces, const std::vector<uint32_t>& required_tokens) {
+   auto request = std::make_unique<viz::CopyOutputRequest>(format, destination,
+                                                           std::move(callback));
+   request->set_is_secure(is_copy_request_secure);
++  if (!request->SetAuxPersonCaptureFrames(required_surfaces, required_tokens)) {
++    request->SendError(viz::CopyOutputResult::Error::kUnknown); return;
++  }
+   // Run result callback on the current thread in case `callback` needs to run
+   // on the current thread. See http://crbug.com/1431363. When we bound a
+   // `ui::Compositor::ScopedKeepSurfaceAliveCallback` it must also be ran on the
+@@ -252,7 +275,7 @@ void DelegatedFrameHost::CopyFromCompositingSurfaceInternal(
+   }
+   CHECK(host_frame_sink_manager_);
+   host_frame_sink_manager_->RequestCopyOfOutput(
+-      surface_id, std::move(request), /*capture_exact_surface_id=*/false,
++      surface_id, std::move(request), /*capture_exact_surface_id=*/exact_surface,
+       timeout);
+ }
+ 

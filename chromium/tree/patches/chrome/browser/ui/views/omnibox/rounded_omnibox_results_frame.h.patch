@@ -1,0 +1,56 @@
+diff --git a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h
+index 0b17f381d6f677bea3867f9c5a70819e6dead1d1..b66b9b5069fe94a5f7f4cc53169844e99020f9bc 100644
+--- a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h
++++ b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h
+@@ -10,6 +10,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/rect.h"
+ #include "ui/views/view.h"
+ #include "ui/views/widget/widget.h"
+ 
+@@ -42,6 +43,9 @@ class RoundedOmniboxResultsFrame : public views::View {
+   // Returns the blur region taken up by the Omnibox popup shadows.
+   static gfx::Insets GetShadowInsets();
+ 
++  // Returns the corner radius of the expanded popup.
++  static int GetCornerRadius();
++
+   // Removes the `contents_` view and returns ownership to the caller.
+   std::unique_ptr<views::View> ExtractContents();
+ 
+@@ -54,6 +58,23 @@ class RoundedOmniboxResultsFrame : public views::View {
+ 
+   void SetCutoutVisibility(bool visible);
+ 
++  // Aux: makes this frame a list-only pane, the one popup surface
++  // (aux_popup_surface.h). The frame is then the whole window: no cutout for
++  // an editable field in WebUI. The native editor can share the top
++  // of the pane, retaining the same input, focus and selection.
++  void SetListPane();
++  bool list_pane() const { return list_pane_; }
++  void AttachEditor(views::View& field, gfx::Rect& pane);
++  static void OnBeforeListPaneWidgetInit(views::Widget::InitParams* params);
++  // Between the field and the pane under it.
++  static constexpr int kListPaneGap = 0;
++  // Compute list bounds in screen coordinates. Respect the field, parent window and work area.
++  static gfx::Rect ListPaneBounds(const gfx::Rect& field,
++                                  const gfx::Rect& window,
++                                  const gfx::Rect& work_area);
++  static constexpr int kListPaneMinWidth = 560;
++  static constexpr int kListPaneMargin = 12;
++
+   static constexpr int kDefaultElevation = 16;
+ 
+   // Updates whether mouse events should be forwarded to the underlying
+@@ -99,6 +120,9 @@ class RoundedOmniboxResultsFrame : public views::View {
+   // True when the WebUI paints the popup's background, rounded corners and
+   // drop shadow instead of this frame. Determined at construction.
+   bool draw_shadow_in_webui_ = false;
++
++  bool list_pane_ = false;
++  int editor_height_ = 0;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_OMNIBOX_ROUNDED_OMNIBOX_RESULTS_FRAME_H_

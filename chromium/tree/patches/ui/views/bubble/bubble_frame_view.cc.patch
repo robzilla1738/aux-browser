@@ -1,0 +1,35 @@
+diff --git a/ui/views/bubble/bubble_frame_view.cc b/ui/views/bubble/bubble_frame_view.cc
+index 7a07de8525ebdc6cd15cdb72eb4e4ed0219e2727..7d14830487c325360c7ac6a4240145cad2cdc267 100644
+--- a/ui/views/bubble/bubble_frame_view.cc
++++ b/ui/views/bubble/bubble_frame_view.cc
+@@ -28,6 +28,7 @@
+ #include "ui/compositor/paint_recorder.h"
+ #include "ui/display/display.h"
+ #include "ui/display/screen.h"
++#include "ui/gfx/aux_continuous_corners.h"
+ #include "ui/gfx/color_palette.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+ #include "ui/gfx/geometry/rrect_f.h"
+@@ -335,8 +336,8 @@ void BubbleFrameView::GetWindowMask(const gfx::Size& size,
+                     kBorderStrokeSize)};
+ 
+   if (bubble_border_->shadow() == BubbleBorder::NO_SHADOW) {
+-    *window_mask = SkPath::RRect(
+-        gfx::RoundedRectFToSkRRect(gfx::SkRectToRectF(rect), border_radii));
++    *window_mask =
++        gfx::ContinuousRoundRectPath(gfx::SkRectToRectF(rect), border_radii);
+   } else {
+     static const int kBottomBorderShadowSize = 2;
+     rect.fBottom += SkIntToScalar(kBottomBorderShadowSize);
+@@ -924,8 +925,10 @@ void BubbleFrameView::UpdateClientViewBackground() {
+   // painting a background, this approach is less efficient when the background
+   // color is opaque.
+   if (client_view->layer()) {
++    // Aux: over the system's material the fill is a veil, which counts as a
++    // transparent color here: the frame alone paints it.
+     const SkColor color =
+-        background_color().ResolveToSkColor(GetWidget()->GetColorProvider());
++        bubble_border_->GetFillColor(GetWidget()->GetColorProvider());
+     const bool is_opaque = SkColor4f::FromColor(color).isOpaque();
+     client_view->layer()->SetFillsBoundsOpaquely(is_opaque);
+ 

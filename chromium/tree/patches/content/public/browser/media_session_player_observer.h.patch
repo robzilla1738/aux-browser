@@ -1,0 +1,48 @@
+diff --git a/content/public/browser/media_session_player_observer.h b/content/public/browser/media_session_player_observer.h
+index 3dfda5db7f1acd665686b90de02c2f1c1bfabb30..e4bc77e5f25254d3cde133e80608c0953018f312 100644
+--- a/content/public/browser/media_session_player_observer.h
++++ b/content/public/browser/media_session_player_observer.h
+@@ -5,6 +5,7 @@
+ #ifndef CONTENT_PUBLIC_BROWSER_MEDIA_SESSION_PLAYER_OBSERVER_H_
+ #define CONTENT_PUBLIC_BROWSER_MEDIA_SESSION_PLAYER_OBSERVER_H_
+ 
++#include "base/unguessable_token.h"
+ #include <optional>
+ #include <string>
+ 
+@@ -57,6 +58,11 @@ class CONTENT_EXPORT MediaSessionPlayerObserver {
+       int player_id,
+       const std::optional<gfx::Size>& min_size) {}
+ 
++  // Unsupported observers refuse automatic entry rather than invoking manual PiP.
++  virtual void OnEnterAutomaticPictureInPicture(
++      int player_id, const base::UnguessableToken& ticket,
++      const gfx::Size& min_size) {}
++
+   // The given |player_id| has been requested to save the current video frame.
+   virtual void OnSaveVideoFrame(int player_id) {}
+ 
+@@ -85,6 +91,11 @@ class CONTENT_EXPORT MediaSessionPlayerObserver {
+       int player_id,
+       RequestVisibilityCallback request_visibility_callback);
+ 
++  // Empty size refuses automatic PiP; nonempty size is current visible layout in DIPs.
++  using AutoPictureInPictureSizeCallback = base::OnceCallback<void(gfx::Size)>;
++  virtual void OnRequestAutoPictureInPictureSize(
++      int player_id, AutoPictureInPictureSizeCallback callback);
++
+   // Returns the position for |player_id|.
+   virtual std::optional<media_session::MediaPosition> GetPosition(
+       int player_id) const;
+@@ -125,6 +136,11 @@ class CONTENT_EXPORT MediaSessionPlayerObserver {
+   // Returns the RenderFrameHost this player observer belongs to. Returns
+   // nullptr if unavailable.
+   virtual RenderFrameHost* render_frame_host() const;
++
++  // The id the renderer knows |player_id|'s media player by in its frame
++  // (MediaPlayerId::player_id). |player_id| is the observer's own numbering,
++  // which the renderer never sees. Nullopt when it is no such player.
++  virtual std::optional<int> GetRendererPlayerId(int player_id) const;
+ };
+ 
+ }  // namespace content

@@ -1,0 +1,39 @@
+diff --git a/chrome/browser/ui/views/profiles/profile_menu_coordinator.cc b/chrome/browser/ui/views/profiles/profile_menu_coordinator.cc
+index 8f3d9b2cb76366808ee64587aaa943af00e323f0..9ebabebf60f22d8bd6ae48a58b5f759fa7428fa9 100644
+--- a/chrome/browser/ui/views/profiles/profile_menu_coordinator.cc
++++ b/chrome/browser/ui/views/profiles/profile_menu_coordinator.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/check_deref.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+ #include "chrome/browser/signin/signin_promo_util.h"
+ #include "chrome/browser/signin/signin_ui_util.h"
+@@ -175,3 +176,26 @@ ProfileMenuCoordinator::ProfileMenuCoordinator(BrowserWindowInterface* browser,
+     : scoped_unowned_user_data_(browser->GetUnownedUserDataHost(), *this),
+       browser_(CHECK_DEREF(browser)),
+       profile_(CHECK_DEREF(profile)) {}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool ProfileMenuCoordinator::CanPrepareForAuxProfileSwitch() const {
++  return browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         browser_->GetProfile()->IsRegularProfile();
++}
++
++void ProfileMenuCoordinator::PrepareForAuxProfileSwitch() {
++  weak_pointer_factory_.InvalidateWeakPtrs();
++  if (bubble_tracker_ && bubble_tracker_.view()->GetWidget()) {
++    bubble_tracker_.view()->GetWidget()->CloseNow();
++  }
++  CHECK(!bubble_tracker_.view());
++}
++
++void ProfileMenuCoordinator::RebindForAuxProfileSwitch(Profile& target) {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  CHECK(target.IsRegularProfile());
++  CHECK_EQ(browser_->GetProfile(), &target);
++  CHECK(browser_->GetTabStripModel()->empty());
++  profile_ = target;
++}
++#endif

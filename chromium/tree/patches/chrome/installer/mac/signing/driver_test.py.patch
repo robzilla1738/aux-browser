@@ -1,0 +1,53 @@
+diff --git a/chrome/installer/mac/signing/driver_test.py b/chrome/installer/mac/signing/driver_test.py
+index 14885ec655018c686d5bef07a99e7c8c05ab5769..c3a0f6a1b2e7b9302ad775aee280113e4c4b63b6 100644
+--- a/chrome/installer/mac/signing/driver_test.py
++++ b/chrome/installer/mac/signing/driver_test.py
+@@ -6,6 +6,7 @@ import importlib.util
+ import inspect
+ import os
+ import unittest
++import tempfile
+ from unittest import mock
+ 
+ from signing import driver, model, pipeline, test_config
+@@ -137,6 +138,40 @@ class TestUpdaterPipelineCompatibility(unittest.TestCase):
+ @mock.patch.multiple('signing.driver', _show_tool_versions=mock.DEFAULT)
+ @mock.patch('signing.pipeline.sign_all', autospec=True)
+ class TestCommandLine(unittest.TestCase):
++    def test_aux_passkey_rejects_partial_or_development_config(self, sign_all, **kwargs):
++        base = ['--input', '/input', '--output', '/output', '--identity', '-']
++        with self.assertRaises(SystemExit):
++            driver.main(base + ['--aux-passkey-team-id', 'ABCDEFGHIJ'])
++        with tempfile.NamedTemporaryFile() as profile:
++            with self.assertRaises(SystemExit):
++                driver.main(base + ['--aux-passkey-team-id', 'ABCDEFGHIJ',
++                                    '--aux-passkey-profile', profile.name])
++        self.assertEqual(0, sign_all.call_count)
++
++    def test_aux_passkey_rejects_other_browser_identity(self, sign_all, **kwargs):
++        with tempfile.NamedTemporaryFile() as profile:
++            with self.assertRaises(SystemExit):
++                driver.main(['--input', '/input', '--output', '/output',
++                             '--identity', 'Developer ID Application: Fixture',
++                             '--aux-passkey-team-id', 'ABCDEFGHIJ',
++                             '--aux-passkey-profile', profile.name])
++        self.assertEqual(0, sign_all.call_count)
++
++    def test_aux_passkey_config_accepts_approved_aux_path(self, sign_all, **kwargs):
++        class AuxConfig(test_config.TestConfig):
++            @property
++            def base_bundle_id(self):
++                return 'dev.aux.browser'
++
++        with tempfile.NamedTemporaryFile() as profile:
++            with mock.patch('signing.config_factory.get_class', lambda: AuxConfig):
++                driver.main(['--input', '/input', '--output', '/output',
++                             '--identity', 'Developer ID Application: Fixture',
++                             '--aux-passkey-team-id', 'ABCDEFGHIJ',
++                             '--aux-passkey-profile', profile.name])
++                self.assertEqual(profile.name,
++                                 sign_all.call_args.args[1].aux_passkey_profile)
++
+     def test_required_arguments(self, sign_all, **kwargs):
+         with self.assertRaises(SystemExit):
+             driver.main([])

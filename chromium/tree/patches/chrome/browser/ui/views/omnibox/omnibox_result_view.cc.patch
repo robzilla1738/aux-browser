@@ -1,0 +1,128 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_result_view.cc b/chrome/browser/ui/views/omnibox/omnibox_result_view.cc
+index d44ea9e4117d8426353ec83b220c0524cd362238..53bd2fad49669ddb8c73f188ef46429d6c1561e3 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_result_view.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_result_view.cc
+@@ -12,6 +12,7 @@
+ #include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+@@ -96,6 +97,15 @@ END_METADATA
+ 
+ constexpr float kIPHBackgroundBorderRadius = 8;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Aux draws hover and selection as an inset rounded rectangle rather than a
++// pill that runs into the popup's leading edge.
++constexpr float kAuxSelectionCornerRadius = 8;
++constexpr int kAuxSelectionVerticalInset = 2;
++// Trailing gap between row controls and the edge of the selection highlight.
++constexpr int kAuxRowTrailingPadding = 8;
++#endif
++
+ }  // namespace
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -285,8 +295,13 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
+                               base::Unretained(this),
+                               OmniboxPopupSelection::LineState::
+                                   kFocusedButtonRemoveSuggestion)));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  remove_suggestion_button_->SetProperty(
++      views::kMarginsKey, gfx::Insets::TLBR(0, 0, 0, kAuxRowTrailingPadding));
++#else
+   remove_suggestion_button_->SetProperty(views::kMarginsKey,
+                                          gfx::Insets::TLBR(0, 0, 0, 16));
++#endif
+   views::InstallCircleHighlightPathGenerator(remove_suggestion_button_);
+   auto* const remove_focus_ring =
+       views::FocusRing::Get(remove_suggestion_button_);
+@@ -312,6 +327,10 @@ OmniboxResultView::OmniboxResultView(OmniboxPopupViewViews* popup_view,
+       views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToZero,
+                                views::MaximumFlexSizeRule::kPreferred)
+           .WithOrder(1));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  button_row_->SetProperty(views::kMarginsKey,
++                           gfx::Insets::TLBR(0, 0, 0, kAuxRowTrailingPadding));
++#endif
+ 
+   mouse_enter_exit_handler_.ObserveMouseEnterExitOn(this);
+ 
+@@ -343,10 +362,17 @@ std::unique_ptr<views::Background> OmniboxResultView::GetPopupCellBackground(
+         /*for_border_thickness=*/0);
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return views::CreateRoundedRectBackground(
++      GetOmniboxBackgroundColorId(part_state),
++      gfx::RoundedCornersF(kAuxSelectionCornerRadius),
++      gfx::Insets::VH(kAuxSelectionVerticalInset, 0));
++#else
+   const float half_row_height = OmniboxMatchCellView::kRowHeight / 2;
+   gfx::RoundedCornersF radii = {0, half_row_height, half_row_height, 0};
+   return views::CreateRoundedRectBackground(
+       GetOmniboxBackgroundColorId(part_state), radii);
++#endif
+ }
+ 
+ void OmniboxResultView::SetMatch(const AutocompleteMatch& match) {
+@@ -361,13 +387,23 @@ void OmniboxResultView::SetMatch(const AutocompleteMatch& match) {
+   // that looks better when there's not room for both. But in the normal case,
+   // we want to scale the suggestion text to zero since an elided suggestion
+   // still provides useful information.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Let the suggestion text fill the row so the action buttons (e.g. "Switch
++  // to tab") sit right-aligned, as in a command bar.
++  const views::MaximumFlexSizeRule suggestion_max_rule =
++      match_.IsToolbelt() ? views::MaximumFlexSizeRule::kPreferred
++                          : views::MaximumFlexSizeRule::kUnbounded;
++#else
++  const views::MaximumFlexSizeRule suggestion_max_rule =
++      views::MaximumFlexSizeRule::kPreferred;
++#endif
+   suggestion_view_->SetProperty(
+       views::kFlexBehaviorKey,
+       views::FlexSpecification(
+           match_.IsToolbelt()
+               ? views::MinimumFlexSizeRule::kPreferredSnapToMinimum
+               : views::MinimumFlexSizeRule::kScaleToMinimum,
+-          views::MaximumFlexSizeRule::kPreferred)
++          suggestion_max_rule)
+           .WithOrder(2));
+ 
+   suggestion_view_->OnMatchUpdate(this, match_);
+@@ -502,6 +538,11 @@ void OmniboxResultView::ApplyThemeAndRefreshIcons(bool force_reapply_styles) {
+ 
+   // The selection indicator indicates when the suggestion is focused. Do not
+   // show the selection indicator if an auxiliary button is selected.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux marks the selected row with its neutral fill alone; the selected state
++  // is still exposed to accessibility by `UpdateAccessibilitySelectedState()`.
++  selection_indicator_->SetVisible(false);
++#else
+   if (match_.HasInstantKeyword(
+           popup_view_->controller()->client()->GetTemplateURLService())) {
+     const auto line_state = popup_view_->GetSelection().state;
+@@ -514,6 +555,7 @@ void OmniboxResultView::ApplyThemeAndRefreshIcons(bool force_reapply_styles) {
+         selected && popup_view_->GetSelection().state ==
+                         OmniboxPopupSelection::LineState::kNormal);
+   }
++#endif
+ 
+   if (suggestion_view_->iph_link_view()->GetVisible()) {
+     views::FocusRing::Get(suggestion_view_->iph_link_view())->Refresh();
+@@ -684,9 +726,11 @@ gfx::Image OmniboxResultView::GetIcon() const {
+       match_.type ==
+           omnibox::AutocompleteMatchType::kFeaturedEnterpriseSearch) {
+     vector_icon_color_id = kColorOmniboxResultsStarterPackIcon;
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
+   } else if (match_.type == omnibox::AutocompleteMatchType::kHistoryCluster ||
+              match_.type == omnibox::AutocompleteMatchType::kPedal) {
+     vector_icon_color_id = kColorOmniboxAnswerIconGM3Foreground;
++#endif
+   } else {
+     vector_icon_color_id = GetMatchSelected() ? kColorOmniboxResultsIconSelected
+                                               : kColorOmniboxResultsIcon;

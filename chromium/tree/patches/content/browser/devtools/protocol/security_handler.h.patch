@@ -1,0 +1,78 @@
+diff --git a/content/browser/devtools/protocol/security_handler.h b/content/browser/devtools/protocol/security_handler.h
+index 94ffcd5179fb097c0ae00373cad1ce620d850d59..10a1d6a8dc39d0512eb3c36a343b87af4e48d3b3 100644
+--- a/content/browser/devtools/protocol/security_handler.h
++++ b/content/browser/devtools/protocol/security_handler.h
+@@ -5,8 +5,12 @@
+ #ifndef CONTENT_BROWSER_DEVTOOLS_PROTOCOL_SECURITY_HANDLER_H_
+ #define CONTENT_BROWSER_DEVTOOLS_PROTOCOL_SECURITY_HANDLER_H_
+ 
++#include <optional>
++#include <vector>
++
+ #include "base/containers/flat_map.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "content/browser/devtools/protocol/devtools_domain_handler.h"
+ #include "content/browser/devtools/protocol/security.h"
+ #include "content/public/browser/certificate_request_result_type.h"
+@@ -23,8 +27,10 @@ class SecurityHandler : public DevToolsDomainHandler,
+                         public Security::Backend,
+                         public WebContentsObserver {
+  public:
+-  using CertErrorCallback =
+-      base::OnceCallback<void(content::CertificateRequestResultType)>;
++  // Answers with a decision, or with none to hand the error back to the
++  // person (devtools_instrumentation::CertErrorCallback).
++  using CertErrorCallback = base::OnceCallback<void(
++      std::optional<content::CertificateRequestResultType>)>;
+ 
+   SecurityHandler();
+ 
+@@ -51,14 +57,45 @@ class SecurityHandler : public DevToolsDomainHandler,
+   // NotifyCertificateError will send a CertificateError event. Returns true if
+   // the error is expected to be handled by a corresponding
+   // HandleCertificateError command, and false otherwise.
+-  bool NotifyCertificateError(int cert_error,
++  bool NotifyCertificateError(WebContents* web_contents,
++                              int cert_error,
+                               const GURL& request_url,
+                               CertErrorCallback callback);
+ 
+   bool IsIgnoreCertificateErrorsSet() const;
+ 
++  // A session that holds a tab the person chose now: while it does, the tab's
++  // certificate errors reach no debugger at all
++  // (devtools_instrumentation::HandleCertificateError).
++  bool HoldsPersonsTabNow();
++
++  // Once a session first holds a tab the person chose: takes out the tab's
++  // errors still waiting on this handler's override, so a later
++  // handleCertificateError for one finds an unknown id. The caller hands them
++  // back to the person.
++  std::vector<CertErrorCallback> TakePendingCertificateErrors(
++      WebContents* web_contents);
++
+  private:
+-  using CertErrorCallbackMap = base::flat_map<int, CertErrorCallback>;
++  // A session that has held a tab the person chose (an Aux guard) never has a
++  // certificate role: it can't set one up, and a setting made before the hold
++  // or after the tab was let go never answers. Those questions stay the
++  // person's, on Chromium's own interstitial.
++  bool CertificatesStayThePersons();
++
++  struct PendingCertificateError {
++    PendingCertificateError();
++    PendingCertificateError(CertErrorCallback callback,
++                            base::WeakPtr<WebContents> web_contents);
++    PendingCertificateError(PendingCertificateError&&);
++    PendingCertificateError& operator=(PendingCertificateError&&);
++    ~PendingCertificateError();
++
++    CertErrorCallback callback;
++    // The tab whose request waits on it.
++    base::WeakPtr<WebContents> web_contents;
++  };
++  using CertErrorCallbackMap = base::flat_map<int, PendingCertificateError>;
+ 
+   void AttachToRenderFrameHost();
+   void FlushPendingCertificateErrorNotifications();

@@ -1,0 +1,74 @@
+diff --git a/third_party/blink/renderer/core/exported/web_plugin_container_test.cc b/third_party/blink/renderer/core/exported/web_plugin_container_test.cc
+index 408071f98c19c59ae856524485fc1a35cd909c14..af35bf592d0b844dba8db21e3134375d2750a8bb 100644
+--- a/third_party/blink/renderer/core/exported/web_plugin_container_test.cc
++++ b/third_party/blink/renderer/core/exported/web_plugin_container_test.cc
+@@ -51,6 +51,8 @@
+ #include "third_party/blink/public/web/web_view.h"
+ #include "third_party/blink/renderer/core/clipboard/system_clipboard.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
++#include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/events/keyboard_event.h"
+ #include "third_party/blink/renderer/core/exported/web_plugin_container_impl.h"
+ #include "third_party/blink/renderer/core/exported/web_view_impl.h"
+@@ -1047,6 +1049,60 @@ TEST_F(WebPluginContainerTest, MouseEventButtons) {
+             test_plugin->GetLastEventModifiers());
+ }
+ 
++// Counts the events it hears.
++class EventCounter final : public NativeEventListener {
++ public:
++  void Invoke(ExecutionContext*, Event*) override { ++count_; }
++  int count() const { return count_; }
++
++ private:
++  int count_ = 0;
++};
++
++// A left click on a plugin reaches it whole. Its mouseup ends the widget's
++// capture of the plugin (MouseCaptureLost), which must not cancel the press:
++// only the browser taking the drag does that (CancelMousePress).
++TEST_F(WebPluginContainerTest, MouseClickReachesPluginWithoutPointerCancel) {
++  RegisterMockedURL("plugin_container.html");
++  // Must outlive |web_view_helper|.
++  CustomPluginWebFrameClient<EventTestPlugin> plugin_web_frame_client;
++  frame_test_helpers::WebViewHelper web_view_helper;
++  WebViewImpl* web_view = web_view_helper.InitializeAndLoad(
++      base_url_ + "plugin_container.html", &plugin_web_frame_client);
++  EnablePlugins(web_view, gfx::Size(300, 300));
++
++  WebElement plugin_element =
++      web_view->MainFrameImpl()->GetDocument().GetElementById(
++          WebString("translated-plugin"));
++  auto* test_plugin = static_cast<EventTestPlugin*>(
++      static_cast<WebPluginContainerImpl*>(plugin_element.PluginContainer())
++          ->Plugin());
++  auto* cancels = MakeGarbageCollected<EventCounter>();
++  auto* mouseups = MakeGarbageCollected<EventCounter>();
++  Element* element = plugin_element.Unwrap<Element>();
++  element->addEventListener(event_type_names::kPointercancel, cancels);
++  element->addEventListener(event_type_names::kMouseup, mouseups);
++
++  const gfx::Rect rect = plugin_element.BoundsInWidget();
++  auto send = [&](WebInputEvent::Type type, int modifiers) {
++    WebMouseEvent event = frame_test_helpers::CreateMouseEvent(
++        type, WebMouseEvent::Button::kLeft, rect.CenterPoint(), modifiers);
++    event.click_count = 1;
++    web_view->MainFrameWidget()->HandleInputEvent(
++        WebCoalescedInputEvent(event, ui::LatencyInfo()));
++    RunPendingTasks();
++  };
++
++  send(WebInputEvent::Type::kMouseDown, WebInputEvent::kLeftButtonDown);
++  EXPECT_EQ(WebInputEvent::Type::kMouseDown,
++            test_plugin->GetLastInputEventType());
++  send(WebInputEvent::Type::kMouseUp, WebInputEvent::kNoModifiers);
++  EXPECT_EQ(WebInputEvent::Type::kMouseUp,
++            test_plugin->GetLastInputEventType());
++  EXPECT_EQ(1, mouseups->count());
++  EXPECT_EQ(0, cancels->count());
++}
++
+ TEST_F(WebPluginContainerTest, MouseWheelEventTranslated) {
+   RegisterMockedURL("plugin_container.html");
+   // Must outlive |web_view_helper|.

@@ -1,0 +1,67 @@
+diff --git a/content/browser/service_worker/service_worker_context_wrapper.cc b/content/browser/service_worker/service_worker_context_wrapper.cc
+index 6f44260b0ed2548f542cc12370aefcb4bc583ba5..14ee96898fb9e715a576877dbe621724cbec4452 100644
+--- a/content/browser/service_worker/service_worker_context_wrapper.cc
++++ b/content/browser/service_worker/service_worker_context_wrapper.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "content/browser/service_worker/service_worker_context_wrapper.h"
++#include "content/browser/service_worker/aux_service_worker_migration.h"
+ 
+ #include <map>
+ #include <memory>
+@@ -307,6 +308,7 @@ ServiceWorkerContextWrapper::ServiceWorkerContextWrapper(
+ 
+   // Add this object as an observer of the wrapped |context_core_|. This lets us
+   // forward observer methods to observers outside of content.
++  aux_migration::RegisterAlreadyOwnedServiceWorkerContext(this);
+   core_observer_list_->AddObserver(this);
+ }
+ 
+@@ -351,6 +353,7 @@ void ServiceWorkerContextWrapper::InitInternal(
+ 
+ void ServiceWorkerContextWrapper::Shutdown() {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  aux_migration::ObserveServiceWorkerContextShutdown(this);
+ 
+   ClearRunningServiceWorkers();
+   NotifyRunningServiceWorkerStoppedToSynchronousObserver();
+@@ -1086,6 +1089,30 @@ void ServiceWorkerContextWrapper::StopAllServiceWorkersForStorageKey(
+   }
+ }
+ 
++bool ServiceWorkerContextWrapper::HasOwnedCoreForMigrationObservation() const {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  return context_core_ != nullptr;
++}
++
++void ServiceWorkerContextWrapper::StopAlreadyOwnedWorkersForMigration(
++    base::OnceClosure callback) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (!context_core_) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, std::move(callback));
++    return;
++  }
++  // Retain all actual existing versions before StopWorker can reenter teardown.
++  // No registration, context, StoragePartition or worker is created here.
++  std::vector<scoped_refptr<ServiceWorkerVersion>> versions;
++  for (const auto& [id, version] : context_core_->GetLiveVersions())
++    versions.emplace_back(version.get());
++  base::RepeatingClosure barrier =
++      base::BarrierClosure(versions.size(), std::move(callback));
++  for (const auto& version : versions)
++    version->StopWorker(barrier);
++}
++
+ void ServiceWorkerContextWrapper::StopAllServiceWorkers(
+     base::OnceClosure callback) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+@@ -1603,6 +1630,7 @@ void ServiceWorkerContextWrapper::RemoveObserver(
+ 
+ ServiceWorkerContextWrapper::~ServiceWorkerContextWrapper() {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  aux_migration::UnregisterAlreadyOwnedServiceWorkerContext(this);
+ 
+   for (auto& observer : observer_list_)
+     observer.OnDestruct(static_cast<ServiceWorkerContext*>(this));

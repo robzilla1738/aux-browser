@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/tab_ui_helper.h b/chrome/browser/ui/tab_ui_helper.h
+index 85260e696554328cafce8176019ef5525f9b72d2..db2f29791aaf9871e595df30d868ec3b4f978897 100644
+--- a/chrome/browser/ui/tab_ui_helper.h
++++ b/chrome/browser/ui/tab_ui_helper.h
+@@ -13,12 +13,15 @@
+ #include "base/byte_size.h"
+ #include "base/callback_list.h"
+ #include "base/functional/callback_forward.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/cancelable_task_tracker.h"
+ #include "base/types/pass_key.h"
+ #include "chrome/browser/ui/tabs/contents_observing_tab_feature.h"
+ #include "components/tabs/public/tab_network_state.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
++#include "url/gurl.h"
+ 
+ class BrowserUiController;
+ 
+@@ -147,6 +150,10 @@ class TabUIHelper : public tabs::ContentsObservingTabFeature {
+ 
+   void OnTabPinnedStatusChange(tabs::TabInterface* tab_interface,
+                                bool new_pinned_state);
++  // The page the tab shows, including a restored tab that hasn't loaded.
++  GURL PageURL() const;
++  // Looks up history's icon for `url` and notifies when it arrives.
++  void LoadStoredFavicon(const GURL& url);
+ 
+   bool was_active_at_least_once_ = false;
+   bool created_by_session_restore_ = false;
+@@ -165,7 +172,14 @@ class TabUIHelper : public tabs::ContentsObservingTabFeature {
+ 
+   base::RepeatingClosureList tab_ui_change_callbacks_;
+ 
++  // History's icon for a tab that hasn't loaded, as the sidebar rows show it.
++  ui::ImageModel stored_favicon_;
++  GURL stored_favicon_url_;
++  GURL requested_favicon_url_;
++  base::CancelableTaskTracker favicon_tracker_;
++
+   ui::ScopedUnownedUserData<TabUIHelper> scoped_unowned_user_data_;
++  base::WeakPtrFactory<TabUIHelper> weak_ptr_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_TAB_UI_HELPER_H_

@@ -1,0 +1,25 @@
+diff --git a/content/browser/devtools/protocol/network_handler.cc b/content/browser/devtools/protocol/network_handler.cc
+index 51fec1d94a075b528bdc43caaac42684d7d3b6ad..5de9cd11966e81f7ca2459ef001ccfc1a899c1c8 100644
+--- a/content/browser/devtools/protocol/network_handler.cc
++++ b/content/browser/devtools/protocol/network_handler.cc
+@@ -3198,6 +3198,10 @@ void NetworkHandler::NavigationRequestWillBeSent(
+ 
+   const blink::mojom::CommonNavigationParams& common_params =
+       nav_request.common_params();
++  if (client_ &&
++      !client_->MayAttachToURL(common_params.url, host_ && host_->web_ui())) {
++    return;
++  }
+   net::HttpRequestHeaders headers;
+   headers.AddHeadersFromString(nav_request.begin_params().headers);
+ 
+@@ -3482,6 +3486,9 @@ void NetworkHandler::ResponseReceived(
+   if (!enabled_) {
+     return;
+   }
++  if (client_ && !client_->MayAttachToURL(url, host_ && host_->web_ui())) {
++    return;
++  }
+   std::unique_ptr<Network::Response> response(BuildResponse(url, head));
+   frontend_->ResponseReceived(
+       request_id, loader_id,

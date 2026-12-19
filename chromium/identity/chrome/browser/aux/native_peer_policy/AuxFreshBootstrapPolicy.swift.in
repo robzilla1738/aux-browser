@@ -1,0 +1,489 @@
+// Bounded development identity, not a production-policy override or admission.
+import Foundation
+import CryptoKit
+import Security
+import Darwin
+
+// Native OS facts select these fixed Aux locations; this value alone grants no
+// installation, profile, migration, key or writer authority.
+struct AuxNativeCurrentUserLocation:Equatable {
+    static let format="aux.current-os-user-location.v1"
+    let uid:uid_t
+    let home:String
+    let supportRoot:String
+    let dataRoot:String
+    let controlRoot:String
+    let taskRoot:String
+    let cacheRoot:String
+    private init(uid:uid_t,home:String,supportRoot:String,dataRoot:String,controlRoot:String,taskRoot:String,cacheRoot:String) {
+        self.uid=uid;self.home=home;self.supportRoot=supportRoot;self.dataRoot=dataRoot
+        self.controlRoot=controlRoot;self.taskRoot=taskRoot;self.cacheRoot=cacheRoot
+    }
+    // Pure validation for a captured native home, not a caller-selectable root.
+    // Production uses capture() below; tests may exercise these data rules with
+    // synthetic paths without consulting or touching a real user's home.
+    fileprivate static func deriveFixedRoots(canonicalHome:String,uid:uid_t)throws->Self {
+        guard uid != 0,AuxFreshBootstrapPolicyContents.validCanonicalParentSyntax(canonicalHome) else{throw AuxFreshBootstrapPolicyError.path}
+        let support=canonicalHome+"/Library/Application Support/Aux"
+        let data=support+"/User Data",control=support+"/Control",tasks=support+"/Tasks"
+        let cache=canonicalHome+"/Library/Caches/Aux"
+        for path in [support,data,control,tasks,cache] {
+            guard AuxFreshBootstrapPolicyContents.validCanonicalParentSyntax(path) else{throw AuxFreshBootstrapPolicyError.path}
+        }
+        return .init(uid:uid,home:canonicalHome,supportRoot:support,dataRoot:data,controlRoot:control,taskRoot:tasks,cacheRoot:cache)
+    }
+    static func capture()throws->Self {
+        let uid=geteuid();guard uid != 0,getuid()==uid else{throw AuxFreshBootstrapPolicyError.identity}
+#if AUX_DEVELOPMENT_BUILD
+        return try deriveFixedRoots(canonicalHome:developmentHome(uid:uid,accountHome:accountHome(uid:uid)),uid:uid)
+#else
+        let suggested=sysconf(_SC_GETPW_R_SIZE_MAX)
+        var count=suggested>0 && suggested<=1_048_576 ? Int(suggested):16_384
+        while count<=1_048_576 {
+            var buffer=[CChar](repeating:0,count:count),entry=passwd()
+            var result:UnsafeMutablePointer<passwd>?,named:String?
+            let status=buffer.withUnsafeMutableBufferPointer {
+                let status=getpwuid_r(uid,&entry,$0.baseAddress,$0.count,&result)
+                // Copy the OS string while its actual C storage is retained.
+                if status==0,result != nil,entry.pw_uid==uid,let raw=entry.pw_dir {
+                    named=String(validatingCString:raw)
+                }
+                return status
+            }
+            if status==ERANGE {count *= 2;continue}
+            guard status==0,result != nil,entry.pw_uid==uid,let named,
+                  AuxFreshBootstrapPolicyContents.validCanonicalParentSyntax(named),
+                  let resolved=realpath(named,nil) else{throw AuxFreshBootstrapPolicyError.path}
+            defer{free(resolved)}
+            let home=String(cString:resolved)
+            let fd=open(home,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)
+            guard fd>=0 else{throw AuxFreshBootstrapPolicyError.path};defer{close(fd)}
+            var st=stat()
+            guard fstat(fd,&st)==0,(st.st_mode&S_IFMT)==S_IFDIR,st.st_uid==uid,
+                  st.st_mode&0o022==0 else{throw AuxFreshBootstrapPolicyError.path}
+            return try deriveFixedRoots(canonicalHome:home,uid:uid)
+        }
+        throw AuxFreshBootstrapPolicyError.path
+#endif
+    }
+#if AUX_DEVELOPMENT_BUILD
+    // A development build keeps all of its state under the home the browser
+    // names, never the account's, whose Aux state belongs to an installed Aux.
+    static func developmentHome(uid:uid_t,accountHome:String?)throws->String {
+        guard let named=ProcessInfo.processInfo.environment["AUX_DEVELOPMENT_HOME"],
+              AuxFreshBootstrapPolicyContents.validCanonicalParentSyntax(named),
+              let resolved=realpath(named,nil) else{throw AuxFreshBootstrapPolicyError.path}
+        defer{free(resolved)}
+        let home=String(cString:resolved)
+        var st=stat()
+        guard home==named,lstat(home,&st)==0,(st.st_mode&S_IFMT)==S_IFDIR,st.st_uid==uid,st.st_mode&0o077==0 else{throw AuxFreshBootstrapPolicyError.path}
+        if let accountHome {
+            let account=realpath(accountHome,nil);defer{free(account)}
+            guard home != accountHome,account.map({home != String(cString:$0)}) ?? true else{throw AuxFreshBootstrapPolicyError.path}
+        }
+        return home
+    }
+    private static func accountHome(uid:uid_t)->String? {
+        var buffer=[CChar](repeating:0,count:16_384),entry=passwd(),result:UnsafeMutablePointer<passwd>?
+        return buffer.withUnsafeMutableBufferPointer {
+            guard getpwuid_r(uid,&entry,$0.baseAddress,$0.count,&result)==0,result != nil,let raw=entry.pw_dir else{return nil}
+            return String(validatingCString:raw)
+        }
+    }
+#endif
+    func requireCurrent()throws {
+        guard try Self.capture()==self else{throw AuxFreshBootstrapPolicyError.identity}
+    }
+}
+
+
+enum AuxFreshBootstrapPolicyError:Error {case identity,policy,signature(OSStatus),resource,path,image,scope}
+enum AuxFreshBootstrapIdentity {
+    static let team="@SIGNING_TEAM@"
+    static let leafCertificateSha256="ff0293a06f20704a1f3b3f2571b3362ef439a2dfb3b0bc90bcf3d5debfc73a1c"
+    // The release signer has a separate certificate pin.
+    static let releaseLeafCertificateSha256="f3ee552083b70230a4d6e98a5c2dcb2957d7d635b034c0033f7a4556f011c2f6"
+    static func acceptsLeaf(_ sha256:String)->Bool{sha256==leafCertificateSha256||sha256==releaseLeafCertificateSha256}
+    // A development build (not is_official_build) runs under a local signature,
+    // ad hoc or personal: identifiers and code directory hashes still bind its
+    // images, the team and certificate do not, and its Keychain items live in
+    // the login keychain with no access group.
+#if AUX_DEVELOPMENT_BUILD
+    static let development=true
+#else
+    static let development=false
+#endif
+    static func acceptsSigner(team signer:String,leaf:String,flags:UInt32)->Bool {
+        development || (signer==team && acceptsLeaf(leaf) && flags & 0x2==0)
+    }
+    static func requirement(identifier:String?)->String {
+        let named=identifier.map{"identifier \""+$0+"\""}
+        if development {return named ?? "always"}
+        return (["anchor apple generic"]+(named.map{[$0]} ?? [])+["certificate leaf[subject.OU] = \""+team+"\""]).joined(separator:" and ")
+    }
+    // The Keychain access group the host's signature carries: exactly the
+    // policy's one for the release, none for a development build.
+    static func signedAccessGroup(_ groups:[String])->String? {
+        development ? (groups.isEmpty ? "" : nil) : (groups.count==1 ? groups[0] : nil)
+    }
+    // Retire the exact legacy home without embedding a machine-specific path.
+    // The browser also requires its four storage roots to be disjoint from it.
+    private static let retiredHomeLength = 88
+    private static let retiredHomeDigest = "dbca8cbbce80cb5eb3f2f89043330556fdbf2350f3c057a69d6e10e6b3d11476"
+    private static let ancestorDigests: Set<String> = [
+        "71708eb255bc230cd7c91dd26f7667a7b9386a2dc1f09756555c2c5c8bdc3c47",
+        "6c43d0c2259ab2adb09908a1c756ad083dd25bf9db05200c32a50d9bd9bd84c9",
+        "3305df425d859fc4630b2c325cfcb1a0a646130d037da61ad60c62c3e081fdbc",
+        "d3ff970df4d50e754c55d319c6856b04f6ea5a2b59bc6c31092396242458a9af",
+        "a7daaea5ee9f93a1ff63b6bddbaecd132c28ddf459c8331ca3e1a67f5b161640",
+        "0e224616630ee31f7e616524e944c839670caac82a5f7e6087c72543688c8fdd",
+    ]
+
+    static func containsPathInRetiredHome(_ path: String) -> Bool {
+        let prefix = path.prefix(retiredHomeLength)
+        let suffix = path.dropFirst(retiredHomeLength)
+        guard suffix.isEmpty || suffix.first == "/" else { return false }
+        return freshBootstrapDigest(Data(String(prefix).precomposedStringWithCanonicalMapping.utf8)) == retiredHomeDigest
+    }
+
+    static func overlapsRetiredHome(_ path: String) -> Bool {
+        containsPathInRetiredHome(path) ||
+            ancestorDigests.contains(freshBootstrapDigest(Data(path.precomposedStringWithCanonicalMapping.utf8)))
+    }
+    static let resource="AuxFreshBootstrapPolicy.json"
+    static let resourceRelative="Resources/"+resource // SecCode resource base is Contents.
+}
+func freshBootstrapDigest(_ bytes:Data)->String{SHA256.hash(data:bytes).map{String(format:"%02x",$0)}.joined()}
+enum AuxFreshBootstrapPdfIdentity {
+    static let relativePath="Contents/Resources/native/aux-pdf.node"
+    static let identifier="dev.aux.browser.pdf"
+    static let sha256="8145277feda966e4d2c8912baa6b72e06ae9ae0a1fd925a0376043c25f808881"
+    static let bytes=9_437_920
+    // The same addon signed with Developer ID for release (release-addons-a2).
+    static let releaseSha256="cb36808e760cd9ae9b6838a74f55ba60f92cca97ed2c1b151e6946e97a6ca01a"
+    static let releaseBytes=8_684_848
+    // Developer ID build with one PDFium initialization per daemon process.
+    static let sharedEngineReleaseSha256="91f9d95046838620306d58a209999fa3b3f707290a79b3bf206d67830de37839"
+    static let sharedEngineReleaseBytes=8_684_864
+    // Developer ID build that bounds PDF input and lets PDFium own file access (release-addons-a3).
+    static let boundedInputReleaseSha256="b58582f50abea9c54f9805873efe9d75fe6b6e38bee9a4c22784bc9c4dad2d1f"
+    static let boundedInputReleaseBytes=8_685_216
+    // Every accepted build. scripts/release/modules.py pin adds a newly signed one before the marker.
+    static let builds:[(sha256:String,bytes:Int)]=[
+        (sha256,bytes),(releaseSha256,releaseBytes),(sharedEngineReleaseSha256,sharedEngineReleaseBytes),
+        (boundedInputReleaseSha256,boundedInputReleaseBytes),
+        // modules.py: new PDF module builds above
+    ]
+    static func accepts(_ sha:String,_ count:Int)->Bool {
+        builds.contains{$0.sha256==sha && $0.bytes==count}
+    }
+    static func validate(_ value:Any?)throws {
+        guard let object=value as? [String:Any],Set(object.keys)==["path","identifier","sha256","bytes"],
+              object["path"] as? String==relativePath,object["identifier"] as? String==identifier,let sha=object["sha256"] as? String,
+              let count=object["bytes"] as? NSNumber,CFGetTypeID(count) != CFBooleanGetTypeID(),count.doubleValue==Double(count.intValue),
+              accepts(sha,count.intValue) else{throw AuxFreshBootstrapPolicyError.policy}
+    }
+}
+enum AuxFreshBootstrapMacUtilitiesIdentity {
+    static let relativePath="Contents/Resources/native/aux-macos-utilities.node"
+    static let identifier="dev.aux.browser.macos-utilities"
+    // Exact derivative authorized by the two-addon local signing review.
+    static let sha256="e7204915d9d656c2212153c0b9d3d734447278e4744fe6f407b1af767baa272e"
+    static let bytes=409_728
+    // The same addon signed with Developer ID for release (release-addons-a2).
+    static let releaseSha256="b21cd2aa06a3a5c901059f7ff4c1d8a6a57a20d2ed756ea5215ae23ec13dbf8d"
+    static let releaseBytes=166_448
+    // Aux's own build with atomic thumbnail writes and a reentrancy guard a refused call keeps (release-addons-a3).
+    static let atomicReleaseSha256="57b9d1a3dabd8cb63b69c5660cfc90e1b3b69b89775013620bab5b17eb689435"
+    static let atomicReleaseBytes=166_976
+    // Aux's own build with native clonefile, libproc, openpty/resizePty, and MDQuery bindings (release-addons-a4).
+    static let perfReleaseSha256="4f8c10ab6d65c18f78e5ec784ce20cf6c82567b78584fdad3390d704648b7b8b"
+    static let perfReleaseBytes=188_608
+    // Aux's own build with WMO/M1 flags, in-memory fileIcons, cancellable MDQuery, and watchFs (release-addons-a5).
+    static let watchReleaseSha256="584f87977a32100552231372e2d0165d6ec6a9c6889b489e8b604e3f0d373451"
+    static let watchReleaseBytes=210_384
+    // Every accepted build. scripts/release/modules.py pin adds a newly signed one before the marker.
+    static let builds:[(sha256:String,bytes:Int)]=[
+        (sha256,bytes),(releaseSha256,releaseBytes),(atomicReleaseSha256,atomicReleaseBytes),
+        (perfReleaseSha256,perfReleaseBytes),(watchReleaseSha256,watchReleaseBytes),
+        // modules.py: new macOS utilities module builds above
+    ]
+    static func accepts(_ sha:String,_ count:Int)->Bool{
+        builds.contains{$0.sha256==sha && $0.bytes==count}
+    }
+    // Which accepted size is installed; the digest then must match that exact pair.
+    static func installedBytes(bundle:String)->Int {
+        var value=stat()
+        guard lstat(bundle+"/"+relativePath,&value)==0 else{return bytes}
+        let size=Int(value.st_size)
+        return builds.dropFirst().contains{$0.bytes==size} ? size:bytes
+    }
+    static func validate(_ value:Any?)throws {
+        guard let object=value as? [String:Any],Set(object.keys)==["path","identifier","sha256","bytes"],
+              object["path"] as? String==relativePath,object["identifier"] as? String==identifier,let sha=object["sha256"] as? String,
+              let count=object["bytes"] as? NSNumber,CFGetTypeID(count) != CFBooleanGetTypeID(),count.doubleValue==Double(count.intValue),
+              accepts(sha,count.intValue) else{throw AuxFreshBootstrapPolicyError.policy}
+    }
+}
+// A pre-generation resource contract. Decoding content grants no authority.
+struct AuxFreshBootstrapPolicyContents {
+    enum Role:String {case daemon,cli
+        var identifier:String{self == .daemon ? "dev.aux.browser.daemon":"dev.aux.browser.cli"}
+        var executable:String{self == .daemon ? "aux-daemon":"aux-cli"}
+    }
+    static let format="aux.fresh.bootstrap.policy.v1"
+    static let authoritySelection="aux.fresh.authority.host-availability.v1"
+    let role:Role
+    let canonicalPrivateParent:String
+    let accessGroup:String
+    var canonicalTaskParent:String?=nil
+    var browserStartupRoots:[String]?=nil
+    var nativeUserLocation:AuxNativeCurrentUserLocation?=nil
+    var browserPreparedRecovery:Bool=false
+    var embeddedDaemon:Bool=false
+    var ptyArtifacts:AuxFreshBootstrapPtyArtifacts?=nil
+    // A successor host must require this before its native PTY capability route.
+    var includesRebuiltPtyModule:Bool=false
+    var includesContainedPtyModule:Bool=false
+    // v11 and later: the assembling build's number. A home admits only a policy
+    // newer than the one it last recorded (policy-succession.v2); 0 is unversioned.
+    var policyGeneration:UInt64=0
+#if AUX_BROWSER_ONLY_NATIVE_STARTUP
+    var includesFixedNativeBuiltins:Bool=false
+    var includesPdf:Bool{includesFixedNativeBuiltins}
+    var includesMacUtilities:Bool{includesFixedNativeBuiltins}
+#else
+    var includesPdf:Bool{role == .daemon}
+    var includesMacUtilities:Bool{role == .daemon}
+#endif
+    var pdfSha256:String{AuxFreshBootstrapPdfIdentity.sha256}
+    var pdfBytes:Int=AuxFreshBootstrapPdfIdentity.bytes
+    static func validAccessGroup(_ group:String)->Bool {
+        let prefix=AuxFreshBootstrapIdentity.team+".dev.aux."
+        guard group.hasPrefix(prefix),group.utf8.count<=200 else{return false}
+        let suffix=group.dropFirst(prefix.count)
+        return !suffix.isEmpty && suffix.utf8.allSatisfy{($0>=97 && $0<=122) || ($0>=48 && $0<=57) || $0==46 || $0==45}
+    }
+    // Lexical validation only. Foundation standardization resolves existing /private
+    // aliases on macOS; realpath/retained-FD validation belongs to the signed reader.
+    static func validCanonicalParentSyntax(_ parent:String)->Bool {
+        guard parent.hasPrefix("/"),parent != "/",parent.utf8.count<=4096,!parent.utf8.contains(0) else{return false}
+        return parent.dropFirst().split(separator:"/",omittingEmptySubsequences:false).allSatisfy{!$0.isEmpty && $0 != "." && $0 != ".."}
+    }
+    static func validPolicyGeneration(_ value:Any?)throws->UInt64 {
+        guard let number=value as? NSNumber,CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue==Double(number.uint32Value),number.uint32Value>0 else{throw AuxFreshBootstrapPolicyError.policy}
+        return UInt64(number.uint32Value)
+    }
+    static func decode(_ bytes:Data)throws->Self {
+        let object=try strictEnvelopeObject(bytes)
+        guard let roleText=object["role"] as? String,let role=Role(rawValue:roleText) else{throw AuxFreshBootstrapPolicyError.policy}
+#if AUX_BROWSER_ONLY_NATIVE_STARTUP
+        let generational=object["format"] as? String=="aux.fresh.bootstrap.policy.v11"
+        let fixedBuiltins=generational || object["format"] as? String=="aux.fresh.bootstrap.policy.v10"
+        if fixedBuiltins || object["format"] as? String=="aux.fresh.bootstrap.policy.v9" {
+            guard role == .daemon,
+                  Set(object.keys)==Set(["format","role","accessGroup","authoritySelection","nativeHostLayout","taskLayout","storageLocation"] + (fixedBuiltins ? ["pdfModule","macOSUtilitiesModule"]:[]) + (generational ? ["policyGeneration"]:[])),
+                  object["authoritySelection"] as? String==authoritySelection,
+                  object["nativeHostLayout"] as? String=="embedded-daemon",
+                  object["taskLayout"] as? String=="aux.native.task-control-split.v1",
+                  let group=object["accessGroup"] as? String,validAccessGroup(group),
+                  let location=object["storageLocation"] as? [String:Any],Set(location.keys)==["format"],
+                  location["format"] as? String==AuxNativeCurrentUserLocation.format else{throw AuxFreshBootstrapPolicyError.policy}
+            if fixedBuiltins {
+                try AuxFreshBootstrapPdfIdentity.validate(object["pdfModule"])
+                try AuxFreshBootstrapMacUtilitiesIdentity.validate(object["macOSUtilitiesModule"])
+            }
+            let generation=generational ? try validPolicyGeneration(object["policyGeneration"]):0
+            let native=try AuxNativeCurrentUserLocation.capture()
+            return .init(role:role,canonicalPrivateParent:native.controlRoot,accessGroup:group,
+                canonicalTaskParent:native.taskRoot,browserStartupRoots:[native.dataRoot,native.cacheRoot],
+                nativeUserLocation:native,browserPreparedRecovery:true,embeddedDaemon:true,
+                policyGeneration:generation,includesFixedNativeBuiltins:fixedBuiltins,
+                pdfBytes:(object["pdfModule"] as? [String:Any])?["bytes"] as? Int ?? AuxFreshBootstrapPdfIdentity.bytes)
+        }
+#endif
+        var keys:Set<String>=["format","role","canonicalPrivateParent","accessGroup","authoritySelection"]
+#if !AUX_BROWSER_ONLY_NATIVE_STARTUP
+        if role == .daemon {keys.formUnion(["pdfModule","macOSUtilitiesModule"]);try AuxFreshBootstrapPdfIdentity.validate(object["pdfModule"]);try AuxFreshBootstrapMacUtilitiesIdentity.validate(object["macOSUtilitiesModule"])}
+#endif
+        let recoverable=object["format"] as? String=="aux.fresh.bootstrap.policy.v8"
+        let browserStartup=object["format"] as? String=="aux.fresh.bootstrap.policy.v7" || recoverable
+#if AUX_BROWSER_ONLY_NATIVE_STARTUP
+        let containedPty=false
+#else
+        let containedPty=object["format"] as? String=="aux.fresh.bootstrap.policy.v6" || browserStartup
+#endif
+        if browserStartup{keys.insert("browserStartup")}
+        let splitTask=object["format"] as? String=="aux.fresh.bootstrap.policy.v5" || containedPty || browserStartup
+        if splitTask{keys.formUnion(["canonicalTaskParent","taskLayout"])}
+#if AUX_BROWSER_ONLY_NATIVE_STARTUP
+        let rebuiltPty=false,ptyVersion=false
+#else
+        let rebuiltPty=object["format"] as? String=="aux.fresh.bootstrap.policy.v4" || splitTask
+        let ptyVersion=object["format"] as? String=="aux.fresh.bootstrap.policy.v3" || rebuiltPty
+#endif
+        let pty:AuxFreshBootstrapPtyArtifacts?
+        if ptyVersion {pty=try AuxFreshBootstrapPtyArtifacts.decode(object)} else {pty=nil}
+        if ptyVersion {keys.formUnion(["ptyModule","ptySpawnHelper"])}
+        let embedded=object["format"] as? String=="aux.fresh.bootstrap.policy.v2" || ptyVersion || browserStartup
+        if embedded { keys.insert("nativeHostLayout");guard role == .daemon,object["nativeHostLayout"] as? String=="embedded-daemon" else{throw AuxFreshBootstrapPolicyError.policy} }
+        guard Set(object.keys)==keys,(embedded || object["format"] as? String==format),object["authoritySelection"] as? String==authoritySelection,
+              let parent=object["canonicalPrivateParent"] as? String,validCanonicalParentSyntax(parent),
+              !AuxFreshBootstrapIdentity.containsPathInRetiredHome(parent),
+              let group=object["accessGroup"] as? String,validAccessGroup(group) else{throw AuxFreshBootstrapPolicyError.policy}
+        var taskParent:String?=nil
+        if splitTask {
+            guard role == .daemon,object["taskLayout"] as? String=="aux.native.task-control-split.v1",
+                  let task=object["canonicalTaskParent"] as? String,validCanonicalParentSyntax(task),
+                  task != parent,!task.hasPrefix(parent+"/"),!parent.hasPrefix(task+"/"),
+                  !AuxFreshBootstrapIdentity.containsPathInRetiredHome(task) else{throw AuxFreshBootstrapPolicyError.policy}
+            taskParent=task
+        }
+        var browserRoots:[String]?=nil
+        if browserStartup {
+#if AUX_BROWSER_ONLY_NATIVE_STARTUP
+            guard recoverable else{throw AuxFreshBootstrapPolicyError.policy}
+            let expectedRootFormat="aux.browser.ordinary-root-lease.v1"
+#else
+            let expectedRootFormat=recoverable ? "aux.browser.recoverable-root-lease.v2":"aux.browser.fresh-root-lease.v1"
+#endif
+            guard let b=object["browserStartup"] as? [String:Any],Set(b.keys)==["format","dataRoot","cacheRoot"],
+                  b["format"] as? String==expectedRootFormat,
+                  let data=b["dataRoot"] as? String,let cache=b["cacheRoot"] as? String,
+                  validCanonicalParentSyntax(data),validCanonicalParentSyntax(cache),let taskParent else{throw AuxFreshBootstrapPolicyError.policy}
+            let roots=[data,cache,parent,taskParent]
+            guard !roots.contains(where: AuxFreshBootstrapIdentity.overlapsRetiredHome) else {
+                throw AuxFreshBootstrapPolicyError.policy
+            }
+            for i in roots.indices {for j in roots.indices where i<j {
+                guard roots[i] != roots[j],!roots[i].hasPrefix(roots[j]+"/"),!roots[j].hasPrefix(roots[i]+"/") else{throw AuxFreshBootstrapPolicyError.policy}
+            }}
+            browserRoots=[data,cache]
+        }
+#if AUX_BROWSER_ONLY_NATIVE_STARTUP
+        guard recoverable,browserRoots != nil else{throw AuxFreshBootstrapPolicyError.policy}
+#endif
+        return .init(role:role,canonicalPrivateParent:parent,accessGroup:group,canonicalTaskParent:taskParent,browserStartupRoots:browserRoots,browserPreparedRecovery:recoverable,embeddedDaemon:embedded,ptyArtifacts:pty,includesRebuiltPtyModule:rebuiltPty,includesContainedPtyModule:containedPty,pdfBytes:(object["pdfModule"] as? [String:Any])?["bytes"] as? Int ?? AuxFreshBootstrapPdfIdentity.bytes)
+    }
+}
+struct AuxCapturedFreshBootstrapSignature {
+    let identifier:String;let team:String;let certificateSha256:String
+    let applicationIdentifier:String;let accessGroups:[String];let flags:UInt32
+    let entitlements:[String:Any]
+}
+func validateCapturedFreshBootstrapSignature(_ captured:AuxCapturedFreshBootstrapSignature,role:AuxFreshBootstrapPolicyContents.Role,host:Bool,accessGroup:String)throws {
+    guard AuxFreshBootstrapIdentity.acceptsSigner(team:captured.team,leaf:captured.certificateSha256,flags:captured.flags),
+          captured.identifier==(host ? role.identifier:"dev.aux.browser.runtime") else{throw AuxFreshBootstrapPolicyError.identity}
+    if host && AuxFreshBootstrapIdentity.development {
+        // No restricted entitlement: a local signature can't carry one. Ad hoc code has no team, so a development
+        // build's processes also load libraries without one (scripts/release/sign.py UNTEAMED).
+        let allowed:Set<String>=["com.apple.security.cs.allow-jit","com.apple.security.cs.allow-dyld-environment-variables","com.apple.security.cs.allow-unsigned-executable-memory","com.apple.security.cs.disable-library-validation","com.apple.security.cs.disable-executable-page-protection","com.apple.security.get-task-allow","get-task-allow"]
+        guard captured.applicationIdentifier.isEmpty,captured.accessGroups.isEmpty,captured.flags & 0x10000 != 0,
+              Set(captured.entitlements.keys).isSubset(of:allowed) else{throw AuxFreshBootstrapPolicyError.identity}
+        let enabled:Set<String>=["com.apple.security.cs.allow-jit","com.apple.security.cs.disable-library-validation"]
+        for (key,value) in captured.entitlements {guard CFGetTypeID(value as CFTypeRef)==CFBooleanGetTypeID(),let boolean=value as? NSNumber,enabled.contains(key) || !boolean.boolValue else{throw AuxFreshBootstrapPolicyError.identity}}
+    } else if host {
+        guard captured.applicationIdentifier==AuxFreshBootstrapIdentity.team+"."+role.identifier,AuxFreshBootstrapPolicyContents.validAccessGroup(accessGroup),captured.accessGroups==[accessGroup],captured.flags & 0x10000 != 0 else{throw AuxFreshBootstrapPolicyError.identity}
+        let allowed:Set<String>=["com.apple.application-identifier","com.apple.developer.team-identifier","keychain-access-groups","com.apple.security.cs.allow-jit","com.apple.security.cs.allow-dyld-environment-variables","com.apple.security.cs.allow-unsigned-executable-memory","com.apple.security.cs.disable-library-validation","com.apple.security.cs.disable-executable-page-protection","com.apple.security.get-task-allow","get-task-allow"]
+        guard Set(captured.entitlements.keys).isSubset(of:allowed)else{throw AuxFreshBootstrapPolicyError.identity}
+        if let team=captured.entitlements["com.apple.developer.team-identifier"] {guard team as? String==AuxFreshBootstrapIdentity.team else{throw AuxFreshBootstrapPolicyError.identity}}
+        for key in allowed.subtracting(["com.apple.application-identifier","com.apple.developer.team-identifier","keychain-access-groups"]) {
+            if let value=captured.entitlements[key] {guard CFGetTypeID(value as CFTypeRef)==CFBooleanGetTypeID(),let boolean=value as? NSNumber,key=="com.apple.security.cs.allow-jit" || !boolean.boolValue else{throw AuxFreshBootstrapPolicyError.identity}}
+        }
+    } else {guard captured.entitlements.isEmpty else{throw AuxFreshBootstrapPolicyError.identity}}
+}
+
+// Pure captured snapshot validation. No signature, image loading or owner call.
+func freshBootstrapExpectedImageIdentifiers(bundle:String,policy:AuxFreshBootstrapPolicyContents)->[String:String] {
+    var result=[bundle+"/Contents/MacOS/"+policy.role.executable:policy.role.identifier]
+    if !policy.embeddedDaemon {result[bundle+"/Contents/Resources/native/aux-runtime-owned.node"]="dev.aux.browser.runtime"}
+    if policy.includesPdf {result[bundle+"/"+AuxFreshBootstrapPdfIdentity.relativePath]=AuxFreshBootstrapPdfIdentity.identifier}
+    if policy.includesMacUtilities {result[bundle+"/"+AuxFreshBootstrapMacUtilitiesIdentity.relativePath]=AuxFreshBootstrapMacUtilitiesIdentity.identifier}
+    if policy.ptyArtifacts != nil {result[bundle+"/"+AuxFreshBootstrapPtyArtifacts.modulePath]=AuxFreshBootstrapPtyArtifacts.moduleIdentifier}
+    return result
+}
+func validateCapturedFreshBootstrapImagePaths(_ paths:[String],bundle:String,policy:AuxFreshBootstrapPolicyContents)throws {
+    let expected=freshBootstrapExpectedImageIdentifiers(bundle:bundle,policy:policy);var observed=Set<String>()
+    guard !paths.isEmpty,paths.count<=4096 else{throw AuxFreshBootstrapPolicyError.image}
+    for path in paths {
+        guard path.hasPrefix("/"),URL(fileURLWithPath:path).standardizedFileURL.path==path else{throw AuxFreshBootstrapPolicyError.image}
+        if path.hasPrefix("/System/Library/") || path.hasPrefix("/usr/lib/"){continue}
+        guard expected[path] != nil,observed.insert(path).inserted else{throw AuxFreshBootstrapPolicyError.image}
+    }
+    guard observed==Set(expected.keys)else{throw AuxFreshBootstrapPolicyError.image}
+}
+func validateCapturedFreshBootstrapPdfSignature(_ captured:AuxCapturedFreshBootstrapSignature)throws {
+    guard AuxFreshBootstrapIdentity.acceptsSigner(team:captured.team,leaf:captured.certificateSha256,flags:captured.flags),
+          captured.identifier==AuxFreshBootstrapPdfIdentity.identifier,captured.entitlements.isEmpty,
+          captured.applicationIdentifier.isEmpty,captured.accessGroups.isEmpty else{throw AuxFreshBootstrapPolicyError.identity}
+}
+func validateCapturedFreshBootstrapPdfBytes(sha256:String,bytes:Int,policy:AuxFreshBootstrapPolicyContents)throws {
+    guard policy.includesPdf,AuxFreshBootstrapPdfIdentity.accepts(sha256,bytes) else{throw AuxFreshBootstrapPolicyError.image}
+}
+
+func validateCapturedFreshBootstrapMacUtilitySignature(_ captured:AuxCapturedFreshBootstrapSignature)throws {
+    guard AuxFreshBootstrapIdentity.acceptsSigner(team:captured.team,leaf:captured.certificateSha256,flags:captured.flags),
+          captured.identifier==AuxFreshBootstrapMacUtilitiesIdentity.identifier,captured.entitlements.isEmpty,
+          captured.applicationIdentifier.isEmpty,captured.accessGroups.isEmpty else{throw AuxFreshBootstrapPolicyError.identity}
+}
+func validateCapturedFreshBootstrapMacUtilityBytes(sha256:String,bytes:Int,policy:AuxFreshBootstrapPolicyContents)throws {
+    guard policy.includesMacUtilities,AuxFreshBootstrapMacUtilitiesIdentity.accepts(sha256,bytes) else{throw AuxFreshBootstrapPolicyError.image}
+}
+
+// v3 and v4 each have exactly two finite arm64 resources. Whole signed output bytes are
+// explicit sealed-policy values, populated only after a separate exact review.
+struct AuxFreshBootstrapPtyArtifact {
+    let relativePath:String
+    let identifier:String
+    let sha256:String
+    let bytes:Int
+}
+struct AuxFreshBootstrapPtyArtifacts {
+    static let modulePath="Contents/Resources/native/node-pty/prebuilds/darwin-arm64/pty.node"
+    static let helperPath="Contents/Resources/native/node-pty/prebuilds/darwin-arm64/spawn-helper"
+    static let moduleIdentifier="dev.aux.browser.pty"
+    static let helperIdentifier="dev.aux.browser.pty-spawn-helper"
+    static let moduleSourceSha256="a8b049f93353a68a8c289c1a868e8c8ae29fa4caf2f56af676b57b780d25c19a"
+    // The actual retained unsigned successor, never an alias for the original v3 bytes.
+    static let rebuiltModuleSourceSha256="5b703ca2ae0901cc2b8e8e1064aaf4b78a386f402578a995834a8024de433726"
+    static let containedModuleSourceSha256="03f4124086be96716bf1666555aa6d1a2b3d055efd103d5af8b984de5d0c03be"
+    static let helperSourceSha256="b9cf27a0832388cf154434f192d59739b2ce4c18463d7b4387b0c49e2857f79f"
+    let module:AuxFreshBootstrapPtyArtifact
+    let helper:AuxFreshBootstrapPtyArtifact
+    static func decode(_ object:[String:Any])throws->Self {
+        let moduleSource:String
+        switch object["format"] as? String {
+        case "aux.fresh.bootstrap.policy.v3":moduleSource=moduleSourceSha256
+        case "aux.fresh.bootstrap.policy.v4","aux.fresh.bootstrap.policy.v5":moduleSource=rebuiltModuleSourceSha256
+        case "aux.fresh.bootstrap.policy.v6","aux.fresh.bootstrap.policy.v7","aux.fresh.bootstrap.policy.v8":moduleSource=containedModuleSourceSha256
+        default:throw AuxFreshBootstrapPolicyError.policy
+        }
+        func artifact(_ value:Any?,path:String,identifier:String,source:String)throws->AuxFreshBootstrapPtyArtifact {
+            guard let fields=value as? [String:Any],Set(fields.keys)==["path","identifier","sha256","bytes","sourceSha256","architecture"],
+                  fields["path"] as? String==path,fields["identifier"] as? String==identifier,
+                  fields["sourceSha256"] as? String==source,fields["architecture"] as? String=="arm64",
+                  let hash=fields["sha256"] as? String,hash.utf8.count==64,hash.utf8.allSatisfy({($0>=48 && $0<=57)||($0>=97 && $0<=102)}),hash != source,
+                  let count=fields["bytes"] as? NSNumber,CFGetTypeID(count) != CFBooleanGetTypeID(),count.doubleValue==Double(count.intValue),count.intValue>0,count.intValue<=32*1024*1024 else{throw AuxFreshBootstrapPolicyError.policy}
+            return .init(relativePath:path,identifier:identifier,sha256:hash,bytes:count.intValue)
+        }
+        return try .init(module:artifact(object["ptyModule"],path:modulePath,identifier:moduleIdentifier,source:moduleSource),helper:artifact(object["ptySpawnHelper"],path:helperPath,identifier:helperIdentifier,source:helperSourceSha256))
+    }
+}
+func validateCapturedFreshBootstrapPtySignature(_ captured:AuxCapturedFreshBootstrapSignature,artifact:AuxFreshBootstrapPtyArtifact)throws {
+    guard AuxFreshBootstrapIdentity.acceptsSigner(team:captured.team,leaf:captured.certificateSha256,flags:captured.flags),
+          captured.identifier==artifact.identifier,captured.flags & 0x10000 != 0,
+          captured.entitlements.isEmpty,captured.applicationIdentifier.isEmpty,captured.accessGroups.isEmpty else{throw AuxFreshBootstrapPolicyError.identity}
+}
+
+// This successor host has native PTY custody; historical daemon modules cannot
+// enter its prepare/load route. Pure decoding remains backward compatible.
+func validateFreshBootstrapRebuiltDaemonRoute(_ policy:AuxFreshBootstrapPolicyContents)throws {
+#if AUX_BROWSER_ONLY_NATIVE_STARTUP
+    guard policy.role == .daemon,policy.embeddedDaemon,policy.browserStartupRoots != nil,
+          policy.browserPreparedRecovery,policy.includesPdf==policy.includesMacUtilities,
+          !policy.includesRebuiltPtyModule,!policy.includesContainedPtyModule,policy.ptyArtifacts == nil else{throw AuxFreshBootstrapPolicyError.policy}
+#else
+    guard policy.role != .daemon || (policy.includesContainedPtyModule && policy.browserStartupRoots != nil && policy.browserPreparedRecovery) else {throw AuxFreshBootstrapPolicyError.policy}
+#endif
+}

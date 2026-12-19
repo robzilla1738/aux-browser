@@ -1,0 +1,117 @@
+diff --git a/chrome/browser/ui/toasts/toast_service.cc b/chrome/browser/ui/toasts/toast_service.cc
+index 8644192ce723027f972b4656d7e464fb7f5d089e..dbe75bbf2b9e406d95aeee3fce479ab3c56a9666 100644
+--- a/chrome/browser/ui/toasts/toast_service.cc
++++ b/chrome/browser/ui/toasts/toast_service.cc
+@@ -9,8 +9,10 @@
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "build/branding_buildflags.h"
++#include "chrome/app/chrome_command_ids.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/autofill/personal_context_entity_metadata_manager_factory.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/dictation/features.h"
+ #include "chrome/browser/glic/browser_ui/glic_vector_icon_manager.h"
+ #include "chrome/browser/glic/resources/grit/glic_browser_resources.h"
+@@ -90,34 +92,37 @@ ToastService::~ToastService() = default;
+ void ToastService::RegisterToasts() {
+   CHECK(toast_registry_->IsEmpty());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux's copy and link notes take its own Lucide glyphs, as Smart Copy's
++  // and its sharing notes do.
++  const gfx::VectorIcon& link_icon = kAuxLinkIcon;
++  const gfx::VectorIcon& copy_icon = kAuxCopyIcon;
++#else
++  const gfx::VectorIcon& link_icon = features::IsRoundedIconsEnabled()
++                                         ? vector_icons::kLinkIcon
++                                         : kLinkChromeRefreshOldIcon;
++  const gfx::VectorIcon& copy_icon = features::IsRoundedIconsEnabled()
++                                         ? vector_icons::kContentCopyIcon
++                                         : kCopyMenuOldIcon;
++#endif
++
+   toast_registry_->RegisterToast(
+       ToastId::kLinkCopied,
+-      ToastSpecification::Builder(features::IsRoundedIconsEnabled()
+-                                      ? vector_icons::kLinkIcon
+-                                      : kLinkChromeRefreshOldIcon,
+-                                  IDS_LINK_COPIED_TOAST_BODY)
++      ToastSpecification::Builder(link_icon, IDS_LINK_COPIED_TOAST_BODY)
+           .Build());
+ 
+   toast_registry_->RegisterToast(
+       ToastId::kImageCopied,
+-      ToastSpecification::Builder(features::IsRoundedIconsEnabled()
+-                                      ? vector_icons::kContentCopyIcon
+-                                      : kCopyMenuOldIcon,
+-                                  IDS_IMAGE_COPIED_TOAST_BODY)
++      ToastSpecification::Builder(copy_icon, IDS_IMAGE_COPIED_TOAST_BODY)
+           .Build());
+   toast_registry_->RegisterToast(
+       ToastId::kVideoFrameCopied,
+-      ToastSpecification::Builder(features::IsRoundedIconsEnabled()
+-                                      ? vector_icons::kContentCopyIcon
+-                                      : kCopyMenuOldIcon,
+-                                  IDS_VIDEO_FRAME_COPIED_TOAST_BODY)
++      ToastSpecification::Builder(copy_icon, IDS_VIDEO_FRAME_COPIED_TOAST_BODY)
+           .Build());
+ 
+   toast_registry_->RegisterToast(
+       ToastId::kLinkToHighlightCopied,
+-      ToastSpecification::Builder(features::IsRoundedIconsEnabled()
+-                                      ? vector_icons::kLinkIcon
+-                                      : kLinkChromeRefreshOldIcon,
++      ToastSpecification::Builder(link_icon,
+                                   IDS_LINK_COPIED_TO_HIGHLIGHT_TOAST_BODY)
+           .Build());
+ 
+@@ -852,4 +857,48 @@ void ToastService::RegisterToasts() {
+                                   IDS_TAB_GROUP_FOCUS_EXITED_TOAST_BODY)
+           .AddGlobalScoped()
+           .Build());
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux's sharing notes with tabs across the top (aux_shared_collections.cc),
++  // each with the button the sidebar's note carries; the rest carry none.
++  // Each note gives its own text.
++  toast_registry_->RegisterToast(
++      ToastId::kAuxShareManage,
++      ToastSpecification::Builder(kAuxLinkIcon, IDS_AUX_SHARE_COPIED)
++          .AddActionButton(IDS_AUX_SHARE_MANAGE,
++                           base::BindRepeating([](BrowserWindowInterface* window) {
++                             chrome::ExecuteCommand(window, IDC_AUX_SHOW_SHARED);
++                           }))
++          .AddCloseButton()
++          .Build());
++  toast_registry_->RegisterToast(
++      ToastId::kAuxShareSignIn,
++      ToastSpecification::Builder(kAuxInfoIcon, IDS_AUX_SHARE_SIGNED_OUT)
++          .AddActionButton(IDS_AUX_SHARE_SIGN_IN,
++                           base::BindRepeating([](BrowserWindowInterface* window) {
++                             chrome::ExecuteCommand(window, IDC_AUX_SHOW_ACCOUNT);
++                           }))
++          .AddCloseButton()
++          .Build());
++  toast_registry_->RegisterToast(
++      ToastId::kAuxShareNote,
++      ToastSpecification::Builder(kAuxInfoIcon, IDS_AUX_SHARE_STOPPED)
++          .AddCloseButton()
++          .Build());
++  // Smart Copy (aux_smart_copy.cc), beside Chrome's own Link copied.
++  toast_registry_->RegisterToast(
++      ToastId::kAuxCopied,
++      ToastSpecification::Builder(kAuxCopyIcon, IDS_AUX_COPIED).Build());
++  // The site panel's shield, paused or resumed on the site in front
++  // (aux_feature_commands.cc gives the text, which names the site).
++  toast_registry_->RegisterToast(
++      ToastId::kAuxSiteBlocking,
++      ToastSpecification::Builder(kAuxShieldIcon, IDS_AUX_SITE_BLOCKING_PAUSED)
++          .AddCloseButton()
++          .Build());
++  // A link opened in a tab behind the page in front (aux_feature_commands.cc).
++  toast_registry_->RegisterToast(
++      ToastId::kAuxOpenedInBackground,
++      ToastSpecification::Builder(kAuxLinkIcon, IDS_AUX_OPENED_IN_NEW_TAB).Build());
++#endif
+ }  // RegisterToasts() end.

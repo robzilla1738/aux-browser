@@ -1,0 +1,29 @@
+diff --git a/chrome/browser/actor/actor_surface_registry.cc b/chrome/browser/actor/actor_surface_registry.cc
+index 867a52da7a03714ac3d748f7a689241b5548aebc..32fbd70bb9fcdebd858c536602810fb29626e31a 100644
+--- a/chrome/browser/actor/actor_surface_registry.cc
++++ b/chrome/browser/actor/actor_surface_registry.cc
+@@ -106,9 +106,24 @@ ActorSurface* ActorSurfaceRegistry::CreateHeadlessWebContents(
+   return CreateForHeadless(headless_manager_->Create(), pass_key);
+ }
+ 
++ActorSurface* ActorSurfaceRegistry::CreateAuxHeadlessWebContents() {
++  return CreateForHeadlessImpl(
++      headless_manager_->Create(/*initially_hidden=*/false));
++}
++
++ActorSurface* ActorSurfaceRegistry::AdoptHeadlessWebContents(
++    std::unique_ptr<content::WebContents> contents) {
++  return CreateForHeadlessImpl(headless_manager_->Adopt(std::move(contents)));
++}
++
+ ActorSurface* ActorSurfaceRegistry::CreateForHeadless(
+     content::WebContents* contents,
+     base::PassKey<ActorKeyedService>) {
++  return CreateForHeadlessImpl(contents);
++}
++
++ActorSurface* ActorSurfaceRegistry::CreateForHeadlessImpl(
++    content::WebContents* contents) {
+   CHECK(contents);
+   CHECK_EQ(contents->GetBrowserContext(), headless_manager_->browser_context());
+   if (ActorSurface* existing = GetForHeadless(contents)) {

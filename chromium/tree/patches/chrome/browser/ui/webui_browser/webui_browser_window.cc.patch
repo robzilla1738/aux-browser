@@ -1,0 +1,311 @@
+diff --git a/chrome/browser/ui/webui_browser/webui_browser_window.cc b/chrome/browser/ui/webui_browser/webui_browser_window.cc
+index f62a8f30e551dc4fb94c5cfa252053c1c7467137..0ed0d96b78ea0ff5399fc3fa4ba1724d09edafe3 100644
+--- a/chrome/browser/ui/webui_browser/webui_browser_window.cc
++++ b/chrome/browser/ui/webui_browser/webui_browser_window.cc
+@@ -3,13 +3,26 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/webui_browser/webui_browser_window.h"
++#include "chrome/browser/ui/performance/native_performance.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/profiles/profile_attributes_entry.h"
++#include "chrome/browser/profiles/profile_attributes_storage.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "base/strings/utf_string_conversions.h"
++
++#include "content/public/browser/render_widget_host_view.h"
+ 
+ #include "base/check.h"
+ #include "base/feature_list.h"
++#include "base/logging.h"
++#include "base/json/json_writer.h"
+ #include "base/notimplemented.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "content/public/browser/navigation_controller.h"
++#include "chrome/browser/buildflags.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/global_keyboard_shortcuts_mac.h"
+@@ -32,7 +45,11 @@
+ #include "chrome/browser/ui/find_bar/find_bar.h"
+ #include "chrome/browser/ui/interaction/browser_elements.h"
+ #include "chrome/browser/ui/side_panel/side_panel_ui_base.h"
++#include "chrome/browser/ui/status_bubble.h"
+ #include "chrome/browser/ui/unload_controller.h"
++#include "chrome/browser/ui/views/autofill/autofill_bubble_handler_impl.h"
++#include "chrome/browser/ui/views/download/download_in_progress_dialog_view.h"
++#include "chrome/browser/ui/views/eye_dropper/eye_dropper.h"
+ #include "chrome/browser/ui/views/find_bar_host.h"
+ #include "chrome/browser/ui/views/find_bar_owner.h"
+ #include "chrome/browser/ui/views/zoom/zoom_view_controller.h"
+@@ -56,6 +73,7 @@
+ #include "components/version_info/channel.h"
+ #include "components/version_info/version_info.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
++#include "content/public/browser/host_zoom_map.h"
+ #include "content/public/browser/keyboard_event_processing_result.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_observer.h"
+@@ -66,7 +84,11 @@
+ #include "ui/base/interaction/element_tracker.h"
+ #include "ui/compositor/compositor.h"
+ #include "ui/content_accelerators/accelerator_util.h"
++#include "ui/display/types/display_constants.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/views/controls/webview/webview.h"
++#include "ui/views/focus/focus_manager.h"
+ #include "ui/views/interaction/element_tracker_views.h"
+ #include "ui/views/widget/widget.h"
+ #include "ui/views/widget/widget_delegate.h"
+@@ -75,6 +97,7 @@ namespace {
+ 
+ const char* const kWebUIBrowserWindowKey = "__WEBUI_BROWSER_WINDOW__";
+ 
++
+ // Copied from chrome/browser/ui/views/frame/browser_widget.cc.
+ bool IsUsingLinuxSystemTheme(Profile* profile) {
+ #if BUILDFLAG(IS_LINUX)
+@@ -149,6 +172,17 @@ WebUIBrowserWindow::WebUIBrowserWindow(BrowserWindowInterface* browser)
+   }
+ 
+   location_bar_ = std::make_unique<WebUIStubLocationBar>(this);
++  autofill_bubble_handler_ =
++      std::make_unique<autofill::AutofillBubbleHandlerImpl>(
++          browser_,
++          base::BindRepeating(
++              [](WebUIBrowserWindow* window, std::optional<actions::ActionId>) {
++                if (auto* anchor = window->location_bar_->GetAnchorOrNull()) {
++                  return views::BubbleAnchor(anchor);
++                }
++                return views::BubbleAnchor(window->widget_->GetContentsView());
++              },
++              base::Unretained(this)));
+   web_contents_delegate_ =
+       std::make_unique<WebUIBrowserWebContentsDelegate>(this);
+   widget_delegate_ =
+@@ -195,6 +229,7 @@ WebUIBrowserWindow::WebUIBrowserWindow(BrowserWindowInterface* browser)
+ 
+   web_view->LoadInitialURL(GURL(chrome::kChromeUIWebuiBrowserURL));
+   web_view_ = widget_->SetClientContentsView(std::move(web_view));
++  native_performance_ = NativePerformance::Install(widget_.get(), ui_web_contents, browser_->GetTabStripModel());
+   // Set the ColorProviderSource after attaching to the WebView otherwise
+   // attaching overwrites it.
+   // TODO(webium): |widget_| should use |this| as its ColorProviderSource as
+@@ -226,6 +261,7 @@ WebUIBrowserWindow::WebUIBrowserWindow(BrowserWindowInterface* browser)
+                               base::Unretained(this)));
+ 
+   LoadAccelerators();
++
+ }
+ 
+ WebUIBrowserWindow::~WebUIBrowserWindow() {
+@@ -322,8 +358,8 @@ void WebUIBrowserWindow::PaintAsActiveChanged() {
+   } else {
+     BrowserActiveStateManager::From(browser_)->DidBecomeInactive();
+   }
+-  if (webui_browser::mojom::Page* page = GetWebUIBrowserUI()->page()) {
+-    page->OnPaintAsActiveChanged(widget_->ShouldPaintAsActive());
++  if (WebUIBrowserUI* ui = GetWebUIBrowserUI(); ui && ui->page()) {
++    ui->page()->OnPaintAsActiveChanged(widget_->ShouldPaintAsActive());
+   }
+ }
+ 
+@@ -424,14 +460,16 @@ gfx::NativeWindow WebUIBrowserWindow::GetNativeWindow() const {
+   // to verify.
+   return gfx::NativeWindow();
+ #else
+-  return widget_->GetNativeWindow();
++  return widget_ ? widget_->GetNativeWindow() : gfx::NativeWindow();
+ #endif
+ }
+ 
++#if !BUILDFLAG(IS_MAC)
+ bool WebUIBrowserWindow::IsOnCurrentWorkspace() const {
+   NOTIMPLEMENTED_LOG_ONCE();
+   return false;
+ }
++#endif
+ 
+ bool WebUIBrowserWindow::IsVisibleOnScreen() const {
+   NOTIMPLEMENTED_LOG_ONCE();
+@@ -618,6 +656,13 @@ bool WebUIBrowserWindow::GetAcceleratorForCommandId(
+   return false;
+ }
+ 
++void WebUIBrowserWindow::OnWidgetActivationChanged(views::Widget* widget,
++                                                   bool active) {
++  DCHECK_EQ(widget, widget_.get());
++  if (!active) {
++  }
++}
++
+ void WebUIBrowserWindow::OnWidgetBoundsChanged(views::Widget* widget,
+                                                const gfx::Rect& new_bounds) {
+   CHECK_EQ(widget, widget_.get(), base::NotFatalUntil::M162);
+@@ -654,8 +699,8 @@ void WebUIBrowserWindow::ProcessFullscreen(bool fullscreen) {
+   }
+ 
+   // Notify the WebUI about the fullscreen mode.
+-  if (webui_browser::mojom::Page* page = GetWebUIBrowserUI()->page()) {
+-    page->OnFullscreenModeChanged(fullscreen, context);
++  if (WebUIBrowserUI* ui = GetWebUIBrowserUI(); ui && ui->page()) {
++    ui->page()->OnFullscreenModeChanged(fullscreen, context);
+   }
+ 
+   ExclusiveAccessManager::From(browser_)
+@@ -764,7 +809,9 @@ void WebUIBrowserWindow::UpdateTitleBar() {
+ 
+ void WebUIBrowserWindow::OnBookmarkBarStateChanged(
+     BookmarkBar::AnimateChangeType change_type) {
+-  GetWebUIBrowserUI()->BookmarkBarStateChanged(change_type);
++  if (WebUIBrowserUI* ui = GetWebUIBrowserUI()) {
++    ui->BookmarkBarStateChanged(change_type);
++  }
+ }
+ 
+ void WebUIBrowserWindow::UpdateLoadingAnimations(bool is_visible) {
+@@ -792,6 +839,10 @@ void WebUIBrowserWindow::OnActiveTabChanged(content::WebContents* old_contents,
+   // This is a no-op if it's already set to |this|.
+   new_contents->SetColorProviderSource(this);
+ 
++  // Already-loaded tabs do not emit another title change when selected.
++  // Refresh the native window and its accessible title for the new active tab.
++  UpdateTitleBar();
++
+   // Unlike BrowserView, WebUIBrowserWindow does not use native views that
+   // automatically propagate visibility to WebContents. Explicitly update
+   // visibility here so that the old tab is hidden and the new tab reflects
+@@ -852,8 +903,7 @@ void WebUIBrowserWindow::OnContentsElementShown(ui::TrackedElement* element) {
+ 
+ autofill::AutofillBubbleHandler*
+ WebUIBrowserWindow::GetAutofillBubbleHandler() {
+-  NOTIMPLEMENTED_LOG_ONCE();
+-  return nullptr;
++  return autofill_bubble_handler_.get();
+ }
+ 
+ LocationBar* WebUIBrowserWindow::GetLocationBar() const {
+@@ -869,14 +919,14 @@ PinnedToolbarActions* WebUIBrowserWindow::GetPinnedToolbarActions() {
+ }
+ 
+ void WebUIBrowserWindow::SetFocusToLocationBar(bool is_user_initiated) {
+-  if (webui_browser::mojom::Page* page = GetWebUIBrowserUI()->page()) {
+-    page->SetFocusToLocationBar(is_user_initiated);
++  if (WebUIBrowserUI* ui = GetWebUIBrowserUI(); ui && ui->page()) {
++    ui->page()->SetFocusToLocationBar(is_user_initiated);
+   }
+ }
+ 
+ void WebUIBrowserWindow::UpdateReloadStopState(bool is_loading, bool force) {
+-  if (webui_browser::mojom::Page* page = GetWebUIBrowserUI()->page()) {
+-    page->SetReloadStopState(is_loading);
++  if (WebUIBrowserUI* ui = GetWebUIBrowserUI(); ui && ui->page()) {
++    ui->page()->SetReloadStopState(is_loading);
+   }
+ }
+ 
+@@ -991,7 +1041,8 @@ void WebUIBrowserWindow::ConfirmBrowserCloseWithPendingDownloads(
+     int download_count,
+     UnloadController::DownloadCloseType dialog_type,
+     base::OnceCallback<void(bool)> callback) {
+-  NOTIMPLEMENTED_LOG_ONCE();
++  DownloadInProgressDialogView::Show(GetNativeWindow(), download_count,
++                                     dialog_type, std::move(callback));
+ }
+ 
+ void WebUIBrowserWindow::UserChangedTheme(
+@@ -1043,6 +1094,7 @@ WebUIBrowserWindow::PreHandleKeyboardEvent(
+   ui::Accelerator accelerator =
+       ui::GetAcceleratorFromNativeWebKeyboardEvent(event);
+ 
++
+   // What we have to do here is as follows:
+   // - If the |browser_| is for an app, do nothing.
+   // - On CrOS if |accelerator| is deprecated, we allow web contents to consume
+@@ -1134,24 +1186,26 @@ ExclusiveAccessContext* WebUIBrowserWindow::GetExclusiveAccessContext() {
+ }
+ 
+ std::string WebUIBrowserWindow::GetWorkspace() const {
+-  NOTIMPLEMENTED_LOG_ONCE();
+-  return std::string();
++  return widget_->GetWorkspace();
+ }
+ 
+ bool WebUIBrowserWindow::IsVisibleOnAllWorkspaces() const {
+-  NOTIMPLEMENTED_LOG_ONCE();
+-  return false;
++  return widget_->IsVisibleOnAllWorkspaces();
+ }
+ 
+ void WebUIBrowserWindow::ShowEmojiPanel() {
+-  NOTIMPLEMENTED_LOG_ONCE();
++  if (content::WebContents* contents =
++          browser_->GetTabStripModel()->GetActiveWebContents()) {
++    if (!contents->ForSecurityDropFullscreen(display::kInvalidDisplayId))
++      return;
++  }
++  widget_->ShowEmojiPanel();
+ }
+ 
+ std::unique_ptr<content::EyeDropper> WebUIBrowserWindow::OpenEyeDropper(
+     content::RenderFrameHost* frame,
+     content::EyeDropperListener* listener) {
+-  NOTIMPLEMENTED_LOG_ONCE();
+-  return nullptr;
++  return ShowEyeDropper(frame, listener);
+ }
+ 
+ void WebUIBrowserWindow::ShowCaretBrowsingDialog() {
+@@ -1315,8 +1369,17 @@ views::ClientView* WebUIBrowserWindow::WidgetDelegate::CreateClientView(
+ std::u16string WebUIBrowserWindow::WidgetDelegate::GetWindowTitle() const {
+   // TODO(webium):  BrowserView::GetWindowTitle() has some magic for media
+   // on Mac.
+-  return WindowMetadataController::From(browser_window_->browser())
++  auto* browser = browser_window_->browser();
++  std::u16string title = WindowMetadataController::From(browser)
+       ->GetWindowTitleForCurrentTab(true /* include_app_name */);
++  if (!browser->GetProfile()->IsOffTheRecord() &&
++      browser->GetProfile()->GetPath().BaseName().AsUTF8Unsafe() != "Default" &&
++      g_browser_process && g_browser_process->profile_manager()) {
++    auto* entry = g_browser_process->profile_manager()->GetProfileAttributesStorage()
++        .GetProfileAttributesWithPath(browser->GetProfile()->GetPath());
++    if (entry) title += u" — " + entry->GetLocalProfileName();
++  }
++  return title;
+ }
+ 
+ bool WebUIBrowserWindow::WidgetDelegate::ShouldDescendIntoChildForEventHandling(
+@@ -1341,18 +1404,23 @@ bool WebUIBrowserWindow::WidgetDelegate::ShouldDescendIntoChildForEventHandling(
+ }
+ 
+ WebUIBrowserUI* WebUIBrowserWindow::GetWebUIBrowserUI() const {
+-  return web_contents_delegate_->web_contents()
+-      ->GetWebUI()
+-      ->GetController()
+-      ->GetAs<WebUIBrowserUI>();
++  content::WebContents* contents = web_contents_delegate_->web_contents();
++  content::WebUI* web_ui = contents ? contents->GetWebUI() : nullptr;
++  content::WebUIController* controller =
++      web_ui ? web_ui->GetController() : nullptr;
++  return controller ? controller->GetAs<WebUIBrowserUI>() : nullptr;
+ }
+ 
+ void WebUIBrowserWindow::ShowSidePanel(SidePanelEntryKey side_panel_entry_key) {
+-  GetWebUIBrowserUI()->ShowSidePanel(side_panel_entry_key);
++  if (WebUIBrowserUI* ui = GetWebUIBrowserUI(); ui && ui->page()) {
++    ui->ShowSidePanel(side_panel_entry_key);
++  }
+ }
+ 
+ void WebUIBrowserWindow::CloseSidePanel() {
+-  GetWebUIBrowserUI()->CloseSidePanel();
++  if (WebUIBrowserUI* ui = GetWebUIBrowserUI(); ui && ui->page()) {
++    ui->CloseSidePanel();
++  }
+ }
+ 
+ WebUIBrowserSidePanelUI* WebUIBrowserWindow::GetWebUIBrowserSidePanelUI() {

@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/omnibox/omnibox_controller.cc b/chrome/browser/ui/omnibox/omnibox_controller.cc
+index a02d73163d2d3765462cfc1d1d03ed45b977488a..ab7d82afd89f6b84933c2143569c8d0cbd2f73ac 100644
+--- a/chrome/browser/ui/omnibox/omnibox_controller.cc
++++ b/chrome/browser/ui/omnibox/omnibox_controller.cc
+@@ -37,9 +37,15 @@ OmniboxController::OmniboxController(
+     std::unique_ptr<OmniboxClient> client,
+     std::optional<base::TimeDelta> autocomplete_stop_timer_duration)
+     : client_(std::move(client)),
++      autocomplete_stop_timer_duration_(autocomplete_stop_timer_duration),
+       edit_model_(std::make_unique<OmniboxEditModel>(
+           /*omnibox_controller=*/this)),
+       popup_state_manager_(std::make_unique<OmniboxPopupStateManager>()) {
++  CreateAutocompleteController(autocomplete_stop_timer_duration);
++}
++
++void OmniboxController::CreateAutocompleteController(
++    std::optional<base::TimeDelta> autocomplete_stop_timer_duration) {
+   AutocompleteControllerConfig autocomplete_controller_config{
+       .provider_types = AutocompleteClassifier::DefaultOmniboxProviders()};
+   if (omnibox::IsWebUIOmniboxPopupEnabled()) {
+@@ -67,6 +73,25 @@ OmniboxController::OmniboxController(
+                                   base::Unretained(this))));
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void OmniboxController::RebindClientForAuxProfileSwitch(
++    std::unique_ptr<OmniboxClient> client) {
++  CHECK(client);
++  CHECK(edit_model_->view());
++  CHECK(!IsPopupOpen());
++  // The actual view/popup observe this same controller and edit model. Retire
++  // old async results before destroying provider-backed matches or services.
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  StopAutocomplete(/*clear_result=*/true);
++  edit_model_->ResetForAuxProfileSwitch();
++  autocomplete_controller_->RemoveObserver(this);
++  autocomplete_controller_.reset();
++  client_ = std::move(client);
++  CreateAutocompleteController(autocomplete_stop_timer_duration_);
++  autocomplete_controller_->AddObserver(this);
++}
++#endif
++
+ void OmniboxController::SetView(OmniboxView* view) {
+   edit_model_->set_view(view);
+   if (view) {

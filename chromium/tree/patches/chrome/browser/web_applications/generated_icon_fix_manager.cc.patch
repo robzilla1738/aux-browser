@@ -1,0 +1,22 @@
+diff --git a/chrome/browser/web_applications/generated_icon_fix_manager.cc b/chrome/browser/web_applications/generated_icon_fix_manager.cc
+index c5dc059339f6067c824fb6c3fe4f3f022fb451fa..14cf4f9243b2156bb5442d2b20e838b5063ecb47 100644
+--- a/chrome/browser/web_applications/generated_icon_fix_manager.cc
++++ b/chrome/browser/web_applications/generated_icon_fix_manager.cc
+@@ -183,11 +183,15 @@ void GeneratedIconFixManager::MaybeScheduleFixAppLock(
+ 
+ GeneratedIconFixScheduleDecision GeneratedIconFixManager::MakeScheduleDecision(
+     const WebApp* app) {
+-  if (!app || !app->IsSynced()) {
++  if (!app) {
+     return GeneratedIconFixScheduleDecision::kNotSynced;
+   }
+ 
+-  if (!app->is_generated_icon()) {
++  // Aux: fix any app whose icons stand in for the site's, however it was
++  // installed. A user install whose icon downloads failed is as stuck with a
++  // placeholder as a sync install is, and nothing else refetches its icons
++  // unless the site's manifest changes.
++  if (!generated_icon_fix_util::NeedsSiteIcons(*app)) {
+     // TODO(crbug.com/40185008): Check for icon bitmaps that match the generated
+     // icon bitmap for users that were affected by crbug.com/40835055.
+     return GeneratedIconFixScheduleDecision::kNotRequired;

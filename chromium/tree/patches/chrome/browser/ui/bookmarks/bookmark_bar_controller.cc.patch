@@ -1,0 +1,115 @@
+diff --git a/chrome/browser/ui/bookmarks/bookmark_bar_controller.cc b/chrome/browser/ui/bookmarks/bookmark_bar_controller.cc
+index d92c2139732407aea2d1412d8f92a0b52eed4fa1..d3aeaadd7182b4e9c77f15a212cc1f005ae7de73 100644
+--- a/chrome/browser/ui/bookmarks/bookmark_bar_controller.cc
++++ b/chrome/browser/ui/bookmarks/bookmark_bar_controller.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/bookmarks/bookmark_bar_controller.h"
+ 
++#include "base/check_op.h"
+ #include "base/feature_list.h"
+ #include "base/types/to_address.h"
+ #include "chrome/browser/bookmarks/bookmark_bar_utils.h"
+@@ -71,6 +72,14 @@ BookmarkBarController::BookmarkBarController(BrowserWindowInterface& browser,
+       scoped_data_holder_(browser.GetUnownedUserDataHost(), *this) {
+   tab_strip_model_->AddObserver(this);
+ 
++  InitProfilePrefObservers(/*initialize_profile_prefs=*/true);
++
++  // Initialize the bookmark bar state.
++  UpdateBookmarkBarState(StateChangeReason::kInit);
++}
++
++void BookmarkBarController::InitProfilePrefObservers(
++    bool initialize_profile_prefs) {
+   // Set up preference observer for bookmark bar visibility.
+   Profile* profile = browser_->GetProfile();
+   PrefService* prefs = profile->GetPrefs();
+@@ -91,24 +100,26 @@ BookmarkBarController::BookmarkBarController(BrowserWindowInterface& browser,
+   // user choice of always showing the bookmark bar.
+   if (base::FeatureList::IsEnabled(
+           ntp_features::kNtpSimplificationBookmarkBar)) {
+-    const PrefService::Preference* state_pref =
+-        prefs->FindPreference(bookmarks::prefs::kBookmarkBarVisibilityState);
+-    const PrefService::Preference* show_pref =
+-        prefs->FindPreference(bookmarks::prefs::kShowBookmarkBar);
+-
+-    if (state_pref && state_pref->IsDefaultValue() && show_pref &&
+-        show_pref->IsUserControlled() && show_pref->GetValue()->GetBool()) {
+-      prefs->SetInteger(
+-          bookmarks::prefs::kBookmarkBarVisibilityState,
+-          static_cast<int>(bookmarks::BookmarkBarVisibilityState::kAlwaysShow));
+-    }
+-
+-    // To test the auto-hiding locally all prefs must be cleared.
+-    if (base::FeatureList::IsEnabled(
+-            ntp_features::kBookmarkBarUpdatesForTesting)) {
+-      prefs->ClearPref(bookmarks::prefs::kBookmarkBarVisibilityState);
+-      prefs->ClearPref(prefs::kBookmarkBarPreviousInitialRenderOnNtpTime);
+-      prefs->ClearPref(prefs::kBookmarkBarRenderedOnNtpCount);
++    if (initialize_profile_prefs) {
++      const PrefService::Preference* state_pref =
++          prefs->FindPreference(bookmarks::prefs::kBookmarkBarVisibilityState);
++      const PrefService::Preference* show_pref =
++          prefs->FindPreference(bookmarks::prefs::kShowBookmarkBar);
++
++      if (state_pref && state_pref->IsDefaultValue() && show_pref &&
++          show_pref->IsUserControlled() && show_pref->GetValue()->GetBool()) {
++        prefs->SetInteger(
++            bookmarks::prefs::kBookmarkBarVisibilityState,
++            static_cast<int>(bookmarks::BookmarkBarVisibilityState::kAlwaysShow));
++      }
++
++      // To test the auto-hiding locally all prefs must be cleared.
++      if (base::FeatureList::IsEnabled(
++              ntp_features::kBookmarkBarUpdatesForTesting)) {
++        prefs->ClearPref(bookmarks::prefs::kBookmarkBarVisibilityState);
++        prefs->ClearPref(prefs::kBookmarkBarPreviousInitialRenderOnNtpTime);
++        prefs->ClearPref(prefs::kBookmarkBarRenderedOnNtpCount);
++      }
+     }
+ 
+     pref_change_registrar_.Add(
+@@ -120,10 +131,20 @@ BookmarkBarController::BookmarkBarController(BrowserWindowInterface& browser,
+     // Synchronize kShowBookmarkBar with kBookmarkBarVisibilityState at startup.
+     OnBookmarkBarVisibilityStateChanged();
+   }
++}
+ 
+-  // Initialize the bookmark bar state.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void BookmarkBarController::RebindForAuxProfileSwitch() {
++  CHECK_EQ(browser_->GetType(), BrowserWindowInterface::TYPE_NORMAL);
++  CHECK(browser_->GetProfile()->IsRegularProfile());
++  CHECK_EQ(tab_strip_model_->profile(), browser_->GetProfile());
++  pref_change_registrar_.Reset();
++  InitProfilePrefObservers(/*initialize_profile_prefs=*/false);
++  // Keep the existing view delegate and force-show flags. Do not replay the
++  // constructor's pref migration/testing resets on every workspace switch.
+   UpdateBookmarkBarState(StateChangeReason::kInit);
+ }
++#endif
+ 
+ // Handles changes to `kBookmarkBarVisibilityState` when the NTP Simplification
+ // experiment is active.
+@@ -278,6 +299,12 @@ bool BookmarkBarController::ShouldShowBookmarkBar() const {
+     return false;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux keeps bookmarks in the sidebar and Bookmarks menu; do not auto-force
++  // Chromium's horizontal bookmarks strip onto New Tab (including Incognito
++  // NTP) unless the user explicitly enabled Show Bookmarks Bar above.
++  return false;
++#else
+   // Prevent the bookmark bar from showing itself when entering fullscreen if
+   // fullscreen is entered through webview (TAB). This creates a consistent
+   // experience for split view fullscreen and the rest of the UI.
+@@ -290,6 +317,7 @@ bool BookmarkBarController::ShouldShowBookmarkBar() const {
+       tabs.begin(), tabs.end(), [](const tabs::TabInterface* tab) {
+         return tab->GetContents() && IsShowingNTP(tab->GetContents());
+       });
++#endif
+ }
+ 
+ void BookmarkBarController::OnTabStripModelChanged(

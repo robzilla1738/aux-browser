@@ -1,0 +1,69 @@
+diff --git a/content/browser/renderer_host/render_frame_host_manager.cc b/content/browser/renderer_host/render_frame_host_manager.cc
+index a0e3d3cac147ac8c7dc4d2333283f7f55a3f8817..4dcbfa32b5ce6f02167f52de46f31bfe29603669 100644
+--- a/content/browser/renderer_host/render_frame_host_manager.cc
++++ b/content/browser/renderer_host/render_frame_host_manager.cc
+@@ -106,6 +106,15 @@
+ 
+ namespace content {
+ 
++void RenderFrameHostManager::Delegate::BeforeUnloadFiredForEmbeddingClose(
++    bool proceed,
++    bool* proceed_to_fire_unload,
++    base::UnguessableToken invocation,
++    content::WeakDocumentPtr original_document) {
++  *proceed_to_fire_unload = false;
++}
++
++
+ using perfetto::protos::pbzero::ChromeTrackEvent;
+ 
+ namespace {
+@@ -945,6 +954,14 @@ void RenderFrameHostManager::SetIsLoading(bool is_loading) {
+ }
+ 
+ void RenderFrameHostManager::BeforeUnloadCompleted(bool proceed) {
++  BeforeUnloadCompletedForEmbeddingClose(proceed, {}, {});
++}
++
++void RenderFrameHostManager::BeforeUnloadCompletedForEmbeddingClose(
++    bool proceed, content::WeakDocumentPtr original_document,
++    base::UnguessableToken invocation) {
++  // The typed completion still retires its original invocation when the
++  // document was replaced. The embedding delegate must refuse all effects.
+   // If beforeunload was dispatched as part of preparing this frame for
+   // attaching an inner delegate, continue attaching now.
+   if (is_attaching_inner_delegate()) {
+@@ -957,9 +974,19 @@ void RenderFrameHostManager::BeforeUnloadCompleted(bool proceed) {
+     return;
+   }
+ 
++  auto original_manager = weak_factory_.GetWeakPtr();
+   bool proceed_to_fire_unload = false;
+-  delegate_->BeforeUnloadFiredFromRenderManager(proceed,
+-                                                &proceed_to_fire_unload);
++  if (invocation.is_empty()) {
++    delegate_->BeforeUnloadFiredFromRenderManager(proceed,
++                                                 &proceed_to_fire_unload);
++  } else {
++    delegate_->BeforeUnloadFiredForEmbeddingClose(
++        proceed, &proceed_to_fire_unload, invocation, original_document);
++  }
++  if (!original_manager) return;
++  if (!invocation.is_empty() &&
++      original_document.AsRenderFrameHostIfValid() != render_frame_host_.get())
++    return;
+   if (proceed_to_fire_unload) {
+     // If we're about to close the tab and there's a speculative RFH, cancel it.
+     // Otherwise, if the navigation in the speculative RFH completes before the
+@@ -972,8 +999,9 @@ void RenderFrameHostManager::BeforeUnloadCompleted(bool proceed) {
+     // TODO(crbug.com/40252524): This is not always browser-initiated, so
+     // we should track whether the close is browser or renderer-initiated and
+     // use that here.
+-    render_frame_host_->ClosePage(
+-        RenderFrameHostImpl::ClosePageSource::kBrowser);
++    render_frame_host_->ClosePageWithEmbeddingInvocation(
++        RenderFrameHostImpl::ClosePageSource::kBrowser, base::DoNothing(),
++        invocation, original_document);
+   }
+ }
+ 

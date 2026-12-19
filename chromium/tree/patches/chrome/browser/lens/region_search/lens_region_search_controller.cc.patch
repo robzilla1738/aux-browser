@@ -1,0 +1,63 @@
+diff --git a/chrome/browser/lens/region_search/lens_region_search_controller.cc b/chrome/browser/lens/region_search/lens_region_search_controller.cc
+index 2816b9ba62c1b80671abee8ee5900a42d4662a8a..cbf02bdb5bec56f5124d25eb57169786af7d1076 100644
+--- a/chrome/browser/lens/region_search/lens_region_search_controller.cc
++++ b/chrome/browser/lens/region_search/lens_region_search_controller.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "chrome/browser/lens/region_search/lens_region_search_controller.h"
+ 
++#include <algorithm>
++
++#include "base/auto_reset.h"
++
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
+@@ -82,6 +86,15 @@ LensRegionSearchController::LensRegionSearchController(
+   weak_this_ = weak_factory_.GetWeakPtr();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool LensRegionSearchController::CanReleaseForAuxProfileSwitch() const {
++  return !in_capture_mode_ && !screenshot_flow_ && !bubble_widget_ &&
++         !aux_capture_callback_running_ &&
++         std::ranges::none_of(aux_retiring_bubbles_,
++                              [](const auto& widget) { return !!widget; });
++}
++#endif
++
+ LensRegionSearchController::~LensRegionSearchController() {
+   CloseWithReason(views::Widget::ClosedReason::kLostFocus);
+ }
+@@ -260,6 +273,9 @@ void LensRegionSearchController::StartCaptureInternal(
+ 
+ void LensRegionSearchController::OnCaptureCompleted(
+     const image_editor::ScreenshotCaptureResult& result) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  base::AutoReset<bool> callback_running(&aux_capture_callback_running_, true);
++#endif
+   if (!is_multi_capture_) {
+     // Close all open UI overlays and bubbles.
+     CloseWithReason(views::Widget::ClosedReason::kLostFocus);
+@@ -290,6 +306,9 @@ void LensRegionSearchController::OnCaptureCompleted(
+ 
+ void LensRegionSearchController::OnRegionSelectionCompleted(
+     const image_editor::RegionSelectionResult& result) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  base::AutoReset<bool> callback_running(&aux_capture_callback_running_, true);
++#endif
+   if (!is_multi_capture_) {
+     // Close all open UI overlays and bubbles.
+     CloseWithReason(views::Widget::ClosedReason::kLostFocus);
+@@ -416,6 +435,11 @@ void LensRegionSearchController::CloseWithReason(
+ 
+   in_capture_mode_ = false;
+   if (bubble_widget_) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    std::erase_if(aux_retiring_bubbles_,
++                  [](const auto& widget) { return !widget; });
++    aux_retiring_bubbles_.push_back(bubble_widget_->GetWeakPtr());
++#endif
+     std::exchange(bubble_widget_, nullptr)->CloseWithReason(reason);
+   }
+   if (screenshot_flow_) {

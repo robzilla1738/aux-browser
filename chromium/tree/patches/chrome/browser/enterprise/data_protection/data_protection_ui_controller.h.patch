@@ -1,0 +1,70 @@
+diff --git a/chrome/browser/enterprise/data_protection/data_protection_ui_controller.h b/chrome/browser/enterprise/data_protection/data_protection_ui_controller.h
+index 658f1de0fb6795ffcfaa369cf934cc712c2ca2ae..bb21c76eaa97477b24fd66c923ee650493aae814 100644
+--- a/chrome/browser/enterprise/data_protection/data_protection_ui_controller.h
++++ b/chrome/browser/enterprise/data_protection/data_protection_ui_controller.h
+@@ -8,6 +8,10 @@
+ #include <memory>
+ 
+ #include "base/callback_list.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/weak_ptr.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/memory/raw_ptr.h"
+ #include "components/enterprise/buildflags/buildflags.h"
+ #include "third_party/skia/include/core/SkColor.h"
+@@ -21,6 +25,7 @@ class ContentsContainerView;
+ class BrowserView;
+ class BrowserWindowInterface;
+ class PrefService;
++class Profile;
+ 
+ namespace enterprise_data_protection {
+ 
+@@ -36,6 +41,14 @@ class DataProtectionUIController {
+   static DataProtectionUIController* From(
+       BrowserWindowInterface* browser_window_interface);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool CanPrepareForAuxProfileSwitch(Profile* target) const;
++  void PrepareForAuxProfileSwitch(Profile* target);
++  void RebindForAuxProfileSwitch();
++  void FinishForAuxProfileSwitch();
++  void AbortAuxProfileSwitch();
++#endif
++
+   // controller tied to a `contents_container_view` that is responsible for
+   // setting and clearing watermark on the view. It is also responsible for
+   // notifying DataProtectionUIController to update screenshot policy.
+@@ -64,6 +77,7 @@ class DataProtectionUIController {
+ #endif
+ 
+    private:
++    friend class DataProtectionUIController;
+     void OnWebContentsAttached(views::WebView* web_view);
+     void OnWebContentsDetached(views::WebView* web_view);
+ 
+@@ -92,10 +106,23 @@ class DataProtectionUIController {
+ #endif
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  base::ScopedClosureRunner EnterAuxMutation();
++  void LeaveAuxMutation();
++  void ResumeAuxProfileSources();
++  bool aux_profile_switch_prepared_ = false;
++  bool aux_profile_switch_rebound_ = false;
++  int aux_mutation_depth_ = 0;
++  base::WeakPtr<Profile> aux_source_profile_;
++  base::WeakPtr<Profile> aux_target_profile_;
++#endif
+   raw_ptr<BrowserView> browser_view_;
+   std::vector<std::unique_ptr<ContentsViewDataProtectionController>>
+       contents_view_data_protection_controllers_;
+   ui::ScopedUnownedUserData<DataProtectionUIController> scoped_data_holder_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  base::WeakPtrFactory<DataProtectionUIController> aux_weak_factory_{this};
++#endif
+ };
+ 
+ }  // namespace enterprise_data_protection

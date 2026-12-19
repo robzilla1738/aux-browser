@@ -1,0 +1,86 @@
+diff --git a/content/browser/web_contents/file_chooser_impl_browsertest.cc b/content/browser/web_contents/file_chooser_impl_browsertest.cc
+index 7854d993eedd5683bde3bd09df86ce5df8adca55..abce4573587a5ce7aa4e96aa9164dda509c1efdd 100644
+--- a/content/browser/web_contents/file_chooser_impl_browsertest.cc
++++ b/content/browser/web_contents/file_chooser_impl_browsertest.cc
+@@ -6,11 +6,14 @@
+ 
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/path_service.h"
+ #include "base/run_loop.h"
++#include "base/test/run_until.h"
+ #include "base/test/test_future.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/security/cpsp/child_process_security_policy_impl.h"
++#include "content/public/browser/aux_background_file_chooser.h"
+ #include "content/public/browser/web_contents_delegate.h"
+ #include "content/public/common/content_paths.h"
+ #include "content/public/test/browser_test.h"
+@@ -77,6 +80,66 @@ class FileChooserImplBrowserTestWebContentsDelegate
+   scoped_refptr<FileSelectListener> listener_;
+ };
+ 
++IN_PROC_BROWSER_TEST_F(FileChooserImplBrowserTest,
++                       BackgroundContentsCannotOpenFileChooserUi) {
++  ASSERT_TRUE(NavigateToURL(shell(), GURL(url::kAboutBlankURL)));
++  WebContents* contents = shell()->web_contents();
++  auto delegate =
++      std::make_unique<FileChooserImplBrowserTestWebContentsDelegate>();
++  contents->SetDelegate(delegate.get());
++  contents->WasHidden();
++
++  auto* frame =
++      static_cast<RenderFrameHostImpl*>(contents->GetPrimaryMainFrame());
++  mojo::Remote<blink::mojom::FileChooser> chooser =
++      FileChooserImpl::CreateBoundForTesting(frame);
++  base::test::TestFuture<blink::mojom::FileChooserResultPtr> selection;
++  chooser->OpenFileChooser(blink::mojom::FileChooserParams::New(),
++                           selection.GetCallback());
++
++  EXPECT_FALSE(selection.Take());
++  EXPECT_FALSE(delegate->listener());
++}
++
++IN_PROC_BROWSER_TEST_F(FileChooserImplBrowserTest,
++                       AuxBackgroundChooserReportsReceiverAbandonment) {
++  ASSERT_TRUE(NavigateToURL(shell(), GURL(url::kAboutBlankURL)));
++  WebContents* contents = shell()->web_contents();
++  struct HeldChooser {
++    scoped_refptr<FileSelectListener> listener;
++    base::RepeatingCallback<bool()> request_is_live;
++  } held;
++  AuxBackgroundFileChooser::CreateForWebContents(
++      contents,
++      base::BindRepeating(
++          [](HeldChooser* chooser, RenderFrameHost*,
++             scoped_refptr<FileSelectListener>& listener,
++             const blink::mojom::FileChooserParams&,
++             base::RepeatingCallback<bool()> request_is_live) {
++            chooser->listener = std::move(listener);
++            chooser->request_is_live = std::move(request_is_live);
++            return true;
++          },
++          &held));
++  base::ScopedClosureRunner unregister(base::BindOnce(
++      [](WebContents* contents) {
++        contents->RemoveUserData(AuxBackgroundFileChooser::UserDataKey());
++      },
++      contents));
++  contents->WasHidden();
++
++  auto* frame =
++      static_cast<RenderFrameHostImpl*>(contents->GetPrimaryMainFrame());
++  auto chooser = FileChooserImpl::CreateBoundForTesting(frame);
++  chooser->OpenFileChooser(blink::mojom::FileChooserParams::New(),
++                           base::DoNothing());
++  ASSERT_TRUE(base::test::RunUntil([&] { return !!held.request_is_live; }));
++  EXPECT_TRUE(held.request_is_live.Run());
++  chooser.reset();
++  EXPECT_TRUE(base::test::RunUntil([&] { return !held.request_is_live.Run(); }));
++  held.listener->FileSelectionCanceled();
++}
++
+ // This test makes sure that if we kill the renderer after opening the file
+ // picker, then the cancelation callback is still called in order to prevent
+ // the parent renderer from thinking that the file picker is still open in the

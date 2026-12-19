@@ -1,0 +1,71 @@
+diff --git a/chrome/browser/ui/browser_init_state.cc b/chrome/browser/ui/browser_init_state.cc
+index c5a142e26606bd7d2d8f6d0497ee58f3f1ea9d55..18da8f392cab4b010900d3ada11654ca9be0be8b 100644
+--- a/chrome/browser/ui/browser_init_state.cc
++++ b/chrome/browser/ui/browser_init_state.cc
+@@ -4,11 +4,28 @@
+ 
+ #include "chrome/browser/ui/browser_init_state.h"
+ 
++#include "base/atomic_sequence_num.h"
++#include "base/check.h"
+ #include "build/build_config.h"
++#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
++#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+ #include "ui/base/unowned_user_data/unowned_user_data_host.h"
+ 
++namespace {
++uint64_t ProfileSwitchWorkspaceId(uint64_t supplied_id) {
++  if (supplied_id) {
++    return supplied_id;
++  }
++  // Each workspace gets a process-local identifier. Browser session IDs
++  // are allocated separately and cannot identify cached workspaces.
++  static base::AtomicSequenceNumberT<uint64_t> next_id;
++  return next_id.GetNext() + 1;
++}
++}  // namespace
++
+ DEFINE_USER_DATA(BrowserInitState);
+ 
+ // static
+@@ -25,6 +42,8 @@ const BrowserInitState* BrowserInitState::From(
+ BrowserInitState::BrowserInitState(BrowserWindowCreateParams params,
+                                    ui::UnownedUserDataHost& host)
+     : browser_window_create_params_(std::move(params)),
++      aux_profile_switch_workspace_id_(ProfileSwitchWorkspaceId(
++          browser_window_create_params_.aux_profile_switch_workspace_id)),
+       omit_from_session_restore_(
+           browser_window_create_params_.omit_from_session_restore),
+       should_trigger_session_restore_(
+@@ -45,3 +64,28 @@ BrowserInitState::BrowserInitState(BrowserWindowCreateParams params,
+       scoped_unowned_user_data_(host, *this) {}
+ 
+ BrowserInitState::~BrowserInitState() = default;
++
++void BrowserInitState::RebindProfileForAuxProfileSwitch(
++    Profile& profile,
++    base::PassKey<Browser>) {
++  CHECK(profile.IsRegularProfile());
++  CHECK(browser_window_create_params_.profile->IsRegularProfile());
++  browser_window_create_params_.profile = profile;
++}
++
++void BrowserInitState::KeepAuxProfileSwitchProfileAlive(Profile* profile) {
++  if (!profile) {
++    return;
++  }
++  profile = profile->GetOriginalProfile();
++  if (!profile || profile->IsOffTheRecord() || profile->GetPath().empty() ||
++      aux_profile_switch_keep_alives_.contains(profile->GetPath())) {
++    return;
++  }
++  auto keep_alive = ScopedProfileKeepAlive::TryAcquire(
++      profile, ProfileKeepAliveOrigin::kBrowserWindow);
++  if (keep_alive) {
++    aux_profile_switch_keep_alives_.emplace(profile->GetPath(),
++                                          std::move(keep_alive));
++  }
++}

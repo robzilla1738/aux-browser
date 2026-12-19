@@ -1,0 +1,543 @@
+diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
+index 070b8fd845888bf4c5069b6a7aa68aacc7bda67a..2dc44b0566d734c939f1540c91bd5d60ee324616 100644
+--- a/components/permissions/permission_request_manager.cc
++++ b/components/permissions/permission_request_manager.cc
+@@ -31,6 +31,7 @@
+ #include "components/back_forward_cache/back_forward_cache_disable.h"
+ #include "components/content_settings/browser/page_specific_content_settings.h"
+ #include "components/content_settings/core/browser/content_settings_registry.h"
++#include "components/content_settings/core/browser/host_content_settings_map.h"
+ #include "components/content_settings/core/browser/permission_settings_registry.h"
+ #include "components/content_settings/core/common/content_settings.h"
+ #include "components/content_settings/core/common/content_settings_types.h"
+@@ -50,6 +51,7 @@
+ #include "components/permissions/resolvers/permission_prompt_options.h"
+ #include "components/permissions/switches.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/back_forward_cache.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+@@ -719,7 +721,83 @@ GURL PermissionRequestManager::GetEmbeddingOrigin() const {
+       web_contents()->GetPrimaryMainFrame());
+ }
+ 
++std::vector<base::WeakPtr<PermissionRequest>> PermissionRequestManager::CurrentRequestLifetimes() const {
++  std::vector<base::WeakPtr<PermissionRequest>> lifetimes;
++  for (const auto& request : requests_) lifetimes.push_back(request->GetWeakPtr());
++  return lifetimes;
++}
++bool PermissionRequestManager::IsCurrentBatch(
++    const std::vector<base::WeakPtr<PermissionRequest>>& expected) const {
++  if (expected.empty() || expected.size() != requests_.size()) return false;
++  for (size_t i = 0; i < expected.size(); ++i)
++    if (!expected[i] || expected[i].get() != requests_[i].get()) return false;
++  return true;
++}
++bool PermissionRequestManager::IsCurrentBrowserBatch(
++    const std::vector<const PermissionRequest*>& expected) const {
++  if (ignore_callbacks_from_prompt_ || expected.empty() || expected.size() != requests_.size() || !current_request_ui_to_use_ ||
++      embedded_prompt_flow_model_ ||
++      web_contents()->HasUncommittedNavigationInPrimaryMainFrame()) return false;
++  for (size_t i = 0; i < requests_.size(); ++i) {
++    if (expected[i] != requests_[i].get() ||
++        requests_[i]->IsEmbeddedPermissionElementInitiated()) return false;
++  }
++  return true;
++}
++bool PermissionRequestManager::ResolveRequestsFromBrowser(
++    const std::vector<const PermissionRequest*>& expected_requests, bool allow,
++    base::RepeatingCallback<bool()> before_effect) {
++  if (!IsCurrentBrowserBatch(expected_requests) || !before_effect) return false;
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto lifetimes = CurrentRequestLifetimes();
++  SetCurrentRequestsInitialStatuses();
++  if (!self || !IsCurrentBatch(lifetimes) || !IsCurrentBrowserBatch(expected_requests) ||
++      current_requests_initial_statuses_.size() != lifetimes.size()) return false;
++  if (!before_effect.Run() || !self || !IsCurrentBatch(lifetimes) || !IsCurrentBrowserBatch(expected_requests)) return false;
++  bool retired = false;
++  if (allow) AcceptCurrentRequests(std::monostate(), base::BindRepeating(
++      [](base::WeakPtr<PermissionRequestManager> manager,
++         const std::vector<base::WeakPtr<PermissionRequest>>& lifetimes,
++         const std::vector<const PermissionRequest*>& expected,
++         const base::RepeatingCallback<bool()>& before_effect, bool* retired) {
++        if (*retired) return false;
++        *retired = !manager || !manager->IsCurrentBatch(lifetimes) ||
++            !manager->IsCurrentBrowserBatch(expected) || !before_effect.Run();
++        return !*retired && manager && manager->IsCurrentBatch(lifetimes) &&
++            manager->IsCurrentBrowserBatch(expected);
++      }, self, lifetimes, expected_requests, before_effect,
++      base::Unretained(&retired)));
++  else DenyCurrentRequests(std::monostate());
++  // Effects/observers may destroy the manager; do not access it again.
++  return true;
++}
++bool PermissionRequestManager::CancelRequestsFromBrowser(
++    const std::vector<const PermissionRequest*>& expected_requests) {
++  if (!IsCurrentBrowserBatch(expected_requests)) return false;
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto lifetimes = CurrentRequestLifetimes();
++  const bool previous_preempt = can_preempt_current_request_;
++  can_preempt_current_request_ = false;
++  base::ScopedClosureRunner restore_preempt(base::BindOnce(
++      [](base::WeakPtr<PermissionRequestManager> manager, bool previous) {
++        if (manager) manager->can_preempt_current_request_ = previous;
++      }, self, previous_preempt));
++  for (const auto& request : requests_) {
++    CancelRequestIncludingDuplicates(request.get());
++    if (!self || !IsCurrentBatch(lifetimes) ||
++        !IsCurrentBrowserBatch(expected_requests)) return true;
++  }
++  FinalizeCurrentRequests();
++  // Finalization may destroy this manager through request/observer callbacks.
++  return true;
++}
+ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
++  if (ignore_callbacks_from_prompt_) return;
++  DCHECK(view_);
++  AcceptCurrentRequests(prompt_options);
++}
++void PermissionRequestManager::AcceptCurrentRequests(const PromptOptions& prompt_options,
++    base::RepeatingCallback<bool()> before_grant) {
+   CHECK(requests_[0]->GetContentSettingsType() ==
+             ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
+         std::holds_alternative<std::monostate>(prompt_options))
+@@ -730,29 +808,51 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
+   if (ignore_callbacks_from_prompt_) {
+     return;
+   }
+-  DCHECK(view_);
+-  base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto expected = CurrentRequestLifetimes();
++  const bool previous_preempt = can_preempt_current_request_;
++  can_preempt_current_request_ = false;
++  base::ScopedClosureRunner restore_preempt(base::BindOnce(
++      [](base::WeakPtr<PermissionRequestManager> manager, bool previous) {
++        if (manager) manager->can_preempt_current_request_ = previous;
++      }, self, previous_preempt));
+   PermissionAction action = PermissionAction::GRANTED;
++  bool all_granted = true;
+ 
+   for (const auto& request : requests_) {
+-    StorePermissionActionForUMA(request->requesting_origin(),
+-                                request->request_type(), action);
+-    PermissionGrantedIncludingDuplicates(request.get(), prompt_options,
+-                                         /*is_one_time=*/false);
++    const GURL request_origin = request->requesting_origin();
++    const RequestType request_type = request->request_type();
++    if (!before_grant) StorePermissionActionForUMA(request_origin, request_type, action);
++    if (!self || !IsCurrentBatch(expected)) return;
++    const bool granted = PermissionGrantedIncludingDuplicates(request.get(), prompt_options,
++                                         /*is_one_time=*/false, before_grant);
++    if (!self || !IsCurrentBatch(expected)) return;
++    all_granted &= granted;
++    if (!granted) continue;
++    if (before_grant) StorePermissionActionForUMA(request_origin, request_type, action);
++    if (!self || !IsCurrentBatch(expected)) return;
+ 
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+     std::optional<ContentSettingsType> content_settings_type =
+-        RequestTypeToContentSettingsType(request->request_type());
++        RequestTypeToContentSettingsType(request_type);
+     if (content_settings_type.has_value()) {
+       PermissionUmaUtil::RecordPermissionRegrantForUnusedSites(
+-          request->requesting_origin(), content_settings_type.value(),
++          request_origin, content_settings_type.value(),
+           PermissionSourceUI::PROMPT,
+           content::GetUserBrowserContext(*web_contents()), base::Time::Now());
+     }
+ #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
++    if (!self || !IsCurrentBatch(expected)) return;
+   }
+ 
++  if (!self || !IsCurrentBatch(expected)) return;
++  if (!all_granted) {
++    // Untouched requests were cancelled, never replay a partially applied batch.
++    FinalizeCurrentRequests();
++    return;
++  }
+   NotifyRequestDecided(action);
++  if (!self || !IsCurrentBatch(expected)) return;
+   CurrentRequestsDecided(action, prompt_options);
+ }
+ 
+@@ -783,6 +883,11 @@ void PermissionRequestManager::AcceptThisTime(
+ }
+ 
+ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
++  if (ignore_callbacks_from_prompt_) return;
++  DCHECK(view_);
++  DenyCurrentRequests(prompt_options);
++}
++void PermissionRequestManager::DenyCurrentRequests(const PromptOptions& prompt_options) {
+   CHECK(requests_[0]->GetContentSettingsType() ==
+             ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
+         std::holds_alternative<std::monostate>(prompt_options))
+@@ -792,8 +897,14 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
+   if (ignore_callbacks_from_prompt_) {
+     return;
+   }
+-  DCHECK(view_);
+-  base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto expected = CurrentRequestLifetimes();
++  const bool previous_preempt = can_preempt_current_request_;
++  can_preempt_current_request_ = false;
++  base::ScopedClosureRunner restore_preempt(base::BindOnce(
++      [](base::WeakPtr<PermissionRequestManager> manager, bool previous) {
++        if (manager) manager->can_preempt_current_request_ = previous;
++      }, self, previous_preempt));
+ 
+   // Suppress any further prompts in this WebContents, from any origin, until
+   // there is a user-initiated navigation. This stops users from getting
+@@ -807,12 +918,18 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
+ 
+   PermissionAction action = PermissionAction::DENIED;
+   for (const auto& request : requests_) {
+-    StorePermissionActionForUMA(request->requesting_origin(),
+-                                request->request_type(), action);
++    const GURL request_origin = request->requesting_origin();
++    const RequestType request_type = request->request_type();
++    StorePermissionActionForUMA(request_origin,
++                                request_type, action);
++    if (!self || !IsCurrentBatch(expected)) return;
+     PermissionDeniedIncludingDuplicates(request.get());
++    if (!self || !IsCurrentBatch(expected)) return;
+   }
+ 
++  if (!self || !IsCurrentBatch(expected)) return;
+   NotifyRequestDecided(action);
++  if (!self || !IsCurrentBatch(expected)) return;
+   CurrentRequestsDecided(action, prompt_options);
+ }
+ 
+@@ -865,14 +982,22 @@ void PermissionRequestManager::Ignore(const PromptOptions& prompt_options) {
+ 
+ void PermissionRequestManager::FinalizeCurrentRequests() {
+   CHECK(IsRequestInProgress());
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto expected = CurrentRequestLifetimes();
+   std::vector<std::unique_ptr<PermissionRequest>> postponed_requests;
+   if (embedded_prompt_flow_model_) {
+     postponed_requests = embedded_prompt_flow_model_->TakePostponedRequests();
+   }
+   ResetViewStateForCurrentRequest();
++  if (!self || !IsCurrentBatch(expected)) return;
+ 
+   {
+-    base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
++    const bool previous_preempt = can_preempt_current_request_;
++    can_preempt_current_request_ = false;
++    base::ScopedClosureRunner restore_preempt(base::BindOnce(
++        [](base::WeakPtr<PermissionRequestManager> manager, bool previous) {
++          if (manager) manager->can_preempt_current_request_ = previous;
++        }, self, previous_preempt));
+ 
+     //  Erase the request from |validated_requests_| before its destruction
+     //  during requests_.clear() at the end of this function.
+@@ -880,6 +1005,7 @@ void PermissionRequestManager::FinalizeCurrentRequests() {
+       std::erase(validated_requests_, *request);
+       request_sources_map_.erase(base::raw_ref(*request));
+       FinishRequestIncludingDuplicates(request.get());
++      if (!self || !IsCurrentBatch(expected)) return;
+     }
+ 
+     // No need to execute the preignore logic as we canceling currently active
+@@ -891,6 +1017,7 @@ void PermissionRequestManager::FinalizeCurrentRequests() {
+ 
+   for (Observer& observer : observer_list_) {
+     observer.OnRequestsFinalized();
++    if (!self) return;
+   }
+ 
+   // If there are any postponed requests from an embedded permission prompt,
+@@ -901,6 +1028,7 @@ void PermissionRequestManager::FinalizeCurrentRequests() {
+                                   request->request_type(),
+                                   PermissionAction::DISMISSED);
+       FinalizeAndCancelRequest(*request);
++      if (!self) return;
+     }
+   }
+   ScheduleDequeueRequestIfNeeded();
+@@ -1454,6 +1582,8 @@ void PermissionRequestManager::CurrentRequestsDecided(
+     PermissionAction permission_action,
+     const PromptOptions& prompt_options) {
+   DCHECK(IsRequestInProgress());
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto expected = CurrentRequestLifetimes();
+   base::TimeDelta time_to_decision;
+   if (!current_request_first_display_time_.is_null() &&
+       permission_action != PermissionAction::IGNORED) {
+@@ -1498,6 +1628,7 @@ void PermissionRequestManager::CurrentRequestsDecided(
+             : std::nullopt);
+   }
+ 
++  if (!self || !IsCurrentBatch(expected)) return;
+   std::optional<QuietUiReason> quiet_ui_reason;
+   if (ShouldCurrentRequestUseQuietUI()) {
+     quiet_ui_reason = ReasonForUsingQuietUi();
+@@ -1521,41 +1652,46 @@ void PermissionRequestManager::CurrentRequestsDecided(
+         DetermineCurrentRequestUIDispositionReasonForUMA(), quiet_ui_reason,
+         time_since_shown, current_request_pepc_prompt_position_,
+         GetRequestInitialStatus(request.get()), web_contents());
++    if (!self || !IsCurrentBatch(expected)) return;
+ 
+     PermissionUmaUtil::RecordEmbargoStatus(RecordActionAndGetEmbargoStatus(
+         browser_context, request.get(), permission_action));
++    if (!self || !IsCurrentBatch(expected)) return;
+     PermissionActionsHistory* actions_history =
+         PermissionsClient::Get()->GetPermissionActionsHistory(browser_context);
+-    if (request->IsEligibleForHeuristicAutoGrant()) {
+-      if (permission_action == PermissionAction::GRANTED_ONCE) {
+-        actions_history->RecordTemporaryGrant(
+-            request->requesting_origin(), request->GetContentSettingsType());
+-      } else if (permission_action == PermissionAction::DISMISSED) {
+-        actions_history->ResetHeuristicData(request->requesting_origin(),
+-                                            request->GetContentSettingsType());
++    if (!self || !IsCurrentBatch(expected)) return;
++    if (!aux::ghost::IsGhost(web_contents())) {
++      if (request->IsEligibleForHeuristicAutoGrant()) {
++        if (permission_action == PermissionAction::GRANTED_ONCE) {
++          actions_history->RecordTemporaryGrant(
++              request->requesting_origin(), request->GetContentSettingsType());
++        } else if (permission_action == PermissionAction::DISMISSED) {
++          actions_history->ResetHeuristicData(
++              request->requesting_origin(), request->GetContentSettingsType());
++        }
++        // TODO(crbug.com/446603274): Record metrics of geolocation PEPC
++        // request.
+       }
+-      // TODO(crbug.com/446603274): Record metrics of geolocation PEPC
+-      // request.
+-    }
+ 
+-    ContentSettingsType content_settings_type =
+-        request->GetContentSettingsType();
+-    if (content_settings_type == ContentSettingsType::GEOLOCATION ||
+-        content_settings_type ==
+-            ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
+-        content_settings_type == ContentSettingsType::MEDIASTREAM_CAMERA ||
+-        content_settings_type == ContentSettingsType::MEDIASTREAM_MIC) {
+-      if (permission_action == PermissionAction::GRANTED_ONCE) {
+-        actions_history->RecordOneTimeGrant(request->requesting_origin(),
+-                                            content_settings_type);
+-      } else if (permission_action == PermissionAction::GRANTED ||
+-                 permission_action == PermissionAction::DENIED ||
+-                 permission_action == PermissionAction::DISMISSED ||
+-                 permission_action == PermissionAction::IGNORED) {
+-        actions_history->RecordOTPCountForAction(
+-            content_settings_type, permission_action,
+-            actions_history->GetOneTimeGrantCount(request->requesting_origin(),
+-                                                  content_settings_type));
++      ContentSettingsType content_settings_type =
++          request->GetContentSettingsType();
++      if (content_settings_type == ContentSettingsType::GEOLOCATION ||
++          content_settings_type ==
++              ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
++          content_settings_type == ContentSettingsType::MEDIASTREAM_CAMERA ||
++          content_settings_type == ContentSettingsType::MEDIASTREAM_MIC) {
++        if (permission_action == PermissionAction::GRANTED_ONCE) {
++          actions_history->RecordOneTimeGrant(request->requesting_origin(),
++                                              content_settings_type);
++        } else if (permission_action == PermissionAction::GRANTED ||
++                   permission_action == PermissionAction::DENIED ||
++                   permission_action == PermissionAction::DISMISSED ||
++                   permission_action == PermissionAction::IGNORED) {
++          actions_history->RecordOTPCountForAction(
++              content_settings_type, permission_action,
++              actions_history->GetOneTimeGrantCount(
++                  request->requesting_origin(), content_settings_type));
++        }
+       }
+     }
+   }
+@@ -1634,44 +1770,54 @@ PermissionRequestManager::FindDuplicateRequestList(PermissionRequest* request) {
+   return duplicate_requests_.end();
+ }
+ 
+-PermissionRequestManager::PermissionRequestList::iterator
+-PermissionRequestManager::VisitDuplicateRequests(
+-    DuplicateRequestVisitor visitor,
+-    PermissionRequest* request) {
+-  auto request_list = FindDuplicateRequestList(request);
+-  if (request_list == duplicate_requests_.end()) {
+-    return request_list;
++void PermissionRequestManager::VisitDuplicateRequests(
++    DuplicateRequestVisitor visitor, PermissionRequest* request) {
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto request_lifetime = request->GetWeakPtr();
++  auto list = FindDuplicateRequestList(request);
++  if (list == duplicate_requests_.end()) return;
++  std::vector<base::WeakPtr<PermissionRequest>> duplicates;
++  for (const auto& duplicate : *list)
++    if (duplicate) duplicates.push_back(duplicate->GetWeakPtr());
++  for (const auto& duplicate : duplicates) {
++    if (!self || !request_lifetime || !RequestExistsExactlyOnce(request, pending_permission_requests_, requests_)) return;
++    if (!duplicate) continue;
++    list = FindDuplicateRequestList(request);
++    if (list == duplicate_requests_.end()) return;
++    auto item = std::ranges::find_if(*list, [duplicate](const auto& owned) { return owned.get() == duplicate.get(); });
++    if (item != list->end()) visitor.Run(*item);
+   }
+-
+-  for (auto iter = request_list->begin(); iter != request_list->end();) {
+-    if (auto& weak_request = (*iter)) {
+-      visitor.Run(weak_request);
+-      ++iter;
+-    } else {
+-      // Remove any requests that have been destroyed.
+-      iter = request_list->erase(iter);
+-    }
+-  }
+-
+-  return request_list;
+ }
+ 
+-void PermissionRequestManager::PermissionGrantedIncludingDuplicates(
++bool PermissionRequestManager::PermissionGrantedIncludingDuplicates(
+     PermissionRequest* request,
+     const PromptOptions& prompt_options,
+-    bool is_one_time) {
+-  CHECK(RequestExistsExactlyOnce(request, pending_permission_requests_,
+-                                 requests_))
++    bool is_one_time,
++    base::RepeatingCallback<bool()> before_grant) {
++  CHECK(RequestExistsExactlyOnce(request, pending_permission_requests_, requests_))
+       << "Only requests in [pending_permission_]requests_ can have duplicates";
+-  request->PermissionGranted(prompt_options, is_one_time);
+-  VisitDuplicateRequests(
+-      base::BindRepeating(
+-          [](const PromptOptions& prompt_options, bool is_one_time,
+-             const std::unique_ptr<PermissionRequest>& request) {
+-            request->PermissionGranted(prompt_options, is_one_time);
+-          },
+-          prompt_options, is_one_time),
+-      request);
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto request_lifetime = request->GetWeakPtr();
++  bool all_granted = !before_grant || before_grant.Run();
++  if (!self || !request_lifetime || !RequestExistsExactlyOnce(request, pending_permission_requests_, requests_)) return false;
++  if (all_granted) request->PermissionGranted(prompt_options, is_one_time);
++  else request->Cancelled();
++  if (!self || !request_lifetime || !RequestExistsExactlyOnce(request, pending_permission_requests_, requests_)) return false;
++  VisitDuplicateRequests(base::BindRepeating(
++      [](base::WeakPtr<PermissionRequestManager> manager,
++         base::WeakPtr<PermissionRequest> original,
++         const PromptOptions& options, bool is_one_time,
++         const base::RepeatingCallback<bool()>& before_grant, bool* all_granted,
++         const std::unique_ptr<PermissionRequest>& duplicate) {
++        const auto lifetime = duplicate->GetWeakPtr();
++        const bool grant = !before_grant || before_grant.Run();
++        if (!manager || !lifetime || !original) return;
++        *all_granted &= grant;
++        if (grant) duplicate->PermissionGranted(options, is_one_time);
++        else duplicate->Cancelled();
++      }, self, request_lifetime, prompt_options, is_one_time, before_grant,
++      base::Unretained(&all_granted)), request);
++  return all_granted;
+ }
+ 
+ void PermissionRequestManager::PermissionDeniedIncludingDuplicates(
+@@ -1679,7 +1825,10 @@ void PermissionRequestManager::PermissionDeniedIncludingDuplicates(
+   CHECK(RequestExistsExactlyOnce(request, pending_permission_requests_,
+                                  requests_))
+       << "Only requests in [pending_permission_]requests_ can have duplicates";
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto request_lifetime = request->GetWeakPtr();
+   request->PermissionDenied();
++  if (!self || !request_lifetime || !RequestExistsExactlyOnce(request, pending_permission_requests_, requests_)) return;
+   VisitDuplicateRequests(
+       base::BindRepeating(
+           [](const std::unique_ptr<PermissionRequest>& request) {
+@@ -1694,7 +1843,10 @@ void PermissionRequestManager::CancelRequestIncludingDuplicates(
+   CHECK(RequestExistsExactlyOnce(request, pending_permission_requests_,
+                                  requests_))
+       << "Only requests in [pending_permission_]requests_ can have duplicates";
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto request_lifetime = request->GetWeakPtr();
+   request->Cancelled(is_final_decision);
++  if (!self || !request_lifetime || !RequestExistsExactlyOnce(request, pending_permission_requests_, requests_)) return;
+   VisitDuplicateRequests(
+       base::BindRepeating(
+           [](bool is_final, const std::unique_ptr<PermissionRequest>& request) {
+@@ -1822,8 +1974,10 @@ void PermissionRequestManager::NotifyPromptCreationFailedHiddenTab() {
+ 
+ void PermissionRequestManager::NotifyRequestDecided(
+     permissions::PermissionAction permission_action) {
++  const auto self = weak_factory_.GetWeakPtr();
+   for (Observer& observer : observer_list_) {
+     observer.OnRequestDecided(permission_action);
++    if (!self) return;
+   }
+ }
+ 
+@@ -2010,7 +2164,8 @@ PermissionRequestManager::RecordActionAndGetEmbargoStatus(
+     content::BrowserContext* browser_context,
+     PermissionRequest* request,
+     PermissionAction permission_action) {
+-  if (!request->uses_automatic_embargo()) {
++  if (!request->uses_automatic_embargo() ||
++      aux::ghost::IsGhost(web_contents())) {
+     return PermissionEmbargoStatus::NOT_EMBARGOED;
+   }
+ 
+@@ -2041,31 +2196,35 @@ PermissionRequestManager::RecordActionAndGetEmbargoStatus(
+ }
+ 
+ void PermissionRequestManager::SetCurrentRequestsInitialStatuses() {
+-  // This function is called whenever the view is created which can happen
+-  // multiple times for the same request (e.g. by tab switching). Only actually
+-  // compute this if |current_requests_initial_statuses_| has been cleared
+-  // before to mark a view being closed.
+-  if (!current_requests_initial_statuses_.empty()) {
+-    return;
+-  }
+-
++  if (!current_requests_initial_statuses_.empty()) return;
++  const auto self = weak_factory_.GetWeakPtr();
++  const auto lifetimes = CurrentRequestLifetimes();
++  std::vector<std::pair<PermissionRequest*, ContentSettingsType>> batch;
++  for (const auto& request : requests_)
++    batch.emplace_back(request.get(), request->GetContentSettingsType());
++  const GURL requesting = GetRequestingOrigin();
++  const GURL embedding = GetEmbeddingOrigin();
+   auto* map = PermissionsClient::Get()->GetSettingsMap(
+       content::GetUserBrowserContext(*web_contents()));
+-  for (const auto& request : requests_) {
+-    // It's possible in tests for |map| to not be initialized yet. Also there
+-    // are some permission requests (like SMART_CARD_DATA) which are not for
+-    // content settings.
+-    if (!map || !content_settings::ContentSettingsRegistry::GetInstance()->Get(
+-                    request->GetContentSettingsType())) {
+-      current_requests_initial_statuses_.emplace(request.get(),
+-                                                 CONTENT_SETTING_DEFAULT);
+-    } else {
+-      current_requests_initial_statuses_.emplace(
+-          request.get(),
+-          map->GetContentSetting(GetRequestingOrigin(), GetEmbeddingOrigin(),
+-                                 request->GetContentSettingsType()));
+-    }
+-  }
++  if (!self) return;
++  const auto map_lifetime = map ? map->GetWeakPtr() : base::WeakPtr<HostContentSettingsMap>();
++  std::map<PermissionRequest*, ContentSetting> statuses;
++  for (const auto& [request, type] : batch) {
++    if (map && !map_lifetime) return;
++    const ContentSetting setting =
++        !map || !content_settings::ContentSettingsRegistry::GetInstance()->Get(type)
++            ? CONTENT_SETTING_DEFAULT
++            : map->GetContentSetting(requesting, embedding, type);
++    if (!self) return;
++    auto* current_map = PermissionsClient::Get()->GetSettingsMap(
++        content::GetUserBrowserContext(*web_contents()));
++    if (!self || (map && !map_lifetime) || current_map != map || !IsCurrentBatch(lifetimes)) return;
++    for (size_t i = 0; i < batch.size(); ++i)
++      if (requests_[i].get() != batch[i].first) return;
++    statuses.emplace(request, setting);
++  }
++  if (!self || (map && !map_lifetime) || !IsCurrentBatch(lifetimes)) return;
++  current_requests_initial_statuses_ = std::move(statuses);
+ }
+ 
+ ContentSetting PermissionRequestManager::GetRequestInitialStatus(

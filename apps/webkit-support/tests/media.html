@@ -1,0 +1,57 @@
+<!doctype html>
+<title>Private media fixture</title>
+<script>
+  // Silent PCM, no audio output or server dependency.
+  const wav = new ArrayBuffer(44 + 8000 * 60);
+  const data = new DataView(wav);
+  const bytes = new Uint8Array(wav);
+  bytes.set(new TextEncoder().encode('RIFF    WAVEfmt '));
+  data.setUint32(4, wav.byteLength - 8, true);
+  data.setUint32(16, 16, true);
+  data.setUint16(20, 1, true);
+  data.setUint16(22, 1, true);
+  data.setUint32(24, 8000, true);
+  data.setUint32(28, 8000, true);
+  data.setUint16(32, 1, true);
+  data.setUint16(34, 8, true);
+  bytes.set(new TextEncoder().encode('data'), 36);
+  data.setUint32(40, wav.byteLength - 44, true);
+  bytes.fill(128, 44);
+  const track = new Audio(URL.createObjectURL(new Blob([bytes], {type:'audio/wav'})));
+  const session = navigator.mediaSession;
+  const called = [];
+  function song(title) {
+    session.metadata = new MediaMetadata({title, artist:'Fixture'});
+  }
+  function controls() {
+    session.setActionHandler('nexttrack', () => {
+      song('Second');
+      session.setActionHandler('nexttrack', null);
+      session.setActionHandler('previoustrack', () => song('First'));
+    });
+    session.setActionHandler('pause', () => { called.push('pause'); track.pause(); });
+    session.setActionHandler('play', () => { called.push('play'); return track.play(); });
+  }
+  function embeddedPlayer() {
+    const frame = document.createElement('iframe');
+    frame.srcdoc = `<script>
+      const session = navigator.mediaSession;
+      session.metadata = new MediaMetadata({title:'Embedded'});
+      session.setActionHandler('pause', () => session.playbackState = 'paused');
+      session.setActionHandler('play', () => session.playbackState = 'playing');
+      session.playbackState = 'playing';
+    <\/script>`;
+    document.body.append(frame);
+  }
+  song('First');
+</script>
+<button onclick="controls();track.play()">Play silent track</button>
+<button onclick="track.pause()">Pause</button>
+<output id="state"></output>
+<script>
+  for (const event of ['playing','pause','volumechange']) {
+    track.addEventListener(event, () => {
+      state.textContent = [track.paused ? 'Paused' : 'Playing', track.muted ? 'Muted' : 'Unmuted'].join(' · ');
+    });
+  }
+</script>

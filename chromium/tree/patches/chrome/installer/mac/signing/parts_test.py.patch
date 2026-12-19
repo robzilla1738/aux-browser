@@ -1,0 +1,102 @@
+diff --git a/chrome/installer/mac/signing/parts_test.py b/chrome/installer/mac/signing/parts_test.py
+index 1d238909c94fb07ccf7b37be0dbe7edfbe5f06f7..6fb8da91fc004e46de1cbeac01fc376176d77d28 100644
+--- a/chrome/installer/mac/signing/parts_test.py
++++ b/chrome/installer/mac/signing/parts_test.py
+@@ -105,6 +105,23 @@ class TestGetParts(unittest.TestCase):
+         all_parts = parts.get_parts(config)
+         self.assertNotIn('libchromecompaneros.dylib', all_parts)
+ 
++    def test_aux_runtime_has_jit_entitlement(self):
++        class AuxConfig(test_config.TestConfig):
++            @property
++            def base_bundle_id(self):
++                return 'dev.aux.browser'
++
++        self.assertNotIn('aux-runtime', parts.get_parts(test_config.TestConfig()))
++        runtime = parts.get_parts(AuxConfig())['aux-runtime']
++        self.assertEqual('App Product.app/Contents/Helpers/Aux Runtime', runtime.path)
++        self.assertEqual('aux-runtime-entitlements.plist', runtime.entitlements)
++        self.assertEqual(
++            model.CodeSignOptions.RESTRICT
++            | model.CodeSignOptions.KILL
++            | model.CodeSignOptions.HARDENED_RUNTIME,
++            runtime.options,
++        )
++
+     def test_part_options(self):
+         all_parts = parts.get_parts(test_config.TestConfig())
+         self.assertEqual(
+@@ -347,6 +364,73 @@ class TestSignChrome(unittest.TestCase):
+ 
+         self.assertEqual(0, kwargs['copy_files'].call_count)
+ 
++    @mock.patch('signing.parts._sanity_check_version_keys')
++    def test_aux_passkey_profile_copied_into_signing_work_tree(self, *args, **kwargs):
++        kwargs['run_command_all_output_async'].return_value = ('', 0, '', '')
++
++        class AuxConfig(test_config.TestConfig):
++            @property
++            def base_bundle_id(self):
++                return 'dev.aux.browser'
++
++            @property
++            def aux_passkey_profile(self):
++                return '/approved/aux-passkey.provisionprofile'
++
++        config = model.Distribution().to_config(AuxConfig())
++        asyncio.run(parts.sign_chrome(self.paths, config, sign_framework=True))
++        kwargs['copy_files'].assert_called_once_with(
++            '/approved/aux-passkey.provisionprofile',
++            '/$W/App Product.app/Contents/embedded.provisionprofile',
++        )
++
++    @mock.patch('signing.parts._sanity_check_version_keys')
++    @mock.patch('signing.parts.os.path.isdir', return_value=True)
++    def test_aux_sparkle_nested_code_signed_before_outer_app(self, *args, **kwargs):
++        kwargs['run_command_all_output_async'].return_value = ('', 0, '', '')
++
++        class AuxConfig(test_config.TestConfig):
++            @property
++            def base_bundle_id(self):
++                return 'dev.aux.browser'
++
++            @property
++            def provisioning_profile_basename(self):
++                return None
++
++        config = model.Distribution().to_config(AuxConfig())
++        asyncio.run(parts.sign_chrome(self.paths, config, sign_framework=False))
++        signed = [call.args[2].path for call in kwargs['sign_part'].call_args_list]
++        nested = [path for path in signed if 'Sparkle.framework' in path]
++        self.assertEqual([
++            'App Product.app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc',
++            'App Product.app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc',
++            'App Product.app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate',
++            'App Product.app/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app',
++            'App Product.app/Contents/Frameworks/Sparkle.framework',
++        ], nested)
++        self.assertEqual('App Product.app', signed[-1])
++
++    @mock.patch('signing.parts._sanity_check_version_keys')
++    def test_aux_runtime_signed_when_framework_reused(self, *args, **kwargs):
++        class AuxConfig(test_config.TestConfig):
++            @property
++            def base_bundle_id(self):
++                return 'dev.aux.browser'
++
++        kwargs['run_command_all_output_async'].return_value = ('', 0, '', '')
++        config = model.Distribution().to_config(AuxConfig())
++        asyncio.run(parts.sign_chrome(self.paths, config, sign_framework=False))
++        signed_paths = [call[1][2].path for call in kwargs['sign_part'].mock_calls]
++        self.assertEqual(
++            [
++                'App Product.app/Contents/Library/LaunchServices/dev.aux.browser.UpdaterPrivilegedHelper',
++                'App Product.app/Contents/Helpers/Aux Runtime',
++                'App Product.app',
++            ],
++            signed_paths,
++        )
++
+     @mock.patch('signing.parts._sanity_check_version_keys')
+     def test_sign_chrome_no_framework(self, *args, **kwargs):
+         kwargs['run_command_all_output_async'].return_value = ('', 0, '', '')

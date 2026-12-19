@@ -1,0 +1,81 @@
+diff --git a/third_party/blink/renderer/platform/widget/input/widget_input_handler_impl.cc b/third_party/blink/renderer/platform/widget/input/widget_input_handler_impl.cc
+index 1323c25a772458fc783feb874016a18a81955f33..c5c565b5c7ae86368c87849b72122e1cab938df3 100644
+--- a/third_party/blink/renderer/platform/widget/input/widget_input_handler_impl.cc
++++ b/third_party/blink/renderer/platform/widget/input/widget_input_handler_impl.cc
+@@ -22,9 +22,11 @@
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/platform/graphics/dom_node_id.h"
+ #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
++#include "third_party/blink/renderer/platform/widget/frame_widget.h"
+ #include "third_party/blink/renderer/platform/widget/input/frame_widget_input_handler_impl.h"
+ #include "third_party/blink/renderer/platform/widget/input/widget_input_handler_manager.h"
+ #include "third_party/blink/renderer/platform/widget/widget_base.h"
++#include "third_party/blink/renderer/platform/widget/widget_base_client.h"
+ 
+ namespace blink {
+ 
+@@ -94,6 +96,10 @@ void WidgetInputHandlerImpl::MouseCaptureLost() {
+   RunOnMainThread(base::BindOnce(&WidgetBase::MouseCaptureLost, widget_));
+ }
+ 
++void WidgetInputHandlerImpl::CancelMousePress() {
++  RunOnMainThread(base::BindOnce(&WidgetBase::CancelMousePress, widget_));
++}
++
+ void WidgetInputHandlerImpl::SetEditCommandsForNextKeyEvent(
+     Vector<mojom::blink::EditCommandPtr> commands) {
+   RunOnMainThread(base::BindOnce(&WidgetBase::SetEditCommandsForNextKeyEvent,
+@@ -141,6 +147,53 @@ void WidgetInputHandlerImpl::ImeSetComposition(
+       std::move(callback)));
+ }
+ 
++void WidgetInputHandlerImpl::PrepareAuxContextAction(
++    mojom::blink::AuxContextActionParamsPtr params,
++    PrepareAuxContextActionCallback callback) {
++  RunOnMainThread(base::BindOnce(
++      [](base::WeakPtr<WidgetBase> widget,
++         scoped_refptr<base::SingleThreadTaskRunner> runner,
++         mojom::blink::AuxContextActionParamsPtr value,
++         PrepareAuxContextActionCallback done) {
++        auto* frame = widget ? widget->client()->FrameWidget() : nullptr;
++        String token =
++            frame ? frame->PrepareAuxContextAction(std::move(value)) : String();
++        runner->PostTask(FROM_HERE, base::BindOnce(std::move(done), token));
++      },
++      widget_, base::SingleThreadTaskRunner::GetCurrentDefault(),
++      std::move(params), std::move(callback)));
++}
++void WidgetInputHandlerImpl::ApplyAuxContextAction(
++    const String& token,
++    const String& owner,
++    float input_scale,
++    const gfx::PointF& screen_origin,
++    ApplyAuxContextActionCallback callback) {
++  RunOnMainThread(base::BindOnce(
++      [](base::WeakPtr<WidgetBase> widget,
++         scoped_refptr<base::SingleThreadTaskRunner> runner, String token,
++         String owner, float input_scale, gfx::PointF screen_origin,
++         ApplyAuxContextActionCallback done) {
++        auto* frame = widget ? widget->client()->FrameWidget() : nullptr;
++        auto result = frame ? frame->ApplyAuxContextAction(
++                                  token, owner, input_scale, screen_origin)
++                            : mojom::blink::AuxContextActionResult::kRefused;
++        runner->PostTask(FROM_HERE, base::BindOnce(std::move(done), result));
++      },
++      widget_, base::SingleThreadTaskRunner::GetCurrentDefault(), token, owner,
++      input_scale, screen_origin, std::move(callback)));
++}
++void WidgetInputHandlerImpl::RetireAuxContextAction(const String& token,
++                                                    const String& owner) {
++  RunOnMainThread(base::BindOnce(
++      [](base::WeakPtr<WidgetBase> widget, String token, String owner) {
++        if (widget && widget->client()->FrameWidget()) {
++          widget->client()->FrameWidget()->RetireAuxContextAction(token, owner);
++        }
++      },
++      widget_, token, owner));
++}
++
+ static void ImeCommitTextOnMainThread(
+     base::WeakPtr<WidgetBase> widget,
+     scoped_refptr<base::SingleThreadTaskRunner> callback_task_runner,

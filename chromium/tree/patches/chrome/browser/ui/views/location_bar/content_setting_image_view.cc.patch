@@ -1,0 +1,92 @@
+diff --git a/chrome/browser/ui/views/location_bar/content_setting_image_view.cc b/chrome/browser/ui/views/location_bar/content_setting_image_view.cc
+index 97368f0bf936a9a54d80f126328a3752f93c2330..07f26737a9b44256126502f71dd29b8ad54cdca1 100644
+--- a/chrome/browser/ui/views/location_bar/content_setting_image_view.cc
++++ b/chrome/browser/ui/views/location_bar/content_setting_image_view.cc
+@@ -13,14 +13,17 @@
+ #include "base/metrics/user_metrics_action.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
+ #include "chrome/browser/ui/content_settings/content_setting_image_model.h"
++#include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+ #include "chrome/browser/ui/view_ids.h"
+ #include "chrome/browser/ui/views/content_setting_bubble_contents.h"
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/user_education/common/feature_promo/feature_promo_controller.h"
+ #include "content/public/browser/web_contents.h"
+@@ -130,6 +133,7 @@ ContentSettingImageView::ContentSettingImageView(
+ 
+   // The chrome refresh version of this view has a ripple effect which is
+   // configured by the background.
++  UpdateBorder();
+   UpdateBackground();
+ }
+ 
+@@ -286,6 +290,28 @@ bool ContentSettingImageView::ShouldShowLabelAfterAnimation() const {
+   return keep_label_expanded_;
+ }
+ 
++gfx::RoundedCornersF ContentSettingImageView::GetCornerRadii() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Match aux_copy_link_button_ and aux_site_button_ (6 DIP rounded square)
++  // when icon-only; keep pill corners when an explanatory label is expanded.
++  if (!ShouldShowLabel() && !PaintedOnSolidBackground()) {
++    return gfx::RoundedCornersF(6);
++  }
++#endif
++  return IconLabelBubbleView::GetCornerRadii();
++}
++
++void ContentSettingImageView::UpdateBorder() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Match PageActionView, aux_copy_link_button_, and aux_site_button_:
++  // 16 DIP icon with 4 DIP padding on all sides (24×24 DIP box).
++  SetBorder(views::CreateEmptyBorder(
++      GetLayoutInsets(LOCATION_BAR_PAGE_ACTION_ICON_PADDING)));
++#else
++  IconLabelBubbleView::UpdateBorder();
++#endif
++}
++
+ bool ContentSettingImageView::ShowBubble(const ui::Event& event) {
+   return ShowBubbleImpl();
+ }
+@@ -318,16 +344,7 @@ bool ContentSettingImageView::ShowBubbleImpl() {
+     views::Widget* bubble_widget =
+         views::BubbleDialogDelegateView::CreateBubble(bubble_view_);
+     observation_.Observe(bubble_widget);
+-
+-    // Update popup bubble's title style.
+-    if (views::BubbleFrameView* const frame_view =
+-            bubble_view_->GetBubbleFrameView()) {
+-      if (views::Label* title_label = frame_view->default_title()) {
+-        title_label->SetTextStyle(views::style::STYLE_HEADLINE_4);
+-        title_label->SetEnabledColor(kColorActivityIndicatorForeground);
+-      }
+-    }
+-
++    aux::AnimateAsPopover(*bubble_widget);
+     bubble_widget->Show();
+     delegate_->OnContentSettingImageBubbleShown(
+         content_setting_image_model_->image_type());
+@@ -397,9 +414,11 @@ void ContentSettingImageView::CollapseKeptExpandedLabel(bool animate) {
+ 
+ void ContentSettingImageView::UpdateImage() {
+   const SkColor color =
+-      icon_color_ && (!icon_color_->IsLogical() || GetColorProvider())
+-          ? icon_color_->ResolveToSkColor(GetColorProvider())
+-          : color_utils::DeriveDefaultIconColor(GetForegroundColor());
++      IconColorShouldMatchForeground()
++          ? GetForegroundColor()
++          : (icon_color_ && (!icon_color_->IsLogical() || GetColorProvider())
++                 ? icon_color_->ResolveToSkColor(GetColorProvider())
++                 : color_utils::DeriveDefaultIconColor(GetForegroundColor()));
+   gfx::Image icon = content_setting_image_model_->GetIcon(color);
+   if (!icon.IsEmpty()) {
+     SetImageModel(ui::ImageModel::FromImage(icon));

@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/speech/chrome_speech_recognition_service.cc b/chrome/browser/speech/chrome_speech_recognition_service.cc
+index ec8a3265aa7d33626a8a0b37c95b4afe3342f0cc..6aefa2225f0c0373eacc7cc9781ad2e3c70bb460 100644
+--- a/chrome/browser/speech/chrome_speech_recognition_service.cc
++++ b/chrome/browser/speech/chrome_speech_recognition_service.cc
+@@ -16,12 +16,17 @@
+ #include "base/strings/string_util.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/component_updater/soda_language_pack_component_installer.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/speech/on_device_live_caption_recognizer.h"
++#include "components/soda/soda_util.h"
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/speech/aux_apple_live_caption_recognizer.h"
++#endif
+ #include "chrome/grit/generated_resources.h"
+ #include "components/live_caption/pref_names.h"
+ #include "components/optimization_guide/core/model_execution/model_broker_client.h"
+@@ -103,6 +108,20 @@ void ChromeSpeechRecognitionService::BindRecognizer(
+     options->language = language_name;
+   }
+ 
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux captions on Apple's on-device recognizer, in this process, where SODA
++  // would run in a utility process.
++  if (speech::UsesPlatformLiveCaption() && options &&
++      !options->is_server_based) {
++    on_device_recognizers_.Add(
++        std::make_unique<AuxAppleLiveCaptionRecognizer>(std::move(client),
++                                                        std::move(options)),
++        std::move(receiver));
++    std::move(callback).Run(/*is_multichannel_supported=*/false);
++    return;
++  }
++#endif
++
+   if (base::FeatureList::IsEnabled(
+           media::kLiveCaptionSpeechRecognitionSmallExpertModel) &&
+       options &&

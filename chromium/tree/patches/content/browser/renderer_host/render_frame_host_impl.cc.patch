@@ -1,0 +1,303 @@
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 71d681df0897272027b3e152dff023b0f1f3b308..8c4761d0286396ddfbd0ab8e9949c0446a5b7cd3 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -297,6 +297,7 @@
+ #include "third_party/blink/public/common/features_generated.h"
+ #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
+ #include "third_party/blink/public/common/frame/frame_policy.h"
++#include "third_party/blink/public/common/input/native_mouse_link_capture.h"
+ #include "third_party/blink/public/common/loader/inter_process_time_ticks_converter.h"
+ #include "third_party/blink/public/common/loader/resource_type_util.h"
+ #include "third_party/blink/public/common/messaging/transferable_message.h"
+@@ -7484,6 +7485,10 @@ void RenderFrameHostImpl::ProcessBeforeUnloadCompletedFromFrame(
+ 
+   bool showed_dialog = has_shown_beforeunload_dialog_;
+ 
++  const auto embedding_close_invocation = before_unload_embedding_close_invocation_;
++  const auto embedding_close_document = before_unload_embedding_close_document_;
++  before_unload_embedding_close_invocation_ = {};
++  before_unload_embedding_close_document_ = {};
+   // Resets beforeunload waiting state.
+   is_waiting_for_beforeunload_completion_ = false;
+   has_shown_beforeunload_dialog_ = false;
+@@ -7500,7 +7505,8 @@ void RenderFrameHostImpl::ProcessBeforeUnloadCompletedFromFrame(
+       [](base::WeakPtr<RenderFrameHostImpl> self,
+          const base::TimeTicks& before_unload_end_time, bool proceed,
+          bool unload_ack_is_for_navigation, bool for_legacy,
+-         bool showed_dialog) {
++         bool showed_dialog, base::UnguessableToken embedding_close_invocation,
++         content::WeakDocumentPtr embedding_close_document) {
+         if (!self) {
+           return;
+         }
+@@ -7513,7 +7519,11 @@ void RenderFrameHostImpl::ProcessBeforeUnloadCompletedFromFrame(
+                                                    before_unload_end_time,
+                                                    for_legacy, showed_dialog);
+         } else {
+-          frame->render_manager()->BeforeUnloadCompleted(proceed);
++          if (embedding_close_invocation.is_empty())
++            frame->render_manager()->BeforeUnloadCompleted(proceed);
++          else
++            frame->render_manager()->BeforeUnloadCompletedForEmbeddingClose(
++                proceed, embedding_close_document, embedding_close_invocation);
+         }
+       },
+       // The overhead of the browser->renderer IPC may be non trivial. Account
+@@ -7523,7 +7533,8 @@ void RenderFrameHostImpl::ProcessBeforeUnloadCompletedFromFrame(
+       weak_ptr_factory_.GetWeakPtr(),
+       before_unload_end_time - browser_to_renderer_ipc_time_delta, proceed,
+       unload_ack_is_for_navigation_,
+-      execution_mode == BeforeUnloadExecutionMode::kForLegacy, showed_dialog);
++      execution_mode == BeforeUnloadExecutionMode::kForLegacy, showed_dialog,
++      embedding_close_invocation, embedding_close_document);
+ 
+   if (is_frame_being_destroyed) {
+     CHECK(proceed);
+@@ -8161,8 +8172,15 @@ bool RenderFrameHostImpl::HasStickyUserActivationForHistoryIntervention()
+ }
+ 
+ void RenderFrameHostImpl::ClosePage(
+-    ClosePageSource source,
+-    base::RepeatingClosure completion_callback) {
++    ClosePageSource source, base::RepeatingClosure completion_callback) {
++  ClosePageWithEmbeddingInvocation(source, completion_callback, {}, {});
++}
++
++void RenderFrameHostImpl::ClosePageWithEmbeddingInvocation(
++    ClosePageSource source, base::RepeatingClosure completion_callback,
++    base::UnguessableToken invocation, content::WeakDocumentPtr original_document) {
++  if (!invocation.is_empty() &&
++      original_document.AsRenderFrameHostIfValid() != this) return;
+   // This path is taken when tab/window close is initiated by either the
+   // browser process or via a window.close() call through a proxy. In both
+   // cases, we need to tell the main frame's renderer process to run unload
+@@ -8198,24 +8216,32 @@ void RenderFrameHostImpl::ClosePage(
+ 
+   if (IsRenderFrameLive() && !IsPageReadyToBeClosed()) {
+     close_timeout_ = std::make_unique<input::TimeoutMonitor>(
+-        base::BindRepeating(&RenderFrameHostImpl::ClosePageTimeout,
++        base::BindRepeating(&RenderFrameHostImpl::ClosePageTimeoutWithEmbeddingInvocation,
+                             weak_ptr_factory_.GetWeakPtr(), source,
+-                            completion_callback),
++                            completion_callback, invocation, original_document),
+         GetUIThreadTaskRunner({BrowserTaskType::kUserInput}));
+     close_timeout_->Start(kUnloadTimeout);
+     GetAssociatedLocalMainFrame()->ClosePage(base::BindOnce(
+-        &RenderFrameHostImpl::ClosePageIgnoringUnloadEvents,
+-        weak_ptr_factory_.GetWeakPtr(), source, completion_callback));
++        &RenderFrameHostImpl::ClosePageIgnoringUnloadEventsWithEmbeddingInvocation,
++        weak_ptr_factory_.GetWeakPtr(), source, completion_callback,
++        invocation, original_document));
+   } else {
+     // This RenderFrameHost doesn't have a live renderer (or has already run
+     // unload handlers), so just skip the close event and close the page.
+-    ClosePageIgnoringUnloadEvents(source, completion_callback);
++    ClosePageIgnoringUnloadEventsWithEmbeddingInvocation(source, completion_callback, invocation, original_document);
+   }
+ }
+ 
+ void RenderFrameHostImpl::ClosePageIgnoringUnloadEvents(
+-    ClosePageSource source,
+-    base::RepeatingClosure completion_callback) {
++    ClosePageSource source, base::RepeatingClosure completion_callback) {
++  ClosePageIgnoringUnloadEventsWithEmbeddingInvocation(source, completion_callback, {}, {});
++}
++
++void RenderFrameHostImpl::ClosePageIgnoringUnloadEventsWithEmbeddingInvocation(
++    ClosePageSource source, base::RepeatingClosure completion_callback,
++    base::UnguessableToken invocation, content::WeakDocumentPtr original_document) {
++  if (!invocation.is_empty() &&
++      original_document.AsRenderFrameHostIfValid() != this) return;
+   if (close_timeout_) {
+     close_timeout_->Stop();
+     close_timeout_.reset();
+@@ -8251,7 +8277,8 @@ void RenderFrameHostImpl::ClosePageIgnoringUnloadEvents(
+     return;
+   }
+ 
+-  delegate_->Close(this);
++  if (invocation.is_empty()) delegate_->Close(this);
++  else delegate_->CloseWithEmbeddingInvocation(this, invocation, original_document);
+ }
+ 
+ bool RenderFrameHostImpl::IsPageReadyToBeClosed() {
+@@ -8267,13 +8294,20 @@ bool RenderFrameHostImpl::IsPageReadyToBeClosed() {
+ }
+ 
+ void RenderFrameHostImpl::ClosePageTimeout(
+-    ClosePageSource source,
+-    base::RepeatingClosure completion_callback) {
++    ClosePageSource source, base::RepeatingClosure completion_callback) {
++  ClosePageTimeoutWithEmbeddingInvocation(source, completion_callback, {}, {});
++}
++
++void RenderFrameHostImpl::ClosePageTimeoutWithEmbeddingInvocation(
++    ClosePageSource source, base::RepeatingClosure completion_callback,
++    base::UnguessableToken invocation, content::WeakDocumentPtr original_document) {
++  if (!invocation.is_empty() &&
++      original_document.AsRenderFrameHostIfValid() != this) return;
+   if (source == ClosePageSource::kRenderer &&
+       delegate_->ShouldIgnoreUnresponsiveRenderer()) {
+     return;
+   }
+-  ClosePageIgnoringUnloadEvents(source, completion_callback);
++  ClosePageIgnoringUnloadEventsWithEmbeddingInvocation(source, completion_callback, invocation, original_document);
+ }
+ 
+ void RenderFrameHostImpl::SetWindowRect(const gfx::Rect& bounds,
+@@ -9395,6 +9429,13 @@ void RenderFrameHostImpl::DidChangeLoadProgress(double load_progress) {
+   delegate_->DidChangeLoadProgressForMainFrame(this);
+ }
+ 
++void RenderFrameHostImpl::DidCompleteAuxInputNavigation(
++    const base::UnguessableToken& token, const blink::DocumentToken& source_document,
++    bool navigation_requested) {
++  if (!GetParent() && !token.is_empty())
++    delegate_->DidCompleteAuxInputNavigation(this, token, source_document, navigation_requested);
++}
++
+ void RenderFrameHostImpl::DidFinishLoad(const GURL& validated_url) {
+   // In case of prerendering, we dispatch DidFinishLoad on activation. This is
+   // done to avoid notifying observers about a load event triggered from a
+@@ -9943,10 +9984,14 @@ void RenderFrameHostImpl::EnterFullscreen(
+         blink::mojom::UserActivationUpdateType::kConsumeTransientActivation,
+         blink::mojom::UserActivationNotificationType::kNone);
+     const bool consumed_token = fullscreen_request_token_.ConsumeIfActive();
++    // Aux: an embedder may allow an unfocused contents (an agent surface,
++    // whose fullscreen stays inside it) to go fullscreen.
+     const bool missing_focus =
+         base::FeatureList::IsEnabled(
+             blink::features::kSuppressFullscreenFromUnfocusedView) &&
+-        !GetView()->HasFocus();
++        !GetView()->HasFocus() &&
++        !GetContentClient()->browser()->IsFullscreenAllowedForUnfocusedWebContents(
++            WebContents::FromRenderFrameHost(this));
+     if ((!consumed_activation || missing_focus) && !consumed_token) {
+       DLOG(ERROR) << "Cannot enter fullscreen without a transient activation, "
+                   << "orientation change, XR overlay, or delegated capability.";
+@@ -11104,6 +11149,80 @@ void RenderFrameHostImpl::CreateNewWindow(
+     return;
+   }
+ 
++  if (params->native_mouse_down_link) {
++    const auto& link = *params->native_mouse_down_link;
++    // The main thread is still inside this MouseDown: CreateNewWindow is sync.
++    // Browser validates pending input ownership; a page cannot mint its nonce.
++    GetRenderWidgetHost()->AcceptNativeMouseDownLink(
++        this, blink::NativeMouseLinkObservation(link.nonce, link.document,
++                                                link.href));
++  }
++  const auto original_document = GetWeakDocumentPtr();
++  const GURL target_url = params->target_url;
++  const auto disposition = params->disposition;
++  const bool opener_suppressed = params->opener_suppressed;
++  GetContentClient()->browser()->ReviewNativePopupCreation(
++      this, target_url, disposition, effective_transient_activation_state,
++      opener_suppressed,
++      base::BindOnce(
++          &RenderFrameHostImpl::CreateNewWindowAfterNativePopupReview,
++          GetWeakPtr(), original_document, std::move(params),
++          std::move(cloned_namespace), std::move(callback),
++          effective_transient_activation_state, no_javascript_access));
++}
++
++void RenderFrameHostImpl::CreateNewWindowAfterNativePopupReview(
++    WeakDocumentPtr original_document,
++    mojom::CreateNewWindowParamsPtr params,
++    scoped_refptr<SessionStorageNamespaceHandleImpl> cloned_namespace,
++    CreateNewWindowCallback callback,
++    bool original_effective_activation,
++    bool original_no_javascript_access,
++    bool approved) {
++  CHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (!approved || original_document.AsRenderFrameHostIfValid() != this ||
++      !IsActive() || !is_render_frame_created()) {
++    std::move(callback).Run(mojom::CreateNewWindowStatus::kBlocked, nullptr);
++    return;
++  }
++  bool effective_transient_activation_state = original_effective_activation;
++  const bool current_activation =
++      HasTransientUserActivation() ||
++      (transient_allow_popup_.IsActive() &&
++       params->disposition == WindowOpenDisposition::kNewPopup) ||
++      (params->allow_popup &&
++       GetContentClient()->browser()->IsPopupBypassAllowed(this));
++  if (original_effective_activation && !current_activation) {
++    std::move(callback).Run(mojom::CreateNewWindowStatus::kBlocked, nullptr);
++    return;
++  }
++  bool no_javascript_access = false;
++  const bool can_create_window = GetContentClient()->browser()->CanCreateWindow(
++      this, GetLastCommittedURL(),
++      GetOutermostMainFrame()->GetLastCommittedURL(), last_committed_origin_,
++      params->window_container_type, params->target_url,
++      params->referrer.To<Referrer>(), params->frame_name, params->disposition,
++      *params->features, effective_transient_activation_state,
++      params->opener_suppressed, &no_javascript_access);
++  if (!can_create_window ||
++      original_document.AsRenderFrameHostIfValid() != this || !IsActive() ||
++      !is_render_frame_created()) {
++    std::move(callback).Run(mojom::CreateNewWindowStatus::kBlocked, nullptr);
++    return;
++  }
++
++  no_javascript_access = no_javascript_access || original_no_javascript_access;
++
++  if (params->disposition == WindowOpenDisposition::kNewPictureInPicture) {
++    const auto picture_in_picture_document = GetWeakDocumentPtr();
++    GetContentClient()->browser()->OnNativeManualDocumentPictureInPicture(*this);
++    if (picture_in_picture_document.AsRenderFrameHostIfValid() != this ||
++        !IsActive() || !is_render_frame_created()) {
++      std::move(callback).Run(mojom::CreateNewWindowStatus::kBlocked, nullptr);
++      return;
++    }
++  }
++
+   // Otherwise, consume user activation before we proceed. In particular, it is
+   // important to do this before we return from the |opener_suppressed| case
+   // below.
+@@ -11135,7 +11254,9 @@ void RenderFrameHostImpl::CreateNewWindow(
+   // checks that can refuse the window.
+   if (!cloned_namespace) {
+     cloned_namespace = SessionStorageNamespaceHandleImpl::Create(
+-        dom_storage_context, params->session_storage_namespace_id);
++        static_cast<DOMStorageContextWrapper*>(
++            GetStoragePartition()->GetDOMStorageContext()),
++        params->session_storage_namespace_id);
+   }
+ 
+   if (IsCredentialless() || IsNestedWithinFencedFrame() ||
+@@ -12628,6 +12749,16 @@ void RenderFrameHostImpl::Stop() {
+   GetAssociatedLocalFrame()->StopLoading();
+ }
+ 
++bool RenderFrameHostImpl::DispatchBeforeUnloadForEmbeddingClose(
++    base::UnguessableToken invocation) {
++  if (invocation.is_empty() || !IsActive() || !IsOutermostMainFrame() ||
++      is_waiting_for_beforeunload_completion_) return false;
++  before_unload_embedding_close_invocation_ = invocation;
++  before_unload_embedding_close_document_ = GetWeakDocumentPtr();
++  DispatchBeforeUnload(BeforeUnloadType::TAB_CLOSE, false);
++  return true;
++}
++
+ void RenderFrameHostImpl::DispatchBeforeUnload(BeforeUnloadType type,
+                                                bool is_reload) {
+   TRACE_EVENT("navigation", "RenderFrameHostImpl::DispatchBeforeUnload",
+@@ -12670,9 +12801,12 @@ void RenderFrameHostImpl::DispatchBeforeUnload(BeforeUnloadType type,
+     // Dispatch the ACK to prevent re-entrancy.
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE,
+-        base::BindOnce(&RenderFrameHostManager::BeforeUnloadCompleted,
+-                       owner_->GetRenderFrameHostManager().GetWeakPtr(),
+-                       /*proceed=*/true));
++        base::BindOnce(&RenderFrameHostManager::BeforeUnloadCompletedForEmbeddingClose,
++                       owner_->GetRenderFrameHostManager().GetWeakPtr(), true,
++                       before_unload_embedding_close_document_,
++                       before_unload_embedding_close_invocation_));
++    before_unload_embedding_close_document_ = {};
++    before_unload_embedding_close_invocation_ = {};
+     return;
+   }
+ 

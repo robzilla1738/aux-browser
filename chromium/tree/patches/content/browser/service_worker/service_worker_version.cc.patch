@@ -1,0 +1,113 @@
+diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
+index 9baaa2d84bf776fe9853d0bba19d4535628a9c9e..ebc2fbd64b5280d37c5a60148eb7caa6333a0c63 100644
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "content/browser/service_worker/service_worker_version.h"
++#include "content/browser/service_worker/aux_service_worker_migration.h"
+ 
+ #include <stddef.h>
+ 
+@@ -588,6 +589,12 @@ void ServiceWorkerVersion::StartWorker(ServiceWorkerMetrics::EventType purpose,
+                       ServiceWorkerMetrics::EventTypeToString(purpose));
+ 
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  callback = aux_migration::TrackServiceWorkerStartCallback(std::move(callback));
++  if (!aux_migration::ServiceWorkerStartsAllowedForMigration()) {
++    RunSoon(base::BindOnce(std::move(callback),
++                          blink::ServiceWorkerStatusCode::kErrorAbort));
++    return;
++  }
+   const bool is_browser_startup_complete =
+       GetContentClient()->browser()->IsBrowserStartupComplete();
+   if (!context_) {
+@@ -1042,6 +1049,12 @@ ServiceWorkerVersion::CreatePushEventCallback(int request_id) {
+ void ServiceWorkerVersion::RunAfterStartWorker(
+     ServiceWorkerMetrics::EventType purpose,
+     StatusCallback callback) {
++  callback = aux_migration::TrackServiceWorkerStartCallback(std::move(callback));
++  if (!aux_migration::ServiceWorkerStartsAllowedForMigration()) {
++    RunSoon(base::BindOnce(std::move(callback),
++                          blink::ServiceWorkerStatusCode::kErrorAbort));
++    return;
++  }
+   ServiceWorkerMetrics::RecordRunAfterStartWorkerStatus(running_status(),
+                                                         purpose);
+   if (running_status() == blink::EmbeddedWorkerStatus::kRunning) {
+@@ -1748,11 +1761,13 @@ void ServiceWorkerVersion::OnStopping() {
+ 
+ void ServiceWorkerVersion::OnStopped(blink::EmbeddedWorkerStatus old_status) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  aux_migration::ObserveServiceWorkerStopped();
+   OnStoppedInternal(old_status);
+ }
+ 
+ void ServiceWorkerVersion::OnDetached(blink::EmbeddedWorkerStatus old_status) {
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  aux_migration::ObserveServiceWorkerDetached();
+   OnStoppedInternal(old_status);
+ }
+ 
+@@ -2670,6 +2685,11 @@ void ServiceWorkerVersion::DidEnsureLiveRegistrationForStartWorker(
+     StatusCallback callback,
+     blink::ServiceWorkerStatusCode status,
+     scoped_refptr<ServiceWorkerRegistration> registration) {
++  if (!aux_migration::ServiceWorkerStartsAllowedForMigration()) {
++    RunSoon(base::BindOnce(std::move(callback),
++                          blink::ServiceWorkerStatusCode::kErrorAbort));
++    return;
++  }
+   scoped_refptr<ServiceWorkerRegistration> protect = registration;
+   if (status == blink::ServiceWorkerStatusCode::kErrorNotFound) {
+     // When the registration has already been deleted from the storage but its
+@@ -2771,6 +2791,11 @@ void ServiceWorkerVersion::StartWorkerAfterNetworkRestrictions(
+               "Script", script_url_.spec(), "Purpose",
+               ServiceWorkerMetrics::EventTypeToString(purpose));
+ 
++          if (!aux_migration::ServiceWorkerStartsAllowedForMigration()) {
++            RunSoon(base::BindOnce(std::move(callback),
++                                  blink::ServiceWorkerStatusCode::kErrorAbort));
++            return;
++          }
+           embedded_worker_->ResumeInitializingGlobalScope();
+ 
+           start_callbacks_.push_back(base::BindOnce(
+@@ -2856,6 +2881,10 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+   DCHECK_EQ(blink::EmbeddedWorkerStatus::kStopped, running_status());
+   DCHECK(inflight_requests_.IsEmpty());
+   DCHECK(request_timeouts_.empty());
++  if (!aux_migration::ServiceWorkerStartsAllowedForMigration()) {
++    FinishStartWorker(blink::ServiceWorkerStatusCode::kErrorAbort);
++    return;  // The failure callback may delete this version.
++  }
+ 
+   // Don't try to start a new worker thread if the `context_` has been
+   // destroyed.  This can happen during browser shutdown or if corruption
+@@ -3032,6 +3061,7 @@ void ServiceWorkerVersion::OnTimeoutTimer() {
+     ReportError(blink::ServiceWorkerStatusCode::kErrorTimeout,
+                 "DETACH_STALLED_IN_STOPPING");
+ 
++    aux_migration::ObserveServiceWorkerDetached();
+     embedded_worker_->RemoveObserver(this);
+     embedded_worker_->Detach();
+     embedded_worker_ = std::make_unique<EmbeddedWorkerInstance>(this);
+@@ -3337,6 +3367,7 @@ void ServiceWorkerVersion::FoundRegistrationForUpdate(
+ void ServiceWorkerVersion::OnStoppedInternal(
+     blink::EmbeddedWorkerStatus old_status) {
+   TRACE_EVENT0("ServiceWorker", "ServiceWorkerVersion::OnStoppedInternal");
++  aux_migration::ScopedServiceWorkerStopCleanup aux_cleanup;
+   DCHECK_EQ(blink::EmbeddedWorkerStatus::kStopped, running_status());
+   scoped_refptr<ServiceWorkerVersion> protect;
+   if (!in_dtor_) {
+@@ -3346,7 +3377,8 @@ void ServiceWorkerVersion::OnStoppedInternal(
+   // |start_callbacks_| can be non-empty if the worker was stopped while
+   // starting, or if a start worker request arrived while the worker was
+   // stopping. The worker must be restarted to fulfill the request.
+-  bool should_restart = !start_callbacks_.empty();
++  bool should_restart = !start_callbacks_.empty() &&
++      aux_migration::ServiceWorkerStartsAllowedForMigration();
+   bool is_restart_disallowed = false;
+   if (is_redundant() || in_dtor_) {
+     // This worker will be destroyed soon.

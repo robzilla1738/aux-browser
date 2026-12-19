@@ -1,0 +1,65 @@
+diff --git a/chrome/browser/ui/extensions/extension_side_panel_coordinator_views.cc b/chrome/browser/ui/extensions/extension_side_panel_coordinator_views.cc
+index 64335026598620f816f41d2f7513cbe630f69e07..5ca9ebbcdcfe6333767e6c1d13dae7677e03941c 100644
+--- a/chrome/browser/ui/extensions/extension_side_panel_coordinator_views.cc
++++ b/chrome/browser/ui/extensions/extension_side_panel_coordinator_views.cc
+@@ -23,10 +23,19 @@
+ #include "chrome/browser/ui/views/side_panel/extensions/extension_side_panel_action_item_util.h"
+ #include "extensions/browser/extension_icon_image.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/common/extension.h"
+ #include "ui/actions/actions.h"
+ #include "ui/views/controls/webview/webview.h"
+ #include "ui/views/view.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "chrome/browser/ui/extensions/extension_side_panel_manager.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/web_contents.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/views/controls/webview/web_contents_set_background_color.h"
++#endif
+ 
+ namespace extensions {
+ 
+@@ -43,9 +52,38 @@ class ExtensionSidePanelCoordinatorViews
+ 
+   // ExtensionSidePanelCoordinator::Delegate:
+   std::unique_ptr<ExtensionViewHost> CreateHost(const GURL& url) override {
+-    return ExtensionViewHostFactory::CreateSidePanelHost(
++    content::SessionStorageNamespaceHandleMap session_storage;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (auto* browser = coordinator_->browser()) {
++      if (auto* manager = ExtensionSidePanelManager::From(browser))
++        session_storage = manager->TakeAuxAgentSessionStorage(
++            *coordinator_->extension(), url);
++    }
++#endif
++    auto host = ExtensionViewHostFactory::CreateSidePanelHost(
+         *coordinator_->extension(), url, coordinator_->browser(),
+-        coordinator_->tab_interface());
++        coordinator_->tab_interface(), session_storage);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (host && extensions::util::IsTrustedAuxAgentExtension(coordinator_->extension())) {
++      // Keep the host and renderer transparent, as in the Agent popup.
++      // The panel paints its own background.
++      auto* contents = host->host_contents();
++      using Background = views::WebContentsSetBackgroundColor;
++      if (const auto* existing = Background::FromWebContents(contents);
++          existing && existing->color() != SK_ColorTRANSPARENT) {
++        contents->RemoveUserData(Background::UserDataKey());
++      }
++      Background::CreateForWebContentsWithColor(contents, SK_ColorTRANSPARENT);
++      contents->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
++      // Its header drags the window (app-region: drag), as the chrome around it does.
++      contents->SetSupportsDraggableRegions(true);
++      if (auto* view = contents->GetRenderWidgetHostView()) {
++        view->SetBackgroundColor(SK_ColorTRANSPARENT);
++        view->SetBackgroundColorOverride(SK_ColorTRANSPARENT);
++      }
++    }
++#endif
++    return host;
+   }
+ 
+   SidePanelNativeView CreateView(SidePanelEntryScope& scope) override {

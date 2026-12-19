@@ -1,0 +1,59 @@
+diff --git a/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.cc b/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.cc
+index 3cb3fd9ef7b733ec8c8e3b21be8ea634ff57dad5..5fd892dc04af90a3c518661e673b4985966d19ba 100644
+--- a/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.cc
++++ b/chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/side_panel/history_clusters/history_clusters_side_panel_coordinator.h"
++#include "base/check_op.h"
++#include "chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.h"
+ 
+ #include "base/check_deref.h"
+ #include "base/functional/callback.h"
+@@ -173,3 +175,45 @@ GURL HistoryClustersSidePanelCoordinator::GetOpenInNewTabURL() const {
+   return query.empty() ? GURL(history_clusters::GetChromeUIHistoryClustersURL())
+                        : history_clusters::GetFullJourneysUrlForQuery(query);
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void HistoryClustersSidePanelCoordinator::PrepareForAuxProfileSwitch() {
++  CHECK(!aux_profile_switch_paused_);
++  auto* browser = &browser_.get();
++  CHECK_EQ(From(browser), this);
++  auto* registry = SidePanelRegistry::From(browser);
++  CHECK(registry);
++  aux_profile_switch_paused_ = true;
++  pref_change_registrar_.Reset();
++  const SidePanelEntry::Key key(SidePanelEntry::Id::kHistoryClusters);
++  aux_profile_switch_had_entry_ = registry->GetEntryForKey(key) != nullptr;
++  // Real deregistration retires this entry's actual active/cached WebContents
++  // and the old profile captured by its view-creation callback.
++  registry->Deregister(key);
++  history_clusters_ui_.reset();
++  initial_query_.clear();
++}
++
++void HistoryClustersSidePanelCoordinator::RebindForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_paused_);
++  auto* browser = &browser_.get();
++  CHECK_EQ(From(browser), this);
++  CHECK(browser->GetProfile()->IsRegularProfile());
++  auto* registry = SidePanelRegistry::From(browser);
++  CHECK(registry);
++  profile_ = *browser->GetProfile();
++  pref_change_registrar_.Init(browser->GetProfile()->GetPrefs());
++  pref_change_registrar_.Add(
++      history_clusters::prefs::kVisible,
++      base::BindRepeating(&HistoryClustersSidePanelCoordinator::OnHistoryClustersPreferenceChanged,
++                          base::Unretained(this)));
++  aux_profile_switch_paused_ = false;
++  if (IsSupported(browser->GetProfile()) &&
++      !HistorySidePanelCoordinator::IsSupported()) {
++    // Register the unchanged actual lazy view callback. Never open/navigate
++    // a target panel or preserve an old-profile WebContents as its content.
++    registry->Register(CreateEntry());
++  }
++  aux_profile_switch_had_entry_ = false;
++}
++#endif

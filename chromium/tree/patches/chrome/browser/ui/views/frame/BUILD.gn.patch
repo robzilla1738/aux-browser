@@ -1,0 +1,657 @@
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd2f9189ba 100644
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -6,6 +6,8 @@ import("//build/config/features.gni")
+ import("//build/config/ozone.gni")
+ import("//build/config/ui.gni")
+ import("//extensions/buildflags/buildflags.gni")
++import("//chrome/browser/buildflags.gni")
++import("//testing/test.gni")
+ 
+ assert(!is_android)
+ 
+@@ -15,6 +17,390 @@ source_set("safe_invoke") {
+   public_deps = [ "//base" ]
+ }
+ 
++# Aux: which closed New Tab row leaves the list (none while quitting).
++source_set("aux_closed_new_tab_archive") {
++  sources = [
++    "aux_closed_new_tab_archive.cc",
++    "aux_closed_new_tab_archive.h",
++  ]
++  public_deps = [ "//base" ]
++}
++
++executable("aux_closed_new_tab_archive_test") {
++  testonly = true
++  sources = [ "aux_closed_new_tab_archive_unittest.cc" ]
++  deps = [
++    ":aux_closed_new_tab_archive",
++    "//base/test:run_all_unittests",
++    "//testing/gtest",
++  ]
++}
++
++# Aux: what a daemon tRPC reply holds, or why it holds nothing.
++source_set("aux_daemon_rpc_reply") {
++  sources = [
++    "aux_daemon_rpc_reply.cc",
++    "aux_daemon_rpc_reply.h",
++  ]
++  public_deps = [ "//base" ]
++}
++
++executable("aux_daemon_rpc_reply_test") {
++  testonly = true
++  sources = [ "aux_daemon_rpc_reply_unittest.cc" ]
++  deps = [
++    ":aux_daemon_rpc_reply",
++    "//base/test:run_all_unittests",
++    "//testing/gtest",
++  ]
++}
++
++# Aux: the chats feeds (the Space's Chats section, the Library and the Mac
++# menu bar item) and the Library's grouping by Project.
++source_set("aux_chats_model") {
++  sources = [
++    "aux_chats_model.cc",
++    "aux_chats_model.h",
++    "aux_library_model.cc",
++    "aux_library_model.h",
++    "aux_menu_bar_model.cc",
++    "aux_menu_bar_model.h",
++  ]
++  public_deps = [ "//base" ]
++  deps = [ "//base:i18n" ]
++}
++
++# Aux: a session file another coding tool wrote, told from its first records,
++# and the one-time tokens a web page's dropped ones wait under for the Chats
++# page (aux_dropped_session.cc, auxBrowserPreferences.takeDroppedSessions).
++source_set("aux_session_file") {
++  sources = [
++    "aux_dropped_session_store.cc",
++    "aux_dropped_session_store.h",
++    "aux_session_file.cc",
++    "aux_session_file.h",
++  ]
++  public_deps = [ "//base" ]
++}
++
++# Aux: the name a page gets as an app of its own (aux_app_install.cc).
++source_set("aux_app_name") {
++  sources = [
++    "aux_app_name.cc",
++    "aux_app_name.h",
++  ]
++  public_deps = [ "//base" ]
++  deps = [ "//base:i18n" ]
++}
++
++# Aux: Super Copy, a page's address without its tracking parameters.
++source_set("aux_clean_link") {
++  sources = [
++    "aux_clean_link.cc",
++    "aux_clean_link.h",
++  ]
++  public_deps = [ "//url" ]
++  deps = [ "//base" ]
++}
++
++# Aux: how a screenshot is framed (padding, corners, background, shadow) and
++# its defaults in Local State (aux_capture_card.cc, Settings › General).
++source_set("aux_capture_style") {
++  sources = [
++    "aux_capture_style.cc",
++    "aux_capture_style.h",
++  ]
++  public_deps = [
++    "//base",
++    "//skia",
++    "//ui/gfx/geometry",
++  ]
++  deps = [
++    "//components/prefs",
++    "//ui/gfx",
++  ]
++}
++
++executable("aux_capture_style_test") {
++  testonly = true
++  sources = [ "aux_capture_style_unittest.cc" ]
++  deps = [
++    ":aux_capture_style",
++    "//chrome/browser/extensions/api/aux_mini_popup:selection_geometry_tests",
++    "//base/test:run_all_unittests",
++    "//components/prefs:test_support",
++    "//testing/gtest",
++    "//ui/gfx:test_support",
++  ]
++}
++
++# Aux: a download's Quick Look picture, kept on the download itself, so it
++# goes with the download or its profile and never shows for another file
++# saved at the same path (aux_downloads_shelf.cc, aux_recent_files_service.cc).
++source_set("aux_download_picture") {
++  sources = [
++    "aux_download_picture.cc",
++    "aux_download_picture.h",
++    "aux_downloads_shelf_model.cc",
++    "aux_downloads_shelf_model.h",
++  ]
++  public_deps = [
++    "//base",
++    "//components/download/public/common:public",
++    "//ui/gfx",
++  ]
++  deps = [ "//url" ]
++}
++
++executable("aux_download_picture_test") {
++  testonly = true
++  sources = [
++    "aux_download_picture_unittest.cc",
++    "aux_downloads_shelf_model_unittest.cc",
++  ]
++  deps = [
++    ":aux_download_picture",
++    "//base/test:run_all_unittests",
++    "//components/download/public/common:public",
++    "//components/download/public/common:test_support",
++    "//skia",
++    "//testing/gmock",
++    "//testing/gtest",
++    "//url",
++  ]
++}
++
++# Aux: Smart Copy's formats: a selection as a quote with its link, a table as
++# Markdown, CSV or JSON, code without prompts (aux_smart_copy.h uses them).
++source_set("aux_smart_copy_format") {
++  sources = [
++    "aux_smart_copy_format.cc",
++    "aux_smart_copy_format.h",
++  ]
++  public_deps = [ "//url" ]
++  deps = [ "//base" ]
++}
++
++# Aux: the Library swipe's position and spring (SM-43), Peek's flight on the
++# same spring, and the window a Space chosen in Little Aux opens in.
++executable("aux_library_swipe_test") {
++  testonly = true
++  sources = [
++    "//chrome/browser/ui/aux_preview/aux_peek_motion.cc",
++    "//chrome/browser/ui/aux_preview/aux_peek_motion.h",
++    "//chrome/browser/ui/aux_preview/aux_peek_motion_unittest.cc",
++    "//chrome/browser/ui/aux_preview/aux_space_frame.cc",
++    "//chrome/browser/ui/aux_preview/aux_space_frame.h",
++    "//chrome/browser/ui/aux_preview/aux_space_frame_unittest.cc",
++    "aux_extension_tiles.h",
++    "aux_extension_tiles_unittest.cc",
++    "aux_library_swipe.cc",
++    "aux_library_swipe.h",
++    "aux_library_swipe_unittest.cc",
++  ]
++  deps = [
++    "//base",
++    "//base/test:run_all_unittests",
++    "//base/test:test_support",
++    "//testing/gtest",
++    "//ui/gfx/geometry",
++  ]
++}
++
++# Aux: one window frame's isolated-Space swaps (SM-45).
++executable("aux_window_swap_machine_test") {
++  testonly = true
++  sources = [
++    "aux_window_swap_machine.cc",
++    "aux_window_swap_machine.h",
++    "aux_window_swap_machine_unittest.cc",
++  ]
++  deps = [
++    "//base",
++    "//base/test:run_all_unittests",
++    "//base/test:test_support",
++    "//testing/gtest",
++  ]
++}
++
++# Aux: where a dragged sidebar row is, lands and settles, and virtualized row windowing.
++executable("aux_sidebar_drag_math_test") {
++  testonly = true
++  sources = [
++    "aux_sidebar_drag_math.h",
++    "aux_sidebar_drag_math_unittest.cc",
++    "aux_virtual_list_math.cc",
++    "aux_virtual_list_math.h",
++    "aux_virtual_list_math_unittest.cc",
++  ]
++  deps = [
++    "//base",
++    "//base/test:run_all_unittests",
++    "//testing/gtest",
++    "//ui/gfx:test_support",
++    "//ui/gfx/geometry",
++  ]
++}
++
++# Aux: which chat an agent tab belongs to, and the group it shows under.
++source_set("aux_agent_session_tabs_model") {
++  sources = [
++    "aux_agent_session_tabs_model.cc",
++    "aux_agent_session_tabs_model.h",
++  ]
++  public_deps = [ "//base" ]
++}
++
++# Aux: web app previews' data: which app a pin is, meeting addresses, a
++# calendar's coming meetings and Gmail's unread mail (aux_app_preview.cc).
++source_set("aux_app_preview_model") {
++  sources = [
++    "aux_app_preview_model.cc",
++    "aux_app_preview_model.h",
++  ]
++  public_deps = [
++    "//base",
++    "//url",
++  ]
++  deps = [ "//third_party/icu" ]
++}
++
++# Aux: web app previews' settings, per data group, and their move from Local
++# State.
++source_set("aux_app_preview_prefs") {
++  sources = [
++    "aux_app_preview_prefs.cc",
++    "aux_app_preview_prefs.h",
++  ]
++  deps = [
++    "//base",
++    "//components/prefs",
++  ]
++}
++
++# Aux: live folders' sidebar marks, with what this Mac did that the daemon
++# hasn't confirmed laid over them.
++source_set("aux_live_folder_marks") {
++  sources = [
++    "aux_live_folder_marks.cc",
++    "aux_live_folder_marks.h",
++  ]
++  public_deps = [ "//base" ]
++}
++
++executable("aux_chats_model_test") {
++  testonly = true
++  sources = [
++    "//chrome/browser/aux/shared_browser_settings_prefs_unittest.cc",
++    "aux_agent_session_tabs_model_unittest.cc",
++    "aux_app_name_unittest.cc",
++    "aux_app_preview_model_unittest.cc",
++    "aux_app_preview_prefs_unittest.cc",
++    "aux_chats_model_unittest.cc",
++    "aux_clean_link_unittest.cc",
++    "aux_dropped_session_store_unittest.cc",
++    "aux_live_folder_marks_unittest.cc",
++    "aux_menu_bar_model_unittest.cc",
++    "aux_session_file_unittest.cc",
++    "aux_smart_copy_format_unittest.cc",
++  ]
++  deps = [
++    ":aux_agent_session_tabs_model",
++    ":aux_app_name",
++    ":aux_app_preview_model",
++    ":aux_app_preview_prefs",
++    ":aux_chats_model",
++    ":aux_clean_link",
++    ":aux_live_folder_marks",
++    ":aux_session_file",
++    ":aux_smart_copy_format",
++    "//base/test:run_all_unittests",
++    "//chrome/browser/aux:shared_browser_settings_prefs",
++    "//components/prefs:test_support",
++    "//chrome/browser/extensions/api/aux_browser_import:unit_tests",
++    "//testing/gtest",
++  ]
++  if (is_mac) {
++    sources += [
++      "aux_site_engine_service.cc",
++      "aux_site_engine_service_unittest.cc",
++    ]
++    deps += [
++      "//base",
++      "//url",
++    ]
++  }
++}
++
++source_set("aux_hidden_layer_opacity") {
++  public = [ "aux_hidden_layer_opacity.h" ]
++  sources = [ "aux_hidden_layer_opacity.cc" ]
++  public_deps = [
++    "//base",
++    "//ui/compositor",
++  ]
++}
++
++# Linked into //chrome/browser/aux/actor:aux_actor_unit_tests.
++source_set("aux_space_create_unit_tests") {
++  testonly = true
++  sources = [
++    "aux_navigation_placement_unittest.cc",
++    "aux_ntp_transition_state_unittest.cc",
++    "aux_sidebar_dl_views_unittest.cc",
++    "aux_space_create_view_unittest.cc",
++    "aux_theme_picker_unittest.cc",
++  ]
++  deps = [
++    ":aux_hidden_layer_opacity",
++    ":contents_container_view",
++    ":themed_background",
++    "//base",
++    "//base/test:test_support",
++    "//cc",
++    "//chrome/app:generated_resources",
++    "//chrome/browser/bookmarks",
++    "//chrome/browser/themes",
++    "//chrome/browser/ui:aux_browser_ui",
++    "//chrome/browser/ui/browser_window/test:test_support",
++    "//chrome/browser/ui/color:color_headers",
++    "//chrome/test:test_support",
++    "//chrome/test/views",
++    "//components/bookmarks/browser",
++    "//components/bookmarks/test",
++    "//components/download/public/common:test_support",
++    "//content/test:test_support",
++    "//skia",
++    "//testing/gmock",
++    "//testing/gtest",
++    "//ui/accessibility",
++    "//ui/color",
++    "//ui/compositor",
++    "//ui/compositor:test_support",
++    "//ui/events",
++    "//ui/gfx",
++    "//ui/gfx/codec",
++    "//ui/views",
++    "//ui/views:test_support",
++  ]
++  if (is_mac) {
++    sources += [
++      "aux_developer_bar_unittest.cc",
++      "aux_site_panel_unittest.mm",
++      "aux_site_engine_service_unittest.cc",
++    ]
++    deps += [
++      "//chrome/browser/aux:agent_extension_pages",
++      "//chrome/browser/notifications",
++      "//chrome/browser/ui/toolbar",
++      "//ui/base/ime",
++      "//ui/menus",
++      "//url",
++    ]
++    frameworks = [ "AppKit.framework" ]
++  }
++}
++
+ source_set("shadow") {
+   public = [ "shadow_frame_view.h" ]
+ 
+@@ -524,6 +910,26 @@ source_set("horizontal_tab_strip_region_view") {
+   ]
+ }
+ 
++source_set("aux_resize_edge") {
++  public = [ "aux_resize_edge.h" ]
++  sources = [ "aux_resize_edge.cc" ]
++  public_deps = [
++    "//ui/base/metadata",
++    "//ui/views",
++  ]
++  deps = [
++    "//base",
++    "//cc/paint",
++    "//chrome/browser/themes",
++    "//ui/color",
++    "//ui/compositor",
++    "//ui/gfx",
++    "//ui/gfx:color_utils",
++    "//ui/gfx/animation",
++    "//ui/gfx/geometry",
++  ]
++}
++
+ source_set("vertical_tab_strip_region_view") {
+   public = [ "vertical_tab_strip_region_view.h" ]
+   sources = [ "vertical_tab_strip_region_view.cc" ]
+@@ -546,6 +952,7 @@ source_set("vertical_tab_strip_region_view") {
+     "//ui/views",
+   ]
+   deps = [
++    ":aux_resize_edge",
+     ":browser_view_header",
+     ":custom_corners_background",
+     ":frame",
+@@ -1378,10 +1785,14 @@ source_set("browser_native_widget_factory") {
+ source_set("contents_web_view") {
+   public = [ "contents_web_view.h" ]
+   sources = [ "contents_web_view.cc" ]
++  if (enable_aux_browser) {
++    public += [ "aux_ntp_transition_state.h" ]
++  }
+   public_deps = [
+     ":web_contents_close_handler_delegate",
+     "//base",
+     "//build:buildflag_header_h",
++    "//chrome/browser:buildflags",
+     "//chrome/common:buildflags",
+     "//ui/base/interaction",
+     "//ui/base/metadata",
+@@ -1389,6 +1800,9 @@ source_set("contents_web_view") {
+     "//ui/views",
+     "//ui/views/controls/webview",
+   ]
++  if (enable_aux_browser) {
++    public_deps += [ ":aux_hidden_layer_opacity" ]
++  }
+   deps = [
+     ":safe_invoke",
+     ":web_contents_close_handler",
+@@ -1404,6 +1818,9 @@ source_set("contents_web_view") {
+     "//ui/compositor",
+     "//ui/views",
+   ]
++  if (enable_aux_browser) {
++    deps += [ "//chrome/browser/aux:ntp_prerender" ]
++  }
+   if (use_aura) {
+     deps += [
+       "//ui/aura",
+@@ -1672,6 +2089,7 @@ source_set("multi_contents_view_mini_toolbar") {
+   public_deps = [
+     "//base",
+     "//chrome/browser/ui/color:color_headers",
++    "//components/prefs",
+     "//ui/base/metadata",
+     "//ui/views",
+   ]
+@@ -1688,6 +2106,7 @@ source_set("multi_contents_view_mini_toolbar_impl") {
+     "//chrome/app:generated_resources",
+     "//chrome/app/vector_icons",
+     "//chrome/browser/favicon",
++    "//chrome/browser/profiles:profile",
+     "//chrome/browser/search",
+     "//chrome/browser/ui:tab_ui_helper",
+     "//chrome/browser/ui/color:color_headers",
+@@ -1696,6 +2115,7 @@ source_set("multi_contents_view_mini_toolbar_impl") {
+     "//chrome/browser/ui/tabs/alert:tab_alert",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/common:constants",
++    "//components/omnibox/browser",
+     "//components/tabs:enum",
+     "//components/tabs:public",
+     "//components/url_formatter",
+@@ -2261,6 +2681,7 @@ source_set("browser_tests") {
+     ":scrim_view",
+     ":top_container_view",
+     ":vertical_tab_strip_region_view",
++    "//chrome/browser:buildflags",
+     "//chrome/browser/devtools",
+     "//chrome/browser/devtools:test_support",
+     "//chrome/browser/glic/test_support",
+@@ -2318,6 +2739,21 @@ source_set("browser_tests") {
+       "//ui/base:test_support",
+       "//ui/events:test_support",
+     ]
++    if (enable_aux_browser) {
++      sources += [ "aux_tab_reference_browsertest.cc" ]
++      deps += [
++        "//chrome/browser/aux:agent_extension_pages",
++        "//chrome/browser/safe_browsing",
++        "//chrome/browser/ui:aux_browser_ui",
++        "//chrome/browser/ui:aux_profile_search_headers",
++        "//chrome/browser/ui:unload_controller",
++        "//components/javascript_dialogs",
++        "//components/safe_browsing/content/browser:safe_browsing_service",
++        "//components/security_interstitials/core:unsafe_resource",
++        "//extensions:test_support",
++        "//extensions/browser",
++      ]
++    }
+   }
+ 
+   if (is_win) {
+@@ -2390,6 +2826,87 @@ source_set("browser_tests") {
+   }
+ }
+ 
++if (enable_aux_browser && is_mac) {
++  # Aux: the pinned web app preview card's lifetime and face
++  # (aux_app_preview.cc), and the sidebar folder box's moves (aux_folder_box.cc).
++  # Part of //chrome/test:browser_tests, and on its own as
++  # aux_app_preview_browser_tests, which skips the upstream browser tests that
++  # don't compile against Aux.
++  source_set("aux_app_preview_browsertest") {
++    testonly = true
++    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
++    sources = [
++      "aux_app_preview_browsertest.cc",
++      "aux_folder_box_browsertest.cc",
++    ]
++    deps = [
++      ":aux_app_preview_prefs",
++      ":browser_view_header",
++      ":vertical_tab_strip_region_view",
++      "//base",
++      "//base/test:test_support",
++      "//chrome/app:generated_resources",
++      "//chrome/browser",
++      "//chrome/browser/profiles:profile",
++      "//chrome/browser/ui/browser_window",
++      "//chrome/browser/ui/tabs:tab_strip",
++      "//chrome/browser/ui:aux_browser_ui",
++      "//chrome/test:test_support",
++      "//chrome/test:test_support_ui",
++      "//chrome/test/base:in_process_browser_test",
++      "//components/prefs",
++      "//content/public/browser",
++      "//content/test:browsertest_support",
++      "//testing/gtest",
++      "//ui/base",
++      "//ui/events",
++      "//ui/gfx",
++      "//ui/gfx:test_support",
++      "//ui/views",
++      "//url",
++    ]
++  }
++
++  test("aux_app_preview_browser_tests") {
++    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
++    deps = [
++      ":aux_app_preview_browsertest",
++      "//chrome/test:test_support",
++      "//chrome/test:test_support_ui",
++      "//chrome/test/base:browser_tests_runner",
++    ]
++    data_deps = [
++      "//chrome",
++      "//chrome:chrome_framework",
++      "//chrome:packed_resources",
++    ]
++  }
++
++  # Cover the entire lifetime of the Pop Out Element window.
++  # Exercise window creation and teardown in //chrome/test:browser_tests.
++  source_set("aux_element_popout_browsertest") {
++    testonly = true
++    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
++    sources = [ "aux_element_popout_browsertest.cc" ]
++    deps = [
++      "//base",
++      "//base/test:test_support",
++      "//chrome/browser/ui:aux_browser_ui",
++      "//chrome/browser/ui/tabs:tab_strip",
++      "//chrome/test:test_support",
++      "//chrome/test:test_support_ui",
++      "//chrome/test/base:in_process_browser_test",
++      "//content/public/browser",
++      "//content/test:browsertest_support",
++      "//testing/gtest",
++      "//ui/gfx/geometry",
++      "//ui/views",
++      "//ui/views:test_support",
++      "//url",
++    ]
++  }
++}
++
+ source_set("interactive_ui_tests") {
+   testonly = true
+ 
+@@ -2492,11 +3009,22 @@ source_set("interactive_ui_tests") {
+     deps += [
+       ":browser_native_widget_mac",
+       ":immersive_mode_controller_mac",
++      "//chrome/browser:buildflags",
+       "//chrome/browser/ui:browser_commands_mac",
+       "//chrome/browser/ui/views:find_bar_views",
+       "//components/remote_cocoa/app_shim",
+       "//components/remote_cocoa/common:mojo",
+     ]
++    if (enable_aux_browser) {
++      deps += [
++        "//chrome/browser/aux:agent_extension_pages",
++        "//chrome/browser/ui:aux_browser_ui",
++        "//chrome/browser/ui/find_bar",
++        "//components/surface_embed/common",
++        "//extensions:test_support",
++        "//extensions/browser",
++      ]
++    }
+   }
+ 
+   if (is_win) {
+@@ -3007,10 +3535,17 @@ source_set("browser_view_popup_layout_impl") {
+   deps = [
+     ":frame",
+     ":multi_contents_view",
++    "//chrome/browser:buildflags",
+     "//chrome/browser/ui/views/infobars",
+     "//ui/gfx/geometry",
+     "//ui/views",
+   ]
++  if (is_mac && enable_aux_browser) {
++    deps += [
++      "//base:i18n",
++      "//chrome/browser/ui/views/side_panel",
++    ]
++  }
+ }
+ 
+ source_set("browser_view_tabbed_layout_impl") {

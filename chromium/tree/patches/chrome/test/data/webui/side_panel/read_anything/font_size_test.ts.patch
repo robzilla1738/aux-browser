@@ -1,0 +1,53 @@
+diff --git a/chrome/test/data/webui/side_panel/read_anything/font_size_test.ts b/chrome/test/data/webui/side_panel/read_anything/font_size_test.ts
+index 200c058af24c0a04c0ba5572a975b766457c7e80..5b6c9caa1af9877f8220a7167389c7a250c8ad53 100644
+--- a/chrome/test/data/webui/side_panel/read_anything/font_size_test.ts
++++ b/chrome/test/data/webui/side_panel/read_anything/font_size_test.ts
+@@ -222,4 +222,48 @@ suite('FontSize', () => {
+     await clickDecrease();
+     assertFalse(increaseButton.disabled);
+   });
++
++  test('appearance popover fires theme, font, spacing, and width events',
++       async () => {
++         stubAnimationFrame();
++         menuButton!.click();
++         await microtasksFinished();
++
++         const menu = toolbar.$.fontSizeMenu.get();
++         const swatches = menu.querySelectorAll<HTMLElement>('.theme-swatch');
++         assertEquals(8, swatches.length);
++
++         const whenTheme = eventToPromise<CustomEvent<{data: number}>>(
++             ToolbarEvent.THEME, toolbar);
++         swatches[2]!.click();
++         const themeEvent = await whenTheme;
++         assertEquals(visualBrowserProxy.yellowTheme, themeEvent.detail.data);
++
++         const whenWidth = eventToPromise<CustomEvent<{data: number}>>(
++             ToolbarEvent.COLUMN_WIDTH, toolbar);
++         const widthButtons = menu.querySelectorAll<HTMLElement>(
++             '[data-group="column-width"] .segment-btn');
++         assertEquals(3, widthButtons.length);
++         widthButtons[2]!.click();
++         const widthEvent = await whenWidth;
++         assertEquals(
++             visualBrowserProxy.wideColumnWidth, widthEvent.detail.data);
++       });
++
++  test('appearance popover uses dialog semantics and restores focus on close',
++       async () => {
++         stubAnimationFrame();
++         menuButton!.click();
++         await microtasksFinished();
++
++         const dialog = toolbar.$.fontSizeMenu.get();
++         assertEquals('DIALOG', dialog.tagName);
++         assertTrue(dialog.open);
++         assertEquals(null, dialog.getAttribute('role'));
++
++         dialog.dispatchEvent(new Event('cancel', {cancelable: true}));
++         await microtasksFinished();
++         assertFalse(dialog.open);
++         assertEquals(menuButton, toolbar.shadowRoot.activeElement);
++       });
+ });

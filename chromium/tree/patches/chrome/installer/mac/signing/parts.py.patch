@@ -1,0 +1,128 @@
+diff --git a/chrome/installer/mac/signing/parts.py b/chrome/installer/mac/signing/parts.py
+index 0a3ba9233e99ef67afa8ea34d937f77032964852..38b1f305f36021ee6f8a3058cabacdb80ac4bdeb 100644
+--- a/chrome/installer/mac/signing/parts.py
++++ b/chrome/installer/mac/signing/parts.py
+@@ -15,6 +15,42 @@ _PROVISIONPROFILE_EXT = '.provisionprofile'
+ _PROVISIONPROFILE_DEST = 'embedded.provisionprofile'
+ 
+ 
++def _aux_sparkle_parts(config):
++    """Nested Sparkle code must be signed from the inside out."""
++    prefix = '{.app_product}.app/Contents/Frameworks/Sparkle.framework'.format(
++        config
++    )
++    options = CodeSignOptions.FULL_HARDENED_RUNTIME_OPTIONS
++    verify = VerifyOptions.STRICT
++    return {
++        'aux-sparkle-installer': CodeSignedProduct(
++            prefix + '/Versions/B/XPCServices/Installer.xpc',
++            'org.sparkle-project.InstallerLauncher',
++            options=options, verify_options=verify,
++        ),
++        'aux-sparkle-downloader': CodeSignedProduct(
++            prefix + '/Versions/B/XPCServices/Downloader.xpc',
++            'org.sparkle-project.DownloaderService',
++            options=options, verify_options=verify,
++        ),
++        'aux-sparkle-autoupdate': CodeSignedProduct(
++            prefix + '/Versions/B/Autoupdate',
++            'org.sparkle-project.Autoupdate',
++            options=options, verify_options=verify,
++            sign_with_identifier=True,
++        ),
++        'aux-sparkle-updater': CodeSignedProduct(
++            prefix + '/Versions/B/Updater.app',
++            'org.sparkle-project.Sparkle.Updater',
++            options=options, verify_options=verify,
++        ),
++        'aux-sparkle-framework': CodeSignedProduct(
++            prefix, 'org.sparkle-project.Sparkle',
++            options=options, verify_options=VerifyOptions.DEEP | verify,
++        ),
++    }
++
++
+ def get_parts(config):
+     """Returns all the |model.CodeSignedProduct| objects to be signed for a
+     Chrome application bundle.
+@@ -162,6 +198,19 @@ def get_parts(config):
+         ),
+     }
+ 
++    if config.base_bundle_id == 'dev.aux.browser':
++        parts['aux-runtime'] = CodeSignedProduct(
++            '{.app_product}.app/Contents/Helpers/Aux Runtime'.format(config),
++            'dev.aux.browser.runtime',
++            # Node/V8 needs JIT under the hardened runtime. Library validation
++            # is incompatible with the JIT entitlement.
++            options=CodeSignOptions.RESTRICT
++            | CodeSignOptions.KILL
++            | CodeSignOptions.HARDENED_RUNTIME,
++            entitlements='aux-runtime-entitlements.plist',
++            verify_options=verify_options,
++        )
++
+     if config.enable_updater:
+         parts['privileged-helper'] = CodeSignedProduct(
+             (
+@@ -255,6 +304,13 @@ async def sign_chrome(paths, config, sign_framework=False):
+     """
+     parts = get_parts(config)
+ 
++    sparkle_path = os.path.join(
++        paths.work, config.app_product + '.app', 'Contents', 'Frameworks',
++        'Sparkle.framework'
++    )
++    if config.base_bundle_id == 'dev.aux.browser' and os.path.isdir(sparkle_path):
++        parts.update(_aux_sparkle_parts(config))
++
+     _sanity_check_version_keys(paths, parts)
+ 
+     if sign_framework:
+@@ -265,15 +321,24 @@ async def sign_chrome(paths, config, sign_framework=False):
+         # signing the Current version.
+         # https://developer.apple.com/library/content/technotes/tn2206/_index.html#//apple_ref/doc/uid/DTS40007919-CH1-TNTAG13
+         for name, part in parts.items():
+-            if name in ('app', 'framework', 'privileged-helper'):
++            if name in ('app', 'framework', 'privileged-helper', 'aux-runtime') or name.startswith('aux-sparkle-'):
+                 continue
+             signing.sign_part(paths, config, part)
+ 
+         # Sign the framework bundle.
+         signing.sign_part(paths, config, parts['framework'])
+ 
++    aux_passkey_profile = getattr(config, 'aux_passkey_profile', None)
+     provisioning_profile_basename = config.provisioning_profile_basename
+-    if provisioning_profile_basename:
++    if aux_passkey_profile:
++        # The owner-supplied profile was validated before invoking the signer.
++        # Copy it only into the signing work tree, never the generated package.
++        commands.copy_files(
++            aux_passkey_profile,
++            os.path.join(paths.work, parts['app'].path, 'Contents',
++                         _PROVISIONPROFILE_DEST),
++        )
++    elif provisioning_profile_basename:
+         commands.copy_files(
+             os.path.join(
+                 paths.packaging_dir(config),
+@@ -291,6 +356,19 @@ async def sign_chrome(paths, config, sign_framework=False):
+     if 'privileged-helper' in parts:
+         signing.sign_part(paths, config, parts['privileged-helper'])
+ 
++    # The runtime lives outside the framework, so sign it for every
++    # distribution even when a previously signed framework is reused.
++    if 'aux-runtime' in parts:
++        signing.sign_part(paths, config, parts['aux-runtime'])
++
++    # XPC services, helper executable and updater app must precede the
++    # framework itself; the outer Aux app is signed last.
++    for name in ('aux-sparkle-installer', 'aux-sparkle-downloader',
++                 'aux-sparkle-autoupdate', 'aux-sparkle-updater',
++                 'aux-sparkle-framework'):
++        if name in parts:
++            signing.sign_part(paths, config, parts[name])
++
+     # Sign the outer app bundle.
+     signing.sign_part(paths, config, parts['app'])
+ 

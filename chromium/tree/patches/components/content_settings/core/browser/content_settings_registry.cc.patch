@@ -1,0 +1,31 @@
+diff --git a/components/content_settings/core/browser/content_settings_registry.cc b/components/content_settings/core/browser/content_settings_registry.cc
+index 7857beaf61f4c83ff6d47350d305823cf14b11ce..f650d49e0329d2eb901be30bdfe4312a5a252505 100644
+--- a/components/content_settings/core/browser/content_settings_registry.cc
++++ b/components/content_settings/core/browser/content_settings_registry.cc
+@@ -586,6 +586,8 @@ void ContentSettingsRegistry::Init() {
+ #if BUILDFLAG(USE_BLINK)
+                | WebsiteSettingsRegistry::PLATFORM_IOS
+ #endif
++               // Aux's Dark pages keep per-site choices here.
++               | WebsiteSettingsRegistry::PLATFORM_MAC
+            ,
+            ContentSettingsInfo::INHERIT_IN_INCOGNITO,
+            PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_AND_INSECURE_ORIGINS);
+@@ -630,7 +632,16 @@ void ContentSettingsRegistry::Init() {
+            PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_ORIGINS_ONLY);
+ 
+   Register(ContentSettingsType::AUTO_PICTURE_IN_PICTURE,
+-           "auto-picture-in-picture", CONTENT_SETTING_ASK,
++           "auto-picture-in-picture",
++#if defined(ENABLE_AUX_BROWSER)
++           // Aux: Settings › General › Auto Picture-in-Picture is one switch,
++           // on unless turned off (BLOCK). Under ASK, a site plays in a
++           // floating player only with high media engagement, and then behind
++           // a permission prompt in that player.
++           CONTENT_SETTING_ALLOW,
++#else
++           CONTENT_SETTING_ASK,
++#endif
+            WebsiteSettingsInfo::UNSYNCABLE, /*allowlisted_primary_schemes=*/{},
+            /*valid_settings=*/
+            {CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK, CONTENT_SETTING_ASK},

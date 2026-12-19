@@ -1,0 +1,312 @@
+diff --git a/third_party/crashpad/crashpad/client/crashpad_client_mac.cc b/third_party/crashpad/crashpad/client/crashpad_client_mac.cc
+index a0f782b5d04883998c9d50a2712525b9dc9e1d6a..31e6990c37425da81c1313fe05ac56f2736bef61 100644
+--- a/third_party/crashpad/crashpad/client/crashpad_client_mac.cc
++++ b/third_party/crashpad/crashpad/client/crashpad_client_mac.cc
+@@ -20,6 +20,7 @@
+ #include <pthread.h>
+ #include <stdint.h>
+ 
++#include <atomic>
+ #include <memory>
+ #include <set>
+ #include <string>
+@@ -29,6 +30,7 @@
+ 
+ #include "base/apple/mach_logging.h"
+ #include "base/check_op.h"
++#include "base/process/mac/aux_browser_descendant_client.h"
+ #include "base/logging.h"
+ #include "base/strings/stringprintf.h"
+ #include "util/mac/mac_util.h"
+@@ -44,6 +46,24 @@
+ 
+ namespace crashpad {
+ 
++// Native per-client ownership, never a PID, path, or completion supplied by JS.
++// Only a main executable exporting the reviewed browser bridge opts in.
++struct AuxCrashpadCloseState {
++  std::atomic<bool> closing{false};
++  std::atomic<bool> finished{false};
++  pthread_t thread{};
++  bool started = false;  // Published by InitialStart before the client is used.
++  bool joined = false;
++  bool registration_closed = false;
++  bool unknown = false;
++  base::apple::ScopedMachSendRight wake;
++  ~AuxCrashpadCloseState() {
++    // Ordinary destruction is not a shutdown receipt. The native close path
++    // requires a successful join; a lost client cannot report completion.
++    if (started && !joined) pthread_detach(thread);
++  }
++};
++
+ namespace {
+ 
+ std::string FormatArgumentString(const std::string& name,
+@@ -142,7 +162,8 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+       bool restartable,
+       const std::vector<base::FilePath>& attachments,
+       const std::set<FileHandle>& preserve_file_handles,
+-      base::apple::ScopedMachReceiveRight embedder_port) {
++      base::apple::ScopedMachReceiveRight embedder_port,
++      std::shared_ptr<AuxCrashpadCloseState> aux_close_state) {
+     base::apple::ScopedMachReceiveRight receive_right(
+         NewMachPort(MACH_PORT_RIGHT_RECEIVE));
+     if (!receive_right.is_valid()) {
+@@ -167,7 +188,7 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+ 
+     std::unique_ptr<HandlerStarter> handler_restarter;
+     if (restartable) {
+-      handler_restarter.reset(new HandlerStarter());
++      handler_restarter.reset(new HandlerStarter(std::move(aux_close_state)));
+       if (!handler_restarter->notify_port_.is_valid()) {
+         // This is an error that NewMachPort() would have logged. Proceed anyway
+         // without the ability to restart.
+@@ -225,6 +246,12 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+       return KERN_FAILURE;
+     }
+ 
++    if (aux_close_state_ && aux_close_state_->closing.load()) {
++      // Consume this actual notification's receive right without restarting.
++      base::apple::ScopedMachReceiveRight owner(rights);
++      return KERN_SUCCESS;
++    }
++
+     // If CommonStart() fails, all receive rights will die, and this will just
+     // be called again for another try.
+     CommonStart(handler_,
+@@ -246,7 +273,7 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+   }
+ 
+  private:
+-  HandlerStarter()
++  explicit HandlerStarter(std::shared_ptr<AuxCrashpadCloseState> close_state)
+       : NotifyServer::DefaultInterface(),
+         handler_(),
+         database_(),
+@@ -255,7 +282,8 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+         annotations_(),
+         arguments_(),
+         notify_port_(NewMachPort(MACH_PORT_RIGHT_RECEIVE)),
+-        last_start_time_(0) {}
++        last_start_time_(0),
++        aux_close_state_(std::move(close_state)) {}
+ 
+   //! \brief Starts a Crashpad handler.
+   //!
+@@ -289,6 +317,8 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+                           const std::set<FileHandle>& preserve_file_handles,
+                           base::apple::ScopedMachReceiveRight embedder_port) {
+     DCHECK(!restart || handler_restarter);
++    if (handler_restarter && handler_restarter->aux_close_state_ &&
++        handler_restarter->aux_close_state_->closing.load()) return false;
+ 
+     if (handler_restarter) {
+       // The port-destroyed notification must be requested each time. It uses
+@@ -378,6 +408,8 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+     // this parent process, which was probably using the exception server now
+     // being restarted. The handler can’t monitor itself for its own crashes via
+     // this interface.
++    if (handler_restarter && handler_restarter->aux_close_state_ &&
++        handler_restarter->aux_close_state_->closing.load()) return false;
+     if (!SpawnSubprocess(
+             argv,
+             nullptr,
+@@ -428,12 +460,23 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+     }
+     ScopedPthreadAttrDestroy pthread_attr_owner(&pthread_attr);
+ 
+-    errno = pthread_attr_setdetachstate(&pthread_attr, PTHREAD_CREATE_DETACHED);
++    errno = pthread_attr_setdetachstate(
++        &pthread_attr, aux_close_state_ ? PTHREAD_CREATE_JOINABLE
++                                       : PTHREAD_CREATE_DETACHED);
+     if (errno != 0) {
+       PLOG(WARNING) << "pthread_attr_setdetachstate";
+       return false;
+     }
+ 
++    if (aux_close_state_) {
++      mach_port_t port = MACH_PORT_NULL;
++      mach_msg_type_name_t type = 0;
++      const kern_return_t kr = mach_port_extract_right(
++          mach_task_self(), notify_port_.get(), MACH_MSG_TYPE_MAKE_SEND,
++          &port, &type);
++      if (kr != KERN_SUCCESS) return false;
++      aux_close_state_->wake.reset(port);
++    }
+     pthread_t pthread;
+     errno = pthread_create(&pthread, &pthread_attr, RestartThreadMain, this);
+     if (errno != 0) {
+@@ -441,27 +484,37 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+       return false;
+     }
+ 
++    if (aux_close_state_) {
++      aux_close_state_->thread = pthread;
++      aux_close_state_->started = true;
++    }
+     return true;
+   }
+ 
+   static void* RestartThreadMain(void* argument) {
+     HandlerStarter* self = reinterpret_cast<HandlerStarter*>(argument);
+ 
+-    NotifyServer notify_server(self);
+-    mach_msg_return_t mr;
+-    do {
+-      mr = MachMessageServer::Run(&notify_server,
+-                                  self->notify_port_.get(),
+-                                  0,
+-                                  MachMessageServer::kPersistent,
+-                                  MachMessageServer::kReceiveLargeError,
+-                                  kMachMessageTimeoutWaitIndefinitely);
+-      MACH_LOG_IF(ERROR, mr != MACH_MSG_SUCCESS, mr)
+-          << "MachMessageServer::Run";
+-    } while (self->notify_port_.is_valid() && mr == MACH_MSG_SUCCESS);
+-
++    auto close_state = self->aux_close_state_;
++    {
++      NotifyServer notify_server(self);
++      mach_msg_return_t mr = MACH_MSG_SUCCESS;
++      while (self->notify_port_.is_valid() && mr == MACH_MSG_SUCCESS &&
++             (!close_state || !close_state->closing.load())) {
++        mr = MachMessageServer::Run(&notify_server,
++                                    self->notify_port_.get(),
++                                    0,
++                                    close_state ? MachMessageServer::kOneShot
++                                                : MachMessageServer::kPersistent,
++                                    MachMessageServer::kReceiveLargeError,
++                                    kMachMessageTimeoutWaitIndefinitely);
++        MACH_LOG_IF(ERROR, mr != MACH_MSG_SUCCESS, mr)
++            << "MachMessageServer::Run";
++      }
++    }
++    // Original receiver thread owns and destroys its receive right. The
++    // shutdown caller never destroys a live receiver's port behind its back.
+     delete self;
+-
++    if (close_state) close_state->finished.store(true);
+     return nullptr;
+   }
+ 
+@@ -475,6 +528,7 @@ class HandlerStarter final : public NotifyServer::DefaultInterface {
+   std::set<FileHandle> preserve_file_handles_;
+   base::apple::ScopedMachReceiveRight notify_port_;
+   uint64_t last_start_time_;
++  std::shared_ptr<AuxCrashpadCloseState> aux_close_state_;
+ };
+ 
+ }  // namespace
+@@ -495,6 +549,9 @@ bool CrashpadClient::StartHandler(
+     const std::vector<base::FilePath>& attachments,
+     const std::set<FileHandle>& preserve_file_handles,
+     base::apple::ScopedMachReceiveRight embedder_port) {
++  if (aux_close_state_ && aux_close_state_->closing.load()) return false;
++  if (aux::browser_custody::Bridge() && !aux_close_state_)
++    aux_close_state_ = std::make_shared<AuxCrashpadCloseState>();
+   // The “restartable” behavior can only be selected on OS X 10.10 and later. In
+   // previous OS versions, if the initial client were to crash while attempting
+   // to restart the handler, it would become an unkillable process.
+@@ -509,7 +566,8 @@ bool CrashpadClient::StartHandler(
+                       MacOSVersionNumber() >= 10'10'00),
+       attachments,
+       preserve_file_handles,
+-      std::move(embedder_port)));
++      std::move(embedder_port),
++      aux_close_state_));
+   if (!exception_port.is_valid()) {
+     return false;
+   }
+@@ -518,6 +576,73 @@ bool CrashpadClient::StartHandler(
+   return true;
+ }
+ 
++int CrashpadClient::CloseAuxBrowserRegistration() {
++  if (!aux::browser_custody::Bridge()) return 2;
++  if (!aux_close_state_) return exception_port_.is_valid() ? 2 : 1;
++  auto& state = *aux_close_state_;
++  state.closing.store(true);
++  if (state.unknown) return 2;
++  if (state.started && !state.joined) {
++    if (!state.finished.load()) {
++      // A nonblocking private wake for the original receiver. A full queue
++      // already wakes it; invalid destination may mean actual teardown is in
++      // progress. Neither is completion: only finished + pthread_join is.
++      mach_msg_header_t wake{};
++      wake.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
++      wake.msgh_size = sizeof(wake);
++      wake.msgh_remote_port = state.wake.get();
++      wake.msgh_id = 0x415558;
++      const auto kr = mach_msg(&wake, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
++                               sizeof(wake), 0, MACH_PORT_NULL, 0,
++                               MACH_PORT_NULL);
++      if (kr != MACH_MSG_SUCCESS && kr != MACH_SEND_TIMED_OUT &&
++          kr != MACH_SEND_INVALID_DEST) state.unknown = true;
++      return state.unknown ? 2 : 0;
++    }
++    if (pthread_equal(state.thread, pthread_self()) ||
++        pthread_join(state.thread, nullptr) != 0) {
++      state.unknown = true;
++      return 2;
++    }
++    state.joined = true;
++  }
++  state.wake.reset();
++  if (!state.registration_closed) {
++    if (exception_port_.is_valid()) {
++      exception_mask_t mask = EXC_MASK_CRASH | EXC_MASK_RESOURCE;
++      if (MacOSVersionNumber() < 13'00'00) mask |= EXC_MASK_GUARD;
++      mask &= ExcMaskValid();
++      ExceptionPorts ports(ExceptionPorts::kTargetTypeTask, TASK_NULL);
++      ExceptionPorts::ExceptionHandlerVector handlers;
++      if (!ports.GetExceptionPorts(mask, &handlers)) {
++        state.unknown = true;
++        return 2;
++      }
++      exception_mask_t found = 0;
++      for (const auto& handler : handlers) {
++        if (handler.port != exception_port_.get()) {
++          // Another registration is not ours to overwrite or close.
++          state.unknown = true;
++          return 2;
++        }
++        found |= handler.mask;
++      }
++      if ((found & mask) != mask) { state.unknown = true; return 2; }
++      // Restore system crash handling, restricted to this client's same mask.
++      // Standard cooperative ownership does not claim a hostile task-port CAS.
++      base::apple::ScopedMachSendRight system(SystemCrashReporterHandler());
++      if (!system.is_valid() || !SetCrashExceptionPorts(system.get())) {
++        state.unknown = true;
++        return 2;
++      }
++      exception_port_.reset();
++      handlers.clear();  // Release the temporary queried send rights too.
++    }
++    state.registration_closed = true;
++  }
++  return 1;
++}
++
+ bool CrashpadClient::SetHandlerMachService(const std::string& service_name) {
+   base::apple::ScopedMachSendRight exception_port(
+       BootstrapLookUp(service_name));
+@@ -531,6 +656,9 @@ bool CrashpadClient::SetHandlerMachService(const std::string& service_name) {
+ 
+ bool CrashpadClient::SetHandlerMachPort(
+     base::apple::ScopedMachSendRight exception_port) {
++  if (aux_close_state_ && aux_close_state_->closing.load()) return false;
++  if (aux::browser_custody::Bridge() && !aux_close_state_)
++    aux_close_state_ = std::make_shared<AuxCrashpadCloseState>();
+   DCHECK(!exception_port_.is_valid());
+   DCHECK(exception_port.is_valid());
+ 
+@@ -543,6 +671,8 @@ bool CrashpadClient::SetHandlerMachPort(
+ }
+ 
+ base::apple::ScopedMachSendRight CrashpadClient::GetHandlerMachPort() const {
++  if (aux_close_state_ && aux_close_state_->closing.load())
++    return base::apple::ScopedMachSendRight();
+   DCHECK(exception_port_.is_valid());
+ 
+   // For the purposes of this method, only return a port set by

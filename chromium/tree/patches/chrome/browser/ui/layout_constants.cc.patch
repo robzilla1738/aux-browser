@@ -1,0 +1,112 @@
+diff --git a/chrome/browser/ui/layout_constants.cc b/chrome/browser/ui/layout_constants.cc
+index 01c89d9f34609f6e53cc8a0ca09ca32d7772e714..3a0ea5f8c162f2ef217a9532073695b8b1eb8dbe 100644
+--- a/chrome/browser/ui/layout_constants.cc
++++ b/chrome/browser/ui/layout_constants.cc
+@@ -4,8 +4,12 @@
+ 
+ #include "chrome/browser/ui/layout_constants.h"
+ 
++#include <algorithm>
++
+ #include "base/notreached.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "components/omnibox/common/omnibox_features.h"
+@@ -54,7 +58,12 @@ int GetLayoutConstant(LayoutConstant constant) {
+     case LayoutConstant::kLocationBarChildInternalSpacing:
+       return touch_ui ? 10 : 4;
+     case LayoutConstant::kLocationBarChildCornerRadius:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      // Chips use the field radius. Only capsule mode needs a half-height cap.
++      return std::min(12, aux::frame_metrics::ControlRadius());
++#else
+       return 12;
++#endif
+     case LayoutConstant::kLocationBarChipIconSize:
+       return 16;
+     case LayoutConstant::kLocationBarChipPadding:
+@@ -100,7 +109,12 @@ int GetLayoutConstant(LayoutConstant constant) {
+     case LayoutConstant::kLocationBarLeadingIconSize:
+       return GetLayoutConstant(LayoutConstant::kLocationBarIconSize);
+     case LayoutConstant::kLocationBarTrailingIconSize:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      // Match aux_copy_link_button_ and aux_site_button_ (16 DIP in 24×24).
++      return GetLayoutConstant(LayoutConstant::kLocationBarIconSize);
++#else
+       return 20;
++#endif
+     case LayoutConstant::kNewTabButtonLeadingMargin:
+       return 0;
+     case LayoutConstant::kStarRatingIconSize:
+@@ -114,12 +128,25 @@ int GetLayoutConstant(LayoutConstant constant) {
+     case LayoutConstant::kTabCloseButtonSize:
+       return touch_ui ? 24 : (features::IsRoundedIconsEnabled() ? 14 : 16);
+     case LayoutConstant::kTabHeight:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      // The strip is as tall as its tallest control asks: a 28 button with 5
++      // above and below, 38. A tab and its padding add up to exactly that, so
++      // the selected tab's foot lands on the page card with no strip between
++      // them (30 and 4 left 3 of the strip showing under it).
++      return aux::frame_metrics::Tweak("tab-height", 32) +
++             GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
++#else
+       return 34 + GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
++#endif
+     case LayoutConstant::kTabStripHeight:
+       return GetLayoutConstant(LayoutConstant::kTabHeight) +
+              GetLayoutConstant(LayoutConstant::kTabStripPadding);
+     case LayoutConstant::kTabStripPadding:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      return aux::frame_metrics::Tweak("strip-pad", 5);
++#else
+       return 6;
++#endif
+     case LayoutConstant::kTabSeparatorHeight:
+       return touch_ui ? 24 : 20;
+     case LayoutConstant::kTabPreTitlePadding:
+@@ -161,10 +188,11 @@ int GetLayoutConstant(LayoutConstant constant) {
+       return 20;
+     case LayoutConstant::kMainBackgroundRegionCornerRadius:
+     case LayoutConstant::kToolbarCornerRadius:
+-    case LayoutConstant::kVerticalTabCornerRadius:
+       return 8;
++    case LayoutConstant::kVerticalTabCornerRadius:
++      return 10;
+     case LayoutConstant::kVerticalTabHeight:
+-      return 30;
++      return 34;
+     case LayoutConstant::kVerticalTabPinnedHeight:
+       return 32;
+     case LayoutConstant::kVerticalTabMinWidth:
+@@ -215,10 +243,14 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
+       return touch_ui ? gfx::Insets::VH(5, 10) : gfx::Insets::VH(4, 4);
+ 
+     case LOCATION_BAR_PAGE_ACTION_ICON_PADDING:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      return touch_ui ? gfx::Insets::VH(5, 10) : gfx::Insets::VH(4, 4);
++#else
+       return touch_ui ? gfx::Insets::VH(5, 10)
+                       : (features::IsPageActionsElevatedToolbarEnabled()
+                              ? gfx::Insets::VH(3, 3)
+                              : gfx::Insets::VH(2, 2));
++#endif
+ 
+     case TOOLBAR_ACTION_VIEW: {
+       // TODO(afakhry): Unify all toolbar button sizes on all platforms.
+@@ -250,7 +282,13 @@ gfx::Insets GetLayoutInsets(LayoutInset inset) {
+       }
+ 
+     case TOOLBAR_INTERIOR_MARGIN:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      // The desktop toolbar has a 34px control in a 42px row.
++      return touch_ui ? gfx::Insets::VH(4, 0)
++                      : gfx::Insets::VH(aux::frame_metrics::Tweak("toolbar-pad", 4), 6);
++#else
+       return touch_ui ? gfx::Insets::VH(4, 0) : gfx::Insets::VH(6, 6);
++#endif
+ 
+     case WEBUI_TAB_STRIP_TOOLBAR_INTERIOR_MARGIN:
+       return gfx::Insets::VH(4, 0);

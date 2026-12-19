@@ -1,0 +1,27 @@
+diff --git a/chrome/browser/ui/webui_browser/webui_browser_page_handler.cc b/chrome/browser/ui/webui_browser/webui_browser_page_handler.cc
+index 19139d918a759248fc5e9261eca2085115cc24e2..747c56da5fe3c91c92c9d71733f27b926b2393fb 100644
+--- a/chrome/browser/ui/webui_browser/webui_browser_page_handler.cc
++++ b/chrome/browser/ui/webui_browser/webui_browser_page_handler.cc
+@@ -202,11 +202,22 @@ void WebUIBrowserPageHandler::GetGuestIdForTabId(
+     mojo::ReportBadMessage("Invalid tab id");
+     return;
+   }
++  // A renderer-supplied handle is process-global. Only expose a page that
++  // belongs to this shell's window and Profile.
++  if (tab->GetBrowserWindowInterface() != GetBrowser()) {
++    mojo::ReportBadMessage("Tab is outside this browser window");
++    return;
++  }
+   content::WebContents* tab_contents = tab->GetContents();
+   if (tab_contents == nullptr) {
+     mojo::ReportBadMessage("Tab has no contents");
+     return;
+   }
++  if (tab_contents->GetBrowserContext() !=
++      render_frame_host().GetBrowserContext()) {
++    mojo::ReportBadMessage("Tab is outside this Profile");
++    return;
++  }
+ 
+   // The RenderFrameHost takes ownership of this object via the DocumentService.
+   base::MakeSelfDeleting<WebUIBrowserGuestHandler>(

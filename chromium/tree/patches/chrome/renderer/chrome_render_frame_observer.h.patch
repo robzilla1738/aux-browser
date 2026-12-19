@@ -1,0 +1,54 @@
+diff --git a/chrome/renderer/chrome_render_frame_observer.h b/chrome/renderer/chrome_render_frame_observer.h
+index 6f06ca507e08db56876f31333f13fcb1bdce9d0a..c49f4f2e0c724a997f8e2cb1f3c2c73f4a36eeba 100644
+--- a/chrome/renderer/chrome_render_frame_observer.h
++++ b/chrome/renderer/chrome_render_frame_observer.h
+@@ -5,6 +5,9 @@
+ #ifndef CHROME_RENDERER_CHROME_RENDER_FRAME_OBSERVER_H_
+ #define CHROME_RENDERER_CHROME_RENDER_FRAME_OBSERVER_H_
+ 
++#include <string>
++
++#include <cstdint>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -24,6 +27,7 @@
+ #include "pdf/buildflags.h"
+ #include "services/service_manager/public/cpp/binder_registry.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
++#include "third_party/blink/public/web/web_document.h"
+ 
+ class SkBitmap;
+ 
+@@ -100,6 +104,7 @@ class ChromeRenderFrameObserver : public content::RenderFrameObserver,
+       blink::BFCacheStateChange bfcache_change) override;
+   void DidFinishLoad() override;
+   void DidCreateNewDocument() override;
++  void DidCreateDocumentElement() override;
+   void DidCommitProvisionalLoad(ui::PageTransition transition) override;
+   void DidClearWindowObject() override;
+   void DidCreateScriptContext(v8::Local<v8::Context> context,
+@@ -109,6 +114,12 @@ class ChromeRenderFrameObserver : public content::RenderFrameObserver,
+   void WillDetach(blink::DetachReason detach_reason) override;
+ 
+   // chrome::mojom::ChromeRenderFrame:
++  void SetAuxZapStylesheet(const std::string& origin,
++                           uint64_t sequence,
++                           const std::string& stylesheet,
++                           SetAuxZapStylesheetCallback callback) override;
++  void AuxReadForCopy(chrome::mojom::AuxCopySource source,
++                      AuxReadForCopyCallback callback) override;
+   void SetWindowFeatures(
+       blink::mojom::WindowFeaturesPtr window_features) override;
+   void ExecuteWebUIJavaScript(const std::u16string& javascript) override;
+@@ -228,6 +239,10 @@ class ChromeRenderFrameObserver : public content::RenderFrameObserver,
+   std::unique_ptr<page_content_annotations::PageStabilityMonitor>
+       page_stability_monitor_;
+ 
++  bool ApplyAuxZapStylesheet();
++  std::string aux_zap_applied_origin_;
++  blink::WebStyleSheetKey aux_zap_applied_key_;
++
+   mojo::AssociatedReceiverSet<chrome::mojom::ChromeRenderFrame> receivers_;
+ 
+   service_manager::BinderRegistry registry_;

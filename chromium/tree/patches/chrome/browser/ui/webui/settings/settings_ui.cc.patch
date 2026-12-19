@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/ui/webui/settings/settings_ui.cc b/chrome/browser/ui/webui/settings/settings_ui.cc
+index 8b71e2d226ad15ef150497b3b90981f65b3177fd..b5ace6e8df570f6961255cc9e49305c24ff1d151 100644
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -20,6 +20,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_features.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/commerce/shopping_service_factory.h"
+ #include "chrome/browser/compose/compose_enabling.h"
+ #include "chrome/browser/contextual_cueing/features.h"
+@@ -262,6 +263,12 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+       content::WebUIDataSource::CreateAndAdd(
+           web_ui->GetWebContents()->GetBrowserContext(),
+           chrome::kChromeUISettingsHost);
++  html_source->AddBoolean("isAux", BUILDFLAG(ENABLE_AUX_BROWSER));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  html_source->AddString("auxSettings", "aux-settings");
++#else
++  html_source->AddString("auxSettings", "");
++#endif
+   html_source->OverrideContentSecurityPolicy(
+       network::mojom::CSPDirectiveName::WorkerSrc,
+       "worker-src blob: chrome://resources 'self';");
+@@ -400,10 +407,15 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
+   html_source->AddBoolean("isOSSettings", false);
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The guide walks through history sync and ad topics, which Aux doesn't have.
++  html_source->AddBoolean("showPrivacyGuide", false);
++#else
+   bool show_privacy_guide =
+       base::FeatureList::IsEnabled(features::kPrivacyGuideForceAvailable) ||
+       (!ShouldDisplayManagedUi(profile) && !profile->IsChild());
+   html_source->AddBoolean("showPrivacyGuide", show_privacy_guide);
++#endif
+ 
+   html_source->AddBoolean("enableHandTrackingContentSetting",
+ #if BUILDFLAG(ENABLE_VR)

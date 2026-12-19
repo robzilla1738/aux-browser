@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_popup_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_popup_layout_impl.cc
+index a44e84e3d40ecbf6dcb35a075d622d6ba556fe4a..0a4b728c893f29e30b1413276b242eceddbbcefc 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_popup_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_popup_layout_impl.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "chrome/browser/ui/views/frame/layout/browser_view_popup_layout_impl.h"
+ 
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "base/i18n/rtl.h"
++#include "chrome/browser/ui/views/side_panel/side_panel.h"
++#endif
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+ #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
+@@ -102,6 +107,26 @@ BrowserViewPopupLayoutImpl::CalculateProposedLayout(
+                                views().browser_view));
+   gfx::Rect contents_bounds = params.visual_client_area;
+   contents_bounds.set_height(std::max(contents_bounds.height(), 1));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Only Little Aux can open an extension card in a popup. Keep the panel
++  // below the title bar and slide it in at its final width, as in a tab.
++  if (auto* panel = views().side_panel.get();
++      IsParentedToAndVisible(panel, views().browser_view) && panel->aux_card()) {
++    const int available = std::max(0, contents_bounds.width() - 1);
++    const int minimum = std::min(available, panel->GetMinimumSize().width());
++    const int preferred = std::min(panel->GetPreferredSize().width(),
++                                   base::ClampFloor(available * 2.0 / 3.0));
++    const int width = std::max(minimum, preferred);
++    const int visible = base::ClampFloor(width * panel->GetAnimationValue());
++    const bool leading = panel->IsRightAligned() == base::i18n::IsRTL();
++    const int x = leading ? contents_bounds.x() + visible - width
++                          : contents_bounds.right() - visible;
++    layout.AddChild(panel, gfx::Rect(x, contents_bounds.y(), width,
++                                     contents_bounds.height()));
++    contents_bounds.Inset(gfx::Insets::TLBR(
++        0, leading ? visible : 0, 0, leading ? 0 : visible));
++  }
++#endif
+   layout.AddChild(views().multi_contents_view, contents_bounds);
+ 
+   return layout;

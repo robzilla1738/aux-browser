@@ -1,0 +1,995 @@
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
+index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760dd0df6a5 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -8,6 +8,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <iterator>
++#include <limits>
+ #include <map>
+ #include <memory>
+ #include <optional>
+@@ -26,6 +27,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -38,6 +40,7 @@
+ #include "base/trace_event/common/trace_event_common.h"
+ #include "base/trace_event/trace_event.h"
+ #include "base/types/pass_key.h"
++#include "base/unguessable_token.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+@@ -65,6 +68,7 @@
+ #include "chrome/browser/ui/tabs/tab_close_types_data.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_group_desktop.h"
++#include "chrome/browser/ui/tabs/tab_group_features.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_model.h"
+ #include "chrome/browser/ui/tabs/tab_muted_utils.h"
+@@ -94,6 +98,7 @@
+ #include "components/reading_list/core/reading_list_model.h"
+ #include "components/sessions/core/session_id.h"
+ #include "components/split_tabs/split_tab_id.h"
++#include "components/split_tabs/split_pane_tree.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/tab_groups/tab_group_visual_data.h"
+@@ -108,13 +113,17 @@
+ #include "components/tabs/public/tab_strip_collection.h"
+ #include "components/tabs/public/unpinned_tab_collection.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/devtools_authenticated_session.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/reload_type.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_user_data.h"
+ #include "content/public/common/url_constants.h"
+ #include "media/base/media_switches.h"
+ #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+@@ -124,6 +133,10 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/gfx/range/range.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#endif
++
+ using base::UserMetricsAction;
+ using content::WebContents;
+ 
+@@ -131,6 +144,39 @@ namespace {
+ 
+ TabGroupModelFactory* factory_instance = nullptr;
+ 
++bool IsGhostTab(const tabs::TabInterface* tab) {
++  return tab && aux::ghost::IsGhost(tab->GetContents());
++}
++
++// A Ghost tab leaves no trace outside itself: it is never shared, saved,
++// pinned, grouped or moved into a split from the tab menu.
++bool IsCommandForGhostTabs(TabStripModel::ContextMenuCommand command_id) {
++  switch (command_id) {
++    case TabStripModel::CommandTogglePinned:
++    case TabStripModel::CommandToggleGrouped:
++    case TabStripModel::CommandSendTabToSelf:
++    case TabStripModel::CommandAddToReadLater:
++    case TabStripModel::CommandAddToNewGroup:
++    case TabStripModel::CommandAddToNewGroupFromMenuItem:
++    case TabStripModel::CommandAddToExistingGroup:
++    case TabStripModel::CommandRemoveFromGroup:
++    case TabStripModel::CommandToggleFocusGroup:
++    case TabStripModel::CommandAddToSplit:
++    case TabStripModel::CommandSwapWithActiveSplit:
++    case TabStripModel::CommandArrangeSplit:
++    case TabStripModel::CommandGlicShare:
++    case TabStripModel::CommandGlicCreateNewChat:
++    case TabStripModel::CommandGlicSwitchToRecentConversation:
++    case TabStripModel::CommandGlicUnshare:
++    case TabStripModel::CommandAiModeShare:
++    case TabStripModel::CommandAiModeCreateNewThread:
++    case TabStripModel::CommandAiModeUnshare:
++      return false;
++    default:
++      return true;
++  }
++}
++
+ // Works similarly to base::AutoReset but checks for access from the wrong
+ // thread as well as ensuring that the previous value of the re-entrancy guard
+ // variable was false.
+@@ -279,6 +325,73 @@ bool CanLockEphemeralGroupOnExit(
+   }
+ }
+ 
++// Keeps an agent group's tab rendering while it stays out of sight, so the
++// agent can keep working in it.
++class AgentGroupVisibilityLock
++    : public content::WebContentsUserData<AgentGroupVisibilityLock> {
++ public:
++  ~AgentGroupVisibilityLock() override = default;
++
++ private:
++  friend class content::WebContentsUserData<AgentGroupVisibilityLock>;
++
++  explicit AgentGroupVisibilityLock(content::WebContents* contents)
++      : content::WebContentsUserData<AgentGroupVisibilityLock>(*contents),
++        capture_(contents->IncrementCapturerCount(gfx::Size(),
++                                                  /*stay_hidden=*/false,
++                                                  /*stay_awake=*/true,
++                                                  /*is_activity=*/false)) {}
++
++  base::ScopedClosureRunner capture_;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(AgentGroupVisibilityLock);
++
++// An agent group mutes its tabs and keeps them rendering. Leaving it lifts only
++// the mute it set, and a site whose sound is blocked stays muted for that.
++void SetAgentGroupVisibilityAwake(content::WebContents* contents, bool awake) {
++  if (!contents || contents->IsBeingDestroyed()) {
++    return;
++  }
++  if (awake) {
++    AgentGroupVisibilityLock::CreateForWebContents(contents);
++  } else {
++    contents->RemoveUserData(AgentGroupVisibilityLock::UserDataKey());
++  }
++}
++
++void SetAgentGroupAudioMuted(content::WebContents* contents, bool muted) {
++  if (!contents) {
++    return;
++  }
++  SetAgentGroupVisibilityAwake(contents, muted);
++  if (muted) {
++    if (!contents->IsAudioMuted()) {
++      SetTabAudioMuted(contents, true, TabMutedReason::kAgentGroup,
++                       std::string());
++    }
++    return;
++  }
++  if (!contents->IsAudioMuted() ||
++      GetTabAudioMutedReason(contents) != TabMutedReason::kAgentGroup) {
++    return;
++  }
++  const GURL& url = contents->GetLastCommittedURL();
++  if (!url.is_empty() && !url.SchemeIs(content::kChromeUIScheme) &&
++      HostContentSettingsMapFactory::GetForProfile(
++          Profile::FromBrowserContext(contents->GetBrowserContext()))
++              ->GetContentSetting(url, url, ContentSettingsType::SOUND) ==
++          CONTENT_SETTING_BLOCK) {
++    SetTabAudioMuted(contents, true, TabMutedReason::kContentSetting,
++                     std::string());
++    return;
++  }
++  SetTabAudioMuted(contents, false, TabMutedReason::kAgentGroup,
++                   std::string());
++}
++
+ }  // namespace
+ 
+ TabGroupModelFactory::TabGroupModelFactory() {
+@@ -1017,7 +1130,8 @@ std::unique_ptr<DetachedTab> TabStripModel::DetachTabImpl(
+     int index_at_time_of_removal,
+     bool create_historical_tab,
+     TabRemovedReason web_contents_remove_reason,
+-    tabs::TabInterface::DetachReason tab_detach_reason) {
++    tabs::TabInterface::DetachReason tab_detach_reason,
++    const base::UnguessableToken& creator_close_invocation) {
+   if (empty()) {
+     return nullptr;
+   }
+@@ -1041,8 +1155,10 @@ std::unique_ptr<DetachedTab> TabStripModel::DetachTabImpl(
+     id = delegate_->CreateHistoricalTab(tab->GetContents());
+   }
+ 
+-  std::unique_ptr<tabs::TabModel> detached_tab = RemoveTabFromIndexImpl(
+-      index_at_time_of_removal, tab_detach_reason, index_before_any_removals);
++  std::unique_ptr<tabs::TabModel> detached_tab =
++      RemoveTabFromIndexImpl(index_at_time_of_removal, tab_detach_reason,
++                             index_before_any_removals,
++                             creator_close_invocation);
+ 
+   detached_tab->OnRemovedFromModel();
+   return std::make_unique<DetachedTab>(
+@@ -1681,7 +1797,9 @@ void TabStripModel::DeselectTabAt(int index) {
+     // If the tab is already deselected, no need to do anything.
+     return;
+   } else if (selection_model_.size() == 1 ||
+-             (selection_model_.size() == 2 && tab->GetSplit().has_value())) {
++             (tab->GetSplit().has_value() &&
++              selection_model_.size() ==
++                  GetSplitData(*tab->GetSplit())->ListTabs().size())) {
+     // One tab must be selected and this tab is currently selected so we can't
+     // unselect it.
+     return;
+@@ -1990,7 +2108,15 @@ void TabStripModel::UpdateSplitLayout(
+ 
+   split_tabs::SplitTabData* split_data = GetSplitData(split_id);
+ 
+-  if (split_data->visual_data()->split_layout() == tab_layout) {
++  // A pane tree lays its outermost divider out the way the layout says.
++  const split_tabs::SplitPaneTree::Axis axis =
++      tab_layout == split_tabs::SplitTabLayout::kSideBySide
++          ? split_tabs::SplitPaneTree::Axis::kHorizontal
++          : split_tabs::SplitPaneTree::Axis::kVertical;
++  const std::optional<split_tabs::SplitPaneTree>& pane_tree =
++      split_data->visual_data()->pane_tree();
++  if (split_data->visual_data()->split_layout() == tab_layout &&
++      (!pane_tree || pane_tree->Find(pane_tree->root())->axis == axis)) {
+     return;
+   }
+ 
+@@ -1998,6 +2124,11 @@ void TabStripModel::UpdateSplitLayout(
+       *GetSplitData(split_id)->visual_data();
+ 
+   split_data->visual_data()->set_split_layout(tab_layout);
++  if (pane_tree) {
++    split_tabs::SplitPaneTree tree = *pane_tree;
++    tree.SetBranchAxis(tree.root(), axis);
++    split_data->visual_data()->SetPaneTree(std::move(tree));
++  }
+ 
+   if (source.has_value()) {
+     split_tabs::RecordSplitTabOrientationChanged(source.value());
+@@ -2026,6 +2157,15 @@ void TabStripModel::UpdateSplitRatio(split_tabs::SplitTabId split_id,
+   }
+ 
+   split_tabs::SplitTabVisualData old_visual_data = *split_data->visual_data();
++  // The ratio sizes a pane tree's outermost divider.
++  if (const std::optional<split_tabs::SplitPaneTree>& pane_tree =
++          split_data->visual_data()->pane_tree()) {
++    split_tabs::SplitPaneTree tree = *pane_tree;
++    if (!tree.ResizeBranch(tree.root(), split_ratio)) {
++      return;
++    }
++    split_data->visual_data()->SetPaneTree(std::move(tree));
++  }
+   split_data->visual_data()->set_split_ratio(split_ratio);
+ 
+   NotifySplitTabVisualsChanged(
+@@ -2071,6 +2211,22 @@ void TabStripModel::UpdateTabInSplit(tabs::TabHandle split_tab,
+ void TabStripModel::ReverseTabsInSplit(split_tabs::SplitTabId split_id) {
+   ReentrancyCheck reentrancy_check(&reentrancy_guard_);
+ 
++  // A pane tree swaps its outermost halves in place; the tabs keep their
++  // order and their panes.
++  split_tabs::SplitTabData* split_data = GetSplitData(split_id);
++  if (const std::optional<split_tabs::SplitPaneTree>& pane_tree =
++          split_data->visual_data()->pane_tree()) {
++    const split_tabs::SplitTabVisualData old_visual_data =
++        *split_data->visual_data();
++    split_tabs::SplitPaneTree tree = *pane_tree;
++    tree.SwapBranch(tree.root());
++    split_data->visual_data()->SetPaneTree(std::move(tree));
++    NotifySplitTabVisualsChanged(
++        split_id, old_visual_data, *split_data->visual_data(),
++        SplitTabChange::SplitVisualChangeReason::kLayoutUpdated);
++    return;
++  }
++
+   tabs::TabInterface* first_tab = GetSplitData(split_id)->ListTabs()[0];
+   const int index_of_first_tab_in_split = GetIndexOfTab(first_tab);
+   MoveTabToIndexImpl(index_of_first_tab_in_split,
+@@ -2078,13 +2234,179 @@ void TabStripModel::ReverseTabsInSplit(split_tabs::SplitTabId split_id) {
+                      first_tab->IsPinned(), false);
+ }
+ 
++bool TabStripModel::UpdateSplitPaneTree(split_tabs::SplitTabId split_id,
++                                        const split_tabs::SplitPaneTree& tree,
++                                        bool is_intermediate) {
++  ReentrancyCheck reentrancy_check(&reentrancy_guard_);
++  if (!ContainsSplit(split_id) || !tree.IsValid()) {
++    return false;
++  }
++  split_tabs::SplitTabData* split_data = GetSplitData(split_id);
++  if (tree.pane_slots().size() != split_data->ListTabs().size()) {
++    return false;
++  }
++  const split_tabs::SplitTabVisualData old_visual_data =
++      *split_data->visual_data();
++  if (!split_data->visual_data()->SetPaneTree(tree)) {
++    return false;
++  }
++  NotifySplitTabVisualsChanged(
++      split_id, old_visual_data, *split_data->visual_data(),
++      SplitTabChange::SplitVisualChangeReason::kRatioUpdated, is_intermediate);
++  return true;
++}
++
++bool TabStripModel::JoinTabToSplit(int target_index,
++                                   int source_index,
++                                   split_tabs::SplitPaneTree::Axis axis,
++                                   bool before) {
++  ReentrancyCheck reentrancy_check(&reentrancy_guard_);
++  if (!ContainsIndex(target_index) || !ContainsIndex(source_index) ||
++      target_index == source_index || closing_all() ||
++      (axis != split_tabs::SplitPaneTree::Axis::kHorizontal &&
++       axis != split_tabs::SplitPaneTree::Axis::kVertical)) {
++    return false;
++  }
++  tabs::TabInterface* const target = GetTabAtIndex(target_index);
++  tabs::TabInterface* const source = GetTabAtIndex(source_index);
++  if (source->IsSplit() || source->IsPinned() != target->IsPinned() ||
++      source->GetGroup() != target->GetGroup()) {
++    return false;
++  }
++  const std::optional<split_tabs::SplitTabId> split_id = target->GetSplit();
++  if (!split_id) {
++    // A loose target pairs with the source on the side asked for.
++    MoveTabToIndexImpl(source_index, target_index, target->GetGroup(),
++                       target->IsPinned(), /*select_after_move=*/false);
++    if ((GetIndexOfTab(source) < GetIndexOfTab(target)) != before) {
++      MoveTabToIndexImpl(GetIndexOfTab(source), GetIndexOfTab(target),
++                         target->GetGroup(), target->IsPinned(),
++                         /*select_after_move=*/false);
++    }
++    std::vector<int> indices = {GetIndexOfTab(target), GetIndexOfTab(source)};
++    std::ranges::sort(indices);
++    AddToSplitImpl(split_tabs::SplitTabId::GenerateNew(), indices,
++                   GetIndexOfTab(target),
++                   split_tabs::SplitTabVisualData(
++                       axis == split_tabs::SplitPaneTree::Axis::kVertical
++                           ? split_tabs::SplitTabLayout::kStacked
++                           : split_tabs::SplitTabLayout::kSideBySide),
++                   SplitTabChange::SplitTabAddReason::kNewSplitTabAdded);
++    return true;
++  }
++  split_tabs::SplitTabData* split_data = GetSplitData(*split_id);
++  std::vector<tabs::TabInterface*> tabs = split_data->ListTabs();
++  if (tabs.size() >= split_tabs::SplitPaneTree::kMaxPanes) {
++    return false;
++  }
++
++  // A two-pane split without a tree is the pair its layout and ratio draw.
++  split_tabs::SplitTabVisualData visual_data = *split_data->visual_data();
++  split_tabs::SplitPaneTree tree =
++      visual_data.pane_tree().value_or(split_tabs::SplitPaneTree::Pair(
++          visual_data.split_layout() == split_tabs::SplitTabLayout::kSideBySide
++              ? split_tabs::SplitPaneTree::Axis::kHorizontal
++              : split_tabs::SplitPaneTree::Axis::kVertical,
++          visual_data.split_ratio()));
++  if (tree.pane_slots().size() != tabs.size()) {
++    return false;
++  }
++  std::map<tabs::TabInterface*, uint32_t> slots;
++  for (size_t i = 0; i < tabs.size(); ++i) {
++    slots[tabs[i]] = tree.pane_slots()[i];
++  }
++  const uint32_t last_slot = *std::ranges::max_element(tree.pane_slots());
++  if (last_slot == std::numeric_limits<uint32_t>::max() ||
++      !tree.SplitLeaf(slots.at(target), last_slot + 1, axis, before)) {
++    return false;
++  }
++  slots[source] = last_slot + 1;
++
++  RemoveSplitImpl(*split_id,
++                  SplitTabChange::SplitTabRemoveReason::kSplitTabRemoved);
++  // The panes read in tab strip order, each tab keeping its own pane.
++  tabs.push_back(source);
++  std::ranges::sort(tabs, {}, [this](tabs::TabInterface* tab) {
++    return GetIndexOfTab(tab);
++  });
++  std::vector<int> indices;
++  std::vector<uint32_t> order;
++  for (tabs::TabInterface* tab : tabs) {
++    indices.push_back(GetIndexOfTab(tab));
++    order.push_back(slots.at(tab));
++  }
++  tree.SetPaneOrder(std::move(order));
++  visual_data.SetPaneTree(std::move(tree));
++  AddToSplitImpl(*split_id, indices, GetIndexOfTab(target), visual_data,
++                 SplitTabChange::SplitTabAddReason::kNewSplitTabAdded);
++  return true;
++}
++
++bool TabStripModel::RestorePaneToSplit(
++    split_tabs::SplitTabId split_id,
++    int source_index,
++    const split_tabs::SplitPaneTree& previous,
++    uint32_t slot) {
++  ReentrancyCheck reentrancy_check(&reentrancy_guard_);
++  // Only a pane taken from a split of three or more comes back.
++  if (!ContainsSplit(split_id) || !ContainsIndex(source_index) ||
++      closing_all() || !previous.IsValid() ||
++      previous.pane_slots().size() < 3) {
++    return false;
++  }
++  tabs::TabInterface* const source = GetTabAtIndex(source_index);
++  split_tabs::SplitTabData* split_data = GetSplitData(split_id);
++  std::vector<tabs::TabInterface*> tabs = split_data->ListTabs();
++  const std::optional<split_tabs::SplitPaneTree>& current =
++      split_data->visual_data()->pane_tree();
++  if (source->IsSplit() || !current || tabs.empty() ||
++      source->IsPinned() != tabs[0]->IsPinned() ||
++      source->GetGroup() != tabs[0]->GetGroup()) {
++    return false;
++  }
++
++  // Only the tree the pane left behind takes it back, in its old place.
++  split_tabs::SplitPaneTree remaining = previous;
++  if (!remaining.RemoveLeaf(slot) || !(remaining == *current)) {
++    return false;
++  }
++  std::map<tabs::TabInterface*, uint32_t> slots;
++  for (size_t i = 0; i < tabs.size(); ++i) {
++    slots[tabs[i]] = remaining.pane_slots()[i];
++  }
++  slots[source] = slot;
++
++  split_tabs::SplitTabVisualData visual_data = *split_data->visual_data();
++  tabs::TabInterface* const pivot = tabs[0];
++  RemoveSplitImpl(split_id,
++                  SplitTabChange::SplitTabRemoveReason::kSplitTabRemoved);
++  // The panes read in tab strip order, each tab keeping its own pane.
++  tabs.push_back(source);
++  std::ranges::sort(tabs, {}, [this](tabs::TabInterface* tab) {
++    return GetIndexOfTab(tab);
++  });
++  std::vector<int> indices;
++  std::vector<uint32_t> order;
++  for (tabs::TabInterface* tab : tabs) {
++    indices.push_back(GetIndexOfTab(tab));
++    order.push_back(slots.at(tab));
++  }
++  split_tabs::SplitPaneTree pane_tree = previous;
++  pane_tree.SetPaneOrder(std::move(order));
++  visual_data.SetPaneTree(std::move(pane_tree));
++  AddToSplitImpl(split_id, indices, GetIndexOfTab(pivot), visual_data,
++                 SplitTabChange::SplitTabAddReason::kNewSplitTabAdded);
++  return true;
++}
++
+ split_tabs::SplitTabId TabStripModel::AddToNewSplit(
+     std::vector<int> indices,
+     split_tabs::SplitTabVisualData visual_data,
+     split_tabs::SplitTabCreatedSource source) {
+   ReentrancyCheck reentrancy_check(&reentrancy_guard_);
+ 
+-  CHECK(indices.size() == 1u || indices.size() == 2u)
++  CHECK(indices.size() >= 1u &&
++        indices.size() <= split_tabs::SplitPaneTree::kMaxPanes)
+       << "Invalid index count: " << indices.size();
+ 
+   // If there is only one entry in `indices`, use the active index as the pivot
+@@ -2092,6 +2414,10 @@ split_tabs::SplitTabId TabStripModel::AddToNewSplit(
+   if (indices.size() == 1u) {
+     indices.insert(indices.begin(), active_index());
+   }
++  CHECK(visual_data.pane_tree()
++            ? (visual_data.pane_tree()->IsValid() &&
++               visual_data.pane_tree()->pane_slots().size() == indices.size())
++            : indices.size() == 2);
+   int pivot_index = indices[0];
+   CHECK(pivot_index != kNoTab);
+   // Check that the indices are unique.
+@@ -2126,7 +2452,12 @@ void TabStripModel::RestoreSplit(split_tabs::SplitTabId split_id,
+                                  split_tabs::SplitTabVisualData visual_data) {
+   ReentrancyCheck reentrancy_check(&reentrancy_guard_);
+   CHECK(std::ranges::is_sorted(indices));
+-  CHECK_EQ(indices.size(), 2u);
++  CHECK(indices.size() >= 2u &&
++        indices.size() <= split_tabs::SplitPaneTree::kMaxPanes);
++  CHECK(visual_data.pane_tree()
++            ? (visual_data.pane_tree()->IsValid() &&
++               visual_data.pane_tree()->pane_slots().size() == indices.size())
++            : indices.size() == 2);
+ 
+   // Ideally these are consecutive indices from the restore flow and the pivot
+   // index does not matter. However, given there are numerous steps in restore
+@@ -2190,11 +2521,20 @@ void TabStripModel::AddToExistingGroup(const std::vector<int> indices,
+   CHECK(ContainsIndex(*(indices.begin())));
+   CHECK(ContainsIndex(*(indices.rbegin())));
+ 
++  // A Ghost never joins an existing group.
++  std::vector<int> tab_indices = indices;
++  std::erase_if(tab_indices, [this](int index) {
++    return aux::ghost::IsGhost(GetWebContentsAt(index));
++  });
++  if (tab_indices.empty()) {
++    return;
++  }
++
+   // Extensions API may call this function on indices that contain only part of
+   // a split. In that case, unsplit said split tabs.
+-  MaybeRemoveSplitsForUpdate(indices);
++  MaybeRemoveSplitsForUpdate(tab_indices);
+ 
+-  AddToExistingGroupImpl(indices, group, add_to_end);
++  AddToExistingGroupImpl(tab_indices, group, add_to_end);
+ }
+ 
+ void TabStripModel::AddToGroupForRestore(const std::vector<int>& indices,
+@@ -2585,6 +2925,15 @@ void TabStripModel::ChangeTabGroupVisuals(
+     tab_groups::TabGroupVisualData visual_data,
+     bool is_customized) {
+   TabGroup* tab_group = group_model_->GetTabGroup(group_id);
++  const TabGroupFeatures* features = tab_group->GetTabGroupFeatures();
++  CHECK(features);
++  // Renaming the agent's group hands it back to the person; only the native
++  // marker decides whether a group is the agent's.
++  if (features->is_agent_group() &&
++      visual_data.title() != tab_group->visual_data()->title()) {
++    SetGroupIsAgent(group_id, false);
++  }
++  visual_data.SetIsAgentGroup(features->is_agent_group());
+ 
+   // Move current visuals to old_visuals before updating
+   tab_groups::TabGroupVisualData old_visuals = *tab_group->visual_data();
+@@ -2596,6 +2945,70 @@ void TabStripModel::ChangeTabGroupVisuals(
+   NotifyTabGroupVisualsChanged(group_id, visuals);
+ }
+ 
++void TabStripModel::SetGroupIsAgent(const tab_groups::TabGroupId& group,
++                                    bool is_agent) {
++  TabGroup* tab_group = group_model_->GetTabGroup(group);
++  CHECK(tab_group);
++  TabGroupFeatures* features = tab_group->GetTabGroupFeatures();
++  CHECK(features);
++  if (features->is_agent_group() == is_agent) {
++    return;
++  }
++  features->set_is_agent_group(is_agent);
++
++  tab_groups::TabGroupVisualData old_visuals = *tab_group->visual_data();
++  tab_groups::TabGroupVisualData new_visuals = old_visuals;
++  new_visuals.SetIsAgentGroup(is_agent);
++  tab_group->SetVisualData(new_visuals, tab_group->IsCustomized());
++  TabGroupChange::VisualsChange visuals;
++  visuals.old_visuals = &old_visuals;
++  visuals.new_visuals = &new_visuals;
++  NotifyTabGroupVisualsChanged(group, visuals);
++
++  const gfx::Range tabs = tab_group->ListTabs();
++  for (size_t index = tabs.start(); index < tabs.end(); ++index) {
++    SetAgentGroupAudioMuted(GetWebContentsAt(static_cast<int>(index)),
++                            is_agent);
++  }
++}
++
++bool TabStripModel::MarkAgentGroup(const tab_groups::TabGroupId& group) {
++  TabGroup* tab_group = group_model_->GetTabGroup(group);
++  if (!tab_group || tab_group->GetTabGroupFeatures()->is_agent_group()) {
++    return false;
++  }
++  bool debugged = false;
++  const gfx::Range tabs = tab_group->ListTabs();
++  for (size_t index = tabs.start(); index < tabs.end() && !debugged;
++       ++index) {
++    content::WebContents* contents =
++        GetWebContentsAt(static_cast<int>(index));
++    scoped_refptr<content::DevToolsAgentHost> host =
++        content::DevToolsAgentHost::GetForTab(contents);
++    debugged = host && content::HasAuthenticatedRemoteDebuggingSession(
++                           host.get());
++    if (!debugged && content::DevToolsAgentHost::HasFor(contents)) {
++      debugged = content::HasAuthenticatedRemoteDebuggingSession(
++          content::DevToolsAgentHost::GetOrCreateFor(contents).get());
++    }
++  }
++  if (!debugged) {
++    for (const scoped_refptr<content::DevToolsAgentHost>& host :
++         content::DevToolsAgentHost::GetAll()) {
++      if (host->GetType() == content::DevToolsAgentHost::kTypeBrowser &&
++          content::HasAuthenticatedRemoteDebuggingSession(host.get())) {
++        debugged = true;
++        break;
++      }
++    }
++  }
++  if (!debugged) {
++    return false;
++  }
++  SetGroupIsAgent(group, true);
++  return true;
++}
++
+ void TabStripModel::NotifyTabGroupFocusChanged(
+     const std::optional<tab_groups::TabGroupId>& old_focused_group) {
+   const std::optional<tab_groups::TabGroupId> new_focused_group =
+@@ -2883,6 +3296,9 @@ bool TabStripModel::IsContextMenuCommandEnabled(
+       static_cast<tabs::TabModel*>(context_tab_ptr)->owning_model() != this) {
+     return false;
+   }
++  if (IsGhostTab(context_tab_ptr) && !IsCommandForGhostTabs(command_id)) {
++    return false;
++  }
+ 
+   switch (command_id) {
+     case CommandNewTabToRight:
+@@ -2936,8 +3352,11 @@ bool TabStripModel::IsContextMenuCommandEnabled(
+     case CommandAddToExistingGroup:
+       return SupportsTabGroups();
+ 
++    // A tab never joins a Ghost's split.
+     case CommandAddToSplit:
+     case CommandSwapWithActiveSplit:
++      return !IsGhostTab(GetActiveTab());
++
+     case CommandArrangeSplit:
+       return true;
+ 
+@@ -3064,6 +3483,14 @@ void TabStripModel::ExecuteContextMenuCommand(tabs::TabHandle context_tab,
+       static_cast<tabs::TabModel*>(context_tab_ptr)->owning_model() != this) {
+     return;
+   }
++  if ((command_id == CommandAddToSplit ||
++       command_id == CommandSwapWithActiveSplit) &&
++      IsGhostTab(GetActiveTab())) {
++    return;
++  }
++  if (IsGhostTab(context_tab_ptr) && !IsCommandForGhostTabs(command_id)) {
++    return;
++  }
+   if (ShouldActivateWindowForContextMenuCommand(command_id)) {
+     MaybeActivateBrowserWindow(delegate());
+   }
+@@ -3234,7 +3661,21 @@ void TabStripModel::ExecuteContextMenuCommand(tabs::TabHandle context_tab,
+       }
+ 
+       std::vector<tabs::TabHandle> tabs = GetTabsForCommand(context_tab);
++      std::erase_if(tabs,
++                    [](tabs::TabHandle tab) { return IsGhostTab(tab.Get()); });
++      std::vector<tabs::TabInterface*> tab_ptrs;
++      tab_ptrs.reserve(tabs.size());
++      for (const auto& tab : tabs) {
++        if (tab.Get()) {
++          tab_ptrs.push_back(tab.Get());
++        }
++      }
++      // Only tabs still in the strip are grouped or ungrouped.
++      std::erase_if(tabs, [](tabs::TabHandle tab) { return !tab.Get(); });
+       std::vector<int> indices = GetSortedIndicesForTabs(tabs);
++      if (indices.empty()) {
++        break;
++      }
+       if (WillContextMenuGroup(context_tab)) {
+         std::optional<tab_groups::TabGroupId> new_group_id =
+             AddToNewGroup(indices);
+@@ -3242,13 +3683,6 @@ void TabStripModel::ExecuteContextMenuCommand(tabs::TabHandle context_tab,
+           OpenTabGroupEditor(new_group_id.value());
+         }
+       } else {
+-        std::vector<tabs::TabInterface*> tab_ptrs;
+-        tab_ptrs.reserve(tabs.size());
+-        for (const auto& tab : tabs) {
+-          if (tab.Get()) {
+-            tab_ptrs.push_back(tab.Get());
+-          }
+-        }
+         std::vector<tab_groups::TabGroupId> groups_to_delete =
+             GetGroupsDestroyedFromRemovingTabs(tab_ptrs);
+         MarkTabGroupsForClosing(groups_to_delete);
+@@ -3556,6 +3990,9 @@ void TabStripModel::AddToNewGroupFromTab(tabs::TabHandle context_tab) {
+   }
+ 
+   std::vector<tabs::TabHandle> tabs_to_add = GetTabsForCommand(context_tab);
++  std::erase_if(tabs_to_add, [](tabs::TabHandle tab) {
++    return !tab.Get() || IsGhostTab(tab.Get());
++  });
+   if (tabs_to_add.empty()) {
+     return;
+   }
+@@ -3679,6 +4116,13 @@ void TabStripModel::ExecuteAddToNewSplitCommand(
+   }
+ 
+   std::vector<tabs::TabHandle> tabs = GetTabsForCommand(context_tab);
++  // A Ghost never joins a split, as the active tab or in the selection.
++  if (IsGhostTab(GetActiveTab()) ||
++      std::ranges::any_of(tabs, [](tabs::TabHandle tab) {
++        return IsGhostTab(tab.Get());
++      })) {
++    return;
++  }
+   // There are three cases for adding to a split.
+   // 1. Selecting an inactive tab and making it a split with the active.
+   // 2. Selecting active and inactive tab and creating a split
+@@ -4371,10 +4815,35 @@ tabs::TabInterface* TabStripModel::GetTabForWebContents(
+ void TabStripModel::CloseTabs(base::span<content::WebContents* const> items,
+                               uint32_t close_types) {
+   std::vector<content::WebContents*> filtered_items;
++  std::vector<base::UnguessableToken> creator_close_invocations;
++  const base::UnguessableToken no_creator_close_invocation;
+   for (content::WebContents* contents : items) {
++    // An earlier close in this batch may already have taken this one.
++    if (GetIndexOfWebContents(contents) == kNoTab) {
++      continue;
++    }
+     tabs::TabInterface* tab = GetTabForWebContents(contents);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // A saved entry's view closes through its window's organization, which
++    // may keep the entry and take this close over. Closing every tab is not.
++    if (!closing_all_) {
++      auto* const organization =
++          aux::AuxOrganizationWindowController::GetForTabStripModel(this);
++      if (organization && !organization->IsExplicitUnload(tab->GetHandle())) {
++        base::WeakPtr<TabStripModel> self = weak_factory_.GetWeakPtr();
++        const bool handled = organization->HandleClose(tab->GetHandle());
++        if (!self) {
++          return;
++        }
++        if (handled) {
++          continue;
++        }
++      }
++    }
++#endif
+     if (IsTabClosable(tab)) {
+       filtered_items.push_back(contents);
++      creator_close_invocations.push_back(no_creator_close_invocation);
+     } else {
+       for (auto& observer : observers_) {
+         observer.OnTabCloseCancelled(tab);
+@@ -4400,7 +4869,12 @@ void TabStripModel::CloseTabs(base::span<content::WebContents* const> items,
+   ui::ListSelectionModel tmp_model = selection_model().GetListSelectionModel();
+   DetachNotifications notifications(GetActiveTab(), tmp_model);
+   const bool closed_all =
+-      CloseWebContentses(filtered_items, close_types, &notifications);
++      CloseWebContentses(filtered_items, close_types, &notifications,
++                         creator_close_invocations);
++  // Closing can destroy this model.
++  if (!ref) {
++    return;
++  }
+ 
+   // When unload handler is triggered for all items, we should wait for the
+   // result.
+@@ -4478,13 +4952,19 @@ tabs::TabStripModelSelectionState TabStripModel::GetSelectionStateFrom(
+ bool TabStripModel::CloseWebContentses(
+     base::span<content::WebContents* const> items,
+     uint32_t close_types,
+-    DetachNotifications* notifications) {
++    DetachNotifications* notifications,
++    base::span<const base::UnguessableToken> creator_close_invocations) {
++  CHECK_EQ(items.size(), creator_close_invocations.size());
+   if (items.empty()) {
+     return true;
+   }
+ 
+   for (WebContents* contents : items) {
++    // An observer of an earlier tab may have closed this one.
+     const int index = GetIndexOfWebContents(contents);
++    if (index == kNoTab) {
++      return false;
++    }
+     tabs::TabModel* tab_model = GetTabModelAtIndex(index);
+     if (index == active_index() && !closing_all_) {
+       tab_model->WillDeactivate(base::PassKey<TabStripModel>());
+@@ -4547,6 +5027,7 @@ bool TabStripModel::CloseWebContentses(
+     original_indices[i] = GetIndexOfWebContents(items[i]);
+   }
+ 
++  base::WeakPtr<TabStripModel> self = weak_factory_.GetWeakPtr();
+   std::vector<std::unique_ptr<DetachedTab>> detached_tab;
+   for (size_t i = 0; i < items.size(); ++i) {
+     WebContents* closing_contents = items[i];
+@@ -4584,7 +5065,16 @@ bool TabStripModel::CloseWebContentses(
+                       close_types & TabCloseTypes::CLOSE_EXPAND_SIDE_PANEL
+                           ? TabRemovedReason::kDeletedAndExpandSidePanel
+                           : TabRemovedReason::kDeleted,
+-                      tabs::TabInterface::DetachReason::kDelete);
++                      tabs::TabInterface::DetachReason::kDelete,
++                      creator_close_invocations[i]);
++    // Detaching can destroy this model.
++    if (!self) {
++      return false;
++    }
++    if (!dt) {
++      closed_all = false;
++      continue;
++    }
+     detached_tab.push_back(std::move(dt));
+   }
+ 
+@@ -4942,6 +5432,11 @@ split_tabs::SplitTabId TabStripModel::AddToSplitImpl(
+                                IsTabPinned(pivot_index));
+ 
+   contents_data_->CreateSplit(split_id, tabs, visual_data);
++  for (tabs::TabInterface* tab : tabs) {
++    if (IsGhostTab(tab)) {
++      aux::ghost::SetGhostSplitPane(tab->GetContents(), true);
++    }
++  }
+   selection_model_.InvalidateListSelectionModel(base::PassKey<TabStripModel>());
+ 
+   std::vector<std::pair<tabs::TabInterface*, int>> tabs_with_indices;
+@@ -4986,6 +5481,11 @@ void TabStripModel::RemoveSplitImpl(
+       GetTabsAndIndicesInSplit(split_id);
+ 
+   contents_data_->Unsplit(split_id);
++  for (const auto& [tab, index] : tabs_with_indices) {
++    if (IsGhostTab(tab)) {
++      aux::ghost::SetGhostSplitPane(tab->GetContents(), false);
++    }
++  }
+   selection_model_.InvalidateListSelectionModel(base::PassKey<TabStripModel>());
+ 
+   tabs::TabStripModelSelectionState old_selection_model = selection_model_;
+@@ -5353,18 +5853,38 @@ void TabStripModel::InsertTabAtIndexImpl(
+ std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
+     int index,
+     tabs::TabInterface::DetachReason tab_detach_reason,
+-    int index_before_any_removals) {
++    int index_before_any_removals,
++    const base::UnguessableToken& creator_close_invocation) {
+   tabs::TabModel* const tab_to_remove = GetTabModelAtIndex(index);
+   const std::optional<tab_groups::TabGroupId> old_group =
+       tab_to_remove->GetGroup();
+   std::optional<int> next_selected_index =
+       DetermineNewSelectedIndex(tab_to_remove);
+   const bool removed_tab_is_split = tab_to_remove->IsSplit();
++  // A split of more than two panes keeps the rest of its panes together.
++  std::optional<split_tabs::SplitTabId> shrunk_split;
++  std::optional<split_tabs::SplitTabVisualData> old_split_visual;
+   if (removed_tab_is_split) {
+-    next_selected_index = GetIndexOfTab(
+-        GetSplitData(tab_to_remove->GetSplit().value())->ListTabs()[0]);
+-    RemoveSplitImpl(tab_to_remove->GetSplit().value(),
+-                    SplitTabChange::SplitTabRemoveReason::kSplitTabRemoved);
++    const split_tabs::SplitTabId split_id = *tab_to_remove->GetSplit();
++    split_tabs::SplitTabData* split_data = GetSplitData(split_id);
++    const std::vector<tabs::TabInterface*> members = split_data->ListTabs();
++    next_selected_index = GetIndexOfTab(members[0]);
++    if (members.size() > 2u && split_data->visual_data()->pane_tree()) {
++      split_tabs::SplitPaneTree tree = *split_data->visual_data()->pane_tree();
++      const size_t offset = static_cast<size_t>(
++          std::ranges::find(members, tab_to_remove) - members.begin());
++      CHECK(tree.pane_slots().size() == members.size());
++      CHECK(tree.RemoveLeaf(tree.pane_slots()[offset]));
++      old_split_visual = *split_data->visual_data();
++      split_data->visual_data()->SetPaneTree(std::move(tree));
++      shrunk_split = split_id;
++      if (IsGhostTab(tab_to_remove)) {
++        aux::ghost::SetGhostSplitPane(tab_to_remove->GetContents(), false);
++      }
++    } else {
++      RemoveSplitImpl(split_id,
++                      SplitTabChange::SplitTabRemoveReason::kSplitTabRemoved);
++    }
+   }
+ 
+   if (tab_detach_reason == tabs::TabInterface::DetachReason::kDelete) {
+@@ -5415,6 +5935,13 @@ std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
+                          std::nullopt);
+   }
+ 
++  if (shrunk_split && ContainsSplit(*shrunk_split)) {
++    NotifySplitTabVisualsChanged(
++        *shrunk_split, *old_split_visual,
++        *GetSplitData(*shrunk_split)->visual_data(),
++        SplitTabChange::SplitVisualChangeReason::kLayoutUpdated);
++  }
++
+   return old_data;
+ }
+ 
+@@ -5460,7 +5987,23 @@ void TabStripModel::MoveTabToIndexImpl(
+   TabStripSelectionChange selection(GetActiveTab(),
+                                     selection_model().GetListSelectionModel());
+   if (move_within_split) {
+-    contents_data_->ReverseSplit(tab->GetSplit().value());
++    // Each tab keeps its pane; the pane order follows the tabs.
++    const split_tabs::SplitTabId split_id = tab->GetSplit().value();
++    split_tabs::SplitTabData* split_data = GetSplitData(split_id);
++    const int first_index = GetIndexOfTab(split_data->ListTabs()[0]);
++    const size_t from = static_cast<size_t>(initial_index - first_index);
++    const size_t to = static_cast<size_t>(final_index - first_index);
++    if (const std::optional<split_tabs::SplitPaneTree>& pane_tree =
++            split_data->visual_data()->pane_tree()) {
++      split_tabs::SplitPaneTree tree = *pane_tree;
++      std::vector<uint32_t> order = tree.pane_slots();
++      const uint32_t slot = order[from];
++      order.erase(order.begin() + from);
++      order.insert(order.begin() + to, slot);
++      CHECK(tree.SetPaneOrder(std::move(order)));
++      split_data->visual_data()->SetPaneTree(std::move(tree));
++    }
++    contents_data_->MoveTabWithinSplit(split_id, from, to);
+   } else {
+     contents_data_->MoveTabRecursive(initial_index, final_index, group, pin);
+   }
+@@ -5548,8 +6091,12 @@ void TabStripModel::TabGroupStateChanged(
+     return;
+   }
+ 
++  // The agent's tabs stay quiet and drawn while they sit in its group.
++  bool was_agent_group = false;
+   if (initial_group.has_value()) {
+     TabGroup* tab_group = group_model_->GetTabGroup(initial_group.value());
++    const TabGroupFeatures* features = tab_group->GetTabGroupFeatures();
++    was_agent_group = features && features->is_agent_group();
+     tab_group->RemoveTab();
+ 
+     // Send the observation
+@@ -5573,6 +6120,9 @@ void TabStripModel::TabGroupStateChanged(
+   }
+ 
+   if (!new_group.has_value()) {
++    if (was_agent_group) {
++      SetAgentGroupAudioMuted(tab->GetContents(), false);
++    }
+     return;
+   }
+ 
+@@ -5600,6 +6150,12 @@ void TabStripModel::TabGroupStateChanged(
+     TabGroupChange::VisualsChange visuals;
+     NotifyTabGroupVisualsChanged(new_group.value(), visuals);
+   }
++
++  const TabGroupFeatures* features = tab_group->GetTabGroupFeatures();
++  const bool is_agent_group = features && features->is_agent_group();
++  if (was_agent_group != is_agent_group) {
++    SetAgentGroupAudioMuted(tab->GetContents(), is_agent_group);
++  }
+ }
+ 
+ void TabStripModel::MaybeUpdateFocusModeForMovedTab(
+@@ -5875,6 +6431,10 @@ void TabStripModel::SetTabsPinned(std::vector<int> indices, bool pinned) {
+ }
+ 
+ int TabStripModel::SetTabPinnedImpl(int index, bool pinned) {
++  // A Ghost stays out of the pinned tabs, unless its whole split is pinned.
++  if (pinned && aux::ghost::IsGhost(GetWebContentsAt(index))) {
++    return index;
++  }
+   if (pinned && selection_model_.focused_group().has_value()) {
+     had_pinned_tabs_in_focus_session_ = true;
+   }
+@@ -5965,6 +6525,12 @@ void TabStripModel::SetSitesMuted(const std::vector<tabs::TabHandle>& tabs,
+     }
+     content::WebContents* web_contents = tab->GetContents();
+     CHECK(web_contents);
++    // A Ghost leaves no site setting behind; it is muted on its own.
++    if (aux::ghost::IsGhost(web_contents)) {
++      SetTabAudioMuted(web_contents, mute, TabMutedReason::kAudioIndicator,
++                       std::string());
++      continue;
++    }
+     GURL url = web_contents->GetLastCommittedURL();
+ 
+     // `GetLastCommittedURL` could return an empty URL if no navigation has
+@@ -6531,7 +7097,8 @@ void TabStripModel::CreateHistoricalSplitIfClosing(
+       }
+     }
+     for (const auto& [split_id, count] : split_closing_counts) {
+-      if (count == 2) {
++      if (static_cast<size_t>(count) ==
++          GetSplitData(split_id)->ListTabs().size()) {
+         delegate_->CreateHistoricalSplit(split_id);
+       }
+     }
+@@ -6573,3 +7140,18 @@ TabStripModel::ScopedTabStripModalUIImpl::ScopedTabStripModalUIImpl(
+ TabStripModel::ScopedTabStripModalUIImpl::~ScopedTabStripModalUIImpl() {
+   model_->showing_modal_ui_ = false;
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void TabStripModel::RebindProfileForAuxProfileSwitch(Profile* profile,
++                                                     base::PassKey<Browser>) {
++  // The model may only change profile while it holds nothing of the old one.
++  CHECK(profile);
++  CHECK(profile->IsRegularProfile());
++  CHECK(profile_->IsRegularProfile());
++  CHECK(!reentrancy_guard_);
++  CHECK(empty());
++  CHECK(selection_model_.empty());
++  CHECK(!group_model_ || group_model_->ListTabGroups().empty());
++  profile_ = profile;
++}
++#endif

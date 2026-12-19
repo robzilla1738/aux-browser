@@ -1,0 +1,303 @@
+diff --git a/chrome/browser/ui/views/location_bar/zoom_bubble_view.cc b/chrome/browser/ui/views/location_bar/zoom_bubble_view.cc
+index 30cfc5a2cfa74c1c84250ca62c9a51d4a16a6ee7..4e1e9ed225d40ac0e91d0f8ecefa57515769b5ca 100644
+--- a/chrome/browser/ui/views/location_bar/zoom_bubble_view.cc
++++ b/chrome/browser/ui/views/location_bar/zoom_bubble_view.cc
+@@ -6,13 +6,14 @@
+ 
+ #include <cmath>
+ #include <memory>
+-#include <optional>
+ 
+ #include "base/auto_reset.h"
+ #include "base/check.h"
+ #include "base/i18n/number_formatting.h"
++#include "base/i18n/rtl.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "cc/paint/paint_flags.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+@@ -20,7 +21,8 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
+-#include "chrome/browser/ui/views/chrome_layout_provider.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
+ #include "chrome/browser/ui/views/location_bar/zoom_bubble_manager.h"
+ #include "chrome/browser/ui/views/zoom/zoom_view_controller.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -32,7 +34,6 @@
+ #include "extensions/common/manifest_handlers/icons_handler.h"
+ #include "extensions/grit/extensions_browser_resources.h"
+ #include "third_party/blink/public/common/page/page_zoom.h"
+-#include "third_party/skia/include/core/SkPath.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -41,15 +42,17 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/resource/resource_bundle.h"
+ #include "ui/base/ui_base_features.h"
++#include "ui/color/color_id.h"
++#include "ui/gfx/canvas.h"
+ #include "ui/gfx/favicon_size.h"
+ #include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/text_utils.h"
+ #include "ui/gfx/vector_icon_types.h"
+-#include "ui/native_theme/native_theme.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/border.h"
+ #include "ui/views/controls/button/image_button.h"
+-#include "ui/views/controls/button/image_button_factory.h"
+-#include "ui/views/controls/button/md_text_button.h"
++#include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/layout/box_layout.h"
+ #include "ui/views/view_class_properties.h"
+@@ -65,29 +68,66 @@ constexpr base::TimeDelta kBubbleCloseDelayDefault = base::Milliseconds(1500);
+ // before it will close automatically after + or - buttons have been used.
+ constexpr base::TimeDelta kBubbleCloseDelayLong = base::Milliseconds(5000);
+ 
+-class ZoomButtonHighlightPathGenerator : public views::HighlightPathGenerator {
++// From the page's top trailing corner to the bubble's.
++constexpr int kPageEdge = 8;
++
++// Every control of the pane is a row of an Aux popup (aux_popup_surface.h):
++// the same height, its quiet fill at rest, a step stronger under the pointer.
++int ControlHeight() {
++  return aux::frame_metrics::RowHeight() - 2 * aux::kPopupInset;
++}
++
++class ZoomControl final : public views::LabelButton {
++  METADATA_HEADER(ZoomControl, views::LabelButton)
++
+  public:
+-  ZoomButtonHighlightPathGenerator() = default;
++  ZoomControl(PressedCallback pressed,
++              const std::u16string& text,
++              int tooltip_id)
++      : views::LabelButton(std::move(pressed), text) {
++    SetBorder(views::CreateEmptyBorder(
++        gfx::Insets::VH(0, text.empty() ? aux::kPopupInset : 10)));
++    SetHorizontalAlignment(gfx::ALIGN_CENTER);
++    SetLabelStyle(views::style::STYLE_BODY_4_MEDIUM);
++    SetMinSize(gfx::Size(ControlHeight(), ControlHeight()));
++    SetEnabledTextColors(ui::kColorMenuItemForeground);
++    SetTextColor(STATE_DISABLED, ui::kColorMenuItemForegroundDisabled);
++    SetTooltipText(l10n_util::GetStringUTF16(tooltip_id));
++    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
++                                                  aux::PopupRowRadius());
++  }
++
++  void SetIcon(const gfx::VectorIcon& icon) {
++    constexpr int kIconSize = 16;
++    SetImageModel(STATE_NORMAL,
++                  ui::ImageModel::FromVectorIcon(
++                      icon, ui::kColorMenuItemForeground, kIconSize));
++    SetImageModel(STATE_DISABLED,
++                  ui::ImageModel::FromVectorIcon(
++                      icon, ui::kColorMenuItemForegroundDisabled, kIconSize));
++  }
+ 
+-  SkPath GetHighlightPath(const views::View* view) override {
+-    constexpr int kCircleRadiusDp = 24 / 2;
+-    const gfx::Point center = view->GetLocalBounds().CenterPoint();
+-    return SkPath::Circle(center.x(), center.y(), kCircleRadiusDp);
++ private:
++  void StateChanged(ButtonState old_state) override {
++    views::LabelButton::StateChanged(old_state);
++    SchedulePaint();
++  }
++  void OnPaintBackground(gfx::Canvas* canvas) override {
++    if (GetState() == STATE_DISABLED) {
++      return;
++    }
++    const aux::PopupSurface surface = aux::GetPopupSurface(*this);
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setColor(GetState() == STATE_NORMAL ? surface.row
++                                              : surface.row_pressed);
++    canvas->DrawRoundRect(gfx::RectF(GetLocalBounds()), aux::PopupRowRadius(),
++                          flags);
+   }
+ };
+ 
+-std::unique_ptr<views::ImageButton> CreateZoomButton(
+-    views::Button::PressedCallback callback,
+-    const gfx::VectorIcon& icon,
+-    int tooltip_id,
+-    std::optional<int> icon_size = std::nullopt) {
+-  auto zoom_button = views::CreateVectorImageButtonWithNativeTheme(
+-      std::move(callback), icon, icon_size);
+-  zoom_button->SetTooltipText(l10n_util::GetStringUTF16(tooltip_id));
+-  views::HighlightPathGenerator::Install(
+-      zoom_button.get(), std::make_unique<ZoomButtonHighlightPathGenerator>());
+-  return zoom_button;
+-}
++BEGIN_METADATA(ZoomControl)
++END_METADATA
+ 
+ class ZoomValue : public views::Label {
+   METADATA_HEADER(ZoomValue, views::Label)
+@@ -96,9 +136,10 @@ class ZoomValue : public views::Label {
+   explicit ZoomValue(const content::WebContents* web_contents)
+       : Label(std::u16string(),
+               views::style::CONTEXT_LABEL,
+-              views::style::STYLE_PRIMARY),
++              views::style::STYLE_BODY_4_MEDIUM),
+         max_width_(GetLabelMaxWidth(web_contents)) {
+     SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    SetEnabledColor(ui::kColorMenuItemForeground);
+   }
+   ZoomValue(const ZoomValue&) = delete;
+   ZoomValue& operator=(const ZoomValue&) = delete;
+@@ -160,7 +201,11 @@ ZoomBubbleView::ZoomBubbleView(BrowserWindowInterface* browser,
+       auto_close_(reason == AUTOMATIC) {
+   SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+   SetNotifyEnterExitOnChild(true);
+-  UseCompactMargins();
++  // Aux: the pane every popup has (aux_popup_surface.h), its controls one row
++  // inset from its edge as a menu's rows are.
++  SetBackgroundColor(ui::kColorMenuBackground);
++  set_corner_radius(aux::frame_metrics::PopoverRadius());
++  set_margins(gfx::Insets(aux::kPopupInset));
+ }
+ 
+ ZoomBubbleView::~ZoomBubbleView() = default;
+@@ -217,39 +262,12 @@ void ZoomBubbleView::OnMouseExited(const ui::MouseEvent& event) {
+ }
+ 
+ void ZoomBubbleView::Init() {
+-  // Set up the layout of the zoom bubble.
+-  constexpr int kPercentLabelPadding = 64;
+-  const ChromeLayoutProvider* provider = ChromeLayoutProvider::Get();
+-  const int spacing =
+-      provider->GetDistanceMetric(views::DISTANCE_UNRELATED_CONTROL_HORIZONTAL);
+-  gfx::Insets inset_border_insets =
+-      provider->GetInsetsMetric(INSETS_TOAST) - margins();
+-  inset_border_insets.set_top_bottom(0, 0);
+-  auto box_layout = std::make_unique<views::BoxLayout>(
+-      views::BoxLayout::Orientation::kHorizontal, inset_border_insets, spacing);
+-  box_layout->set_main_axis_alignment(
+-      views::BoxLayout::MainAxisAlignment::kCenter);
+-  box_layout->set_cross_axis_alignment(
+-      views::BoxLayout::CrossAxisAlignment::kCenter);
+-  SetLayoutManager(std::move(box_layout));
+-
+-  // Calculate child views margins in |this| client view.
+-  const int label_vertical_spacing =
+-      provider->GetDistanceMetric(DISTANCE_TOAST_LABEL_VERTICAL);
+-  const auto label_margin =
+-      gfx::Insets::TLBR(label_vertical_spacing - margins().top(), 0,
+-                        label_vertical_spacing - margins().bottom(),
+-                        kPercentLabelPadding - spacing);
+-
+-  // Account for the apparent margins that vector buttons have around icons.
+-  const int control_vertical_spacing =
+-      provider->GetDistanceMetric(DISTANCE_TOAST_CONTROL_VERTICAL);
+-  const auto control_vertical_margin =
+-      gfx::Insets::TLBR(control_vertical_spacing - margins().top(), 0,
+-                        control_vertical_spacing - margins().bottom(), 0);
+-  const gfx::Insets vector_button_margin(
+-      control_vertical_margin -
+-      provider->GetInsetsMetric(views::INSETS_VECTOR_IMAGE_BUTTON));
++  // One row: the percentage, then -, + and Reset, all as tall as a row.
++  constexpr int kControlGap = 2;
++  auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), kControlGap));
++  layout->set_cross_axis_alignment(
++      views::BoxLayout::CrossAxisAlignment::kStretch);
+ 
+   const auto button_pressed_callback = [this](base::RepeatingClosure closure) {
+     return base::BindRepeating(&ZoomBubbleView::ButtonPressed,
+@@ -268,15 +286,15 @@ void ZoomBubbleView::Init() {
+     image_button->SetImageModel(views::Button::STATE_NORMAL,
+                                 ui::ImageModel::FromImageSkia(
+                                     extension_info_.icon_image->image_skia()));
++    image_button->SetImageVerticalAlignment(views::ImageButton::ALIGN_MIDDLE);
+     image_button_ = AddChildView(std::move(image_button));
+   }
+ 
+-  // Add zoom label with the new zoom percent.
++  // Add zoom label with the new zoom percent, its text as far in as Reset's.
+   auto label = std::make_unique<ZoomValue>(web_contents());
+-  label->SetProperty(views::kMarginsKey, gfx::Insets(label_margin));
++  label->SetProperty(views::kMarginsKey, gfx::Insets::VH(0, 10));
+   label->GetViewAccessibility().SetRole(ax::mojom::Role::kAlert);
+-  label_ = label.get();
+-  AddChildView(std::move(label));
++  label_ = AddChildView(std::move(label));
+ 
+   const auto zoom_callback = [button_pressed_callback,
+                               web_contents =
+@@ -285,37 +303,42 @@ void ZoomBubbleView::Init() {
+         &zoom::PageZoom::Zoom, base::Unretained(web_contents), zoom));
+   };
+ 
+-  // Add Zoom Out ("-") button.
+-  const int zoom_out_icon_size = 20;
+-  zoom_out_button_ = AddChildView(CreateZoomButton(
+-      zoom_callback(content::PAGE_ZOOM_OUT),
+-      features::IsRoundedIconsEnabled() ? kRemoveIcon : kRemoveOldIcon,
+-      IDS_ACCNAME_ZOOM_MINUS2,
+-      features::IsRoundedIconsEnabled() ? std::make_optional(zoom_out_icon_size)
+-                                        : std::nullopt));
+-  zoom_out_button_->SetProperty(views::kMarginsKey,
+-                                gfx::Insets(vector_button_margin));
+-
+-  // Add Zoom In ("+") button.
+-  zoom_in_button_ = AddChildView(CreateZoomButton(
+-      zoom_callback(content::PAGE_ZOOM_IN),
+-      features::IsRoundedIconsEnabled() ? vector_icons::kAdd2Icon : kAddOldIcon,
+-      IDS_ACCNAME_ZOOM_PLUS2));
+-  zoom_in_button_->SetProperty(views::kMarginsKey,
+-                               gfx::Insets(vector_button_margin));
+-
+-  // Add "Reset" button.
+-  auto reset_button = std::make_unique<views::MdTextButton>(
++  auto zoom_out = std::make_unique<ZoomControl>(
++      zoom_callback(content::PAGE_ZOOM_OUT), std::u16string(),
++      IDS_ACCNAME_ZOOM_MINUS2);
++  zoom_out->SetIcon(features::IsRoundedIconsEnabled() ? kRemoveIcon
++                                                      : kRemoveOldIcon);
++  zoom_out_button_ = AddChildView(std::move(zoom_out));
++
++  auto zoom_in = std::make_unique<ZoomControl>(
++      zoom_callback(content::PAGE_ZOOM_IN), std::u16string(),
++      IDS_ACCNAME_ZOOM_PLUS2);
++  zoom_in->SetIcon(features::IsRoundedIconsEnabled() ? vector_icons::kAdd2Icon
++                                                     : kAddOldIcon);
++  zoom_in_button_ = AddChildView(std::move(zoom_in));
++
++  reset_button_ = AddChildView(std::make_unique<ZoomControl>(
+       zoom_callback(content::PAGE_ZOOM_RESET),
+-      l10n_util::GetStringUTF16(IDS_ZOOM_SET_DEFAULT));
+-  reset_button->SetTooltipText(
+-      l10n_util::GetStringUTF16(IDS_ACCNAME_ZOOM_SET_DEFAULT));
+-  reset_button_ = AddChildView(std::move(reset_button));
++      l10n_util::GetStringUTF16(IDS_ZOOM_SET_DEFAULT),
++      IDS_ACCNAME_ZOOM_SET_DEFAULT));
+ 
+   UpdateZoomPercent();
+   StartTimerIfNecessary();
+ }
+ 
++gfx::Rect ZoomBubbleView::GetAnchorRect() const {
++  // Aux anchors it to the page (ZoomBubbleManagerViews): just inside the
++  // page's top trailing corner, where it covers neither the sidebar nor the
++  // middle of the page.
++  const views::View* page = GetAnchorView();
++  if (!page) {
++    return LocationBarBubbleDelegateView::GetAnchorRect();
++  }
++  gfx::Rect bounds = page->GetBoundsInScreen();
++  bounds.Inset(kPageEdge);
++  return gfx::Rect(base::i18n::IsRTL() ? bounds.x() : bounds.right(),
++                   bounds.y(), 0, 0);
++}
+ 
+ void ZoomBubbleView::OnExtensionIconImageChanged(
+     extensions::IconImage* /* image */) {

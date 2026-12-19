@@ -1,0 +1,29 @@
+diff --git a/content/browser/preloading/preconnector.cc b/content/browser/preloading/preconnector.cc
+index 56f8019c92c305437f96948250630f02afd5518f..e79f3993da1ebaca184971f038af822d7bcea7b8 100644
+--- a/content/browser/preloading/preconnector.cc
++++ b/content/browser/preloading/preconnector.cc
+@@ -5,11 +5,13 @@
+ #include "content/browser/preloading/preconnector.h"
+ 
+ #include "content/public/browser/content_browser_client.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/common/content_client.h"
+ 
+ namespace content {
+ 
+-Preconnector::Preconnector(RenderFrameHost& render_frame_host) {
++Preconnector::Preconnector(RenderFrameHost& render_frame_host)
++    : document_(render_frame_host.GetWeakDocumentPtr()) {
+   preconnect_delegate_ =
+       GetContentClient()->browser()->CreateAnchorElementPreconnectDelegate(
+           render_frame_host);
+@@ -18,6 +20,9 @@ Preconnector::Preconnector(RenderFrameHost& render_frame_host) {
+ Preconnector::~Preconnector() = default;
+ 
+ void Preconnector::MaybePreconnect(const GURL& url) {
++  auto* frame = document_.AsRenderFrameHostIfValid();
++  if (!frame || !GetContentClient()->browser()->AllowUninspectableNetworkTransport(
++      frame->GetBrowserContext(), frame, "speculation")) return;
+   if (preconnect_delegate_) {
+     preconnect_delegate_->MaybePreconnect(url);
+   }

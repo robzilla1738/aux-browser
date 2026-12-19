@@ -1,0 +1,48 @@
+diff --git a/chrome/browser/ui/omnibox/omnibox_edit_model.cc b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+index 6750f2a78fa59ce669716e7b13e7df14b05b7a6e..f92cb8a1bc0c39092ecb5e301c3e3634281a0db6 100644
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.cc
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+@@ -665,6 +665,21 @@ void OmniboxEditModel::SetInputInProgress(bool in_progress) {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void OmniboxEditModel::ResetForAuxProfileSwitch() {
++  weak_factory_.InvalidateWeakPtrs();
++  // Retire actual old-profile upload/session ownership; never preserve a
++  // contextual search handle or provider match in the new profile.
++  query_contextualizer_.reset();
++  query_contextualizer_delegate_.reset();
++  session_handle_.reset();
++  query_contextualizer_initialized_ = false;
++  Revert();
++  rich_suggestion_bitmaps_.clear();
++  icon_bitmaps_.clear();
++}
++#endif
++
+ void OmniboxEditModel::Revert() {
+   TRACE_EVENT("omnibox", "OmniboxEditModel::Revert");
+   SetInputInProgress(false);
+@@ -1281,10 +1296,21 @@ void OmniboxEditModel::SetKeywordInfo(
+   // `keyword` should be populated iff in keyword or hint mode.
+   CHECK_EQ(keyword_state == KeywordState::kNone, keyword.empty());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  const bool keyword_mode_changed =
++      (keyword_state_ == KeywordState::kKeyword) != (keyword_state == KeywordState::kKeyword);
++#endif
+   keyword_state_ = keyword_state;
+   keyword_ = keyword;
+   keyword_placeholder_ = keyword_placeholder;
+   keyword_mode_entry_method_ = keyword_mode_entry_method;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux's placeholder follows keyword mode itself ("Search…" once Tab chose a
++  // site), not only a keyword's own placeholder text.
++  if (keyword_mode_changed && view_) {
++    view_->OnKeywordPlaceholderTextChange();
++  }
++#endif
+ }
+ 
+ void OmniboxEditModel::ClearAdditionalText() {

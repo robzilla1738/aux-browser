@@ -1,0 +1,44 @@
+diff --git a/chrome/browser/ui/sessions/session_service_browser_helper.h b/chrome/browser/ui/sessions/session_service_browser_helper.h
+index 2a8957acc46cf88382f06a9f68e3e362d0e7e141..495fc87ee13b4ecd8c135addcdffe18e3edbceb2 100644
+--- a/chrome/browser/ui/sessions/session_service_browser_helper.h
++++ b/chrome/browser/ui/sessions/session_service_browser_helper.h
+@@ -5,10 +5,12 @@
+ #ifndef CHROME_BROWSER_UI_SESSIONS_SESSION_SERVICE_BROWSER_HELPER_H_
+ #define CHROME_BROWSER_UI_SESSIONS_SESSION_SERVICE_BROWSER_HELPER_H_
+ 
++#include <cstdint>
+ #include <optional>
+ 
+ #include "base/memory/raw_ref.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "components/sessions/core/session_id.h"
+@@ -65,6 +67,15 @@ class SessionServiceBrowserHelper : public TabStripModelObserver {
+   }
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Internal SAME-window transaction only. Pause persistence before real tab
++  // transfers; tab-window ID bookkeeping remains active. Rebind only at the
++  // empty-model identity boundary, then resume after target insertion settles.
++  uint64_t BeginAuxProfileSwitch();
++  void RebindAuxProfileSwitch(Profile* target_profile);
++  void EndAuxProfileSwitch(uint64_t generation);
++#endif
++
+   // TabStripModelObserver:
+   void OnTabStripModelChanged(
+       TabStripModel* tab_strip_model,
+@@ -107,7 +118,9 @@ class SessionServiceBrowserHelper : public TabStripModelObserver {
+   const raw_ref<TabStripModel> tab_strip_model_;
+   const SessionID session_id_;
+   const BrowserWindowInterface::Type browser_type_;
+-  const raw_ref<Profile> profile_;
++  raw_ref<Profile> profile_;
++  bool aux_profile_switch_paused_ = false;
++  uint64_t aux_profile_switch_generation_ = 0;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_SESSIONS_SESSION_SERVICE_BROWSER_HELPER_H_

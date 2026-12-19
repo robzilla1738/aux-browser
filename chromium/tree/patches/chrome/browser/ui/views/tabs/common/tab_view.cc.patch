@@ -1,0 +1,252 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui/views/tabs/common/tab_view.cc
+index a8339eda7c09bd8932d03fa99cab06900d144795..40718f18a39cc588d88e58b346df4f97fad2c1ab 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -12,6 +12,7 @@
+ #include "base/metrics/user_metrics.h"
+ #include "base/metrics/user_metrics_action.h"
+ #include "base/time/time.h"
++#include "base/trace_event/trace_event.h"
+ #include "chrome/browser/dictation/dictation_keyed_service.h"
+ #include "chrome/browser/glic/browser_ui/tab_underline_controller.h"
+ #include "chrome/browser/glic/browser_ui/tab_underline_view.h"
+@@ -55,6 +56,7 @@
+ #include "chrome/browser/ui/views/tabs/tab/tab_title.h"
+ #include "chrome/browser/ui/views/tabs/tab_style_views.h"
+ #include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/common/buildflags.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "chrome/grit/theme_resources.h"
+@@ -78,6 +80,12 @@
+ #include "ui/compositor/layer.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/events/types/event_type.h"
++#include "ui/gfx/font_list.h"
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "ui/gfx/vector_icon_types.h"
++#include "ui/gfx/image/image_skia_operations.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+@@ -97,6 +105,10 @@
+ #include "ui/views/view_class_properties.h"
+ #include "ui/views/view_utils.h"
+ 
++namespace {
++#include "chrome/browser/ui/tabs/aux_new_tab_mark.inc"
++}  // namespace
++
+ namespace {
+ constexpr int kFocusRingInset = 0.0f;
+ 
+@@ -313,10 +325,13 @@ class TabStyleViewDelegateImpl : public TabStyleViewDelegate {
+   const raw_ptr<const TabView> tab_view_;
+ };
+ 
+-TabView::TabView(TabCollectionNode* collection_node)
++TabView::TabView(TabCollectionNode* collection_node, bool is_agent_session_tab,
++                 std::u16string agent_group_title)
+     : HoverCardAnchorTarget(this),
+       collection_node_(collection_node),
+       orientation_(collection_node->orientation()),
++      is_agent_session_tab_(is_agent_session_tab),
++      agent_group_title_(std::move(agent_group_title)),
+       tab_styling_(TabStyleViews::Create(
+           std::make_unique<TabStyleViewDelegateImpl>(this),
+           orientation_)),
+@@ -366,6 +381,11 @@ TabView::TabView(TabCollectionNode* collection_node)
+   }
+ 
+   title_->SetProperty(views::kElementIdentifierKey, kVerticalTabTitleElementId);
++  if (orientation_ == TabStripOrientation::kVertical) {
++    const gfx::FontList base_font;
++    title_->SetFontList(
++        base_font.DeriveWithSizeDelta(13 - base_font.GetFontSize()));
++  }
+   SetProperty(views::kElementIdentifierKey, kTabElementId);
+   // Layout manager must be set after child views are created because the
+   // vertical layout stores pointers to those children.
+@@ -619,6 +639,11 @@ bool TabView::OnKeyPressed(const ui::KeyEvent& event) {
+     return true;
+   }
+ 
++  // Session rows can be activated. The tab strip owns reordering.
++  if (is_agent_session_tab_) {
++    return false;
++  }
++
+   std::optional<event_utils::ReorderDirection> reorder_direction =
+       event_utils::GetReorderCommandForKeyboardEvent(event, layout_orientation);
+   if (!reorder_direction) {
+@@ -660,6 +685,10 @@ bool TabView::OnKeyReleased(const ui::KeyEvent& event) {
+ }
+ 
+ bool TabView::OnMousePressed(const ui::MouseEvent& event) {
++  if (event.IsOnlyLeftMouseButton()) {
++    TRACE_EVENT_INSTANT("browser", "AuxPerf.TabPress",
++                "ticks_us", base::TimeTicks::Now().since_origin().InMicroseconds());
++  }
+   CHECK(collection_node_);
+ 
+   auto* controller = collection_node_->GetController();
+@@ -704,8 +733,10 @@ bool TabView::OnMousePressed(const ui::MouseEvent& event) {
+     // Potentially start the drag for the mouse press.
+     // Follow-up mouse-movement events will update the drag controller and
+     // eventually kick off the drag-loop.
+-    controller->GetDragHandler().InitializeDrag(
+-        *collection_node_, original_selection_model, cloned_event);
++    if (!is_agent_session_tab_) {
++      controller->GetDragHandler().InitializeDrag(
++          *collection_node_, original_selection_model, cloned_event);
++    }
+   }
+   return true;
+ }
+@@ -727,7 +758,9 @@ void TabView::OnMouseReleased(const ui::MouseEvent& event) {
+   // Cancel the initialized drag (noop if not started). This is considered
+   // a cancel because the drag handler assumes mouse capture when the drag
+   // loop starts.
+-  controller->GetDragHandler().EndDrag(EndDragReason::kCancel);
++  if (!is_agent_session_tab_) {
++    controller->GetDragHandler().EndDrag(EndDragReason::kCancel);
++  }
+   if (!self) {
+     return;
+   }
+@@ -780,7 +813,7 @@ void TabView::OnMouseExited(const ui::MouseEvent& event) {
+ bool TabView::OnMouseDragged(const ui::MouseEvent& event) {
+   // Protect against key presses when the tab is animating out. Drag events may
+   // call this function after the node has been deleted.
+-  if (!collection_node_) {
++  if (!collection_node_ || is_agent_session_tab_) {
+     return false;
+   }
+ 
+@@ -842,8 +875,10 @@ void TabView::OnGestureEvent(ui::GestureEvent* event) {
+         // Ensure the tab is selected before dragging starts to avoid crashes.
+         controller->SelectTab(GetTabInterface(), GetGestureDetail(*event));
+       }
+-      controller->GetDragHandler().InitializeDrag(
+-          *collection_node_, original_selection_model, *event);
++      if (!is_agent_session_tab_) {
++        controller->GetDragHandler().InitializeDrag(
++            *collection_node_, original_selection_model, *event);
++      }
+       event->SetHandled();
+       break;
+     }
+@@ -1010,6 +1045,11 @@ void TabView::UpdateLayerRoundedCorners() {
+ void TabView::OnThemeChanged() {
+   views::View::OnThemeChanged();
+   UpdateColors();
++  // Internal-page icons are tinted for the current theme; tint them again.
++  // A closing tab has no tab left to read and keeps its last look.
++  if (!IsClosing()) {
++    UpdateTabData(tab_data_observer_->tab_data());
++  }
+ }
+ 
+ bool TabView::GetHitTestMask(SkPath* mask) const {
+@@ -1114,6 +1154,8 @@ void TabView::ResetCollectionNode() {
+   tab_state_changed_subscription_ = base::CallbackListSubscription();
+   collapsed_state_changed_subscription_ = base::CallbackListSubscription();
+   node_destroyed_subscription_ = base::CallbackListSubscription();
++  // The observer watches the tab being destroyed with the node.
++  tab_data_observer_.reset();
+ 
+   collection_node_ = nullptr;
+ 
+@@ -1139,7 +1181,8 @@ void TabView::UpdateAccessibleName() {
+   CHECK(collection_node_);
+ 
+   std::u16string name = tabs::GetAccessibleTabLabel(
+-      GetTabInterface(), /*is_for_tab=*/true, &data());
++      GetTabInterface(), /*is_for_tab=*/true, &data(),
++      agent_group_title_.empty() ? nullptr : &agent_group_title_);
+   if (!name.empty()) {
+     GetViewAccessibility().SetName(name);
+   } else {
+@@ -1181,7 +1224,9 @@ void TabView::OnTabStateChanged() {
+   CHECK(index != TabStripModel::kNoTab);
+ 
+   active_ = tab_strip_model->IsTabInForeground(index);
+-  split_ = tab->IsSplit();
++  // Represent each session tab as its own row, including split panes.
++  // Keep the pinned state independent of this presentation choice.
++  split_ = !is_agent_session_tab_ && tab->IsSplit();
+   pinned_ = tab->IsPinned();
+ 
+   SetSelection(tab->IsSelected());
+@@ -1246,8 +1291,37 @@ void TabView::SetSelection(bool selected) {
+ }
+ 
+ void TabView::UpdateTabData(const tabs::TabData& data) {
++  CHECK(collection_node_);
+   tabs::TabData old_data = std::move(tab_data_);
+   tab_data_ = data;
++  // Aux's own pages show the plain mark in the tab's icon color, never the
++  // extension's boxed artwork.
++  const auto* aux_tab = GetTabInterface();
++  const auto* aux_frame = aux_tab && aux_tab->GetContents()
++                              ? aux_tab->GetContents()->GetPrimaryMainFrame()
++                              : nullptr;
++  const GURL aux_document =
++      aux_frame ? aux_frame->GetLastCommittedURL() : GURL();
++  const bool aux_new_tab =
++      tab_data_.visible_url.SchemeIs("chrome") &&
++      tab_data_.visible_url.host() == "newtab";
++  if (aux_new_tab || (aux_document.SchemeIs("chrome-extension") &&
++                      aux_document.host() == aux::kAgentExtensionId)) {
++    tab_data_.favicon = ui::ImageModel::FromVectorIcon(
++        kAuxNewTabMarkIcon, kColorTabForegroundActiveFrameActive, 16);
++    tab_data_.should_themify_favicon = false;
++    tab_data_.is_monochrome_favicon = false;
++  } else if (tab_data_.visible_url.SchemeIs("chrome") &&
++             tab_data_.favicon.IsImage() && GetColorProvider()) {
++    // Internal pages (downloads, settings, history) draw their glyph in the
++    // tab's own color instead of Chrome blue.
++    tab_data_.favicon = ui::ImageModel::FromImageSkia(
++        gfx::ImageSkiaOperations::CreateColorMask(
++            tab_data_.favicon.GetImage().AsImageSkia(),
++            GetColorProvider()->GetColor(kColorTabForegroundActiveFrameActive)));
++    tab_data_.should_themify_favicon = false;
++    tab_data_.is_monochrome_favicon = false;
++  }
+ 
+   tabs::TabInterface* tab = const_cast<tabs::TabInterface*>(GetTabInterface());
+ 
+@@ -1282,7 +1356,7 @@ void TabView::UpdateTitle(std::u16string title,
+   } else {
+     title = WindowMetadataController::FormatTitleForDisplay(title);
+   }
+-  title_->SetText(title);
++  title_->SetTitle(std::move(title));
+ }
+ 
+ void TabView::UpdateBorder() {
+@@ -1292,6 +1366,14 @@ void TabView::UpdateBorder() {
+   }
+ 
+   if (pinned_) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // Aux renders vertical pinned tabs as soft filled tiles without Chromium's
++    // light outline border (consistent across cold start, Incognito, and Space
++    // transitions).
++    if (GetBorder()) {
++      SetBorder(nullptr);
++    }
++#else
+     if (split_) {
+       // Insets for border handled by the `SplitTabView`.
+       SetBorder(views::CreateEmptyBorder(gfx::Insets(GetLayoutConstant(
+@@ -1303,6 +1385,7 @@ void TabView::UpdateBorder() {
+           IsFrameActive() ? kColorVerticalTabPinnedOutline
+                           : kColorTabDividerFrameInactive));
+     }
++#endif
+   } else if (GetBorder()) {
+     SetBorder(nullptr);
+   }

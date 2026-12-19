@@ -1,0 +1,55 @@
+diff --git a/chrome/services/mac_notifications/mac_notification_service_un.mm b/chrome/services/mac_notifications/mac_notification_service_un.mm
+index a954e3dbbffcd9409dfce55555d0fa9174c93b11..1ad9b6343387faa28b652000327e1a2577080906 100644
+--- a/chrome/services/mac_notifications/mac_notification_service_un.mm
++++ b/chrome/services/mac_notifications/mac_notification_service_un.mm
+@@ -297,12 +297,11 @@ void MacNotificationServiceUN::DoDisplayNotification(
+   NSString* notification_id_ns = base::SysUTF8ToNSString(notification_id);
+ 
+   // Keep track of delivered notifications to detect when they get closed.
+-  bool is_new_notification = false;
+-  std::tie(std::ignore, is_new_notification) =
+-      delivered_notifications_.insert_or_assign(
+-          notification_id,
+-          DeliveredNotification{.meta = notification->meta.Clone(),
+-                                .pending_content = content});
++  auto [tracked, is_new_notification] =
++      delivered_notifications_.try_emplace(notification_id);
++  tracked->second.meta = notification->meta.Clone();
++  tracked->second.pending_content = content;
++  tracked->second.is_being_replaced = false;
+ 
+   NotificationCategoryManager::Buttons buttons;
+   for (const auto& button : notification->buttons)
+@@ -434,15 +433,17 @@ void MacNotificationServiceUN::OnNotificationDelivered(PendingDelivery delivery,
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   mac_notifications::LogUNNotificationAddRequestResult(
+       error, delivery.is_retry_without_attachment);
+-  // Delete the temporary icon file now that UNUserNotificationCenter has
+-  // finished reading (or failing to attach) it.
+-  delivery.icon_file.Reset();
+ 
+   // If the notification was closed or overwritten by a newer
+   // `DisplayNotification` call with the same ID while this delivery request was
+   // in flight, do not retry attachments, but still query settings and report
+   // the actual delivery result.
+   auto it = delivered_notifications_.find(delivery.notification_id);
++  if (!error && it != delivered_notifications_.end() && delivery.icon_file) {
++    it->second.icon_files.push_back(std::move(delivery.icon_file));
++  }
++  // Delete any unretained temporary icon file (failed or closed in flight).
++  delivery.icon_file.Reset();
+   if (it != delivered_notifications_.end() &&
+       it->second.pending_content == delivery.content) {
+     // If `UNUserNotificationCenter` rejected the icon attachment, retry once
+@@ -713,6 +714,11 @@ bool MacNotificationServiceUN::DidRecentlyHandleClickAction() const {
+   return [delegate_ recentlyHandledClickAction];
+ }
+ 
++void MacNotificationServiceUN::GetPermissionStatus(
++    GetPermissionStatusCallback callback) {
++  GetMacNotificationPermission(notification_center_, std::move(callback));
++}
++
+ void MacNotificationServiceUN::RequestPermission(
+     RequestPermissionCallback callback) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);

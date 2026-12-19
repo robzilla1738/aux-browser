@@ -1,0 +1,130 @@
+diff --git a/chrome/browser/ui/views/frame/contents_web_view.cc b/chrome/browser/ui/views/frame/contents_web_view.cc
+index 184614e93db97174631601f8b34dd1f9ecec550b..5f14c00fd28a2540ac0df5d635ffd9482649a29d 100644
+--- a/chrome/browser/ui/views/frame/contents_web_view.cc
++++ b/chrome/browser/ui/views/frame/contents_web_view.cc
+@@ -5,6 +5,12 @@
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+ 
+ #include "base/debug/dump_without_crashing.h"
++#include "base/functional/bind.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_ntp_transition_state.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
++#include "ui/views/view_utils.h"
++#endif
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/views/animations/common_animation_values.h"
+@@ -48,6 +54,12 @@ ContentsWebView::ContentsWebView(content::BrowserContext* browser_context)
+   status_bubble_ = std::make_unique<StatusBubbleViews>(this);
+   status_bubble_->Reposition();
+   web_contents_close_handler_ = std::make_unique<WebContentsCloseHandler>(this);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_ntp_transition_ = std::make_unique<AuxNtpTransitionState>(
++      this, holder(),
++      base::BindRepeating(&ContentsWebView::UpdateBackgroundColor,
++                          base::Unretained(this)));
++#endif
+ }
+ 
+ ContentsWebView::~ContentsWebView() = default;
+@@ -82,7 +94,13 @@ void ContentsWebView::SetBackgroundRadii(const gfx::RoundedCornersF& radii) {
+ 
+   CHECK(background_layer);
+   background_layer->SetRoundedCornerRadius(radii);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Apply edge alpha to the finished page, including overlapping surfaces,
++  // rather than blending each child against the frame separately.
++  background_layer->SetIsFastRoundedCorner(radii.IsEmpty());
++#else
+   background_layer->SetIsFastRoundedCorner(true);
++#endif
+ }
+ 
+ void ContentsWebView::SetIsAnimatingBounds(bool is_animating,
+@@ -156,8 +174,40 @@ void ContentsWebView::OnLetterboxingChanged() {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void ContentsWebView::CaptureAuxProfileSwitchOverlay() {
++  aux_ntp_transition_->CaptureProfileSwitchOverlay();
++}
++bool ContentsWebView::BeginAuxProfileSwitchCrossfade() {
++  return aux_ntp_transition_->BeginProfileSwitchCrossfade();
++}
++void ContentsWebView::SetAuxProfileSwitchOpacity(float opacity) {
++  aux_ntp_transition_->SetProfileSwitchOpacity(opacity);
++}
++void ContentsWebView::ClearAuxProfileSwitchOverlay() {
++  aux_ntp_transition_->ClearProfileSwitchOverlay();
++}
++void ContentsWebView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
++  WebView::OnBoundsChanged(previous_bounds);
++  aux_ntp_transition_->BoundsChanged(previous_bounds);
++}
++void ContentsWebView::AuxWindowMaterialChanged() {
++  if (GetWidget()) {
++    UpdateBackgroundColor();
++  }
++}
++void ContentsWebView::PrepareAuxNtpTransition(
++    content::WebContents* replacement) {
++  aux_ntp_transition_->Prepare(replacement);
++}
++#endif
+ void ContentsWebView::SetWebContents(content::WebContents* web_contents) {
+   views::WebView::SetWebContents(web_contents);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_ntp_transition_->Adopt(web_contents);
++  if (web_contents && GetWidget())
++    UpdateBackgroundColor();
++#endif
+   if (web_contents == nullptr) {
+     status_bubble_.reset();
+     holder()->SetProperty(views::kIsBlockedByModalKey, false);
+@@ -208,7 +258,7 @@ void ContentsWebView::DidGetUserInteraction(const blink::WebInputEvent& event) {
+ #endif
+ 
+ void ContentsWebView::UpdateBackgroundColor() {
+-  const SkColor color = GetColorProvider()->GetColor(
++  SkColor color = GetColorProvider()->GetColor(
+       is_letterboxing() ? kColorWebContentsBackgroundLetterboxing
+                         : kColorWebContentsBackground);
+   // `color` must be opaque, see RenderWidgetHostView::SetBackgroundColor() for
+@@ -221,6 +271,35 @@ void ContentsWebView::UpdateBackgroundColor() {
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  const bool transparent =
++      aux_ntp_transition_->UpdateAndShouldUseTransparentBackground();
++  if (transparent) {
++    color = SK_ColorTRANSPARENT;
++  }
++  // Whether the page area's surface belongs under this page changed (New Tab
++  // came or went, or the theme's light did): repaint the background surface
++  // and let the container update docked DevTools clipping.
++  const bool clear = aux_ntp_transition_->LeavesGroundClear();
++  const bool clear_changed = clear != aux_leaves_ground_clear_;
++  const bool transparent_changed =
++      transparent != aux_uses_transparent_background_;
++  if (clear_changed || transparent_changed) {
++    aux_leaves_ground_clear_ = clear;
++    aux_uses_transparent_background_ = transparent;
++    if (parent()) {
++      parent()->InvalidateLayout();
++    }
++    if (clear_changed) {
++      for (views::View* view = parent(); view; view = view->parent()) {
++        if (auto* panes = views::AsViewClass<MultiContentsView>(view)) {
++          panes->AuxPageGroundChanged();
++          break;
++        }
++      }
++    }
++  }
++#endif
+   auto* background_layer = layer()->AsSolidColor();
+   background_layer->SetColor(
+       SkColor4f::FromColor(background_visible_ ? color : SK_ColorTRANSPARENT));
