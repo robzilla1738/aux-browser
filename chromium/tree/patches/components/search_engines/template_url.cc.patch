@@ -1,0 +1,56 @@
+diff --git a/components/search_engines/template_url.cc b/components/search_engines/template_url.cc
+index 62997218680ab423b8ad19ca2702c4d6b2458b39..a7e4f6025aea7fbf8d65ff0dbb2d17b73f8a43f8 100644
+--- a/components/search_engines/template_url.cc
++++ b/components/search_engines/template_url.cc
+@@ -333,6 +333,23 @@ bool ComputeIsTrustedGoogleEngine(const TemplateURL& template_url,
+              SEARCH_ENGINE_GOOGLE;
+ }
+ 
++#if defined(ENABLE_AUX_BROWSER)
++// A site's search Aux found while browsing (its OpenSearch description or a
++// search form the person used) that the person has neither turned on nor off
++// in Search engines. Aux offers Tab to search it, but its name is only the
++// site's own claim.
++bool IsUnconfirmedFoundSite(const TemplateURL& template_url) {
++  return template_url.is_active() ==
++             TemplateURLData::ActiveStatus::kUnspecified &&
++         template_url.type() == TemplateURL::NORMAL &&
++         template_url.prepopulate_id() == 0 &&
++         template_url.starter_pack_id() ==
++             template_url_starter_pack_data::StarterPackId::kNone &&
++         template_url.policy_origin() ==
++             TemplateURLData::PolicyOrigin::kNoPolicy;
++}
++#endif
++
+ }  // namespace
+ 
+ // TemplateURLRef::SearchTermsArgs --------------------------------------------
+@@ -2046,7 +2063,15 @@ bool TemplateURL::MatchesData(const TemplateURL* t_url,
+ }
+ 
+ std::u16string TemplateURL::AdjustedShortNameForLocaleDirection() const {
++#if defined(ENABLE_AUX_BROWSER)
++  // Tab to search, its hints and the field's chip name a found site by its
++  // host (its keyword) until the person turns it on, so a site visited once
++  // can't label its search "Google".
++  std::u16string bidi_safe_short_name =
++      IsUnconfirmedFoundSite(*this) ? keyword() : data().short_name();
++#else
+   std::u16string bidi_safe_short_name = data().short_name();
++#endif
+   base::i18n::AdjustStringForLocaleDirection(&bidi_safe_short_name);
+   return bidi_safe_short_name;
+ }
+@@ -2596,6 +2621,11 @@ void TemplateURL::set_is_active(TemplateURLData::ActiveStatus active_status) {
+ }
+ 
+ bool TemplateURL::CanBeUsedForKeywordMatching() const {
++#if defined(ENABLE_AUX_BROWSER)
++  // Offer Tab search for discovered OpenSearch descriptions and search forms unless explicitly disabled.
++  if (is_active() == TemplateURLData::ActiveStatus::kUnspecified)
++    return true;
++#endif
+   return type() == OMNIBOX_API_EXTENSION || prepopulate_id() != 0 ||
+          is_active() == TemplateURLData::ActiveStatus::kTrue;
+ }

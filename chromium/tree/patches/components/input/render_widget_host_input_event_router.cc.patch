@@ -1,0 +1,116 @@
+diff --git a/components/input/render_widget_host_input_event_router.cc b/components/input/render_widget_host_input_event_router.cc
+index 181ffcfbcf4a6ccd42c37d1a995a46a06d8ceb5e..b0207b8ede810fa069736cbda6d648519163d345 100644
+--- a/components/input/render_widget_host_input_event_router.cc
++++ b/components/input/render_widget_host_input_event_router.cc
+@@ -674,11 +674,13 @@ RenderWidgetTargetResult RenderWidgetHostInputEventRouter::FindViewAtLocation(
+ void RenderWidgetHostInputEventRouter::RouteMouseEvent(
+     RenderWidgetHostViewInput* root_view,
+     const blink::WebMouseEvent* event,
+-    const ui::LatencyInfo& latency) {
++    const ui::LatencyInfo& latency,
++    RenderWidgetTargeter::BeforeDispatchCallback before_dispatch) {
+   if (!IsViewInMap(root_view)) {
+     return;
+   }
+-  event_targeter_->FindTargetAndDispatch(root_view, *event, latency);
++  event_targeter_->FindTargetAndDispatch(root_view, *event, latency,
++                                         std::move(before_dispatch));
+ }
+ 
+ void RenderWidgetHostInputEventRouter::DispatchMouseEvent(
+@@ -686,7 +688,8 @@ void RenderWidgetHostInputEventRouter::DispatchMouseEvent(
+     RenderWidgetHostViewInput* target,
+     const blink::WebMouseEvent& mouse_event,
+     const ui::LatencyInfo& latency,
+-    const std::optional<gfx::PointF>& target_location) {
++    const std::optional<gfx::PointF>& target_location,
++    RenderWidgetTargeter::BeforeDispatchCallback before_dispatch) {
+   // TODO(wjmaclean): Should we be sending a no-consumer ack to the root_view
+   // if there is no target?
+   if (!target) {
+@@ -797,6 +800,15 @@ void RenderWidgetHostInputEventRouter::DispatchMouseEvent(
+     }
+   }
+ 
++  if (before_dispatch) {
++    const auto root_weak = root_view->GetInputWeakPtr();
++    const auto target_weak = target->GetInputWeakPtr();
++    const auto router_weak = weak_ptr_factory_.GetWeakPtr();
++    std::move(before_dispatch).Run(target);
++    if (!router_weak || !root_weak || !target_weak) {
++      return;
++    }
++  }
+   {
+     ScopedInputDispatchPin pin(target);
+     target->ProcessMouseEvent(event, latency);
+@@ -814,11 +826,13 @@ void RenderWidgetHostInputEventRouter::DispatchMouseEvent(
+ void RenderWidgetHostInputEventRouter::RouteMouseWheelEvent(
+     RenderWidgetHostViewInput* root_view,
+     blink::WebMouseWheelEvent* event,
+-    const ui::LatencyInfo& latency) {
++    const ui::LatencyInfo& latency,
++    RenderWidgetTargeter::BeforeDispatchCallback before_dispatch) {
+   if (!IsViewInMap(root_view)) {
+     return;
+   }
+-  event_targeter_->FindTargetAndDispatch(root_view, *event, latency);
++  event_targeter_->FindTargetAndDispatch(root_view, *event, latency,
++                                         std::move(before_dispatch));
+ }
+ 
+ // TODO(crbug.com/346629231): Temporary for debugging.
+@@ -848,7 +862,8 @@ void RenderWidgetHostInputEventRouter::DispatchMouseWheelEvent(
+     RenderWidgetHostViewInput* target,
+     const blink::WebMouseWheelEvent& mouse_wheel_event,
+     const ui::LatencyInfo& latency,
+-    const std::optional<gfx::PointF>& target_location) {
++    const std::optional<gfx::PointF>& target_location,
++    RenderWidgetTargeter::BeforeDispatchCallback before_dispatch) {
+   TRACE_EVENT("input",
+               "RenderWidgetHostInputEventRouter::DispatchMouseWheelEvent",
+               "phase", PhaseToString(mouse_wheel_event.phase), "momentum_phase",
+@@ -898,6 +913,15 @@ void RenderWidgetHostInputEventRouter::DispatchMouseWheelEvent(
+         mouse_wheel_event.PositionInWidget());
+   }
+   event.SetPositionInWidget(point_in_target.x(), point_in_target.y());
++  if (before_dispatch) {
++    const auto root_weak = root_view->GetInputWeakPtr();
++    const auto target_weak = target->GetInputWeakPtr();
++    const auto router_weak = weak_ptr_factory_.GetWeakPtr();
++    std::move(before_dispatch).Run(target);
++    if (!router_weak || !root_weak || !target_weak) {
++      return;
++    }
++  }
+   target->ProcessMouseWheelEvent(event, latency);
+ 
+   if (mouse_wheel_event.phase == blink::WebMouseWheelEvent::kPhaseEnded ||
+@@ -2246,7 +2270,8 @@ void RenderWidgetHostInputEventRouter::DispatchEventToTarget(
+     RenderWidgetHostViewInput* target,
+     blink::WebInputEvent* event,
+     const ui::LatencyInfo& latency,
+-    const std::optional<gfx::PointF>& target_location) {
++    const std::optional<gfx::PointF>& target_location,
++    RenderWidgetTargeter::BeforeDispatchCallback before_dispatch) {
+   DCHECK(event);
+   if (target && target->ScreenRectIsUnstableFor(*event))
+     event->SetTargetFrameMovedRecently();
+@@ -2258,13 +2283,13 @@ void RenderWidgetHostInputEventRouter::DispatchEventToTarget(
+     }
+     DispatchMouseEvent(root_view, target,
+                        *static_cast<blink::WebMouseEvent*>(event), latency,
+-                       target_location);
++                       target_location, std::move(before_dispatch));
+     return;
+   }
+   if (event->GetType() == blink::WebInputEvent::Type::kMouseWheel) {
+-    DispatchMouseWheelEvent(root_view, target,
+-                            *static_cast<blink::WebMouseWheelEvent*>(event),
+-                            latency, target_location);
++    DispatchMouseWheelEvent(
++        root_view, target, *static_cast<blink::WebMouseWheelEvent*>(event),
++        latency, target_location, std::move(before_dispatch));
+     return;
+   }
+   if (blink::WebInputEvent::IsTouchEventType(event->GetType())) {

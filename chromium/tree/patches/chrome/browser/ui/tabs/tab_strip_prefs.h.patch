@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/ui/tabs/tab_strip_prefs.h b/chrome/browser/ui/tabs/tab_strip_prefs.h
+index 938648e706934118a69cb687ac9acd57deaa4d93..342c5a0f8bf9c2b83697d3013c1ce83ac13c8705 100644
+--- a/chrome/browser/ui/tabs/tab_strip_prefs.h
++++ b/chrome/browser/ui/tabs/tab_strip_prefs.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_UI_TABS_TAB_STRIP_PREFS_H_
+ #define CHROME_BROWSER_UI_TABS_TAB_STRIP_PREFS_H_
+ 
++#include "components/prefs/pref_service.h"
++
+ namespace user_prefs {
+ class PrefRegistrySyncable;
+ }
+@@ -14,6 +16,29 @@ class BrowserWindowInterface;
+ 
+ namespace tabs {
+ 
++// Placement preference shared across browser windows.
++inline constexpr char kAuxVerticalTabInsertionPosition[] =
++    "aux.browser_preferences.vertical_tab_insertion_position";
++inline constexpr char kAuxHorizontalTabShrinkEnabled[] =
++    "aux.browser_preferences.horizontal_tab_strip_shrink_to_fit_enabled";
++inline constexpr char kAuxProfileHorizontalTabShrinkEnabled[] =
++    "horizontal_tab_strip.shrink_to_fit_enabled";
++
++// A global placement preference overrides the profile only when an explicit
++// user setting exists. Otherwise retain the profile's effective value.
++inline bool GetAuxHorizontalTabShrinkEnabled(PrefService* local_state,
++                                              PrefService* profile_prefs) {
++  const auto* global = local_state
++      ? local_state->FindPreference(kAuxHorizontalTabShrinkEnabled) : nullptr;
++  if (global && global->HasUserSetting()) {
++    return global->GetValue()->GetBool();
++  }
++  return profile_prefs &&
++         profile_prefs->FindPreference(kAuxProfileHorizontalTabShrinkEnabled) &&
++         profile_prefs->GetBoolean(kAuxProfileHorizontalTabShrinkEnabled);
++}
++
++
+ enum class TabSearchPosition {
+   kLeadingHorizontalTabstrip,
+   kVerticalTabstrip,

@@ -1,0 +1,1044 @@
+diff --git a/chrome/browser/ui/views/frame/multi_contents_view.cc b/chrome/browser/ui/views/frame/multi_contents_view.cc
+index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9c23a790c 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
+@@ -4,10 +4,19 @@
+ 
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ 
++#include "chrome/browser/themes/aux_theme_editor.h"
++
++#include "chrome/app/vector_icons/vector_icons.h"
++#include "components/vector_icons/vector_icons.h"
++
+ #include <algorithm>
++#include <cmath>
+ #include <cstdlib>
++#include <string>
+ 
+ #include "base/check_deref.h"
++#include "base/i18n/rtl.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/notreached.h"
+ #include "chrome/browser/actor/ui/actor_overlay_web_view.h"
+ #include "chrome/browser/browser_process.h"
+@@ -19,6 +28,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/view_ids.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/contents_container_outline.h"
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
+ #include "chrome/browser/ui/views/frame/contents_separator.h"
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+@@ -34,6 +44,12 @@
+ #include "chrome/browser/ui/views/frame/themed_background.h"
+ #include "chrome/browser/ui/views/new_tab_footer/footer_web_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_button.h"
++#include "chrome/browser/ui/views/frame/aux_haptics.h"
++#include "chrome/browser/ui/views/frame/aux_split_commands.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/grit/generated_resources.h"
++#include "ui/views/layout/flex_layout.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/prefs/pref_service.h"
+@@ -41,9 +57,13 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
++#include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/ozone_buildflags.h"
+ #include "ui/compositor/layer.h"
++#include "ui/gfx/geometry/transform.h"
++#include "ui/gfx/animation/animation.h"
++#include "ui/gfx/animation/linear_animation.h"
+ #include "ui/gfx/geometry/outsets.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+@@ -51,9 +71,202 @@
+ #include "ui/views/layout/layout_types.h"
+ #include "ui/views/layout/proposed_layout.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/view_tracker.h"
+ 
+ namespace {
+ constexpr int kSnapDistance = 15;
++constexpr base::TimeDelta kPaneSpring = base::Milliseconds(225);
++constexpr base::TimeDelta kPaneClose = base::Milliseconds(190);
++}
++
++// A new split pane grows into its bounds while fading in.
++class MultiContentsView::PaneSpring final : public gfx::AnimationDelegate {
++ public:
++  explicit PaneSpring(views::View& pane) : pane_(&pane) {
++    animation_.SetDuration(kPaneSpring);
++    animation_.Start();
++    Apply(0);
++  }
++  ~PaneSpring() override { Apply(1); }
++
++  void AnimationProgressed(const gfx::Animation* animation) override {
++    Apply(animation->GetCurrentValue());
++  }
++  void AnimationEnded(const gfx::Animation*) override { Apply(1); }
++
++ private:
++  void Apply(double t) {
++    ui::Layer* layer = pane_.view() ? pane_.view()->layer() : nullptr;
++    if (!layer) return;
++    const double progress = 1 - (1 - t) * (1 - t) * (1 - t);
++    layer->SetOpacity(static_cast<float>(std::clamp(t * 2.5, 0.0, 1.0)));
++    if (gfx::Animation::PrefersReducedMotion()) {
++      layer->SetTransform(gfx::Transform());
++      return;
++    }
++    const float scale = static_cast<float>(0.977 + 0.023 * progress);
++    const gfx::PointF center = gfx::RectF(gfx::SizeF(layer->bounds().size())).CenterPoint();
++    gfx::Transform transform;
++    transform.Translate(center.x(), center.y());
++    transform.Scale(scale, scale);
++    transform.Translate(-center.x(), -center.y());
++    layer->SetTransform(t >= 1 ? gfx::Transform() : transform);
++  }
++
++  views::ViewTracker pane_;
++  gfx::LinearAnimation animation_{this};
++};
++
++// The pages left when a pane closes ease from their old places to their new
++// ones without overshoot, so the space the closed
++// pane leaves closes up instead of jumping. Each page is laid out once, at its
++// final size; only its layer moves. Pages are followed by their WebContents,
++// since the panes are matched to the split's tabs again as it closes.
++class MultiContentsView::PaneSettle final : public gfx::AnimationDelegate {
++ public:
++  PaneSettle(MultiContentsView& owner,
++             std::vector<std::pair<base::WeakPtr<content::WebContents>, gfx::RectF>> from)
++      : owner_(owner), from_(std::move(from)) {
++    animation_.SetDuration(kPaneClose);
++    animation_.Start();
++  }
++  ~PaneSettle() override { Apply(1); }
++
++  void AnimationProgressed(const gfx::Animation* animation) override {
++    Apply(animation->GetCurrentValue());
++  }
++  void AnimationEnded(const gfx::Animation*) override { Apply(1); }
++
++ private:
++  void Apply(double t) {
++    const double progress = 1 - (1 - t) * (1 - t) * (1 - t);
++    for (const auto& container : owner_->contents_container_views()) {
++      ContentsWebView* page = container->contents_view();
++      ui::Layer* layer = page->layer();
++      if (!layer) continue;
++      const auto found = std::ranges::find_if(from_, [&](const auto& entry) {
++        return entry.first && entry.first.get() == page->web_contents();
++      });
++      const gfx::RectF to(views::View::ConvertRectToTarget(page, &*owner_, page->GetLocalBounds()));
++      if (t >= 1 || found == from_.end() || to.IsEmpty() || !container->GetVisible()) {
++        layer->SetTransform(gfx::Transform());
++        continue;
++      }
++      const gfx::RectF& from = found->second;
++      const auto mix = [progress](float a, float b) { return static_cast<float>(a + (b - a) * progress); };
++      const gfx::RectF now(mix(from.x(), to.x()), mix(from.y(), to.y()),
++                           mix(from.width(), to.width()), mix(from.height(), to.height()));
++      gfx::Transform transform;
++      transform.Translate(now.x() - to.x(), now.y() - to.y());
++      transform.Scale(now.width() / to.width(), now.height() / to.height());
++      layer->SetTransform(transform);
++    }
++  }
++
++  const raw_ref<MultiContentsView> owner_;
++  const std::vector<std::pair<base::WeakPtr<content::WebContents>, gfx::RectF>> from_;
++  gfx::LinearAnimation animation_{this};
++};
++
++
++namespace {
++
++class NarrowPaneButton final : public ToolbarButton {
++  METADATA_HEADER(NarrowPaneButton, ToolbarButton)
++
++ public:
++  explicit NarrowPaneButton(PressedCallback callback)
++      : ToolbarButton(std::move(callback)) {
++    SetProperty(views::kFlexBehaviorKey,
++                views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToZero,
++                                         views::MaximumFlexSizeRule::kPreferred));
++  }
++  ~NarrowPaneButton() override = default;
++
++  void SetControlLabel(std::u16string_view text) { ToolbarButton::SetText(text); }
++
++ protected:
++  SkColor GetForegroundColor(ButtonState state) const override {
++    const SkColor color = ToolbarButton::GetForegroundColor(state);
++    return GetWidget() ? aux_theme::SidebarForeground(
++                             GetWidget()->GetCurrentColorProviderKey(),
++                             GetColorProvider(), color)
++                       : color;
++  }
++
++  void UpdateColorsAndInsets() override {
++    ToolbarButton::UpdateColorsAndInsets();
++    if (GetWidget()) {
++      SetEnabledTextColors(GetForegroundColor(GetState()));
++    }
++  }
++};
++
++BEGIN_METADATA(NarrowPaneButton)
++END_METADATA
++
++}  // namespace
++
++class MultiContentsView::NarrowPaneControls final : public views::View {
++  METADATA_HEADER(NarrowPaneControls, views::View)
++
++ public:
++  explicit NarrowPaneControls(base::WeakPtr<MultiContentsView> owner) {
++    SetVisible(false);
++    SetPaintToLayer();
++    layer()->SetFillsBoundsOpaquely(false);
++    SetFocusBehavior(FocusBehavior::ACCESSIBLE_ONLY);
++    SetAccessibleName(l10n_util::GetStringUTF16(IDS_AUX_SPLIT_NARROW_CONTROLS));
++    SetLayoutManager(std::make_unique<views::FlexLayout>())
++        ->SetOrientation(views::LayoutOrientation::kHorizontal)
++        .SetMainAxisAlignment(views::LayoutAlignment::kCenter)
++        .SetCrossAxisAlignment(views::LayoutAlignment::kCenter);
++    focus_ = AddChildView(std::make_unique<NarrowPaneButton>(
++        base::BindRepeating(&MultiContentsView::ToggleNarrowPaneFocus, owner)));
++    focus_->SetTooltipText(l10n_util::GetStringUTF16(IDS_AUX_SPLIT_FOCUS_TOOLTIP));
++    for (int direction : {-1, 1}) {
++      auto* button = AddChildView(std::make_unique<NarrowPaneButton>(
++          base::BindRepeating(&MultiContentsView::CycleNarrowPane, owner, direction)));
++      const bool left = (direction < 0) != base::i18n::IsRTL();
++      button->SetVectorIcon(left ? kKeyboardArrowLeftIcon : kKeyboardArrowRightIcon);
++      const auto label = l10n_util::GetStringUTF16(
++          direction < 0 ? IDS_AUX_SPLIT_PREVIOUS : IDS_AUX_SPLIT_NEXT);
++      button->SetAccessibleName(label);
++      button->SetTooltipText(label);
++    }
++    Update(*owner);
++  }
++
++  ~NarrowPaneControls() override = default;
++
++  base::WeakPtr<NarrowPaneControls> GetWeakPtr() {
++    return weak_factory_.GetWeakPtr();
++  }
++
++  void Update(const MultiContentsView& owner) {
++    const bool focused = owner.narrow_pane_focus_;
++    focus_->SetControlLabel(l10n_util::GetStringUTF16(
++        focused ? IDS_AUX_SPLIT_ALL : IDS_AUX_SPLIT_FOCUS));
++    focus_->SetAccessibleName(l10n_util::GetStringFUTF16(
++        IDS_AUX_SPLIT_PANE_POSITION,
++        l10n_util::GetStringUTF16(focused ? IDS_AUX_SPLIT_SHOW_ALL
++                                         : IDS_AUX_SPLIT_FOCUS_SELECTED),
++        base::UTF8ToUTF16(std::to_string(owner.active_index_ + 1)),
++        base::UTF8ToUTF16(std::to_string(owner.pane_count_))));
++  }
++
++ private:
++  raw_ptr<NarrowPaneButton> focus_ = nullptr;
++  base::WeakPtrFactory<NarrowPaneControls> weak_factory_{this};
++};
++
++BEGIN_METADATA(MultiContentsView, NarrowPaneControls)
++END_METADATA
++
++std::unique_ptr<views::View> MultiContentsView::CreateSidebarPaneControls() {
++  auto controls = std::make_unique<NarrowPaneControls>(weak_factory_.GetWeakPtr());
++  sidebar_pane_controls_ = controls->GetWeakPtr();
++  return controls;
+ }
+ 
+ void MultiContentsView::ContentsSeparators::Reset() {
+@@ -90,6 +303,8 @@ MultiContentsView::MultiContentsView(
+   contents_container_views_.push_back(
+       AddChildView(std::make_unique<ContentsContainerView>(browser_view_)));
+   contents_container_views_[1]->SetVisible(false);
++  // Above both panes: its hit area reaches a little into each.
++  ReorderChildView(resize_area_, GetIndexOf(contents_container_views_[1]).value());
+ 
+   drop_target_view_ =
+       AddChildView(std::make_unique<MultiContentsDropTargetView>());
+@@ -135,17 +350,35 @@ MultiContentsView::MultiContentsView(
+   lens_overlay_view->SetLayoutManager(std::make_unique<views::FillLayout>());
+   lens_overlay_view_ = AddChildView(std::move(lens_overlay_view));
+ 
+-  for (auto& contents_container_view : contents_container_views_) {
+-    auto& view_map = container_focusable_map_[contents_container_view];
++  narrow_pane_controls_ = AddChildView(
++      std::make_unique<NarrowPaneControls>(weak_factory_.GetWeakPtr()));
++
++  for (const auto& container : contents_container_views_) {
++    ObserveContainerFocus(container);
++  }
+ 
+-    auto* contents_view = contents_container_view->contents_view();
++  is_drag_drop_pref_enabled_ =
++      browser_view_->GetProfile()->GetPrefs()->GetBoolean(
++          prefs::kSplitViewDragAndDropEnabled);
++
++  pref_change_registrar_.Init(browser_view_->GetProfile()->GetPrefs());
++  pref_change_registrar_.Add(
++      prefs::kSplitViewDragAndDropEnabled,
++      base::BindRepeating(&MultiContentsView::OnDragAndDropPrefStateChange,
++                          base::Unretained(this)));
++}
++
++void MultiContentsView::ObserveContainerFocus(ContentsContainerView* container) {
++    auto& view_map = container_focusable_map_[container];
++
++    auto* contents_view = container->contents_view();
+     view_map[contents_view->GetClassName()] = contents_view;
+ 
+     contents_focused_subscriptions_.push_back(
+         contents_view->AddWebContentsFocusedCallback(base::BindRepeating(
+             &MultiContentsView::OnWebContentsFocused, base::Unretained(this))));
+ 
+-    if (auto* footer = contents_container_view->new_tab_footer_view()) {
++    if (auto* footer = container->new_tab_footer_view()) {
+       view_map[footer->GetClassName()] = footer;
+       contents_focused_subscriptions_.push_back(
+           footer->AddWebContentsFocusedCallback(base::BindRepeating(
+@@ -153,7 +386,7 @@ MultiContentsView::MultiContentsView(
+     }
+ 
+     if (auto* actor_overlay =
+-            contents_container_view->actor_overlay_web_view()) {
++            container->actor_overlay_web_view()) {
+       view_map[actor_overlay->GetClassName()] = actor_overlay;
+       contents_focused_subscriptions_.push_back(
+           actor_overlay->AddWebContentsFocusedCallback(
+@@ -162,24 +395,13 @@ MultiContentsView::MultiContentsView(
+     }
+ 
+     if (auto* read_anything_overlay =
+-            contents_container_view->read_anything_immersive_overlay_view()) {
++            container->read_anything_immersive_overlay_view()) {
+       view_map[read_anything_overlay->GetClassName()] = read_anything_overlay;
+       contents_focused_subscriptions_.push_back(
+           read_anything_overlay->AddWebViewFocusedCallback(base::BindRepeating(
+               &MultiContentsView::OnReadAnythingOverlayFocused,
+-              base::Unretained(this), contents_container_view)));
++              base::Unretained(this), container)));
+     }
+-  }
+-
+-  is_drag_drop_pref_enabled_ =
+-      browser_view_->GetProfile()->GetPrefs()->GetBoolean(
+-          prefs::kSplitViewDragAndDropEnabled);
+-
+-  pref_change_registrar_.Init(browser_view_->GetProfile()->GetPrefs());
+-  pref_change_registrar_.Add(
+-      prefs::kSplitViewDragAndDropEnabled,
+-      base::BindRepeating(&MultiContentsView::OnDragAndDropPrefStateChange,
+-                          base::Unretained(this)));
+ }
+ 
+ MultiContentsView::~MultiContentsView() {
+@@ -192,6 +414,7 @@ MultiContentsView::~MultiContentsView() {
+   }
+   drop_target_view_ = nullptr;
+   lens_overlay_view_ = nullptr;
++  branch_resize_areas_.clear();
+   resize_area_ = nullptr;
+   contents_separators_.Reset();
+   background_view_ = nullptr;
+@@ -227,7 +450,8 @@ void MultiContentsView::SetBackgroundRadii(const gfx::RoundedCornersF& radii) {
+ 
+   background_view_->SetRoundedCorners(radii);
+ 
+-  if (!IsInSplitView()) {
++  // An Aux card keeps its own radius; these are the window's.
++  if (!IsInSplitView() && !aux_card_layout_) {
+     GetActiveContentsContainerView()->SetRoundedCorners(radii);
+     GetInactiveContentsContainerView()->SetRoundedCorners(
+         gfx::RoundedCornersF());
+@@ -256,19 +480,24 @@ MultiContentsView::GetFocusableViewsMapFor(
+ }
+ 
+ bool MultiContentsView::IsInSplitView() const {
+-  return resize_area_->GetVisible();
++  return pane_count_ > 1;
+ }
+ 
+ void MultiContentsView::SetWebContentsAtIndex(
+     content::WebContents* web_contents,
+     int index) {
+-  CHECK(index >= 0 && index < 2);
++  CHECK(index >= 0 && static_cast<size_t>(index) < contents_container_views_.size());
+   contents_container_views_[index]->contents_view()->SetWebContents(
+       web_contents);
+ 
+   if (index == 1 && !contents_container_views_[1]->GetVisible()) {
+     contents_container_views_[1]->SetVisible(true);
+-    resize_area_->SetVisible(true);
++    // The split's second pane springs in.
++    if (pane_count_ < 2 && gfx::Animation::ShouldRenderRichAnimation()) {
++      pane_spring_ = std::make_unique<PaneSpring>(*contents_container_views_[1]->contents_view());
++    }
++    pane_count_ = std::max(pane_count_, size_t{2});
++    resize_area_->SetVisible(!visual_data_.pane_tree());
+     UpdateContentsBorderAndOverlay();
+   }
+ 
+@@ -281,30 +510,116 @@ void MultiContentsView::SetWebContentsAtIndex(
+ 
+ void MultiContentsView::ShowSplitView(
+     split_tabs::SplitTabVisualData visual_data) {
+-  if (!contents_container_views_[1]->GetVisible()) {
+-    // If split view is not visible, set the `visual_data_` and update the view
+-    // visibility.
+-    visual_data_ = visual_data;
+-    contents_container_views_[1]->SetVisible(true);
+-    resize_area_->SetVisible(true);
+-    resize_area_->SetLayout(visual_data.split_layout());
+-    UpdateContentsBorderAndOverlay();
+-  } else {
+-    // If the split view is visible, update the split visual data.
+-    UpdateSplitVisualData(visual_data);
++  PrepareSplitView(visual_data, visual_data.pane_tree()
++      ? visual_data.pane_tree()->pane_slots().size() : 2);
++}
++
++void MultiContentsView::PrepareSplitView(
++    const split_tabs::SplitTabVisualData& visual_data, size_t pane_count) {
++  CHECK(pane_count >= 2 && pane_count <= split_tabs::SplitPaneTree::kMaxPanes);
++  CHECK(visual_data.pane_tree()
++      ? visual_data.pane_tree()->pane_slots().size() == pane_count
++      : pane_count == 2);
++  while (contents_container_views_.size() < pane_count) {
++    auto* container = AddChildViewAt(
++        std::make_unique<ContentsContainerView>(browser_view_),
++        GetIndexOf(lens_overlay_view_).value());
++    contents_container_views_.push_back(container);
++    ObserveContainerFocus(container);
++  }
++  const size_t previous_count = pane_count_;
++  visual_data_ = visual_data;
++  pane_count_ = pane_count;
++  for (size_t i = 0; i < contents_container_views_.size(); ++i) {
++    auto* container = contents_container_views_[i].get();
++    if (i >= pane_count_) container->contents_view()->SetWebContents(nullptr);
++    container->SetVisible(i < pane_count_);
++  }
++  if (static_cast<size_t>(active_index_) >= pane_count_) active_index_ = 0;
++  // A third or fourth pane joining a split springs in, as the second does.
++  if (pane_count_ > previous_count && previous_count >= 2 &&
++      gfx::Animation::ShouldRenderRichAnimation()) {
++    pane_spring_ = std::make_unique<PaneSpring>(
++        *contents_container_views_[pane_count_ - 1]->contents_view());
++  }
++  resize_area_->SetVisible(!visual_data_.pane_tree());
++  resize_area_->SetLayout(visual_data_.split_layout());
++  ConfigureBranchHandles();
++  UpdateContentsBorderAndOverlay();
++  InvalidateLayout();
++}
++
++void MultiContentsView::ConfigureBranchHandles() {
++  if (visual_data_.pane_tree()) {
++    std::vector<uint32_t> desired;
++    for (const auto& node : visual_data_.pane_tree()->nodes())
++      if (!node.slot) desired.push_back(node.id);
++    if (desired.size() == branch_resize_areas_.size() &&
++        std::ranges::equal(desired, branch_resize_areas_, {},
++                          [](uint32_t id) { return id; },
++                          [](const auto& handle) { return handle->branch_node(); })) {
++      // Different split trees reuse node IDs. Update retained handle axes when
++      // switching panes as well as when changing the current tree's visuals.
++      for (const auto& handle : branch_resize_areas_) {
++        const auto* node = visual_data_.pane_tree()->Find(handle->branch_node());
++        if (node) handle->SetLayout(node->axis == split_tabs::SplitPaneTree::Axis::kHorizontal
++            ? split_tabs::SplitTabLayout::kSideBySide : split_tabs::SplitTabLayout::kStacked);
++      }
++      return;
++    }
++  }
++  while (!branch_resize_areas_.empty()) {
++    auto* handle = branch_resize_areas_.back().get();
++    branch_resize_areas_.pop_back();
++    RemoveChildViewT(handle);
++  }
++  if (!visual_data_.pane_tree()) return;
++  for (const auto& node : visual_data_.pane_tree()->nodes()) {
++    if (node.slot) continue;
++    auto* handle = AddChildViewAt(std::make_unique<MultiContentsResizeArea>(this, node.id),
++                                 GetIndexOf(lens_overlay_view_).value());
++    handle->SetLayout(node.axis == split_tabs::SplitPaneTree::Axis::kHorizontal
++        ? split_tabs::SplitTabLayout::kSideBySide
++        : split_tabs::SplitTabLayout::kStacked);
++    branch_resize_areas_.push_back(handle);
+   }
+ }
+ 
++void MultiContentsView::ClearAllWebContents() {
++  for (const auto& container : contents_container_views_)
++    container->contents_view()->SetWebContents(nullptr);
++}
++
++bool MultiContentsView::IsInactiveWebContents(content::WebContents* contents) const {
++  return contents && contents != GetActiveContentsView()->web_contents() &&
++         GetContentsContainerViewFor(contents);
++}
++
+ void MultiContentsView::CloseSplitView() {
+   if (!IsInSplitView()) {
+     return;
+   }
++  pane_spring_.reset();
++  // The page that stays grows into the whole card.
++  BeginAuxPaneSettle();
+ 
+   if (active_index_ != 0) {
+-    SwapContentsInSplitView();
++    std::swap(contents_container_views_[0], contents_container_views_[active_index_]);
++    active_index_ = 0;
+   }
+-  contents_container_views_[1]->contents_view()->SetWebContents(nullptr);
+-  contents_container_views_[1]->SetVisible(false);
++  for (size_t i = 1; i < contents_container_views_.size(); ++i) {
++    contents_container_views_[i]->contents_view()->SetWebContents(nullptr);
++    contents_container_views_[i]->SetVisible(false);
++  }
++  pane_count_ = 1;
++  narrow_pane_focus_ = false;
++  narrow_split_available_ = false;
++  narrow_pane_controls_->SetVisible(false);
++  if (sidebar_pane_controls_) {
++    sidebar_pane_controls_->SetVisible(false);
++  }
++  visual_data_.ClearPaneTree();
++  ConfigureBranchHandles();
+   resize_area_->SetVisible(false);
+   UpdateContentsBorderAndOverlay();
+ 
+@@ -333,15 +648,46 @@ void MultiContentsView::SwapContentsInSplitView() {
+ void MultiContentsView::SetActiveIndex(int index) {
+   // Index should never be less than 0 or equal to or greater than the total
+   // number of contents views.
+-  CHECK(index >= 0 && index < 2);
+-  // We will only activate a visible contents view.
++  CHECK(index >= 0 && static_cast<size_t>(index) < contents_container_views_.size());
++  // Explicit pane selection may reveal a retained view hidden by the local
++  // narrow presentation; it never creates or reloads its WebContents.
++  if (narrow_pane_focus_ && narrow_split_available_ &&
++      static_cast<size_t>(index) < pane_count_) {
++    contents_container_views_[index]->SetVisible(true);
++    InvalidateLayout();
++  }
+   CHECK(contents_container_views_[index]->GetVisible());
+   active_index_ = index;
++  UpdateNarrowPaneControls();
+   GetActiveContentsView()->set_is_primary_web_contents_for_window(true);
+-  GetInactiveContentsView()->set_is_primary_web_contents_for_window(false);
++  for (const auto& container : contents_container_views_) {
++    container->contents_view()->set_is_primary_web_contents_for_window(
++        container == GetActiveContentsContainerView());
++  }
+   UpdateContentsBorderAndOverlay();
+ }
+ 
++void MultiContentsView::UpdateNarrowPaneControls() {
++  narrow_pane_controls_->Update(*this);
++  if (sidebar_pane_controls_) {
++    sidebar_pane_controls_->Update(*this);
++  }
++}
++
++void MultiContentsView::ToggleNarrowPaneFocus() {
++  if (!narrow_split_available_ || !IsInSplitView()) return;
++  narrow_pane_focus_ = !narrow_pane_focus_;
++  UpdateNarrowPaneControls();
++  InvalidateLayout();
++}
++
++void MultiContentsView::CycleNarrowPane(int direction) {
++  if (!narrow_split_available_ || !IsInSplitView()) return;
++  // The existing native command changes the actual local tab/pane selection.
++  // Do not merely swap visual URLs or rebuild a page to emulate selection.
++  aux::CycleNativeSplitPane(*browser_view_->browser(), direction);
++}
++
+ void MultiContentsView::UpdateSplitVisualData(
+     const split_tabs::SplitTabVisualData& visual_data) {
+   if (visual_data_ == visual_data) {
+@@ -350,6 +696,7 @@ void MultiContentsView::UpdateSplitVisualData(
+ 
+   visual_data_ = visual_data;
+   resize_area_->SetLayout(visual_data.split_layout());
++  ConfigureBranchHandles();
+   InvalidateLayout();
+ }
+ 
+@@ -374,6 +721,12 @@ void MultiContentsView::OnSwap() {
+   delegate_->ReverseWebContents();
+ }
+ 
++void MultiContentsView::OnSwapBranch(uint32_t node) {
++  if (!IsInSplitView() || !visual_data_.pane_tree()) return;
++  const auto* branch = visual_data_.pane_tree()->Find(node);
++  if (branch && !branch->slot) delegate_->ReversePaneBranch(node);
++}
++
+ void MultiContentsView::SetTargetContentBounds(
+     std::optional<TargetContentBounds> target_content_bounds) {
+   if (target_content_bounds_ == target_content_bounds) {
+@@ -394,7 +747,13 @@ void MultiContentsView::SetIsAnimatingContent(bool is_animating,
+ 
+ std::vector<views::View*> MultiContentsView::GetAccessiblePanes() {
+   std::vector<views::View*> accessible_panes;
++  if (sidebar_pane_controls_ && sidebar_pane_controls_->IsDrawn()) {
++    accessible_panes.push_back(sidebar_pane_controls_.get());
++  } else if (narrow_pane_controls_->GetVisible()) {
++    accessible_panes.push_back(narrow_pane_controls_);
++  }
+   for (auto& contents_container_view : contents_container_views_) {
++    if (!contents_container_view->GetVisible()) continue;
+     auto contents_accessible_panes =
+         contents_container_view->GetAccessiblePanes();
+     accessible_panes.insert(accessible_panes.end(),
+@@ -405,7 +764,8 @@ std::vector<views::View*> MultiContentsView::GetAccessiblePanes() {
+ }
+ 
+ void MultiContentsView::OnResize(int resize_amount, bool done_resizing) {
+-  if (!initial_start_size_on_resize_.has_value()) {
++  const bool starting = !initial_start_size_on_resize_.has_value();
++  if (starting) {
+     initial_start_size_on_resize_ = std::make_optional(
+         GetResizeAxisComponent(contents_container_views_[0]->size()));
+   }
+@@ -416,14 +776,72 @@ void MultiContentsView::OnResize(int resize_amount, bool done_resizing) {
+ 
+   // If new_start_size is within the snap point sizes, update to the snap
+   // point.
+-  delegate_->ResizeWebContents(
+-      CalculateRatioWithSnapPoints(new_start_size, total_size), done_resizing);
++  const double ratio = CalculateRatioWithSnapPoints(new_start_size, total_size);
++  FeelDividerSnap(starting ? std::make_optional(CalculateRatioWithSnapPoints(
++                                 *initial_start_size_on_resize_, total_size))
++                           : std::nullopt,
++                  ratio);
++  delegate_->ResizeWebContents(ratio, done_resizing);
+ 
+   if (done_resizing) {
+     initial_start_size_on_resize_ = std::nullopt;
+   }
+ }
+ 
++double MultiContentsView::GetBranchRatio(uint32_t node) const {
++  if (!node || !visual_data_.pane_tree()) return GetSplitRatio();
++  const auto* branch = visual_data_.pane_tree()->Find(node);
++  return branch ? branch->ratio : 0.5;
++}
++
++void MultiContentsView::OnResizeBranch(uint32_t node, int amount, bool done) {
++  if (!visual_data_.pane_tree()) return;
++  const bool starting = resizing_branch_ != node;
++  if (starting) {
++    gfx::Rect bounds = GetLocalBounds();
++    bounds.Inset(split_view_insets_);
++    const auto placements = visual_data_.pane_tree()->Layout(
++        {bounds.x(), bounds.y(), bounds.width(), bounds.height()},
++        MultiContentsResizeArea::kHandleResizeAxisSize + MultiContentsResizeArea::kHandleResizeAxisPadding,
++        GetMinViewSize(bounds));
++    auto found = std::ranges::find_if(placements, [node](const auto& item) {
++      return item.node == node && !item.slot;
++    });
++    if (found == placements.end()) return;
++    const bool horizontal = found->axis == split_tabs::SplitPaneTree::Axis::kHorizontal;
++    initial_branch_extent_ = horizontal
++        ? std::pair<double, double>{found->bounds.x - found->region.x,
++                                    found->region.width - found->bounds.width}
++        : std::pair<double, double>{found->bounds.y - found->region.y,
++                                    found->region.height - found->bounds.height};
++    resizing_branch_ = node;
++  }
++  if (initial_branch_extent_.second > 0) {
++    const double ratio = std::clamp(
++        CalculateRatioWithSnapPoints(initial_branch_extent_.first + amount,
++                                     initial_branch_extent_.second), 0.05, 0.95);
++    FeelDividerSnap(starting ? std::make_optional(CalculateRatioWithSnapPoints(
++                                   initial_branch_extent_.first,
++                                   initial_branch_extent_.second))
++                             : std::nullopt,
++                    ratio);
++    delegate_->ResizePaneBranch(node, ratio, done);
++  }
++  if (done) resizing_branch_.reset();
++}
++
++void MultiContentsView::FeelDividerSnap(std::optional<double> from, double ratio) {
++  // Aux: arriving on a snap point (an even split) is an alignment on the
++  // trackpad; resting there, or pulling away, plays nothing.
++  const auto snapped = [this](double value) {
++    return std::ranges::contains(snap_points_, value);
++  };
++  if (from) divider_snapped_ = snapped(*from);
++  const bool now = snapped(ratio);
++  if (now && !divider_snapped_) aux::PerformHaptic(aux::Haptic::kAlignment);
++  divider_snapped_ = now;
++}
++
+ double MultiContentsView::CalculateRatioWithSnapPoints(
+     double start_size,
+     double total_size) const {
+@@ -449,7 +867,7 @@ void MultiContentsView::OnWebContentsFocused(views::WebView* web_view) {
+   if (IsInSplitView()) {
+     // Check whether the widget is visible as otherwise during browser hide,
+     // inactive web contents gets focus. See crbug.com/419335827
+-    if (GetInactiveContentsView()->web_contents() == web_view->web_contents() &&
++    if (IsInactiveWebContents(web_view->web_contents()) &&
+         GetWidget()->IsVisible()) {
+       delegate_->WebContentsFocused(web_view->web_contents());
+     }
+@@ -461,10 +879,10 @@ void MultiContentsView::OnActorOverlayFocused(views::WebView* web_view) {
+     for (auto& contents_container_view : contents_container_views_) {
+       if (contents_container_view->actor_overlay_web_view() &&
+           contents_container_view->actor_overlay_web_view() == web_view &&
+-          GetInactiveContentsView() ==
++          GetActiveContentsView() !=
+               contents_container_view->contents_view()) {
+         return delegate_->WebContentsFocused(
+-            GetInactiveContentsView()->web_contents());
++            contents_container_view->contents_view()->web_contents());
+       }
+     }
+   }
+@@ -475,10 +893,10 @@ void MultiContentsView::OnNtpFooterFocused(views::WebView* web_view) {
+     for (auto& contents_container_view : contents_container_views_) {
+       if (contents_container_view->new_tab_footer_view() &&
+           contents_container_view->new_tab_footer_view() == web_view &&
+-          GetInactiveContentsView() ==
++          GetActiveContentsView() !=
+               contents_container_view->contents_view()) {
+         return delegate_->WebContentsFocused(
+-            GetInactiveContentsView()->web_contents());
++            contents_container_view->contents_view()->web_contents());
+       }
+     }
+   }
+@@ -488,7 +906,7 @@ void MultiContentsView::OnReadAnythingOverlayFocused(
+     ContentsContainerView* container,
+     views::WebView* web_view) {
+   if (IsInSplitView() && GetWidget()->IsVisible()) {
+-    if (GetInactiveContentsContainerView() == container) {
++    if (GetActiveContentsContainerView() != container) {
+       delegate_->WebContentsFocused(container->contents_view()->web_contents());
+     }
+   }
+@@ -507,8 +925,13 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+ 
+   gfx::Rect available_space = gfx::Rect(width, height);
+ 
++  // Aux's card gutter is the window surface, so it shows around one page too.
++  // A page that leaves its ground clear for the Aura light (New Tab) sits on
++  // that surface in every layout, flush ones (full screen, minimal mode)
++  // included: without it the bare window showed through.
+   const bool show_background =
+-      drop_target_view_->GetVisible() || IsInSplitView();
++      drop_target_view_->GetVisible() || IsInSplitView() || aux_card_layout_ ||
++      AuxPageLeavesGroundClear();
+   layouts.child_layouts.emplace_back(background_view_.get(), show_background,
+                                      available_space);
+ 
+@@ -520,9 +943,72 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+   available_space =
+       CalculateSeparatorLayouts(available_space, layouts.child_layouts);
+ 
+-  if (IsInSplitView()) {
++  if (IsInSplitView() || aux_card_layout_) {
+     available_space.Inset(split_view_insets_);
+   }
++  if (visual_data_.pane_tree() && IsInSplitView()) {
++    const auto& tree = *visual_data_.pane_tree();
++    const int divider = MultiContentsResizeArea::kHandleResizeAxisSize +
++                        MultiContentsResizeArea::kHandleResizeAxisPadding;
++    const auto minimum = tree.MinimumBounds(divider, kMinWebContentsSize);
++    const bool narrow = available_space.width() < minimum.width ||
++                        available_space.height() < minimum.height;
++    // Keep the proposed controls' bounds for narrow-mode detection. Only
++    // windows without the workspace sidebar need space above the pages.
++    const bool sidebar = sidebar_pane_controls_ &&
++                         browser_view_->ShouldDrawVerticalTabStrip() &&
++                         !browser_view_->IsVerticalTabStripCollapsed();
++    const int control_height = narrow ? std::min(32, available_space.height()) : 0;
++    layouts.child_layouts.emplace_back(
++        narrow_pane_controls_.get(), narrow && !sidebar,
++        gfx::Rect(available_space.origin(),
++                  gfx::Size(available_space.width(), control_height)));
++    if (!sidebar) {
++      available_space.Inset(gfx::Insets::TLBR(control_height, 0, 0, 0));
++    }
++    if (narrow && narrow_pane_focus_) {
++      for (size_t i = 0; i < contents_container_views_.size(); ++i)
++        layouts.child_layouts.emplace_back(contents_container_views_[i].get(),
++            i == static_cast<size_t>(active_index_),
++            i == static_cast<size_t>(active_index_) ? available_space : gfx::Rect());
++      for (const auto& handle : branch_resize_areas_)
++        layouts.child_layouts.emplace_back(handle.get(), false, gfx::Rect());
++      layouts.child_layouts.emplace_back(resize_area_.get(), false, gfx::Rect());
++      layouts.child_layouts.emplace_back(lens_overlay_view_.get(), lens_overlay_view_->GetVisible(), gfx::Rect(width, height));
++      layouts.host_size = gfx::Size(width, height);
++      return layouts;
++    }
++    const auto placements = tree.Layout(
++        {available_space.x(), available_space.y(), available_space.width(), available_space.height()},
++        MultiContentsResizeArea::kHandleResizeAxisSize + MultiContentsResizeArea::kHandleResizeAxisPadding,
++        GetMinViewSize(available_space));
++    for (const auto& item : placements) {
++      views::View* view = nullptr;
++      if (item.slot) {
++        auto slot = std::ranges::find(tree.pane_slots(), item.slot);
++        if (slot != tree.pane_slots().end())
++          view = contents_container_views_[std::distance(tree.pane_slots().begin(), slot)];
++      } else {
++        auto handle = std::ranges::find_if(branch_resize_areas_, [&](const auto& candidate) {
++          return candidate->branch_node() == item.node;
++        });
++        if (handle != branch_resize_areas_.end()) view = handle->get();
++      }
++      gfx::Rect bounds(item.bounds.x, item.bounds.y, item.bounds.width, item.bounds.height);
++      if (!item.slot) {
++        // A divider: easy to grab, still drawn as the thin gap.
++        bounds.Outset(bounds.width() < bounds.height()
++            ? gfx::Outsets::VH(0, MultiContentsResizeArea::kHitOutset)
++            : gfx::Outsets::VH(MultiContentsResizeArea::kHitOutset, 0));
++      }
++      if (view) layouts.child_layouts.emplace_back(view, true, bounds);
++    }
++    layouts.child_layouts.emplace_back(resize_area_.get(), false, gfx::Rect());
++    layouts.child_layouts.emplace_back(lens_overlay_view_.get(), lens_overlay_view_->GetVisible(), gfx::Rect(width, height));
++    layouts.host_size = gfx::Size(width, height);
++    return layouts;
++  }
++  layouts.child_layouts.emplace_back(narrow_pane_controls_.get(), false, gfx::Rect());
+   ViewSizes sizes = GetViewSizes(available_space);
+ 
+   gfx::Rect start_rect, resize_rect, end_rect;
+@@ -545,6 +1031,10 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+   layouts.child_layouts.emplace_back(contents_container_views_[0].get(),
+                                      contents_container_views_[0]->GetVisible(),
+                                      start_rect);
++  // The divider is easy to grab while still drawn as the thin gap.
++  resize_rect.Outset(GetSplitLayout() == split_tabs::SplitTabLayout::kSideBySide
++      ? gfx::Outsets::VH(0, MultiContentsResizeArea::kHitOutset)
++      : gfx::Outsets::VH(MultiContentsResizeArea::kHitOutset, 0));
+   layouts.child_layouts.emplace_back(resize_area_.get(),
+                                      resize_area_->GetVisible(), resize_rect);
+   layouts.child_layouts.emplace_back(contents_container_views_[1].get(),
+@@ -559,6 +1049,23 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+ }
+ 
+ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
++  // The gutter is painted around the pages (multi_contents_background_view.cc
++  // cuts each page out of it under a see-through window), so it is drawn again
++  // whenever they are laid out. Left as painted, a page that moved by a point
++  // sat over a strip of the gutter, a darker line along its top edge.
++  if (background_view_)
++    background_view_->SchedulePaint();
++  const auto* controls = layout.GetLayoutFor(narrow_pane_controls_);
++  narrow_split_available_ = controls && !controls->bounds.IsEmpty();
++  if (sidebar_pane_controls_) {
++    sidebar_pane_controls_->SetVisible(narrow_split_available_ && !controls->visible);
++  }
++  if (!narrow_split_available_ && narrow_pane_focus_) {
++    // Restore the unchanged recursive layout automatically when it fits again.
++    // The accepted tree and its branch ratios were never modified.
++    narrow_pane_focus_ = false;
++    UpdateNarrowPaneControls();
++  }
+   if (!target_content_bounds_) {
+     for (auto& contents : contents_container_views_) {
+       contents->SetTargetContentBounds(std::nullopt);
+@@ -580,14 +1087,29 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
+   views::ProposedLayout target_layout;
+   {
+     // Need to temporarily override the split view insets.
++    // The Aux card keeps its own even inset through the animation.
+     const auto split_view_insets =
+-        gfx::Insets::TLBR(split_view_insets_.top(), kSplitViewContentInset,
+-                          kSplitViewContentInset, kSplitViewContentInset);
++        aux_card_layout_
++            ? split_view_insets_
++            : gfx::Insets::TLBR(split_view_insets_.top(), kSplitViewContentInset,
++                                kSplitViewContentInset, kSplitViewContentInset);
+     base::AutoReset inset_override(&split_view_insets_, split_view_insets);
+     target_layout = CalculateProposedLayout(
+         views::SizeBounds(target_content_bounds_->actual_size));
+   }
+ 
++  if (visual_data_.pane_tree()) {
++    for (const auto& container : contents_container_views_) {
++      auto* current = layout.GetLayoutFor(container.get());
++      auto* target = target_layout.GetLayoutFor(container.get());
++      container->SetTargetContentBounds(current && target
++          ? std::optional(gfx::Outsets::TLBR(0, 0,
++              std::max(0, target->bounds.height() - current->bounds.height()),
++              std::max(0, target->bounds.width() - current->bounds.width())))
++          : std::nullopt);
++    }
++    return;
++  }
+   const auto& default_clip = target_content_bounds_->clipped_area;
+ 
+   // Due to the way web contents resize, and the fact that both split views will
+@@ -799,12 +1321,20 @@ void MultiContentsView::UpdateContentsBorderAndOverlay() {
+   for (auto& contents_container_view : contents_container_views_) {
+     const bool is_active =
+         contents_container_view->contents_view() == GetActiveContentsView();
++    // An Aux card page uses the outline's radius; inside a split pane's
++    // padding and outline it shrinks by that width, so the curves stay
++    // concentric.
++    const float aux_radius =
++        ContentsContainerOutline::CornerRadius() -
++        (is_in_split ? ContentsContainerView::kSplitViewInnerInset : 0);
+     contents_container_view->SetRoundedCorners(
+-        is_in_split
+-            ? kSplitViewContentRoundedCorners
+-            : (is_active ? GetBackgroundRadii() : gfx::RoundedCornersF()));
++        aux_card_layout_ ? gfx::RoundedCornersF(aux_radius)
++        : is_in_split    ? kSplitViewContentRoundedCorners
++                         : (is_active ? GetBackgroundRadii()
++                                      : gfx::RoundedCornersF()));
+     contents_container_view->UpdateBorderAndOverlay(
+         is_in_split, is_active, is_active && active_contents_view_highlighted_);
++    contents_container_view->SetAuxCardOutline(false);
+   }
+ }
+ 
+@@ -852,6 +1382,125 @@ void MultiContentsView::SetShouldShowTopSeparator(bool should_show) {
+   InvalidateLayout(/*avoid_propagate_during_layout=*/true);
+ }
+ 
++void MultiContentsView::BeginAuxPaneSettle() {
++  pane_spring_.reset();
++  pane_settle_.reset();
++  if (!gfx::Animation::ShouldRenderRichAnimation() ||
++      gfx::Animation::PrefersReducedMotion()) {
++    return;
++  }
++  std::vector<std::pair<base::WeakPtr<content::WebContents>, gfx::RectF>> from;
++  for (const auto& container : contents_container_views_) {
++    ContentsWebView* page = container->contents_view();
++    if (!container->GetVisible() || !page->web_contents()) continue;
++    from.emplace_back(page->web_contents()->GetWeakPtr(),
++                      gfx::RectF(views::View::ConvertRectToTarget(page, this,
++                                                                  page->GetLocalBounds())));
++  }
++  if (from.size() > 1 || IsInSplitView()) {
++    pane_settle_ = std::make_unique<PaneSettle>(*this, std::move(from));
++  }
++}
++
++void MultiContentsView::AuxPageGroundChanged() {
++  // Whether the surface shows at all can depend on it (CalculateProposedLayout).
++  InvalidateLayout();
++  background_view_->SchedulePaint();
++}
++
++bool MultiContentsView::AuxPageLeavesGroundClear() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Single-page layout, including browser full screen, uses the active pane.
++  // Visibility still describes the previous layout while calculating the next one.
++  if (!IsInSplitView()) {
++    return GetActiveContentsContainerView()->contents_view()->aux_leaves_ground_clear();
++  }
++  return std::ranges::any_of(contents_container_views_, [](const auto& container) {
++    return container->contents_view()->aux_leaves_ground_clear();
++  });
++#else
++  return false;
++#endif
++}
++
++void MultiContentsView::SetAuxCardLayout(bool enabled) {
++  if (aux_card_layout_ == enabled) {
++    return;
++  }
++  aux_card_layout_ = enabled;
++  UpdateContentsBorderAndOverlay();
++  InvalidateLayout(/*avoid_propagate_during_layout=*/true);
++}
++
++content::WebContents* MultiContentsView::GetAuxSplitDropContents(const gfx::Point& point) const {
++  const views::ProposedLayout layout = CalculateProposedLayout(views::SizeBounds(size()));
++  for (const auto& container : contents_container_views_) {
++    const views::ChildLayout* const pane = layout.GetLayoutFor(container.get());
++    if (pane && pane->visible && GetMirroredRect(pane->bounds).Contains(point))
++      return container->contents_view()->web_contents();
++  }
++  return nullptr;
++}
++
++gfx::Rect MultiContentsView::GetAuxSplitDropTarget(std::optional<gfx::Point> point) const {
++  // Laid out afresh rather than read from the pane's bounds: the page a drag
++  // is carried onto may have come to the front a moment ago.
++  const views::ProposedLayout layout =
++      CalculateProposedLayout(views::SizeBounds(size()));
++  // Over a split, the pane under the pointer divides.
++  if (point && IsInSplitView()) {
++    for (const auto& container : contents_container_views_) {
++      const views::ChildLayout* const pane = layout.GetLayoutFor(container.get());
++      if (pane && pane->visible) {
++        const gfx::Rect mirrored = GetMirroredRect(pane->bounds);
++        if (mirrored.Contains(*point)) return mirrored;
++      }
++    }
++  }
++  const views::ChildLayout* const pane =
++      layout.GetLayoutFor(GetActiveContentsContainerView());
++  if (pane && pane->visible && !pane->bounds.IsEmpty()) {
++    return GetMirroredRect(pane->bounds);
++  }
++  gfx::Rect card = GetLocalBounds();
++  card.Inset(split_view_insets_);
++  return GetMirroredRect(card);
++}
++
++gfx::Rect MultiContentsView::GetAuxSplitDropBounds(bool leading,
++                                                  std::optional<gfx::Point> point,
++                                                  bool stacked) const {
++  gfx::Rect pane = GetAuxSplitDropTarget(point);
++  // As a new pair divides: half each, less the divider between them.
++  const int divider = MultiContentsResizeArea::kHandleResizeAxisSize +
++                      MultiContentsResizeArea::kHandleResizeAxisPadding;
++  const int first = std::max(
++      0, static_cast<int>(std::round((pane.width() - divider) * 0.5)));
++  if (stacked) {
++    const int top = std::max(0, (pane.height() - divider + 1) / 2);
++    if (leading) pane.set_height(top);
++    else pane.Inset(gfx::Insets().set_top(std::min(pane.height(), top + divider)));
++  } else if (leading != base::i18n::IsRTL()) {
++    pane.set_width(first);
++  } else {
++    pane.Inset(gfx::Insets().set_left(std::min(pane.width(), first + divider)));
++  }
++  return pane;
++}
++
++gfx::Size MultiContentsView::GetAuxSinglePageSize() const {
++  // As CalculateProposedLayout lays out one page.
++  gfx::Rect page = GetLocalBounds();
++  if (contents_separators_.should_show_top) {
++    page.Inset(gfx::Insets().set_top(
++        contents_separators_.top_separator->GetPreferredSize().height()));
++  }
++  if (aux_card_layout_) {
++    page.Inset(split_view_insets_);
++  }
++  return page.size();
++}
++
+ void MultiContentsView::SetSplitViewInsets(const gfx::Insets& insets) {
+   if (split_view_insets_ == insets) {
+     return;

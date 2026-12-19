@@ -1,0 +1,76 @@
+diff --git a/chrome/browser/web_applications/commands/generated_icon_fix_command_unittest.cc b/chrome/browser/web_applications/commands/generated_icon_fix_command_unittest.cc
+index d23bcf04a59a34f48be3c144da474110f5ca7650..effbb735ea8620d79ae357a7f233867643e44a21 100644
+--- a/chrome/browser/web_applications/commands/generated_icon_fix_command_unittest.cc
++++ b/chrome/browser/web_applications/commands/generated_icon_fix_command_unittest.cc
+@@ -8,11 +8,13 @@
+ 
+ #include "base/check_deref.h"
+ #include "base/test/test_future.h"
++#include "chrome/browser/web_applications/generated_icon_fix_util.h"
+ #include "chrome/browser/web_applications/scheduler/generated_icon_fix_result.h"
+ #include "chrome/browser/web_applications/test/fake_web_app_provider.h"
+ #include "chrome/browser/web_applications/test/fake_web_contents_manager.h"
+ #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+ #include "chrome/browser/web_applications/test/web_app_test.h"
++#include "chrome/browser/web_applications/web_app.h"
+ #include "chrome/browser/web_applications/web_app_command_manager.h"
+ #include "chrome/browser/web_applications/web_app_helpers.h"
+ #include "chrome/browser/web_applications/web_app_icon_manager.h"
+@@ -162,6 +164,57 @@ TEST_F(GeneratedIconFixCommandTest, StillGenerated) {
+       provider().registrar_unsafe().GetAppById(app_id)->is_generated_icon());
+ }
+ 
++// Aux: icons that stood in for manifest icons which never downloaded (no
++// trusted icons on disk) are replaced by the manifest's once they download.
++TEST_F(GeneratedIconFixCommandTest, FallbackIconsReplacedByManifestIcons) {
++  webapps::AppId app_id = InstallAppWithGeneratedIcon();
++  const GURL kIconUrl("https://example.com/app/icon.png");
++  {
++    ScopedRegistryUpdate update = provider().sync_bridge_unsafe().BeginUpdate();
++    WebApp* app = update->UpdateApp(app_id);
++    app->SetManifestIcons({apps::IconInfo(kIconUrl, 144)});
++    app->SetTrustedIcons({apps::IconInfo(kIconUrl, 144)});
++    app->SetIsGeneratedIcon(false);
++  }
++  fake_web_contents_manager().GetOrCreateIconState(kIconUrl).bitmaps = {
++      gfx::test::CreateBitmap(144, SK_ColorGREEN)};
++
++  base::test::TestFuture<GeneratedIconFixResult> future;
++  provider().command_manager().ScheduleCommand(
++      std::make_unique<GeneratedIconFixCommand>(
++          app_id, proto::GENERATED_ICON_FIX_SOURCE_RETROACTIVE,
++          future.GetCallback()));
++
++  EXPECT_EQ(future.Get(), GeneratedIconFixResult::kSuccess);
++  const WebApp* app = provider().registrar_unsafe().GetAppById(app_id);
++  EXPECT_THAT(app->stored_trusted_icon_sizes(IconPurpose::ANY), Contains(144));
++  EXPECT_FALSE(generated_icon_fix_util::NeedsSiteIcons(*app));
++}
++
++// Aux: icons the person chose are never replaced, generated or not.
++TEST_F(GeneratedIconFixCommandTest, UserChosenIconKept) {
++  webapps::AppId app_id = InstallAppWithGeneratedIcon();
++  const GURL kIconUrl("https://example.com/app/icon.png");
++  {
++    ScopedRegistryUpdate update = provider().sync_bridge_unsafe().BeginUpdate();
++    WebApp* app = update->UpdateApp(app_id);
++    app->SetManifestIcons({apps::IconInfo(kIconUrl, 144)});
++    app->SetUserChosenIcon(true);
++  }
++  fake_web_contents_manager().GetOrCreateIconState(kIconUrl).bitmaps = {
++      gfx::test::CreateBitmap(144, SK_ColorGREEN)};
++
++  base::test::TestFuture<GeneratedIconFixResult> future;
++  provider().command_manager().ScheduleCommand(
++      std::make_unique<GeneratedIconFixCommand>(
++          app_id, proto::GENERATED_ICON_FIX_SOURCE_RETROACTIVE,
++          future.GetCallback()));
++
++  EXPECT_EQ(future.Get(), GeneratedIconFixResult::kSuccess);
++  EXPECT_TRUE(
++      provider().registrar_unsafe().GetAppById(app_id)->is_generated_icon());
++}
++
+ TEST_F(GeneratedIconFixCommandTest, FixSourceRecorded) {
+   webapps::AppId app_id = InstallAppWithGeneratedIcon();
+ 

@@ -1,0 +1,26 @@
+diff --git a/chrome/test/base/testing_profile.cc b/chrome/test/base/testing_profile.cc
+index bdfdbc0df17d13442f89a5766d599851989aa1a5..c5de5f764d12f6f15d3615cce2cb4b7097096b81 100644
+--- a/chrome/test/base/testing_profile.cc
++++ b/chrome/test/base/testing_profile.cc
+@@ -29,6 +29,7 @@
+ #include "chrome/browser/autofill/personal_data_manager_factory.h"
+ #include "chrome/browser/background_fetch/background_fetch_delegate_factory.h"
+ #include "chrome/browser/background_fetch/background_fetch_delegate_impl.h"
++#include "chrome/browser/browser_features.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.h"
+ #include "chrome/browser/browsing_data/chrome_browsing_data_remover_delegate_factory.h"
+@@ -620,6 +621,13 @@ TestingProfile::~TestingProfile() {
+   // Shutdown storage partitions before we post a task to delete
+   // the resource context.
+   ShutdownStoragePartitions();
++
++  // As ProfileImpl does: user data goes while the profile's own fields, such
++  // as its prefs, are still valid.
++  if (base::FeatureList::IsEnabled(
++          features::kClearUserDataUponProfileDestruction)) {
++    ClearAllUserData();
++  }
+ }
+ 
+ void TestingProfile::SetGuestSession(bool guest) {

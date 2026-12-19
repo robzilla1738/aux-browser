@@ -1,0 +1,195 @@
+diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
+index 41e8367731088b61da32ea86aeb81e58bd7cec74..e177377b36f44b2c6795135e7fa9ae4de325eea3 100644
+--- a/content/public/browser/content_browser_client.h
++++ b/content/public/browser/content_browser_client.h
+@@ -4,6 +4,7 @@
+ 
+ #ifndef CONTENT_PUBLIC_BROWSER_CONTENT_BROWSER_CLIENT_H_
+ #define CONTENT_PUBLIC_BROWSER_CONTENT_BROWSER_CLIENT_H_
++#include "content/public/common/child_process_id.h"
+ 
+ #include <stddef.h>
+ 
+@@ -26,6 +27,7 @@
+ #include "base/time/time.h"
+ #include "base/types/strong_alias.h"
+ #include "base/values.h"
++#include "ui/gfx/native_ui_types.h"
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
+ #include "components/download/public/common/quarantine_connection.h"
+@@ -34,6 +36,7 @@
+ #include "content/common/content_export.h"
+ #include "content/public/browser/allow_service_worker_result.h"
+ #include "content/public/browser/auction_result.h"
++#include "content/public/browser/aux_sandbox_launch_binding.h"
+ #include "content/public/browser/browsing_data_remover.h"
+ #include "content/public/browser/certificate_request_result_type.h"
+ #include "content/public/browser/child_process_security_policy.h"
+@@ -51,6 +54,7 @@
+ #include "content/public/browser/process_selection_deferring_condition.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/storage_partition_config.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/common/alternative_error_page_override_info.mojom-forward.h"
+ #include "content/public/common/child_process_id.h"
+ #include "content/public/common/page_visibility_state.h"
+@@ -246,6 +250,7 @@ class AnchorElementPreconnectDelegate;
+ class BluetoothDelegate;
+ class BrowserChildProcessHost;
+ class BrowserContext;
++class NativePlatformInputAdmission;
+ class BrowserMainParts;
+ class BrowserURLHandler;
+ class ClientCertificateDelegate;
+@@ -361,6 +366,15 @@ class CONTENT_EXPORT ContentBrowserClient {
+ 
+   virtual ~ContentBrowserClient() = default;
+ 
++  // Called only by the native NSViewHost platform event admission path,
++  // before forwarding that original event to the renderer. Synthetic DevTools
++  // and synthetic-gesture helpers do not call this. The widget is the original
++  // focused keyboard widget or mouse guest receiver. Embedders must validate
++  // their current document and native event provenance before treating it as
++  // person input; this callback itself does not grant any authority.
++  virtual void WillDispatchNativeInput(
++      const NativePlatformInputAdmission& admission);
++
+   // Allows the embedder to set any number of custom BrowserMainParts
+   // implementations for the browser startup code. See comments in
+   // browser_main_parts.h.
+@@ -1328,6 +1342,32 @@ class CONTENT_EXPORT ContentBrowserClient {
+       bool opener_suppressed,
+       bool* no_javascript_access);
+ 
++  // Async policy review of a real validated renderer window-creation request.
++  // Runs after CanCreateWindow and before activation consumption/allocation.
++  // The content continuation retains and revalidates the original document.
++  // Called only after the browser validates its original native input ACK.
++  virtual void OnNativeTrustedMouseDownLink(RenderFrameHost* original_frame,
++                                            const GURL& actual_href);
++
++  virtual void ReviewNativePopupCreation(
++      RenderFrameHost* opener,
++      const GURL& target_url,
++      WindowOpenDisposition disposition,
++      bool effective_user_gesture,
++      bool opener_suppressed,
++      base::OnceCallback<void(bool)> callback);
++
++  // An actual new popup contents, before delegate publication/navigation.
++  // original_opener_document was captured at native CreateNewWindow entry.
++  virtual void OnNativePopupCreated(
++      RenderFrameHost* opener,
++      const WeakDocumentPtr& original_opener_document,
++      WebContents* created,
++      const GURL& target_url,
++      WindowOpenDisposition disposition,
++      bool user_gesture,
++      bool opener_suppressed);
++
+   // Allows the embedder to return a delegate for the SpeechRecognitionManager.
+   // The delegate will be owned by the manager. It's valid to return nullptr.
+   virtual SpeechRecognitionManagerDelegate*
+@@ -1871,6 +1911,12 @@ class CONTENT_EXPORT ContentBrowserClient {
+       const std::string& scheme,
+       FrameTreeNodeId frame_tree_node_id);
+ 
++  // Optional opaque origin for an admitted embedder-owned non-network
++  // navigation. Admission must be rechecked against the original document.
++  // A default-null result leaves upstream origin semantics unchanged.
++  virtual std::optional<url::Origin> GetAdmittedNonNetworkOpaqueOrigin(
++      NavigationHandle& navigation);
++
+   using NonNetworkURLLoaderFactoryMap =
+       std::map<std::string,
+                mojo::PendingRemote<network::mojom::URLLoaderFactory>>;
+@@ -2066,6 +2112,25 @@ class CONTENT_EXPORT ContentBrowserClient {
+       bool is_for_network_service);
+ 
+   // Returns true when the embedder wants to intercept a websocket connection.
++  // Browser-owned admission for transports that cannot expose complete request
++  // bytes to an embedder request gate. Called before any socket is created.
++  // Null frame denotes ambiguous shared/service worker provenance.
++  virtual bool AllowUninspectableNetworkTransport(BrowserContext* context,
++      RenderFrameHost* frame, const std::string& kind);
++
++  // Runs before every frame or worker WebSocket handoff, with the original
++  // renderer process identity retained across an asynchronous embedder check.
++  // The routed URL is selected by the native embedder, never supplied by a
++  // renderer. The connector revalidates it before creating the actual socket.
++  using WebSocketConnectionCheck = base::OnceCallback<void(
++      bool,
++      mojo::PendingRemote<network::mojom::TrustedHeaderClient>,
++      GURL)>;
++  virtual void CheckWebSocketConnection(RenderFrameHost* frame, ChildProcessId process_id, const GURL& url,
++      const url::Origin& original_origin, const net::IsolationInfo& original_isolation,
++      mojo::PendingRemote<network::mojom::TrustedHeaderClient> headers,
++      WebSocketConnectionCheck callback);
++
+   virtual bool WillInterceptWebSocket(RenderFrameHost* frame);
+ 
+   struct CONTENT_EXPORT WebSocketOptions {
+@@ -2246,6 +2311,19 @@ class CONTENT_EXPORT ContentBrowserClient {
+       cert_verifier::mojom::CertVerifierCreationParams*
+           cert_verifier_creation_params);
+ 
++  // Final synchronous admission before the NetworkService receives persistent
++  // paths, after embedder and DevTools configuration. False creates no network
++  // context; callers receive disconnected endpoints without automatic retry.
++  // This callback must not mutate preferences or substitute fallback paths.
++  // Native launch only; default unavailable. The retained object must not
++  // depend on this embedder object's lifetime during asynchronous receipt IO.
++  virtual std::shared_ptr<const AuxSandboxLaunchBinding>
++  CaptureAuxSandboxLaunchBinding(const base::CommandLine& command);
++
++  virtual bool CanCreateNetworkContext(
++      BrowserContext* context,
++      const network::mojom::NetworkContextParams& network_context_params);
++
+   // Returns the parent paths that contain all the network service's
+   // BrowserContexts' storage. Multiple paths can be returned, e.g. in case the
+   // persistent storage location differs from the cache storage location.
+@@ -2527,6 +2605,15 @@ class CONTENT_EXPORT ContentBrowserClient {
+ 
+   // Returns information related to auto picture in picture. The auto picture in
+   // picture reason is recorded in metrics.
++  // Embedders with owner/site authority must not use legacy automatic entry
++  // without a retained, current eligibility receipt. Upstream embedders keep
++  // their existing policy; Aux always requires it.
++  virtual bool RequiresCurrentAutoPictureInPictureAuthority() const;
++
++  // Called only after native user authority admits a Document PiP window on
++  // the original current initiating document. This is intent, not a PiP effect.
++  virtual void OnNativeManualDocumentPictureInPicture(RenderFrameHost& frame) {}
++
+   virtual media::PictureInPictureEventsInfo::AutoPipInfo GetAutoPipInfo(
+       const WebContents& web_contents) const;
+ 
+@@ -2746,6 +2833,12 @@ class CONTENT_EXPORT ContentBrowserClient {
+   virtual bool IsClipboardPasteAllowed(
+       content::RenderFrameHost* render_frame_host);
+ 
++  // Whether a document may write the clipboard at all. Unlike
++  // IsClipboardCopyAllowedByPolicy, a refusal writes nothing, not a
++  // replacement. Aux refuses it for agent surfaces.
++  virtual bool IsClipboardWriteAllowed(
++      content::RenderFrameHost* render_frame_host);
++
+   // Returns whether a service worker with `origin` may be given a
+   // ClipboardHost at all. This runs once, when the interface is bound, and
+   // answers only whether this class of context is ever eligible, not whether
+@@ -2966,6 +3059,13 @@ class CONTENT_EXPORT ContentBrowserClient {
+   virtual std::unique_ptr<PrerenderWebContentsDelegate>
+   CreatePrerenderWebContentsDelegate();
+ 
++  // Trusted browser-only prerender exception for the exact eligible Aux NTP
++  // override. Callers revalidate the profile and URL before creation/start and
++  // every prerender navigation; the default denies all non-HTTP(S) exceptions.
++  virtual bool IsAuxNewTabPagePrerenderingAllowed(
++      BrowserContext* browser_context,
++      const GURL& url);
++
+   // Returns true if find-in-page should be disabled for a given `origin`.
+   virtual bool IsFindInPageDisabledForOrigin(const url::Origin& origin);
+ 

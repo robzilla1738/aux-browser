@@ -1,0 +1,128 @@
+diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/browser/ui/startup/startup_browser_creator.cc
+index 3d036df0cafa4939bdaa8031154ffe78e7137376..72059c1481cfc14721c1b843df989db61a1df378 100644
+--- a/chrome/browser/ui/startup/startup_browser_creator.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator.cc
+@@ -42,6 +42,12 @@
+ #include "chrome/browser/apps/platform_apps/app_load_service.h"
+ #include "chrome/browser/apps/platform_apps/platform_app_launch.h"
+ #include "chrome/browser/browser_features.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/routing/external_routing_ingress.h"
++#include "chrome/browser/ui/views/frame/aux_setup_window.h"
++#include "chrome/browser/ui/views/frame/aux_window_swap.h"
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/extensions/startup_helper.h"
+ #include "chrome/browser/first_run/first_run.h"
+@@ -310,7 +316,12 @@ StartupProfileMode GetStartupProfileMode(
+     return StartupProfileMode::kBrowserWindow;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Spaces replace profiles: Aux opens the last-used Space, never a picker.
++  return StartupProfileMode::kBrowserWindow;
++#else
+   return ProfilePicker::GetStartupMode();
++#endif
+ }
+ #endif  // !BUILDFLAG(IS_CHROMEOS)
+ 
+@@ -786,6 +797,23 @@ void StartupBrowserCreator::LaunchBrowser(
+       command_line, {profile, StartupProfileMode::kBrowserWindow});
+ 
+   if (!IsSilentLaunchEnabled(command_line, profile)) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // Setup comes first, in its own window; the browser opens when that ends.
++    if (process_startup == chrome::startup::IsProcessStartup::kYes &&
++        profile->IsRegularProfile()) {
++      if (!StartupBrowserCreatorImpl::WaitForAgentExtension(profile)) {
++        in_synchronous_profile_launch_ = false;
++        return;
++      }
++      if (aux::SetupWindowDue(*profile, command_line)) {
++        in_synchronous_profile_launch_ = false;
++        aux::ShowSetupWindow(*profile, base::BindOnce(
++            &OpenNewWindowForFirstRun, command_line, profile, cur_dir,
++            first_run_tabs_, process_startup, is_first_run, /*proceed=*/true));
++        return;
++      }
++    }
++#endif
+ #if BUILDFLAG(ENABLE_DICE_SUPPORT)
+     auto* fre_service = FirstRunServiceFactory::GetForBrowserContext(profile);
+     if (fre_service && fre_service->ShouldOpenFirstRun()) {
+@@ -1489,8 +1517,22 @@ void StartupBrowserCreator::ProcessLastOpenedProfiles(
+                                                  switch_pair.second);
+   }
+ 
+-  // Launch the profiles in the order they became active.
+-  for (Profile* profile : last_opened_profiles) {
++  Profiles ordered_profiles = last_opened_profiles;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Spaces put away at Quit go back behind their frame's shown window as they
++  // restore, instead of opening on top of it. Restore the last-used / shown
++  // Space first synchronously so it appears right away and owns the frame
++  // before put-away Spaces settle behind it.
++  if (process_startup == chrome::startup::IsProcessStartup::kYes ||
++      aux::HasPendingStartupDeferredSpaces()) {
++    aux::PutAwayRestoredWindows();
++    ordered_profiles =
++        aux::OrderStartupProfilesForAux(last_opened_profiles, last_used_profile);
++  }
++#endif
++  // Launch the profiles in the order they became active (with Aux's shown Space
++  // first on macOS process startup).
++  for (Profile* profile : ordered_profiles) {
+     CHECK(!profile->IsGuestSession(), base::NotFatalUntil::M162);
+ 
+ #if !BUILDFLAG(IS_CHROMEOS)
+@@ -1605,21 +1647,33 @@ void StartupBrowserCreator::ProcessCommandLineWithProfile(
+     return;
+   }
+ 
+-  Profiles last_opened_profiles;
+-#if !BUILDFLAG(IS_CHROMEOS)
+-  // On ChromeOS multiple profiles doesn't apply.
+-  // If no browser windows are open, i.e. the browser is being kept alive in
+-  // background mode or for other processing, restore |last_opened_profiles|.
+-  if (GlobalBrowserCollection::GetInstance()->GetSize() == 0) {
+-    last_opened_profiles =
+-        g_browser_process->profile_manager()->GetLastOpenedProfiles();
+-  }
+-#endif  // BUILDFLAG(IS_CHROMEOS)
+-
+-  StartupBrowserCreator startup_browser_creator;
+-  startup_browser_creator.ProcessCmdLineImpl(
+-      command_line, cur_dir, chrome::startup::IsProcessStartup::kNo,
+-      {profile, mode}, last_opened_profiles);
++  auto continue_native = base::BindRepeating(
++      [](const base::FilePath& cur_dir, StartupProfileMode mode,
++         const base::CommandLine& native_command, Profile* selected) {
++      Profiles last_opened_profiles;
++    #if !BUILDFLAG(IS_CHROMEOS)
++      // On ChromeOS multiple profiles doesn't apply.
++      // If no browser windows are open, i.e. the browser is being kept alive in
++      // background mode or for other processing, restore |last_opened_profiles|.
++      if (GlobalBrowserCollection::GetInstance()->GetSize() == 0) {
++        last_opened_profiles =
++            g_browser_process->profile_manager()->GetLastOpenedProfiles();
++      }
++    #endif  // BUILDFLAG(IS_CHROMEOS)
++
++      StartupBrowserCreator startup_browser_creator;
++      startup_browser_creator.ProcessCmdLineImpl(
++          native_command, cur_dir, chrome::startup::IsProcessStartup::kNo,
++          {selected, mode}, last_opened_profiles);
++      }, cur_dir, mode);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // This method is entered from the actual ProcessSingleton receipt, after
++  // native profile selection. Renderer navigations never reach this seam.
++  if (mode == StartupProfileMode::kBrowserWindow &&
++      aux::routing::MaybeRouteExternalCommandLine(profile, command_line,
++                                                 continue_native)) return;
++#endif
++  continue_native.Run(command_line, profile);
+ }
+ 
+ // static

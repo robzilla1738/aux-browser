@@ -1,0 +1,71 @@
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 96ffb8b113f9067dc4130473729ee577c4513be8..1ea28482eb1a9a5c875080abd66ffa834412c409 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -73,6 +73,7 @@
+ #include "third_party/blink/renderer/core/animation/css/css_animations.h"
+ #include "third_party/blink/renderer/core/animation/document_animations.h"
+ #include "third_party/blink/renderer/core/animation/document_timeline.h"
++#include "third_party/blink/renderer/core/css/aux_cosmetic_filter.h"
+ #include "third_party/blink/renderer/core/animation/effect_input.h"
+ #include "third_party/blink/renderer/core/animation/effect_model.h"
+ #include "third_party/blink/renderer/core/animation/element_animations.h"
+@@ -3883,9 +3884,16 @@ void Element::AttributeChanged(const AttributeModificationParams& params) {
+     const AtomicString& new_id = lowercase_id ? lowercase_id : params.new_value;
+     if (new_id != GetElementData()->IdForStyleResolution()) {
+       AtomicString old_id = GetElementData()->SetIdForStyleResolution(new_id);
+-      GetDocument().GetStyleEngine().IdChangedForElement(old_id, new_id, *this);
++      StyleEngine& style_engine = GetDocument().GetStyleEngine();
++      style_engine.IdChangedForElement(old_id, new_id, *this);
+       if (isConnected()) {
+         GetDocument().MarkOverscrollCommandTargetsDirty();
++        if (!new_id.empty()) {
++          if (AuxDocumentCosmeticFilter* cosmetic_filter =
++                  style_engine.GetAuxCosmeticFilter()) {
++            cosmetic_filter->CheckId(new_id, style_engine);
++          }
++        }
+       }
+     }
+ 
+@@ -4088,8 +4096,14 @@ void Element::ClassAttributeChanged(const AtomicString& new_class_string) {
+     attribute_or_class_bloom_ |= FilterForString(class_name);
+   }
+   UpdateSubtreeBloomFilterAfterInsert();
+-  GetDocument().GetStyleEngine().ClassChangedForElement(old_classes,
+-                                                        new_classes, *this);
++  StyleEngine& style_engine = GetDocument().GetStyleEngine();
++  style_engine.ClassChangedForElement(old_classes, new_classes, *this);
++  if (isConnected() && !new_classes.IsNull()) {
++    if (AuxDocumentCosmeticFilter* cosmetic_filter =
++            style_engine.GetAuxCosmeticFilter()) {
++      cosmetic_filter->CheckClasses(new_classes, style_engine);
++    }
++  }
+ }
+ 
+ void Element::UpdateSubtreeBloomFilterAfterInsert() {
+@@ -4408,6 +4422,23 @@ Node::InsertionNotificationRequest Element::InsertedInto(
+     }
+ 
+     ProcessElementRenderBlocking(GetIdAttribute());
++    if (HasElementData()) {
++      const ElementData* element_data = GetElementData();
++      if (element_data->HasClass() || element_data->HasID()) {
++        StyleEngine& style_engine = GetDocument().GetStyleEngine();
++        if (AuxDocumentCosmeticFilter* cosmetic_filter =
++                style_engine.GetAuxCosmeticFilter()) {
++          if (element_data->HasClass()) {
++            cosmetic_filter->CheckClasses(element_data->ClassNames(),
++                                          style_engine);
++          }
++          if (element_data->HasID()) [[unlikely]] {
++            cosmetic_filter->CheckId(element_data->IdForStyleResolution(),
++                                     style_engine);
++          }
++        }
++      }
++    }
+   }
+ 
+   if (isConnected()) {

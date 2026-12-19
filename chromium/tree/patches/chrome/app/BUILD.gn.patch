@@ -1,0 +1,84 @@
+diff --git a/chrome/app/BUILD.gn b/chrome/app/BUILD.gn
+index 44867c782dbb8d2772ad1c2edb213e5e5de68161..5f972da7f726d9f64affdc28af02ad2ef770e425 100644
+--- a/chrome/app/BUILD.gn
++++ b/chrome/app/BUILD.gn
+@@ -7,6 +7,7 @@ import("//build/config/chromebox_for_meetings/buildflags.gni")
+ import("//build/config/locales.gni")
+ import("//build/config/ozone.gni")
+ import("//build/config/ui.gni")
++import("//chrome/browser/buildflags.gni")
+ import("//chrome/common/features.gni")
+ import("//crypto/features.gni")
+ import("//tools/grit/grit_rule.gni")
+@@ -23,7 +24,10 @@ if (is_posix) {
+   # without depending on the target that compiles it (//chrome/browser:browser
+   # on non-Mac, //chrome:chrome_dll on Mac).
+   source_set("chrome_crash_reporter_client") {
+-    public = [ "chrome_crash_reporter_client.h" ]
++    public = [
++      "aux_crash_reporting_mac.h",
++      "chrome_crash_reporter_client.h",
++    ]
+     public_deps = [
+       ":chrome_crash_user_streams",
+       "//base",
+@@ -109,6 +113,42 @@ if (is_win) {
+   }
+ }
+ 
++if (enable_aux_browser && is_mac) {
++  grit_strings("aux_library_strings") {
++    source = "aux_library_strings.grd"
++    inputs = [
++      "resources/aux_library/de.xtb",
++      "resources/aux_library/es.xtb",
++      "resources/aux_library/fr.xtb",
++      "resources/aux_library/it.xtb",
++      "resources/aux_library/pt-BR.xtb",
++      "resources/aux_library/pt-PT.xtb",
++      "resources/aux_library/ja.xtb",
++      "resources/aux_library/ko.xtb",
++      "resources/aux_library/zh-CN.xtb",
++      "resources/aux_library/zh-TW.xtb",
++      "resources/aux_library/es-419.xtb",
++      "resources/aux_library/ru.xtb",
++      "resources/aux_library/tr.xtb",
++      "resources/aux_library/pl.xtb",
++      "resources/aux_library/nl.xtb",
++      "resources/aux_library/vi.xtb",
++      "resources/aux_library/id.xtb",
++      "resources/aux_library/uk.xtb",
++      "resources/aux_library/sv.xtb",
++      "resources/aux_library/da.xtb",
++      "resources/aux_library/no.xtb",
++      "resources/aux_library/fi.xtb",
++      "resources/aux_library/th.xtb",
++      "resources/aux_library/cs.xtb",
++      "resources/aux_library/ar.xtb",
++      "resources/aux_library/he.xtb",
++    ]
++    output_dir = "$root_gen_dir/chrome"
++    outputs = [ "grit/aux_library_strings.h" ]
++  }
++}
++
+ grit_strings("generated_resources") {
+   source = "generated_resources.grd"
+   gritdeps = "generated_resources.grd.gritdeps"
+@@ -234,6 +274,16 @@ static_library("test_support") {
+       "//components/version_info",
+     ]
+ 
++    if (enable_aux_browser) {
++      sources += [ "aux_packaged_state_identity.h" ]
++      deps += [ "//chrome/browser/aux:startup_marks" ]
++    }
++    if (enable_aux_browser && !is_official_build) {
++      sources += [ "aux_accepted_development_startup.h" ]
++      deps += [ "//crypto" ]
++      frameworks = [ "Security.framework" ]
++    }
++
+     data_deps = [ "//chrome:chrome_framework" ]
+   }
+ 

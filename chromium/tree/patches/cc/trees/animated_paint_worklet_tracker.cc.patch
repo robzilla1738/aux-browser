@@ -1,0 +1,28 @@
+diff --git a/cc/trees/animated_paint_worklet_tracker.cc b/cc/trees/animated_paint_worklet_tracker.cc
+index 6d22e01b6f935c0e1f8d85e4bac6de45c12848c5..ca93e89e892bd30b9cc40251ac8a4c76ff00c191 100644
+--- a/cc/trees/animated_paint_worklet_tracker.cc
++++ b/cc/trees/animated_paint_worklet_tracker.cc
+@@ -79,8 +79,22 @@ void AnimatedPaintWorkletTracker::UpdatePaintWorkletInputProperties(
+     const std::vector<DiscardableImageMap::PaintWorkletInputWithImageId>&
+         inputs) {
+   for (const auto& input : inputs) {
++    std::optional<uint64_t> animation_id = input.first->AnimationId();
+     for (const auto& prop_key : input.first->GetPropertyKeys()) {
+-      input_properties_.try_emplace(prop_key);
++      auto [it, inserted] = input_properties_.try_emplace(prop_key);
++      if (!inserted && animation_id.has_value() &&
++          it->second.animation_id.has_value() &&
++          *it->second.animation_id != *animation_id) {
++        // A different animation now drives this property key (e.g., a hover-out
++        // transition reversing a hover-in transition). Drop the previous
++        // animation's progress so it cannot be sampled on the new curve.
++        it->second.animation_value.reset();
++        it->second.last_animation_value.reset();
++        input_properties_animated_on_impl_.erase(prop_key);
++      }
++      if (animation_id.has_value()) {
++        it->second.animation_id = animation_id;
++      }
+     }
+   }
+ }

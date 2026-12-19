@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/ui/views/profiles/profile_menu_coordinator.h b/chrome/browser/ui/views/profiles/profile_menu_coordinator.h
+index 5fa9a016a463ac78e6615c8e5401055a9f0bb42a..a6d9e12f993b9b2e397882aee228f0d0b779f0d9 100644
+--- a/chrome/browser/ui/views/profiles/profile_menu_coordinator.h
++++ b/chrome/browser/ui/views/profiles/profile_menu_coordinator.h
+@@ -9,6 +9,7 @@
+ 
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ref.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/memory/weak_ptr.h"
+ #include "chrome/browser/signin/signin_promo_util.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+@@ -31,6 +32,14 @@ class ProfileMenuCoordinator {
+ 
+   ProfileMenuCoordinator(BrowserWindowInterface* browser, Profile* profile);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Cold readiness must pass before any actual window/profile effects.
++  bool CanPrepareForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  // Actual Browser/model identity has changed; no tab is inserted yet.
++  void RebindForAuxProfileSwitch(Profile& target);
++#endif
++
+   // Returns the coordinator for `browser`, or null if it does not have one.
+   static ProfileMenuCoordinator* From(BrowserWindowInterface* browser);
+   ProfileMenuCoordinator(const ProfileMenuCoordinator&) = delete;
+@@ -75,7 +84,8 @@ class ProfileMenuCoordinator {
+   // bug is fixed.
+   const raw_ref<BrowserWindowInterface> browser_;
+ 
+-  const raw_ref<Profile> profile_;
++  // Mutated only by the internal Aux empty-model profile transaction.
++  raw_ref<Profile> profile_;
+   views::ViewTracker bubble_tracker_;
+ 
+   base::WeakPtrFactory<ProfileMenuCoordinator> weak_pointer_factory_{this};

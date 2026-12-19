@@ -1,0 +1,52 @@
+diff --git a/chrome/browser/ui/extensions/extension_post_install_dialog.cc b/chrome/browser/ui/extensions/extension_post_install_dialog.cc
+index b954c31beac10f4b3f97f7f7f5af889a0a71adde..a6ca8dbdf1f96d40e0672e6d791f1b775d06e055 100644
+--- a/chrome/browser/ui/extensions/extension_post_install_dialog.cc
++++ b/chrome/browser/ui/extensions/extension_post_install_dialog.cc
+@@ -13,6 +13,8 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/strings/strcat.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/extensions/extension_dialog_utils.h"
+ #include "chrome/browser/ui/extensions/extension_installed_watcher.h"
+@@ -41,9 +43,30 @@
+ #include "chrome/browser/ui/views/extensions/extension_post_install_dialog_view_utils.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_extension_added_bubble.h"
++#endif
++
+ namespace extensions {
+ 
+ namespace {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++// Aux says an extension was added with its own confirmation, hung from chrome
++// the window shows (aux_extension_added_bubble.h). Chromium's dialog below is
++// not built: an Aux window shows no extensions toolbar for it to hang from, so
++// it fell back to a window-modal dialog over the middle of the page
++// (extension_dialog_utils_views.cc), with a "Manage shortcuts" link and a
++// promo for a sync Aux doesn't have. Nor is the "pinned by default" tip that
++// followed it, which points at a toolbar icon Aux doesn't show.
++void ShowExtensionPostInstallDialog(
++    Profile* profile,
++    content::WebContents* web_contents,
++    std::unique_ptr<ExtensionPostInstallDialogModel> model,
++    base::OnceCallback<void(base::WeakPtr<content::WebContents>)>
++        show_iph_callback) {
++  aux::ShowExtensionAddedBubble(web_contents, std::move(model));
++}
++#else
+ constexpr gfx::Size kMaxIconSize{43, 43};
+ 
+ void ConfigurePostInstallDialogModel(
+@@ -187,6 +210,7 @@ void ShowExtensionPostInstallDialog(
+   ShowDialog(native_window, weak_delegate->model()->extension_id(),
+              std::move(dialog_model));
+ }
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
+ 
+ }  // namespace
+ 

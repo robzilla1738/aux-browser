@@ -1,0 +1,31 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_group_header_view_unittest.cc b/chrome/browser/ui/views/tabs/common/tab_group_header_view_unittest.cc
+index c847c7582d5415276a66ceffe925b5fed817e36e..d1f8af83713c3371a5ee13053ba4b21cf1203f8f 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_group_header_view_unittest.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_group_header_view_unittest.cc
+@@ -152,6 +152,26 @@ class TabGroupHeaderViewTest : public views::ViewsTestBase {
+   ~TabGroupHeaderViewTest() override = default;
+ };
+ 
++TEST_F(TabGroupHeaderViewTest, AgentAggregateNeverQueriesAPhysicalGroup) {
++  testing::NiceMock<MockDelegate> delegate;
++  tabs::TabGroupData data;
++  data.visual_data = tab_groups::TabGroupVisualData(
++      u"Agent Tabs", tab_groups::TabGroupColorId::kGrey, true);
++  data.visual_data.SetIsAgentGroup(true);
++  EXPECT_CALL(delegate, IsValid()).WillRepeatedly(testing::Return(true));
++  EXPECT_CALL(delegate, GetTabGroup()).Times(0);
++  EXPECT_CALL(delegate, GetTabGroupData())
++      .WillRepeatedly(testing::ReturnRef(data));
++
++  auto widget = CreateTestWidget(
++      views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  auto* header = widget->SetContentsView(std::make_unique<TabGroupHeaderView>(
++      delegate, TabStripOrientation::kVertical, nullptr, &data.visual_data));
++  header->OnDataChanged(data);
++  header->OnTabCountChanged();
++  EXPECT_EQ(header->title_label_for_testing()->GetText(), u"Agent Tabs");
++}
++
+ // Tooltip text for tab group header view is empty because
+ // hover cards are shown instead.
+ TEST_F(TabGroupHeaderViewTest, HeaderViewTooltipTextIsEmpty) {

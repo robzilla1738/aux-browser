@@ -1,0 +1,47 @@
+diff --git a/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc b/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
+index a71d3d43109001e9a86b8cf846a7a1eb1813dfdb..c8944261e62d0f81fb39b4c013e4c66b00d8a390 100644
+--- a/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
++++ b/third_party/blink/renderer/modules/picture_in_picture/html_video_element_picture_in_picture.cc
+@@ -46,7 +46,9 @@ HTMLVideoElementPictureInPicture::requestPictureInPicture(
+     ScriptState* script_state,
+     HTMLVideoElement& element,
+     ExceptionState& exception_state) {
+-  CheckIfPictureInPictureIsAllowed(element, exception_state);
++  auto& controller = PictureInPictureController::From(element.GetDocument());
++  const auto automatic_ticket = controller.AutomaticPictureInPictureContext();
++  CheckIfPictureInPictureIsAllowed(element, exception_state, automatic_ticket.has_value());
+   if (exception_state.HadException())
+     return EmptyPromise();
+ 
+@@ -55,8 +57,11 @@ HTMLVideoElementPictureInPicture::requestPictureInPicture(
+           script_state, exception_state.GetContext());
+   auto promise = resolver->Promise();
+ 
+-  PictureInPictureController::From(element.GetDocument())
+-      .EnterPictureInPicture(&element, resolver);
++  if (automatic_ticket) {
++    controller.EnterAutomaticPictureInPicture(&element, *automatic_ticket, resolver);
++  } else {
++    controller.EnterPictureInPicture(&element, resolver);
++  }
+ 
+   return promise;
+ }
+@@ -72,7 +77,7 @@ bool HTMLVideoElementPictureInPicture::FastHasAttribute(
+ // static
+ void HTMLVideoElementPictureInPicture::CheckIfPictureInPictureIsAllowed(
+     HTMLVideoElement& element,
+-    ExceptionState& exception_state) {
++    ExceptionState& exception_state, bool automatic_request) {
+   Document& document = element.GetDocument();
+   PictureInPictureController& controller =
+       PictureInPictureController::From(document);
+@@ -122,7 +127,7 @@ void HTMLVideoElementPictureInPicture::CheckIfPictureInPictureIsAllowed(
+   // token (for example, during `MediaSession` `enterpictureinpicture`), which
+   // is consumed immediately here. If either is present, both are consumed to
+   // avoid leaving dangling activation or Picture-in-Picture request tokens.
+-  if (controller.PictureInPictureElement()) {
++  if (automatic_request || controller.PictureInPictureElement()) {
+     return;
+   }
+ 

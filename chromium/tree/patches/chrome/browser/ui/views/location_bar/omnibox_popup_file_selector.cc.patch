@@ -1,0 +1,314 @@
+diff --git a/chrome/browser/ui/views/location_bar/omnibox_popup_file_selector.cc b/chrome/browser/ui/views/location_bar/omnibox_popup_file_selector.cc
+index 5c240e47148d0b692f693f0885e64a755fd20d06..145874cc9f9d6b05f460ef5e525c69540cb015c3 100644
+--- a/chrome/browser/ui/views/location_bar/omnibox_popup_file_selector.cc
++++ b/chrome/browser/ui/views/location_bar/omnibox_popup_file_selector.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ 
++#include "base/logging.h"
+ #include "base/base64.h"
+ #include "base/containers/span.h"
+ #include "base/files/file_util.h"
+@@ -91,21 +92,92 @@ OmniboxPopupFileSelector::CreateImageEncodingOptions() {
+       .compression_quality = image_upload_config.image_compression_quality()};
+ }
+ 
++bool OmniboxPopupFileSelector::CanOpenFileUploadDialog() const {
++  return !file_dialog_ && aux_pending_file_operations_ == 0;
++}
++
++base::ScopedClosureRunner
++OmniboxPopupFileSelector::TrackAuxPendingFileOperation() {
++  ++aux_pending_file_operations_;
++  return base::ScopedClosureRunner(base::BindOnce(
++      [](base::WeakPtr<OmniboxPopupFileSelector> self) {
++        if (self) {
++          --self->aux_pending_file_operations_;
++        }
++      }, weak_factory_.GetWeakPtr()));
++}
++
++bool OmniboxPopupFileSelector::CanRetireUnusedForAuxProfileSwitch(
++    bool context_owners_settled) const {
++  const bool selected_context_released =
++      aux_has_selected_files_ && context_owners_settled;
++  if (aux_pending_file_operations_ != 0) {
++    LOG(WARNING) << "Aux profile transition rejected: file-read-or-context-handoff";
++    return false;
++  }
++  if (aux_ever_started_work_ && !aux_canceled_dialog_complete_ &&
++      !selected_context_released) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.file-started-work";
++    return false;
++  }
++  if (file_dialog_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.file-dialog";
++    return false;
++  }
++  if (web_contents_ && !selected_context_released) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.file-source-tab";
++    return false;
++  }
++  if (edit_model_ && !selected_context_released) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.file-edit-model";
++    return false;
++  }
++  if (deactivation_blocker_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.file-blocker";
++    return false;
++  }
++  if (weak_factory_.HasWeakPtrs()) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.file-async-work";
++    return false;
++  }
++  if (open_ai_mode_callback_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.file-open-callback";
++    return false;
++  }
++  if (file_chooser_opened_callback_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.file-chooser-open-callback";
++    return false;
++  }
++  if (file_chooser_closed_callback_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.file-chooser-close-callback";
++    return false;
++  }
++  return true;
++}
++
+ void OmniboxPopupFileSelector::OpenFileUploadDialog(
+     content::WebContents* web_contents,
+     bool is_image,
+     OmniboxEditModel* edit_model,
+     std::optional<lens::ImageEncodingOptions> image_encoding_options,
+     bool was_ai_mode_open) {
+-  // Close any dialog that is still open first, so that the popup that opened it
+-  // is told it closed.
+-  CancelFileSelection();
++  if (!CanOpenFileUploadDialog()) {
++    return;
++  }
++  ++aux_selection_generation_;
++  aux_canceled_dialog_complete_ = false;
++  aux_ever_started_work_ = true;
+   web_contents_ = web_contents ? web_contents->GetWeakPtr() : nullptr;
+   edit_model_ = edit_model;
+   image_encoding_options_ = image_encoding_options;
+   was_ai_mode_open_ = was_ai_mode_open;
+   is_image_ = is_image;
++  const auto weak_self = weak_factory_.GetWeakPtr();
++  const uint64_t generation = aux_selection_generation_;
+   OnFileSelectionOpened();
++  if (!weak_self || generation != aux_selection_generation_) {
++    return;
++  }
+ 
+   file_dialog_ = ui::SelectFileDialog::Create(
+       this, std::make_unique<ChromeSelectFilePolicy>(web_contents));
+@@ -222,11 +294,21 @@ std::unique_ptr<FileData> ReadFileData(const base::FilePath& path,
+ 
+ void OmniboxPopupFileSelector::FileSelected(const ui::SelectedFileInfo& file,
+                                             int index) {
++  aux_ever_started_work_ = true;
+   MultiFilesSelected({file});
+ }
+ 
+ void OmniboxPopupFileSelector::MultiFilesSelected(
+     const std::vector<ui::SelectedFileInfo>& files) {
++  // Even rejected selections remain conservative: their context handoff has a
++  // separate lifecycle, and cancellation cannot attest to its completion.
++  const auto weak_self = weak_factory_.GetWeakPtr();
++  const uint64_t generation = aux_selection_generation_;
++  // Keep inputs stable through synchronous validation/close/reopen callbacks too.
++  auto selection_operation = TrackAuxPendingFileOperation();
++  aux_has_selected_files_ = true;
++  aux_canceled_dialog_complete_ = false;
++  aux_ever_started_work_ = true;
+   ContextualSearchboxHandler* contextual_searchbox_handler =
+       OmniboxContextMenuController::GetContextualSearchboxHandler(
+           web_contents_.get());
+@@ -276,6 +358,9 @@ void OmniboxPopupFileSelector::MultiFilesSelected(
+                                  file.path().BaseName().AsUTF8Unsafe(),
+                                  /*mime_string=*/"application/octet-stream",
+                                  base::unexpected(error_type));
++      if (!weak_self || generation != aux_selection_generation_) {
++        return;
++      }
+       break;
+     }
+     valid_files_count++;
+@@ -284,15 +369,31 @@ void OmniboxPopupFileSelector::MultiFilesSelected(
+         FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+         base::BindOnce(&ReadFileData, file.path(), GetMaxAttachmentSizeBytes(),
+                        is_image_),
+-        base::BindOnce(&OmniboxPopupFileSelector::OnFileDataReady,
+-                       weak_factory_.GetWeakPtr()));
++        base::BindOnce(
++            [](base::ScopedClosureRunner,
++               base::WeakPtr<OmniboxPopupFileSelector> self,
++               std::unique_ptr<FileData> data) {
++              if (self) {
++                self->OnFileDataReady(std::move(data));
++              }
++            },
++            TrackAuxPendingFileOperation(), weak_factory_.GetWeakPtr()));
+   }
+   // This opens AI Mode however many of the files are valid, to show any
+   // errors. If no file is read, it opens below. Otherwise `OnFileDataReady()`
+   // opens it, even for a file that can't be attached.
+   NotifyFileSelectionClosed(/*file_selected=*/true);
++  if (!weak_self || generation != aux_selection_generation_) {
++    return;
++  }
+   deactivation_blocker_.reset();
++  if (!weak_self || generation != aux_selection_generation_) {
++    return;
++  }
+   file_dialog_.reset();
++  if (!weak_self || generation != aux_selection_generation_) {
++    return;
++  }
+ 
+   if (!has_posted_tasks) {
+     OpenAiMode();
+@@ -300,16 +401,43 @@ void OmniboxPopupFileSelector::MultiFilesSelected(
+ }
+ 
+ void OmniboxPopupFileSelector::FileSelectionCanceled() {
++  aux_ever_started_work_ = true;
++  const uint64_t generation = aux_selection_generation_;
++  const auto weak_self = weak_factory_.GetWeakPtr();
+   NotifyFileSelectionClosed(/*file_selected=*/false);
++  // A close callback may synchronously open another chooser. Its owners belong
++  // to the new generation and must not be reset by the old cancellation.
++  if (!weak_self || generation != aux_selection_generation_) {
++    return;
++  }
+   deactivation_blocker_.reset();
++  if (!weak_self || generation != aux_selection_generation_) {
++    return;
++  }
+   file_dialog_.reset();
++  if (!weak_self || generation != aux_selection_generation_) {
++    return;
++  }
+   if (was_ai_mode_open_) {
+     OpenAiMode();
+   }
++  if (!weak_self || generation != aux_selection_generation_ ||
++      aux_has_selected_files_ || file_dialog_ || deactivation_blocker_) {
++    return;
++  }
++  // No selection has ever scheduled reads or context handoffs for this owner.
++  // Release only the canceled dialog's inputs. Admission still checks external
++  // weak references, registered callbacks and the presenter's live idle state.
++  web_contents_.reset();
++  edit_model_ = nullptr;
++  image_encoding_options_.reset();
++  aux_canceled_dialog_complete_ = true;
+ }
+ 
+ void OmniboxPopupFileSelector::OnFileDataReady(
+     std::unique_ptr<FileData> file_data) {
++  const auto weak_self = weak_factory_.GetWeakPtr();
++  aux_ever_started_work_ = true;
+   if (!file_data || !web_contents_) {
+     if (was_ai_mode_open_) {
+       OpenAiMode();
+@@ -322,6 +450,9 @@ void OmniboxPopupFileSelector::OnFileDataReady(
+                                /*image_data_url=*/"", file_name,
+                                file_data->mime_type,
+                                base::unexpected(file_data->error.value()));
++    if (!weak_self) {
++      return;
++    }
+     OpenAiMode();
+     return;
+   }
+@@ -345,6 +476,9 @@ void OmniboxPopupFileSelector::OnFileDataReady(
+     UpdateSearchboxContextData(lens::MimeType::kUnknown, "", file_name,
+                                raw_mime_type,
+                                base::ok(base::UnguessableToken::Create()));
++    if (!weak_self) {
++      return;
++    }
+     OpenAiMode();
+     return;
+   }
+@@ -371,12 +505,28 @@ void OmniboxPopupFileSelector::OnFileDataReady(
+     contextual_searchbox_handler->AddFileContextFromBrowser(
+         file_name, raw_mime_type, std::move(file_data_buffer),
+         image_encoding_options_,
+-        base::BindOnce(&OmniboxPopupFileSelector::UpdateSearchboxContextData,
+-                       weak_factory_.GetWeakPtr(), mime_type,
+-                       std::move(image_data_url), file_name, raw_mime_type));
++        base::BindOnce(
++            [](base::ScopedClosureRunner,
++               base::OnceCallback<void(base::expected<
++                   base::UnguessableToken,
++                   contextual_search::ContextUploadErrorType>)> reply,
++               base::expected<base::UnguessableToken,
++                              contextual_search::ContextUploadErrorType> result) {
++              std::move(reply).Run(std::move(result));
++            }, TrackAuxPendingFileOperation(),
++            base::BindOnce(
++                &OmniboxPopupFileSelector::UpdateSearchboxContextData,
++                weak_factory_.GetWeakPtr(), mime_type,
++                std::move(image_data_url), file_name, raw_mime_type)));
+   }
+ 
++  if (!weak_self) {
++    return;
++  }
+   OpenAiMode();
++  if (!weak_self) {
++    return;
++  }
+   const std::string prefix = was_ai_mode_open_
+                                  ? kAimContextTypeHistogramPrefix
+                                  : kClassicContextTypeHistogramPrefix;
+@@ -394,6 +544,7 @@ void OmniboxPopupFileSelector::UpdateSearchboxContextData(
+     const std::string& mime_string,
+     base::expected<base::UnguessableToken,
+                    contextual_search::ContextUploadErrorType> result) {
++  aux_ever_started_work_ = true;
+   if (!web_contents_) {
+     return;
+   }
+@@ -404,7 +555,12 @@ void OmniboxPopupFileSelector::UpdateSearchboxContextData(
+ 
+ void OmniboxPopupFileSelector::OnFileSelectionOpened() {
+   if (file_chooser_opened_callback_) {
++    const auto weak_self = weak_factory_.GetWeakPtr();
++    const uint64_t generation = aux_selection_generation_;
+     file_chooser_opened_callback_.Run();
++    if (!weak_self || generation != aux_selection_generation_) {
++      return;
++    }
+   }
+   if (LocationBar* location_bar = GetLocationBar(web_contents_.get())) {
+     if (was_ai_mode_open_) {
+@@ -423,8 +579,14 @@ void OmniboxPopupFileSelector::OnFileSelectionOpened() {
+ }
+ 
+ void OmniboxPopupFileSelector::NotifyFileSelectionClosed(bool file_selected) {
++  aux_ever_started_work_ = true;
+   if (file_chooser_closed_callback_) {
++    const auto weak_self = weak_factory_.GetWeakPtr();
++    const uint64_t generation = aux_selection_generation_;
+     file_chooser_closed_callback_.Run();
++    if (!weak_self || generation != aux_selection_generation_) {
++      return;
++    }
+   }
+   LocationBar* location_bar = GetLocationBar(web_contents_.get());
+   if (!location_bar) {
+@@ -447,6 +609,7 @@ void OmniboxPopupFileSelector::NotifyFileSelectionClosed(bool file_selected) {
+ }
+ 
+ void OmniboxPopupFileSelector::OpenAiMode() {
++  aux_ever_started_work_ = true;
+   if (open_ai_mode_callback_) {
+     open_ai_mode_callback_.Run();
+     return;

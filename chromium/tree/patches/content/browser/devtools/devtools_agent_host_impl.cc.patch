@@ -1,0 +1,77 @@
+diff --git a/content/browser/devtools/devtools_agent_host_impl.cc b/content/browser/devtools/devtools_agent_host_impl.cc
+index 44ffa91fcac7c787cc84cc54446e44de127b8271..f3ff47e2f4bc8440af643e8929ff09423aeeb404 100644
+--- a/content/browser/devtools/devtools_agent_host_impl.cc
++++ b/content/browser/devtools/devtools_agent_host_impl.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "content/browser/devtools/devtools_agent_host_impl.h"
+ 
++#include <algorithm>
+ #include <map>
+ #include <vector>
+ 
+@@ -32,6 +33,8 @@
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/content_browser_client.h"
++#include "content/public/browser/devtools_agent_host_client.h"
++#include "content/public/browser/devtools_authenticated_session.h"
+ #include "content/public/browser/devtools_external_agent_proxy_delegate.h"
+ #include "content/public/browser/devtools_manager_delegate.h"
+ #include "content/public/browser/devtools_socket_factory.h"
+@@ -137,6 +140,20 @@ bool AdoptPipes(const std::string& io_pipes, int& read_fd, int& write_fd) {
+ 
+ }  // namespace
+ 
++bool HasAuthenticatedRemoteDebuggingSession(DevToolsAgentHost* host) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  if (!host) {
++    return false;
++  }
++  auto impl = DevToolsAgentHostImpl::GetForId(host->GetId());
++  if (!impl || impl.get() != host) {
++    return false;
++  }
++  return std::ranges::any_of(impl->sessions(), [](const auto& session) {
++    return session->GetClient()->IsAuthenticatedRemoteDebuggingSession();
++  });
++}
++
+ const char DevToolsAgentHost::kTypeTab[] = "tab";
+ const char DevToolsAgentHost::kTypePage[] = "page";
+ const char DevToolsAgentHost::kTypeFrame[] = "iframe";
+@@ -207,13 +224,16 @@ void DevToolsAgentHost::StartRemoteDebuggingServer(
+     std::unique_ptr<DevToolsSocketFactory> server_socket_factory,
+     const base::FilePath& active_port_output_directory,
+     const base::FilePath& debug_frontend_dir,
+-    RemoteDebuggingServerMode mode) {
++    RemoteDebuggingServerMode mode,
++    base::OnceCallback<void(std::string)> on_started,
++    HttpRequestFilter request_filter) {
+   DevToolsManagerDelegate* delegate =
+       DevToolsManager::GetInstance()->delegate();
+   CHECK(delegate);
+   SetDevToolsHttpHandler(std::make_unique<DevToolsHttpHandler>(
+       delegate, std::move(server_socket_factory), active_port_output_directory,
+-      debug_frontend_dir, mode));
++      debug_frontend_dir, mode, std::move(on_started),
++      std::move(request_filter)));
+ }
+ 
+ // static
+@@ -235,8 +255,13 @@ void DevToolsAgentHost::StartRemoteDebuggingPipeHandler(
+ }
+ 
+ // static
+-void DevToolsAgentHost::StopRemoteDebuggingServer() {
+-  SetDevToolsHttpHandler(nullptr);
++void DevToolsAgentHost::StopRemoteDebuggingServer(base::OnceClosure on_stopped) {
++  if (auto& handler = GetDevToolsHttpHandler()) {
++    handler->SetShutdownCallback(std::move(on_stopped));
++    SetDevToolsHttpHandler(nullptr);
++  } else if (on_stopped) {
++    std::move(on_stopped).Run();
++  }
+ }
+ 
+ // static

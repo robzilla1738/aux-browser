@@ -1,0 +1,25 @@
+diff --git a/chrome/browser/profiles/profile_impl.h b/chrome/browser/profiles/profile_impl.h
+index c17aa09af094ab97c199ffb725ec90b26ff4798a..6d5d4b7cbc1d282aed3bc63b5779ccf0a58be584 100644
+--- a/chrome/browser/profiles/profile_impl.h
++++ b/chrome/browser/profiles/profile_impl.h
+@@ -127,6 +127,9 @@ class ProfileImpl : public Profile {
+                                   bool create_if_needed) override;
+   std::vector<Profile*> GetAllOffTheRecordProfiles() override;
+   void DestroyOffTheRecordProfile(Profile* otr_profile) override;
++  bool ObserveAuxOTRDestruction(
++      Profile* child, base::OnceCallback<void(bool)> callback) override;
++  void CancelAuxOTRDestruction(Profile* child) override;
+   bool HasOffTheRecordProfile(const OTRProfileID& otr_profile_id) override;
+   bool HasAnyOffTheRecordProfile() override;
+   Profile* GetOriginalProfile() override;
+@@ -297,6 +300,10 @@ class ProfileImpl : public Profile {
+ #endif
+ 
+   std::map<OTRProfileID, std::unique_ptr<Profile>> otr_profiles_;
++  // Owned by the original Profile, separate from the exact OTR unique_ptr.
++  // Dropping a callback at parent teardown is never a completion notification.
++  std::map<OTRProfileID, base::OnceCallback<void(bool)>>
++      aux_otr_destruction_callbacks_;
+ 
+   // See GetStartTime for details.
+   base::Time start_time_;

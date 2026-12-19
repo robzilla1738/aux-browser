@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/ui/views/profiles/profile_picker_view.cc b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+index 114e8ddad0257136b61853da2ba13e0ada838b4c..41e2b9a6542cebbf1dad6f6b6a4ddb3a12d5b928 100644
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -28,6 +28,7 @@
+ #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+ #include "chrome/browser/profiles/profile_attributes_storage.h"
+ #include "chrome/browser/profiles/profile_avatar_icon_util.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/profiles/profile_window.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+@@ -161,6 +162,16 @@ void ClearLockedProfilesFirstBrowserKeepAlive() {
+ 
+ // static
+ void ProfilePicker::Show(Params&& params) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Spaces replace profiles, so Aux has no profile picker: every way into it
++  // (the Dock with no windows, a locked or missing profile) opens the last
++  // Space's window instead.
++  if (g_browser_process->IsShuttingDown()) return;
++  profiles::SwitchToProfile(
++      g_browser_process->profile_manager()->GetLastUsedProfileDir(),
++      /*always_create=*/false);
++  return;
++#else
+   // Re-open with new params if necessary.
+   if (g_profile_picker_view && g_profile_picker_view->MaybeReopen(params)) {
+     return;
+@@ -177,6 +188,7 @@ void ProfilePicker::Show(Params&& params) {
+     g_profile_picker_view = new ProfilePickerView(std::move(params));
+   }
+   g_profile_picker_view->Display();
++#endif
+ }
+ 
+ // static

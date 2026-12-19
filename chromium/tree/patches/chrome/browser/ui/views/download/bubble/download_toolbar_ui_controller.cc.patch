@@ -1,0 +1,694 @@
+diff --git a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
+index 10b7682418b0d6084a65a5fa40b7f96ad3191557..642728999dd06603d8bfdde990d16d398c3ccc76 100644
+--- a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
++++ b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.cc
+@@ -2,15 +2,19 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/functional/callback_helpers.h"
+ #include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
+ 
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ 
+ DEFINE_USER_DATA(DownloadToolbarUIController);
+ 
++#include <algorithm>
+ #include <optional>
+ #include <string>
+ 
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/memory/raw_ptr.h"
+@@ -30,6 +34,10 @@ DEFINE_USER_DATA(DownloadToolbarUIController);
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+ #include "chrome/browser/ui/chrome_pages.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
++#include "chrome/browser/ui/views/frame/aux_vertical_sidebar_profile_header.h"
++#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+@@ -48,6 +56,7 @@ DEFINE_USER_DATA(DownloadToolbarUIController);
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/browser_accessibility_state.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/web_contents.h"
+ #include "ui/accessibility/ax_mode.h"
+ #include "ui/base/interaction/element_tracker.h"
+ #include "ui/base/l10n/l10n_util.h"
+@@ -86,6 +95,26 @@ DownloadButton* GetDownloadsButton(BrowserView* browser_view) {
+   return container ? container->GetDownloadButton() : nullptr;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++// This window shows its own downloads unless its toolbar has no Downloads button.
++// Use the parent window for Peek or the originating window for Little Aux.
++// If that window has gone away, use the last window of the same profile,
++// or return null when there is no suitable window.
++BrowserView* AuxDownloadsWindow(BrowserView* browser_view) {
++  const auto kind =
++      browser_view ? aux::preview::GetKind(browser_view->browser()) : std::nullopt;
++  if (!kind) {
++    return browser_view;
++  }
++  BrowserWindowInterface* main = aux::preview::GetSource(browser_view->browser());
++  if (!main && *kind == aux::preview::Kind::kQuick) {
++    main = ProfileBrowserCollection::GetForProfile(browser_view->GetProfile())
++               ->FindTabbedBrowser();
++  }
++  return main ? BrowserView::GetBrowserViewForBrowser(main) : nullptr;
++}
++#endif
++
+ gfx::Insets GetPrimaryViewMargin() {
+   return gfx::Insets::VH(ChromeLayoutProvider::Get()->GetDistanceMetric(
+                              views::DISTANCE_RELATED_CONTROL_VERTICAL),
+@@ -136,6 +165,131 @@ DownloadToolbarUIController::DownloadToolbarUIController(
+ 
+ DownloadToolbarUIController::~DownloadToolbarUIController() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++aux::VerticalTabSidebarProfileHeader* DownloadToolbarUIController::AuxFooter()
++    const {
++  auto* view = AuxDownloadsWindow(browser_view_);
++  auto* region = view ? view->vertical_tab_strip_region_view() : nullptr;
++  auto* footer = region ? region->aux_profile_header() : nullptr;
++  return footer && footer->DownloadsAnchor() ? footer : nullptr;
++}
++
++void DownloadToolbarUIController::RestoreAuxRebinding(bool previous) {
++  aux_profile_switch_rebinding_ = previous;
++}
++
++void DownloadToolbarUIController::LeaveAuxMutation() {
++  CHECK(aux_callback_depth_ > 0);
++  --aux_callback_depth_;
++}
++
++bool DownloadToolbarUIController::CanRebindForAuxProfileSwitch() const {
++  if (aux_profile_switch_prepared_ || aux_callback_depth_ || !browser_view_ ||
++      !controller_ || !bubble_controller_ || pending_bubble_ || bubble_delegate_ ||
++      bubble_contents_ || bubble_closer_ || immersive_revealed_lock_ ||
++      has_pending_download_started_animation_) {
++    return false;
++  }
++  auto* browser = browser_view_->browser();
++  if (From(browser) != this ||
++      browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
++      !browser->GetProfile()->IsRegularProfile()) {
++    return false;
++  }
++  if (auto* button = GetDownloadsButton(browser_view_);
++      button && button->IsMenuShowing()) {
++    return false;
++  }
++  auto no_widgets = [](const auto& widgets) {
++    return std::ranges::none_of(widgets,
++                                [](const auto& widget) { return !!widget; });
++  };
++  return no_widgets(aux_live_bubble_widgets_) &&
++         no_widgets(aux_live_animation_widgets_);
++}
++
++void DownloadToolbarUIController::PrepareForAuxProfileSwitch() {
++  CHECK(CanRebindForAuxProfileSwitch());
++  aux_switch_source_profile_ = browser_view_->browser()->GetProfile();
++  aux_profile_switch_prepared_ = true;
++  weak_factory_.InvalidateWeakPtrs();
++  auto_close_bubble_timer_.Stop();
++  browser_collection_observation_.Reset();
++  // These private owners have paired lifetimes. Their destructors retire
++  // timers, fullscreen/power observations, old-profile watchers and weak tasks.
++  // No active view may hold their weak navigation/model handles at this point.
++  controller_.reset();
++  bubble_controller_.reset();
++  action_item_ = nullptr;
++  pending_security_content_.reset();
++  button_click_time_ = base::TimeTicks();
++}
++
++void DownloadToolbarUIController::RebindForAuxProfileSwitch(Profile* target_profile) {
++  CHECK(browser_view_->browser()->GetTabStripModel());
++  CHECK(browser_view_->browser()->GetTabStripModel()->empty());
++  RebuildForAuxProfileSwitch(target_profile);
++}
++
++void DownloadToolbarUIController::AbortForAuxProfileSwitch(Profile* source_profile) {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(aux_switch_source_profile_);
++  CHECK_EQ(source_profile, aux_switch_source_profile_);
++  CHECK_EQ(browser_view_->browser()->GetProfile(), source_profile);
++  auto* model = browser_view_->browser()->GetTabStripModel();
++  CHECK(model);
++  // Validate restored source collections, without pretending the model is empty
++  // or allowing target-profile reconstruction on the rollback path.
++  for (int i = 0; i < model->count(); ++i) {
++    CHECK_EQ(model->GetWebContentsAt(i)->GetBrowserContext(), source_profile);
++  }
++  RebuildForAuxProfileSwitch(source_profile);
++}
++
++void DownloadToolbarUIController::RebuildForAuxProfileSwitch(Profile* target_profile) {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  auto* browser = browser_view_->browser();
++  CHECK_EQ(browser->GetProfile(), target_profile);
++  CHECK_EQ(From(browser), this);
++  CHECK(!controller_);
++  CHECK(!bubble_controller_);
++  const bool previous_rebinding = aux_profile_switch_rebinding_;
++  aux_profile_switch_rebinding_ = true;
++  base::ScopedClosureRunner rebinding(base::BindOnce(
++      &DownloadToolbarUIController::RestoreAuxRebinding,
++      aux_mutation_weak_factory_.GetWeakPtr(), previous_rebinding));
++
++  action_item_ = actions::ActionManager::Get().FindAction(
++      kActionShowDownloads, BrowserActions::From(browser)->root_action_item());
++  CHECK(action_item_);
++  action_item_->SetTooltipText(tooltip_texts_.at(0));
++  primary_view_mode_ = DownloadBubbleMode::kComplete;
++  is_dormant_ = false;
++  state_ = IconState::kComplete;
++  active_ = IconActive::kInactive;
++  progress_info_ = ProgressInfo();
++  redraw_progress_soon_ = false;
++  has_pending_download_started_animation_ = false;
++  aux_live_bubble_widgets_.clear();
++  aux_live_animation_widgets_.clear();
++
++  // The existing constructors read real target update/offline services and
++  // initialize display state from their genuine current download information.
++  bubble_controller_ = std::make_unique<DownloadBubbleUIController>(browser);
++  controller_ = std::make_unique<DownloadDisplayController>(
++      this, browser, bubble_controller_.get());
++  controller_->ListenToFullScreenChanges();
++  browser_collection_observation_.Observe(
++      ProfileBrowserCollection::GetForProfile(target_profile));
++  UpdateIconDormant();
++  UpdateIcon();
++  aux_switch_source_profile_ = nullptr;
++  aux_profile_switch_prepared_ = false;
++}
++#endif
++
+ void DownloadToolbarUIController::TearDownPreBrowserWindowDestruction() {
+   immersive_revealed_lock_.reset();
+   // DownloadDisplayController depends on BrowserView.
+@@ -144,6 +298,14 @@ void DownloadToolbarUIController::TearDownPreBrowserWindowDestruction() {
+ }
+ 
+ void DownloadToolbarUIController::Show() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   auto* container = GetPinnedToolbarActions(browser_view_);
+   if (!container) {
+     return;
+@@ -152,6 +314,14 @@ void DownloadToolbarUIController::Show() {
+ }
+ 
+ void DownloadToolbarUIController::Hide() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   HideDetails();
+   auto* container = GetPinnedToolbarActions(browser_view_);
+   if (!container) {
+@@ -166,15 +336,39 @@ bool DownloadToolbarUIController::IsShowing() const {
+ }
+ 
+ void DownloadToolbarUIController::Enable() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   action_item_->SetEnabled(true);
+ }
+ 
+ void DownloadToolbarUIController::Disable() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   action_item_->SetEnabled(false);
+ }
+ 
+ void DownloadToolbarUIController::UpdateDownloadIcon(
+     const IconUpdateInfo& updates) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   // Whether to update the icon after processing any changes.
+   bool update_icon = false;
+ 
+@@ -232,6 +426,14 @@ void DownloadToolbarUIController::UpdateDownloadIcon(
+ 
+ void DownloadToolbarUIController::AnnounceAccessibleAlertNow(
+     const std::u16string& alert_text) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (auto* button = GetDownloadsButton(browser_view_)) {
+     button->AnnounceAccessibleAlert(alert_text);
+   }
+@@ -286,9 +488,30 @@ void DownloadToolbarUIController::OpenSecuritySubpage(
+ // we do not show the partial view. If the partial view is already showing,
+ // there is nothing to do here, the controller should update the partial view.
+ void DownloadToolbarUIController::ShowDetails() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (bubble_delegate_ || pending_bubble_) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // In the sidebar the footer's Downloads button says a download finished and
++  // its own list shows it, rather than a bubble: for the downloads the bubble
++  // would show (finished since launch and not yet opened, as the "Show
++  // downloads when they're done" setting allows). One loaded from history,
++  // as every launch does, never opens it.
++  if (auto* footer = AuxFooter()) {
++    if (!bubble_controller_->GetPartialView().empty()) {
++      footer->DownloadFinished();
++    }
++    return;
++  }
++#endif
+   base::TimeDelta delay = GetAutoCloseDelay();
+   if (use_auto_close_bubble_timer_ && !delay.is_max()) {
+     auto_close_bubble_timer_.Start(
+@@ -299,7 +522,29 @@ void DownloadToolbarUIController::ShowDetails() {
+   ShowBubble(DownloadBubbleMode::kPartial);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool DownloadToolbarUIController::ShowAuxBubbleAnchoredTo(views::View& anchor) {
++  if (GetPrimaryViewModels().empty()) {
++    return false;
++  }
++  if (bubble_delegate_ || pending_bubble_) {
++    return true;
++  }
++  aux_anchor_override_.SetView(&anchor);
++  ShowBubble(DownloadBubbleMode::kComplete);
++  return true;
++}
++#endif
++
+ void DownloadToolbarUIController::HideDetails() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (IsShowingDetails()) {
+     CloseDialog(views::Widget::ClosedReason::kUnspecified);
+   }
+@@ -311,6 +556,14 @@ bool DownloadToolbarUIController::IsShowingDetails() const {
+ }
+ 
+ void DownloadToolbarUIController::OnOfflineItemsInitialized() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   // Only update models if the complete view is showing. Offline items
+   // represent past downloads from history and are never displayed in the
+   // partial view (which only shows new un-actioned downloads). Furthermore,
+@@ -323,6 +576,22 @@ void DownloadToolbarUIController::OnOfflineItemsInitialized() {
+ }
+ 
+ void DownloadToolbarUIController::UpdateIcon() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (auto* footer = AuxFooter()) {
++    footer->SetDownloadProgress(
++        state_ == IconState::kComplete ? 0 : progress_info_.download_count,
++        progress_info_.progress_percentage, progress_info_.progress_certain,
++        active_ == IconActive::kActive);
++  }
++#endif
+   auto* button = GetDownloadsButton(browser_view_);
+   if (!button) {
+     return;
+@@ -411,6 +680,14 @@ void DownloadToolbarUIController::UpdateIcon() {
+ }
+ 
+ void DownloadToolbarUIController::OpenPrimaryDialog() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (!bubble_delegate_) {
+     return;
+   }
+@@ -424,6 +701,14 @@ void DownloadToolbarUIController::OpenPrimaryDialog() {
+ 
+ void DownloadToolbarUIController::OpenSecurityDialog(
+     const ContentId& content_id) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (!bubble_delegate_) {
+     ShowBubble(DownloadBubbleMode::kComplete, content_id);
+     return;
+@@ -439,6 +724,14 @@ void DownloadToolbarUIController::ShowSecurityPage(
+ 
+ void DownloadToolbarUIController::CloseDialog(
+     views::Widget::ClosedReason reason) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (bubble_delegate_) {
+     bubble_delegate_->GetWidget()->CloseWithReason(reason);
+   }
+@@ -447,6 +740,14 @@ void DownloadToolbarUIController::CloseDialog(
+ void DownloadToolbarUIController::OnSecurityDialogButtonPress(
+     const DownloadUIModel& model,
+     DownloadCommands::Command command) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (model.GetDangerType() ==
+           download::DOWNLOAD_DANGER_TYPE_UNCOMMON_CONTENT &&
+       command == DownloadCommands::DISCARD) {
+@@ -457,6 +758,14 @@ void DownloadToolbarUIController::OnSecurityDialogButtonPress(
+ }
+ 
+ void DownloadToolbarUIController::OnDialogInteracted() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   DeactivateAutoClose();
+ }
+ 
+@@ -475,11 +784,27 @@ DownloadToolbarUIController::GetWeakPtr() {
+ 
+ void DownloadToolbarUIController::OnBrowserActivated(
+     BrowserWindowInterface* browser) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   UpdateIconDormant();
+ }
+ 
+ void DownloadToolbarUIController::OnBrowserDeactivated(
+     BrowserWindowInterface* browser) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   UpdateIconDormant();
+ }
+ 
+@@ -488,6 +813,14 @@ void DownloadToolbarUIController::DeactivateAutoClose() {
+ }
+ 
+ void DownloadToolbarUIController::InvokeUI() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (!bubble_delegate_ && !bubble_controller_->GetMainView().empty()) {
+     button_click_time_ = base::TimeTicks::Now();
+     ShowBubble(DownloadBubbleMode::kComplete);
+@@ -498,27 +831,52 @@ void DownloadToolbarUIController::InvokeUI() {
+ }
+ 
+ void DownloadToolbarUIController::ShowPendingDownloadStartedAnimation() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (!has_pending_download_started_animation_) {
+     return;
+   }
+   CHECK(show_download_started_animation_);
+   has_pending_download_started_animation_ = false;
+-  if (!gfx::Animation::ShouldRenderRichAnimation()) {
+-    return;
+-  }
+   tabs::TabInterface* const tab =
+       browser_view_->browser()->GetActiveTabInterface();
+   content::WebContents* const web_contents = tab ? tab->GetContents() : nullptr;
+-  if (!web_contents ||
+-      !platform_util::IsVisible(web_contents->GetNativeView())) {
++  const bool can_animate =
++      gfx::Animation::ShouldRenderRichAnimation() && web_contents &&
++      platform_util::IsVisible(web_contents->GetNativeView());
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // In the sidebar the download's chip flies from the page into the footer's
++  // Downloads button, whose list then shows it; with nothing to fly, the list
++  // still does.
++  if (auto* footer = AuxFooter()) {
++    footer->DownloadStarted(can_animate ? web_contents : nullptr);
++    return;
++  }
++#endif
++  if (!can_animate) {
+     return;
+   }
+   // Animation cleans itself up after it's done.
+-  if (auto* button = GetDownloadsButton(browser_view_)) {
+-    new DownloadBubbleStartedAnimationViews(
++  if (DownloadButton* button = GetDownloadsButton(browser_view_)) {
++    auto* animation = new DownloadBubbleStartedAnimationViews(
+         web_contents, button->GetBoundsInScreen(),
+         button->GetColor(kColorDownloadToolbarButtonAnimationForeground),
+         button->GetColor(kColorDownloadToolbarButtonAnimationBackground));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (auto* widget = animation->GetWidget()) {
++      std::erase_if(aux_live_animation_widgets_,
++                    [](const auto& retiring) { return !retiring; });
++      aux_live_animation_widgets_.push_back(widget->GetWeakPtr());
++    }
++#else
++    static_cast<void>(animation);
++#endif
+   }
+ }
+ 
+@@ -609,7 +967,25 @@ void DownloadToolbarUIController::ShowBubble(
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux_bubble_from_sidebar_ = false;
++  auto* anchor = aux_anchor_override_.view();
++  if (auto* footer = anchor ? nullptr : AuxFooter())
++    anchor = footer->DownloadsAnchor();
++  if (anchor) {
++    aux_anchor_override_.SetView(nullptr);
++    aux_bubble_from_sidebar_ = true;
++    pending_bubble_ = true;
++    OnBubbleAnchorAssembled(views::BubbleAnchor(anchor));
++    return;
++  }
++  // Peek's and Little Aux's list hangs where the main window's would.
++  auto* downloads_window = AuxDownloadsWindow(browser_view_);
++  auto* container =
++      downloads_window ? GetPinnedToolbarActions(downloads_window) : nullptr;
++#else
+   auto* container = GetPinnedToolbarActions(browser_view_);
++#endif
+   if (!container) {
+     return;
+   }
+@@ -623,6 +999,14 @@ void DownloadToolbarUIController::ShowBubble(
+ 
+ void DownloadToolbarUIController::OnBubbleAnchorAssembled(
+     base::expected<views::BubbleAnchor, GetAnchorFailureReason> anchor) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   pending_bubble_ = false;
+   // The bubble should not show if the button doesn't exist since it would have
+   // nothing to anchor to.
+@@ -644,8 +1028,15 @@ void DownloadToolbarUIController::OnBubbleAnchorAssembled(
+           ImmersiveModeController::ANIMATE_REVEAL_YES);
+     }
+   }
++  views::BubbleBorder::Arrow arrow = views::BubbleBorder::TOP_RIGHT;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // From the sidebar footer the list opens upward, beside the sidebar.
++  if (aux_bubble_from_sidebar_) {
++    arrow = views::BubbleBorder::BOTTOM_LEFT;
++  }
++#endif
+   auto bubble_delegate = std::make_unique<views::BubbleDialogDelegate>(
+-      anchor.value(), views::BubbleBorder::TOP_RIGHT,
++      anchor.value(), arrow,
+       views::BubbleBorder::DIALOG_SHADOW,
+       /*autosize=*/true);
+   bubble_delegate->SetOwnedByWidget(
+@@ -678,6 +1069,11 @@ void DownloadToolbarUIController::OnBubbleAnchorAssembled(
+           std::move(bubble_delegate),
+           views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
+   CHECK(bubble_widget);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  std::erase_if(aux_live_bubble_widgets_,
++                [](const auto& widget) { return !widget; });
++  aux_live_bubble_widgets_.push_back(bubble_widget->GetWeakPtr());
++#endif
+ 
+   if (primary_view_mode_ != DownloadBubbleMode::kPartial &&
+       !button_click_time_.is_null()) {
+@@ -729,6 +1125,14 @@ void DownloadToolbarUIController::OnBubbleAnchorAssembled(
+ }
+ 
+ void DownloadToolbarUIController::OnBubbleClosing() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   immersive_revealed_lock_.reset();
+   bubble_delegate_ = nullptr;
+   bubble_contents_ = nullptr;
+@@ -769,6 +1173,14 @@ void DownloadToolbarUIController::ShowIphPromo() {
+ }
+ 
+ void DownloadToolbarUIController::AutoClosePartialView() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   // Nothing to do if the bubble is not open.
+   if (!bubble_contents_) {
+     return;
+@@ -856,6 +1268,14 @@ bool DownloadToolbarUIController::ShouldShowScanningAnimation() const {
+ }
+ 
+ void DownloadToolbarUIController::UpdateIconDormant() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   // Ensure no updates are attempted once BrowserView destruction has started or
+   // if the host Widget has already been closed.
+   if (!browser_view_ || !browser_view_->GetWidget() ||
+@@ -883,6 +1303,14 @@ DownloadDisplay::IconState DownloadToolbarUIController::GetIconState() const {
+ }
+ 
+ void DownloadToolbarUIController::OnAnyRowRemoved() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_ && !aux_profile_switch_rebinding_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &DownloadToolbarUIController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (bubble_contents_->info().row_list_view_info().rows().empty()) {
+     CloseDialog(views::Widget::ClosedReason::kUnspecified);
+   }

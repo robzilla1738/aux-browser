@@ -1,0 +1,47 @@
+diff --git a/chrome/browser/ui/content_settings/content_setting_image_model.cc b/chrome/browser/ui/content_settings/content_setting_image_model.cc
+index 2dd48797c714d7d740931692fde53c783e9d6993..fb7a5c2fdc98df2b4c1339d8175f7c97c8bc2ab9 100644
+--- a/chrome/browser/ui/content_settings/content_setting_image_model.cc
++++ b/chrome/browser/ui/content_settings/content_setting_image_model.cc
+@@ -16,6 +16,7 @@
+ #include "build/build_config.h"
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/content_settings/cookie_settings_factory.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+@@ -1071,6 +1072,26 @@ bool ContentSettingClipboardReadWriteImageModel::UpdateAndGetVisibility(
+   }
+   ContentSettingsType content_type = ContentSettingsType::CLIPBOARD_READ_WRITE;
+   bool blocked = content_settings->IsContentBlocked(content_type);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // In Aux, only surface the clipboard icon when access was blocked. Once the
++  // user allows clipboard access (from the permission prompt, the bubble, or
++  // Site Controls), hide the indicator; permissions remain in Site Controls.
++  if (!blocked) {
++    return false;
++  }
++  if (auto* map = HostContentSettingsMapFactory::GetForProfile(
++          Profile::FromBrowserContext(web_contents->GetBrowserContext()))) {
++    const GURL url = web_contents->GetLastCommittedURL();
++    if (url.is_valid() &&
++        map->GetContentSetting(url, url, content_type) ==
++            CONTENT_SETTING_ALLOW) {
++      return false;
++    }
++  }
++  SetIcon(ContentSettingsType::CLIPBOARD_READ_WRITE, /*blocked=*/true);
++  set_tooltip(l10n_util::GetStringUTF16(IDS_BLOCKED_CLIPBOARD_MESSAGE));
++  return true;
++#else
+   bool allowed = content_settings->IsContentAllowed(content_type);
+   if (!blocked && !allowed) {
+     return false;
+@@ -1080,6 +1101,7 @@ bool ContentSettingClipboardReadWriteImageModel::UpdateAndGetVisibility(
+   set_tooltip(l10n_util::GetStringUTF16(
+       allowed ? IDS_ALLOWED_CLIPBOARD_MESSAGE : IDS_BLOCKED_CLIPBOARD_MESSAGE));
+   return true;
++#endif
+ }
+ 
+ // Media -----------------------------------------------------------------------

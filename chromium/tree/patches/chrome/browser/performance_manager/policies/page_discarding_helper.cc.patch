@@ -1,0 +1,56 @@
+diff --git a/chrome/browser/performance_manager/policies/page_discarding_helper.cc b/chrome/browser/performance_manager/policies/page_discarding_helper.cc
+index ea087ab22660b1de35118edaeb9c2764672ab363..0c4a34783ab87250f336ae4a9afa16d7fb9a60cd 100644
+--- a/chrome/browser/performance_manager/policies/page_discarding_helper.cc
++++ b/chrome/browser/performance_manager/policies/page_discarding_helper.cc
+@@ -16,7 +16,11 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/performance_manager/policies/policy_features.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #include "components/performance_manager/graph/page_node_impl.h"
+ #include "components/performance_manager/public/decorators/tab_page_decorator.h"
+ #include "components/performance_manager/public/graph/frame_node.h"
+@@ -119,10 +123,12 @@ PageDiscardingHelper::DiscardResult PageDiscardingHelper::DiscardAPage(
+     DiscardEligibilityPolicy::DiscardReason discard_reason,
+     bool ignore_recent_visibility,
+     std::optional<absl::flat_hash_set<base::UnguessableToken>>
+-        allowed_browser_context_ids) {
++        allowed_browser_context_ids,
++    bool exclude_ghost_tabs) {
+   return DiscardMultiplePagesImpl(std::nullopt, false, discard_reason,
+                                   ignore_recent_visibility,
+-                                  std::move(allowed_browser_context_ids));
++                                  std::move(allowed_browser_context_ids),
++                                  exclude_ghost_tabs);
+ }
+ 
+ std::optional<base::TimeTicks> PageDiscardingHelper::DiscardMultiplePages(
+@@ -143,7 +149,8 @@ PageDiscardingHelper::DiscardMultiplePagesImpl(
+     DiscardEligibilityPolicy::DiscardReason discard_reason,
+     bool ignore_recent_visibility,
+     std::optional<absl::flat_hash_set<base::UnguessableToken>>
+-        allowed_browser_context_ids) {
++        allowed_browser_context_ids,
++    bool exclude_ghost_tabs) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+   if (reclaim_target) {
+@@ -170,6 +177,14 @@ PageDiscardingHelper::DiscardMultiplePagesImpl(
+             page_node->GetBrowserContextID())) {
+       continue;
+     }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (exclude_ghost_tabs &&
++        aux::ghost::IsGhost(page_node->GetWebContents().get())) {
++      continue;
++    }
++#else
++    (void)exclude_ghost_tabs;
++#endif
+ 
+     CanDiscardResult can_discard_result = eligiblity_policy->CanDiscard(
+         page_node, discard_reason, ignore_recent_visibility);

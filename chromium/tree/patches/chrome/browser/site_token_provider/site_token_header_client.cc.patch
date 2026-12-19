@@ -1,0 +1,62 @@
+diff --git a/chrome/browser/site_token_provider/site_token_header_client.cc b/chrome/browser/site_token_provider/site_token_header_client.cc
+index e29294af1364696c7d76196769e8c92d4ae1cc60..f55b71f76ffbd07e51a60b83b1ce5e8fb0b40255 100644
+--- a/chrome/browser/site_token_provider/site_token_header_client.cc
++++ b/chrome/browser/site_token_provider/site_token_header_client.cc
+@@ -86,6 +86,20 @@ SiteTokenHeaderClient::SiteTokenHeaderClient(
+ 
+ SiteTokenHeaderClient::~SiteTokenHeaderClient() = default;
+ 
++void SiteTokenHeaderClient::OnConnected(
++    const GURL& request_url,
++    network::mojom::TrustedConnectionInfoPtr connection,
++    OnConnectedCallback callback) {
++  if (target_client_.is_bound()) {
++    target_client_->OnConnected(
++        request_url, std::move(connection),
++        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++            std::move(callback), net::ERR_FAILED, std::nullopt));
++  } else {
++    std::move(callback).Run(net::OK, std::nullopt);
++  }
++}
++
+ void SiteTokenHeaderClient::OnBeforeSendHeaders(
+     const GURL& request_url,
+     const net::HttpRequestHeaders& headers,
+@@ -98,10 +112,11 @@ void SiteTokenHeaderClient::OnBeforeSendHeaders(
+                 &SiteTokenHeaderClient::OnTargetBeforeSendHeadersComplete,
+                 weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+                 request_url, headers),
+-            net::ERR_FAILED, std::nullopt, std::nullopt));
++            net::ERR_FAILED, std::nullopt, std::nullopt, std::nullopt));
+   } else {
+     OnTargetBeforeSendHeadersComplete(std::move(callback), request_url, headers,
+-                                      net::OK, std::nullopt, std::nullopt);
++                                      net::OK, std::nullopt, std::nullopt,
++                                      std::nullopt);
+   }
+ }
+ 
+@@ -130,9 +145,11 @@ void SiteTokenHeaderClient::OnTargetBeforeSendHeadersComplete(
+     const net::HttpRequestHeaders& original_headers,
+     int32_t result,
+     const std::optional<net::HttpRequestHeaders>& headers,
+-    std::optional<base::DictValue> extended_net_log_events) {
++    std::optional<base::DictValue> extended_net_log_events,
++    const std::optional<GURL>& native_policy_redirect) {
+   if (result != net::OK) {
+-    std::move(callback).Run(result, std::nullopt, std::nullopt);
++    std::move(callback).Run(result, std::nullopt, std::nullopt,
++                            native_policy_redirect);
+     return;
+   }
+ 
+@@ -146,7 +163,7 @@ void SiteTokenHeaderClient::OnTargetBeforeSendHeadersComplete(
+   }
+ 
+   std::move(callback).Run(net::OK, final_headers,
+-                          std::move(extended_net_log_events));
++                          std::move(extended_net_log_events), std::nullopt);
+ }
+ 
+ }  // namespace site_token_provider

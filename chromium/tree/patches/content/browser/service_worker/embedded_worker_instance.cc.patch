@@ -1,0 +1,61 @@
+diff --git a/content/browser/service_worker/embedded_worker_instance.cc b/content/browser/service_worker/embedded_worker_instance.cc
+index 721bf7f48915a5457aa071a1d5f48dc458604264..80a0edfea0316bf0008fb8f20dd385459b2574cf 100644
+--- a/content/browser/service_worker/embedded_worker_instance.cc
++++ b/content/browser/service_worker/embedded_worker_instance.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "content/browser/service_worker/embedded_worker_instance.h"
++#include "content/browser/service_worker/aux_service_worker_migration.h"
+ 
+ #include <algorithm>
+ #include <utility>
+@@ -251,6 +252,11 @@ void EmbeddedWorkerInstance::Start(
+ 
+   for (auto& observer : listener_list_)
+     observer.OnStarting();
++  if (!aux_migration::ServiceWorkerStartsAllowedForMigration()) {
++    OnSetupFailed(std::move(callback),
++                  blink::ServiceWorkerStatusCode::kErrorAbort);
++    return;  // Setup failure may delete this instance.
++  }
+ 
+   // service_worker_route_id will be set later in SetupOnUIThread
+   params->service_worker_route_id = IPC::mojom::kRoutingIdNone;
+@@ -473,7 +479,11 @@ void EmbeddedWorkerInstance::Start(
+       std::move(coep_reporting_observer_receiver_);
+   params->dip_reporting_observer = std::move(dip_reporting_observer_receiver_);
+ 
+-  SendStartWorker(std::move(params));
++  if (!SendStartWorker(std::move(params))) {
++    OnSetupFailed(std::move(callback),
++                  blink::ServiceWorkerStatusCode::kErrorAbort);
++    return;  // Setup failure may delete this instance.
++  }
+   std::move(callback).Run(blink::ServiceWorkerStatusCode::kOk);
+ }
+ 
+@@ -572,7 +582,7 @@ void EmbeddedWorkerInstance::OnRegisteredToDevToolsManager(
+     observer.OnRegisteredToDevToolsManager();
+ }
+ 
+-void EmbeddedWorkerInstance::SendStartWorker(
++bool EmbeddedWorkerInstance::SendStartWorker(
+     blink::mojom::EmbeddedWorkerStartParamsPtr params) {
+   CHECK(context_, base::NotFatalUntil::M159);
+   CHECK(params->service_worker_receiver.is_valid(), base::NotFatalUntil::M159);
+@@ -612,11 +622,14 @@ void EmbeddedWorkerInstance::SendStartWorker(
+             blink::mojom::InsecureRequestsPolicy::kDoNotUpgrade);
+   }
+ 
++  if (!aux_migration::ServiceWorkerStartsAllowedForMigration())
++    return false;
+   client_->StartWorker(std::move(params));
+ 
+   starting_phase_ = is_script_streaming ? SCRIPT_STREAMING : SENT_START_WORKER;
+   for (auto& observer : listener_list_)
+     observer.OnStartWorkerMessageSent();
++  return true;
+ }
+ 
+ void EmbeddedWorkerInstance::RequestTermination(

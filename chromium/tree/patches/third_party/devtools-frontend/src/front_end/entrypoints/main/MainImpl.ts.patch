@@ -1,0 +1,28 @@
+diff --git a/front_end/entrypoints/main/MainImpl.ts b/front_end/entrypoints/main/MainImpl.ts
+index 4bd69e5af882a00ec70cf837c44aff1f33eddae6..70892f0a8a5d9b2758b731fb75c918a5c3aa9585 100644
+--- a/front_end/entrypoints/main/MainImpl.ts
++++ b/front_end/entrypoints/main/MainImpl.ts
+@@ -515,6 +515,23 @@ export class MainImpl {
+     ThemeSupport.ThemeSupport.instance().fetchColorsAndApplyHostTheme();
+     app.presentUI(document);
+ 
++    const actions = UI.ActionRegistry.ActionRegistry.instance();
++    const hostEvents = Host.InspectorFrontendHost.InspectorFrontendHostInstance.events;
++    if (actions.hasAction('emulation.toggle-device-mode')) {
++      hostEvents.addEventListener(Host.InspectorFrontendHostAPI.Events.AuxToggleDeviceMode, () => {
++        void actions.getAction('emulation.toggle-device-mode').execute();
++      }, this);
++    }
++    if (actions.hasAction('network.toggle-recording') && actions.hasAction('inspector-main.reload')) {
++      hostEvents.addEventListener(Host.InspectorFrontendHostAPI.Events.AuxRecordAndReload, async () => {
++        await UI.InspectorView.InspectorView.instance().showPanel('network');
++        const recording = actions.getAction('network.toggle-recording');
++        if (!recording.toggled() && !await recording.execute()) {
++          return;
++        }
++        await actions.getAction('inspector-main.reload').execute();
++      }, this);
++    }
+     if (UI.ActionRegistry.ActionRegistry.instance().hasAction('elements.toggle-element-search')) {
+       const toggleSearchNodeAction =
+           UI.ActionRegistry.ActionRegistry.instance().getAction('elements.toggle-element-search');

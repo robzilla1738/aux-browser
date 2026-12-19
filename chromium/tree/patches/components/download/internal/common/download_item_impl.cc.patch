@@ -1,0 +1,37 @@
+diff --git a/components/download/internal/common/download_item_impl.cc b/components/download/internal/common/download_item_impl.cc
+index 91eb2937f65e11471ddc1bc872f459dec20b2e3a..5ffd367aaf0aa99ae6706d129e4716386cba3d6c 100644
+--- a/components/download/internal/common/download_item_impl.cc
++++ b/components/download/internal/common/download_item_impl.cc
+@@ -838,9 +838,20 @@ void DownloadItemImpl::RenameDownloadedFileDone(
+ 
+ void DownloadItemImpl::Rename(const base::FilePath& display_name,
+                               DownloadItem::RenameDownloadCallback callback) {
++  RenameWithMove(display_name,
++      base::BindOnce([](const base::FilePath& source, const base::FilePath& destination) {
++        return download::RenameDownloadedFile(source, destination.BaseName());
++      }), std::move(callback));
++}
++
++void DownloadItemImpl::RenameWithMove(const base::FilePath& display_name,
++                                      RenameMoveCallback move,
++                                      RenameDownloadCallback callback) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+ 
+-  if (display_name.IsAbsolute()) {
++  if (display_name.IsAbsolute() || display_name != display_name.BaseName() ||
++      display_name.value() == FILE_PATH_LITERAL(".") ||
++      display_name.value() == FILE_PATH_LITERAL("..")) {
+     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE, base::BindOnce(&DownloadItemImpl::RenameDownloadedFileDone,
+                                   weak_ptr_factory_.GetWeakPtr(),
+@@ -851,8 +862,8 @@ void DownloadItemImpl::Rename(const base::FilePath& display_name,
+ 
+   GetDownloadTaskRunner()->PostTaskAndReplyWithResult(
+       FROM_HERE,
+-      base::BindOnce(&download::RenameDownloadedFile, GetFullPath(),
+-                     display_name),
++      base::BindOnce(std::move(move), GetFullPath(),
++                     GetFullPath().DirName().Append(display_name)),
+       base::BindOnce(&DownloadItemImpl::RenameDownloadedFileDone,
+                      weak_ptr_factory_.GetWeakPtr(), std::move(callback),
+                      display_name));

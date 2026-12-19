@@ -1,0 +1,32 @@
+diff --git a/extensions/browser/user_script_loader.cc b/extensions/browser/user_script_loader.cc
+index 7fae094c3fa4f4c89480a9d0d97c84652038161f..18734d5a165f28740b2cbec91de7f2d29ed22c6e 100644
+--- a/extensions/browser/user_script_loader.cc
++++ b/extensions/browser/user_script_loader.cc
+@@ -20,10 +20,12 @@
+ #include "base/version.h"
+ #include "build/build_config.h"
+ #include "components/guest_view/buildflags/buildflags.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extensions_browser_client.h"
+ #include "extensions/browser/renderer_startup_helper.h"
+ #include "extensions/browser/script_injection_tracker.h"
+@@ -533,6 +535,14 @@ UserScriptLoader::SendUpdateResult UserScriptLoader::SendUpdate(
+     return SendUpdateResult::kNoActionTaken;
+   }
+ 
++  // Nor an extension's to a Ghost's renderer process, unless the extension may
++  // see the Ghost (extension_util.h). A Ghost's processes are its alone.
++  if (host_id().type == mojom::HostID::HostType::kExtensions &&
++      aux::ghost::IsGhost(process) &&
++      util::IsGhostHiddenFromExtension(host_id().id, browser_context_)) {
++    return SendUpdateResult::kNoActionTaken;
++  }
++
+   mojom::Renderer* renderer =
+       RendererStartupHelperFactory::GetForBrowserContext(browser_context())
+           ->GetRenderer(process);

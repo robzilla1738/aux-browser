@@ -1,0 +1,338 @@
+diff --git a/content/browser/devtools/devtools_session.cc b/content/browser/devtools/devtools_session.cc
+index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a81623514ed6 100644
+--- a/content/browser/devtools/devtools_session.cc
++++ b/content/browser/devtools/devtools_session.cc
+@@ -4,13 +4,19 @@
+ 
+ #include "content/browser/devtools/devtools_session.h"
+ 
++#include <algorithm>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+ #include "base/containers/flat_set.h"
+ #include "base/functional/bind.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "content/browser/bad_message.h"
++#include "content/browser/devtools/devtools_instrumentation.h"
+ #include "content/browser/devtools/devtools_manager.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/browser/devtools/protocol/devtools_domain_handler.h"
+@@ -26,6 +32,27 @@
+ 
+ namespace content {
+ namespace {
++
++// A referenced Aux document that's gone before a command runs refuses it; one
++// that went while it ran may have taken its effect, so the caller is told. A
++// command whose purpose is to move the tab (CrossesDocuments) keeps its answer
++// while the session still holds the tab: the move was its own effect, or one
++// beside it, and the session's events say where the tab went. Every other
++// answer (a screenshot, a snapshot, cookies, a PDF) is only for the document
++// the command was meant for.
++constexpr char kAuxDocumentChanged[] =
++    "Referenced tab document changed; select it again.";
++constexpr char kAuxDocumentChangedWhileRunning[] =
++    "Referenced tab document changed while the command ran; select it again.";
++
++bool CrossesDocuments(crdtp::span<uint8_t> method) {
++  static constexpr std::string_view kCrossing[] = {
++      "Page.navigate", "Page.reload", "Page.navigateToHistoryEntry"};
++  const std::string_view name(reinterpret_cast<const char*>(method.data()),
++                              method.size());
++  return name.starts_with("Input.") || std::ranges::contains(kCrossing, name);
++}
++
+ // Keep in sync with WebDevToolsAgent::ShouldInterruptForMethod.
+ // TODO(petermarshall): find a way to share this.
+ bool ShouldSendOnIO(crdtp::span<uint8_t> method) {
+@@ -284,6 +311,98 @@ void DevToolsSession::MojoConnectionDestroyed() {
+ 
+ // The client of the devtools session will call this method to send a message
+ // to handlers / agents that the session is connected with.
++
++bool DevToolsSession::PrepareAuxDocumentCommand(
++    int call_id, crdtp::span<uint8_t> method,
++    const std::optional<std::string>& capability) {
++  auto refuse = [&]() {
++    DispatchProtocolMessageToClient(crdtp::CreateErrorResponse(call_id,
++        crdtp::DispatchResponse::ServerError(kAuxDocumentChanged))->Serialize());
++    return false;
++  };
++  if (aux_document_calls_.contains(call_id)) return refuse();
++  if (capability) {
++    // The client that opened the connection opted in; a flattened child
++    // session's client is only the target handler's stand-in for it.
++    DevToolsAgentHostClient* owner = GetRootSession()->client_;
++    if (capability->empty() || capability->size() > 64 ||
++        (!owner->IsAuthenticatedRemoteDebuggingSession() &&
++         !owner->MayUseAuxDocumentCapabilities())) return refuse();
++    auto* delegate = DevToolsManager::GetInstance()->delegate();
++    auto guard = delegate ? delegate->GetAuxDocumentCommandGuard(agent_host_, *capability)
++                          : base::RepeatingCallback<bool()>();
++    auto session = delegate ? delegate->GetAuxSessionGuard(agent_host_, *capability)
++                            : base::RepeatingCallback<bool()>();
++    if (!guard || !guard.Run() || !session || !session.Run()) return refuse();
++    const bool first_guard = !HasAuxGuard();
++    aux_document_guard_ = std::move(guard);
++    aux_session_guard_ = std::move(session);
++    WebContents* tab = agent_host_->GetWebContents();
++    if (first_guard && tab) {
++      // The tab's waiting certificate errors leave every debugger now, while
++      // this command dispatches, so no answer sent after it decides one; the
++      // embedder's own path runs for them outside dispatch.
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, devtools_instrumentation::HandBackCertificateErrors(tab));
++    }
++  }
++  const auto& document = AuxGuardSession()->aux_document_guard_;
++  if (!document) return true;
++  if (!document.Run()) return refuse();
++  aux_document_calls_.emplace(call_id,
++      AuxDocumentCallGuard{document, AuxGuardSession()->aux_session_guard_,
++                           ++aux_document_serial_, /*sent=*/false,
++                           CrossesDocuments(method),
++                           crdtp::SpanEquals(crdtp::SpanFrom("Page.reload"), method)});
++  return true;
++}
++// Null when a guarded command's answer goes to the client as it is: its
++// document is still shown, or it is one that moves the tab and the session
++// still holds the tab. Otherwise the refusal that replaces it: the browser ran
++// it (`from_agent` false) or sent it on, so it may have taken effect.
++const char* DevToolsSession::AuxDocumentResponseRefusal(int call_id, bool from_agent) {
++  auto found = aux_document_calls_.find(call_id);
++  if (found == aux_document_calls_.end()) return nullptr;
++  auto guard = std::move(found->second);
++  aux_document_calls_.erase(found);
++  if (guard.current.Run() || (guard.crosses && guard.held.Run())) return nullptr;
++  return guard.sent || !from_agent ? kAuxDocumentChangedWhileRunning : kAuxDocumentChanged;
++}
++DevToolsSession* DevToolsSession::AuxGuardSession() {
++  for (DevToolsSession* at = this; at; at = at->aux_attached_by_.get()) {
++    if (at->aux_session_guard_) return at;
++  }
++  return this;
++}
++bool DevToolsSession::HasAuxGuard() {
++  return !!AuxGuardSession()->aux_session_guard_;
++}
++bool DevToolsSession::HoldsAuxTabReference() {
++  const auto& held = AuxGuardSession()->aux_session_guard_;
++  return held && held.Run();
++}
++bool DevToolsSession::AuxMayNotify() {
++  const auto& held = AuxGuardSession()->aux_session_guard_;
++  return !held || held.Run();
++}
++bool DevToolsSession::MayFollowAuxNavigation(NavigationHandle* navigation) {
++  if (!AuxGuardSession()->aux_session_guard_) return true;
++  auto* delegate = DevToolsManager::GetInstance()->delegate();
++  return !delegate || delegate->AllowsAuxSessionNavigation(navigation);
++}
++void DevToolsSession::RefuseAuxDocumentCommand(int call_id, uint64_t serial, bool sent) {
++  auto guard = aux_document_calls_.find(call_id);
++  if (guard == aux_document_calls_.end() || guard->second.serial != serial) return;
++  aux_document_calls_.erase(guard);
++  auto pending = waiting_for_response_.find(call_id);
++  if (pending != waiting_for_response_.end()) {
++    pending_messages_.erase(pending->second);
++    waiting_for_response_.erase(pending);
++  }
++  DispatchProtocolMessageToClient(crdtp::CreateErrorResponse(call_id,
++      crdtp::DispatchResponse::ServerError(sent ? kAuxDocumentChangedWhileRunning : kAuxDocumentChanged))->Serialize());
++}
++
+ void DevToolsSession::DispatchProtocolMessage(
+     base::span<const uint8_t> message) {
+   if (client_->UsesBinaryProtocol()) {
+@@ -334,6 +453,28 @@ void DevToolsSession::DispatchProtocolMessage(
+     }
+     message = converted_cbor_message;
+   }
++  // Aux metadata is removed before the strict protocol parser. Unmarked CDP
++  // messages retain their original bytes and behavior.
++  std::optional<std::string> aux_capability;
++  std::vector<uint8_t> aux_sanitized;
++  std::string_view raw(reinterpret_cast<const char*>(message.data()), message.size());
++  if (raw.find("auxDocumentCapability") != std::string_view::npos) {
++    std::vector<uint8_t> json;
++    if (crdtp::json::ConvertCBORToJSON(crdtp::SpanFrom(message), &json).ok()) {
++      auto value = base::JSONReader::ReadDict(
++          std::string_view(reinterpret_cast<const char*>(json.data()), json.size()),
++          base::JSON_PARSE_RFC);
++      if (value && value->contains("auxDocumentCapability")) {
++        const auto* token = value->FindString("auxDocumentCapability");
++        aux_capability = token ? *token : std::string();
++        value->Remove("auxDocumentCapability");
++        auto sanitized = base::WriteJson(*value);
++        if (!sanitized || !crdtp::json::ConvertJSONToCBOR(
++                crdtp::SpanFrom(*sanitized), &aux_sanitized).ok()) return;
++        message = aux_sanitized;
++      }
++    }
++  }
+   // At this point |message| is CBOR.
+   crdtp::Dispatchable dispatchable(
+       crdtp::SpanFrom(message), std::string_view(),
+@@ -354,7 +495,7 @@ void DevToolsSession::DispatchProtocolMessage(
+     return;
+   }
+   if (dispatchable.SessionId().empty()) {
+-    DispatchProtocolMessageInternal(std::move(dispatchable), message);
++    DispatchProtocolMessageInternal(std::move(dispatchable), message, std::move(aux_capability));
+     return;
+   }
+   std::string session_id(dispatchable.SessionId().begin(),
+@@ -373,12 +514,15 @@ void DevToolsSession::DispatchProtocolMessage(
+   }
+   DevToolsSession* session = it->second;
+   DCHECK(!session->proxy_delegate_);
+-  session->DispatchProtocolMessageInternal(std::move(dispatchable), message);
++  session->DispatchProtocolMessageInternal(std::move(dispatchable), message, std::move(aux_capability));
+ }
+ 
+ void DevToolsSession::DispatchProtocolMessageInternal(
+     crdtp::Dispatchable dispatchable,
+-    base::span<const uint8_t> message) {
++    base::span<const uint8_t> message,
++    std::optional<std::string> aux_capability) {
++  if (!PrepareAuxDocumentCommand(dispatchable.CallId(), dispatchable.Method(),
++                                 aux_capability)) return;
+   if ((browser_only_ || runtime_resume_) &&
+       crdtp::SpanEquals(crdtp::SpanFrom(kResumeMethod),
+                         dispatchable.Method())) {
+@@ -386,8 +530,13 @@ void DevToolsSession::DispatchProtocolMessageInternal(
+       std::move(runtime_resume_).Run();
+     }
+     if (browser_only_) {
++      const char* refusal =
++          AuxDocumentResponseRefusal(dispatchable.CallId(), /*from_agent=*/false);
+       DispatchProtocolMessageToClient(
+-          crdtp::CreateResponse(dispatchable.CallId(), nullptr)->Serialize());
++          (refusal ? crdtp::CreateErrorResponse(dispatchable.CallId(),
++                         crdtp::DispatchResponse::ServerError(refusal))
++                   : crdtp::CreateResponse(dispatchable.CallId(), nullptr))
++              ->Serialize());
+       return;
+     }
+   }
+@@ -417,6 +566,11 @@ void DevToolsSession::HandleCommand(base::span<const uint8_t> message) {
+ void DevToolsSession::HandleCommandInternal(crdtp::Dispatchable dispatchable,
+                                             base::span<const uint8_t> message) {
+   DCHECK(dispatchable.ok());
++  const auto aux_guard = aux_document_calls_.find(dispatchable.CallId());
++  if (aux_guard != aux_document_calls_.end() && !aux_guard->second.current.Run()) {
++    RefuseAuxDocumentCommand(dispatchable.CallId(), aux_guard->second.serial, aux_guard->second.sent);
++    return;
++  }
+   TRACE_EVENT(
+       "devtools", "DevToolsSession::HandleCommand in Browser",
+       perfetto::Flow::ProcessScoped(dispatchable.CallId()), "method",
+@@ -489,6 +643,23 @@ content::DevToolsAgentHostClient* DevToolsSession::GetClient() {
+ 
+ void DevToolsSession::DispatchToAgent(const PendingMessage& message) {
+   DCHECK(!browser_only_);
++  const auto aux_guard = aux_document_calls_.find(message.call_id);
++  if (aux_guard != aux_document_calls_.end() &&
++      !(aux_guard->second.reload ? aux_guard->second.held
++                                 : aux_guard->second.current).Run()) {
++    // A command never reaches another document than the one it was meant for,
++    // sent first or again to a new agent after a navigation. A reload's part
++    // goes to the reloaded document's agent only while the session holds the
++    // tab: never to a security interstitial.
++    // DispatchToAgent is also called while iterating deferred/replayed messages.
++    // Refuse without mutating that iteration; the serial protects reused ids.
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
++        base::BindOnce(&DevToolsSession::RefuseAuxDocumentCommand,
++                       weak_factory_.GetWeakPtr(), message.call_id,
++                       aux_guard->second.serial, aux_guard->second.sent));
++    return;
++  }
++  if (aux_guard != aux_document_calls_.end()) aux_guard->second.sent = true;
+   // We send all messages on the IO channel for workers so that messages like
+   // Debugger.pause don't get stuck behind other blocking messages.
+   if (ShouldSendOnIO(crdtp::SpanFrom(message.method)) || use_io_session_) {
+@@ -556,12 +727,39 @@ void DevToolsSession::ClearPendingMessages(bool did_crash) {
+ void DevToolsSession::SendProtocolResponse(
+     int call_id,
+     std::unique_ptr<protocol::Serializable> message) {
++  // A pending message's answer made here (its target closed, or its agent
++  // replaced while it ran) is the agent's, not the browser's.
++  const bool from_agent = std::ranges::any_of(pending_messages_,
++      [call_id](const PendingMessage& pending) { return pending.call_id == call_id; });
++  if (const char* refusal = AuxDocumentResponseRefusal(call_id, from_agent)) {
++    message = crdtp::CreateErrorResponse(call_id,
++        crdtp::DispatchResponse::ServerError(refusal));
++  }
+   DispatchProtocolMessageToClient(message->Serialize());
+   // |this| may be deleted at this point.
+ }
+ 
++void DevToolsSession::DispatchProtocolResponseToClient(
++    int call_id, std::vector<uint8_t> message) {
++  // The embedder answered it in the browser.
++  if (const char* refusal = AuxDocumentResponseRefusal(call_id, /*from_agent=*/false)) {
++    message = crdtp::CreateErrorResponse(call_id,
++        crdtp::DispatchResponse::ServerError(refusal))->Serialize();
++  }
++  DispatchProtocolMessageToClient(std::move(message));
++  // |this| may be deleted at this point.
++}
++
++void DevToolsSession::DispatchProtocolNotificationToClient(
++    std::vector<uint8_t> message) {
++  if (!AuxMayNotify()) return;
++  DispatchProtocolMessageToClient(std::move(message));
++  // |this| may be deleted at this point.
++}
++
+ void DevToolsSession::SendProtocolNotification(
+     std::unique_ptr<protocol::Serializable> message) {
++  if (!AuxMayNotify()) return;
+   DispatchProtocolMessageToClient(message->Serialize());
+   // |this| may be deleted at this point.
+ }
+@@ -627,6 +825,11 @@ void DevToolsSession::DispatchProtocolResponse(
+     return;
+   pending_messages_.erase(it->second);
+   waiting_for_response_.erase(it);
++  if (const char* refusal = AuxDocumentResponseRefusal(call_id, /*from_agent=*/true)) {
++    DispatchProtocolMessageToClient(crdtp::CreateErrorResponse(call_id,
++        crdtp::DispatchResponse::ServerError(refusal))->Serialize());
++    return;
++  }
+   DispatchProtocolResponseOrNotification(client_, agent_host_,
+                                          std::move(message), session_id_,
+                                          /*is_notification=*/false);
+@@ -636,7 +839,10 @@ void DevToolsSession::DispatchProtocolResponse(
+ void DevToolsSession::DispatchProtocolNotification(
+     blink::mojom::DevToolsMessagePtr message,
+     blink::mojom::RendererOriginatingSessionStatePtr updates) {
++  // The session's state follows the agent whether or not the client may see
++  // the event.
+   ApplySessionStateUpdates(std::move(updates));
++  if (!AuxMayNotify()) return;
+   DispatchProtocolResponseOrNotification(client_, agent_host_,
+                                          std::move(message), session_id_,
+                                          /*is_notification=*/true);
+@@ -695,12 +901,15 @@ DevToolsSession* DevToolsSession::AttachChildSession(
+     DevToolsAgentHostImpl* agent_host,
+     DevToolsAgentHostClient* client,
+     Mode mode,
+-    base::OnceClosure resume_callback) {
++    base::OnceClosure resume_callback,
++    DevToolsSession* attached_by) {
+   DCHECK(!agent_host->SessionByClient(client));
+   DCHECK(!root_session_);
+   std::unique_ptr<DevToolsSession> session(
+       new DevToolsSession(client, session_id, this, mode));
+   session->SetRuntimeResumeCallback(std::move(resume_callback));
++  // Before it attaches, so its first events already keep the rules.
++  if (attached_by) session->aux_attached_by_ = attached_by->weak_factory_.GetWeakPtr();
+   DevToolsSession* session_ptr = session.get();
+   // If attach did not succeed, |session| is already destroyed.
+   if (!agent_host->AttachInternal(std::move(session)))

@@ -1,0 +1,39 @@
+diff --git a/components/services/storage/dom_storage/sqlite/local_storage_sqlite.cc b/components/services/storage/dom_storage/sqlite/local_storage_sqlite.cc
+index e43d1adf2ac7019f812a5b61cb3121bbf320b692..18da4d535743026536942270afe85735bde2701d 100644
+--- a/components/services/storage/dom_storage/sqlite/local_storage_sqlite.cc
++++ b/components/services/storage/dom_storage/sqlite/local_storage_sqlite.cc
+@@ -301,8 +301,10 @@ DbStatus LocalStorageSqlite::DeleteStorageKeysFromSession(
+   sql::Transaction transaction(database_.get());
+   RETURN_STATUS_ON_ERROR(transaction.Begin());
+ 
+-  DB_RETURN_IF_ERROR(DeleteMapMetadata(metadata_to_delete));
+-
++  // Keep metadata until its actual allocated map ID has been looked up.
++  // There is no foreign-key cascade from maps to map_entries; deleting the
++  // metadata first would make FindMapId report absence and orphan raw rows.
++  // Both deletions remain in this transaction, so either failure rolls back.
+   // Delete the key/value pairs in `maps_to_delete`.
+   for (const MapLocator& map : maps_to_delete) {
+     // A valid `map` must be in `metadata_to_delete`.
+@@ -316,6 +318,7 @@ DbStatus LocalStorageSqlite::DeleteStorageKeysFromSession(
+     }
+   }
+ 
++  DB_RETURN_IF_ERROR(DeleteMapMetadata(metadata_to_delete));
+   RETURN_STATUS_ON_ERROR(transaction.Commit());
+   return DbStatus::OK();
+ }
+@@ -332,6 +335,13 @@ DbStatus LocalStorageSqlite::PurgeOrigins(std::set<url::Origin> origins) {
+   return ::storage::PurgeOrigins(*this, std::move(origins));
+ }
+ 
++DbStatus LocalStorageSqlite::SyncForAuxMigration() {
++  if (!database_ || should_fail_commits_for_testing_) {
++    return DbStatus::IOError("Aux sync requires an available SQLite backend");
++  }
++  return sqlite::SyncDatabaseForAuxMigration(*database_);
++}
++
+ DbStatus LocalStorageSqlite::CleanUpStaleData() {
+   RETURN_STATUS_ON_ERROR(database_->CheckpointDatabase(/*truncate=*/true));
+   return DbStatus::OK();

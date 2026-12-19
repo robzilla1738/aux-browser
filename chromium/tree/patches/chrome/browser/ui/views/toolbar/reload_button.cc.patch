@@ -1,0 +1,35 @@
+diff --git a/chrome/browser/ui/views/toolbar/reload_button.cc b/chrome/browser/ui/views/toolbar/reload_button.cc
+index c7476a8018584177864765ae1bd329d0541cc5ef..6da2d2a49db1872f58911f1b096dfe86bb48fec4 100644
+--- a/chrome/browser/ui/views/toolbar/reload_button.cc
++++ b/chrome/browser/ui/views/toolbar/reload_button.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <stddef.h>
+ 
++#include "base/check.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+@@ -95,6 +96,22 @@ ReloadButton::ReloadButton(Profile* profile,
+ 
+ ReloadButton::~ReloadButton() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool ReloadButton::CanRebindForAuxProfileSwitch() const {
++  return !IsMenuShowing();
++}
++
++void ReloadButton::RebindForAuxProfileSwitch(Profile* target_profile) {
++  CHECK(CanRebindForAuxProfileSwitch());
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  // The recorder caches a Profile-keyed service and the last source input.
++  // Retire that pair rather than attributing an old input to the new profile.
++  // Construction binds the real target service; no input or metric is emitted.
++  metrics_recorder_ = std::make_unique<WaapUIMetricsRecorder>(target_profile);
++}
++#endif
++
+ bool ReloadButton::GetDoubleClickTimerIsRunning() const {
+   return double_click_timer_.IsRunning();
+ }

@@ -1,0 +1,55 @@
+diff --git a/chrome/browser/resources/omnibox_popup/aim/aim_app.ts b/chrome/browser/resources/omnibox_popup/aim/aim_app.ts
+index 5293e3677628f252b265d0224f0840d25ab86b85..5ff63c4b53f111671809e0318cbd7aa47de504bf 100644
+--- a/chrome/browser/resources/omnibox_popup/aim/aim_app.ts
++++ b/chrome/browser/resources/omnibox_popup/aim/aim_app.ts
+@@ -88,6 +88,8 @@ export class OmniboxAimAppElement extends CrLitElement {
+       router.addContext.addListener(this.addContext_.bind(this)),
+       router.focusInput.addListener(() => this.$.composebox.focusInput()),
+       router.clearPopup.addListener(this.clearPopup_.bind(this)),
++      router.getAuxRetirementState.addListener(
++          this.getAuxRetirementState_.bind(this)),
+       router.setPreserveContextOnClose.addListener(
+           this.setPreserveContextOnClose_.bind(this)),
+       router.onContextMenuClosed.addListener(
+@@ -110,7 +112,23 @@ export class OmniboxAimAppElement extends CrLitElement {
+   // callback router in connectedCallback(). They drive the composebox through
+   // its public API.
+ 
++  private auxLifecycleGeneration_: number = 0;
++  private auxClosed_: boolean = false;
++
++  private async getAuxRetirementState_(): Promise<{settled: boolean}> {
++    const generation = this.auxLifecycleGeneration_;
++    if (!this.auxClosed_ || this.preserveContextOnClose_) {
++      return {settled: false};
++    }
++    const settled = await this.$.composebox.canRetireForAuxProfileSwitch();
++    return {settled: settled && this.auxClosed_ &&
++        generation === this.auxLifecycleGeneration_ &&
++        !this.preserveContextOnClose_};
++  }
++
+   private onPopupShown_(context: SearchContext) {
++    ++this.auxLifecycleGeneration_;
++    this.auxClosed_ = false;
+     this.querySubmitted_ = false;
+     const composebox = this.$.composebox;
+     if (!this.preserveContextOnClose_) {
+@@ -126,6 +144,8 @@ export class OmniboxAimAppElement extends CrLitElement {
+   }
+ 
+   private addContext_(context: SearchContext) {
++    ++this.auxLifecycleGeneration_;
++    this.auxClosed_ = false;
+     this.$.composebox.addSearchContext(context);
+     this.$.composebox.focusInput();
+     // Reset `preserveContextOnClose_` so subsequent popup closes correctly
+@@ -136,6 +156,8 @@ export class OmniboxAimAppElement extends CrLitElement {
+ 
+   private async clearPopup_():
+       Promise<{input: string, querySubmitted: boolean}> {
++    ++this.auxLifecycleGeneration_;
++    this.auxClosed_ = true;
+     const composebox = this.$.composebox;
+     const input = composebox.input;
+     const querySubmitted = this.querySubmitted_;

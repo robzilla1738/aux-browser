@@ -1,0 +1,113 @@
+diff --git a/third_party/blink/renderer/core/paint/box_painter_base.cc b/third_party/blink/renderer/core/paint/box_painter_base.cc
+index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b80f7c9a46 100644
+--- a/third_party/blink/renderer/core/paint/box_painter_base.cc
++++ b/third_party/blink/renderer/core/paint/box_painter_base.cc
+@@ -632,7 +632,8 @@ BoxPainterBase::FillLayerInfo::FillLayerInfo(
+                      layer.Clip() == EFillBox::kBorder),
+       is_clipped_with_local_scrolling(is_scroll_container &&
+                                       layer.Attachment() ==
+-                                          EFillAttachment::kLocal) {
++                                          EFillAttachment::kLocal),
++      is_mask(layer.GetType() == EFillLayerType::kMask) {
+   // When printing backgrounds is disabled or using economy mode,
+   // change existing background colors and images to a solid white background.
+   // If there's no bg color or image, leave it untouched to avoid affecting
+@@ -804,6 +805,11 @@ PhysicalRect GetSubsetDestRectForImage(const BackgroundImageGeometry& geometry,
+ // The tile_size is the total image size. The mapping from this size
+ //   to the unsnapped_dest_rect size defines the scaling of the image for
+ //   sprite computation.
++bool IsDarkeningBlendMode(BlendMode mode) {
++  return mode == BlendMode::kMultiply || mode == BlendMode::kDarken ||
++         mode == BlendMode::kColorBurn;
++}
++
+ void DrawTiledBackground(
+     LocalFrame* frame,
+     GraphicsContext& context,
+@@ -813,7 +819,8 @@ void DrawTiledBackground(
+     SkBlendMode op,
+     RespectImageOrientationEnum respect_orientation,
+     ReportPaintTiming report_paint_timing,
+-    const ImageNodeAnimationInfo* image_node_animation_info) {
++    const ImageNodeAnimationInfo* image_node_animation_info,
++    bool is_mask) {
+   DCHECK(!geometry.TileSize().IsEmpty());
+ 
+   const PhysicalRect& snapped_dest = geometry.SnappedDestRect();
+@@ -827,8 +834,10 @@ void DrawTiledBackground(
+                                           geometry.UnsnappedDestRect().size);
+   if (std::optional<gfx::RectF> single_tile_src = OptimizeToSingleTileDraw(
+           geometry, dest_rect_for_subset, image, respect_orientation)) {
+-    auto image_auto_dark_mode = ImageClassifierHelper::GetImageAutoDarkMode(
+-        *frame, style, dest_rect, *single_tile_src);
++    auto image_auto_dark_mode =
++        is_mask ? ImageAutoDarkMode::Disabled()
++                : ImageClassifierHelper::GetImageAutoDarkMode(
++                      *frame, style, dest_rect, *single_tile_src);
+     context.DrawImage(image, Image::kSyncDecode, image_auto_dark_mode,
+                       report_paint_timing, dest_rect, &*single_tile_src, op,
+                       respect_orientation, Image::kClampImageToSourceRect,
+@@ -872,8 +881,10 @@ void DrawTiledBackground(
+   tiling_info.scale = {ref_tile_width / tiling_info.image_rect.width(),
+                        ref_tile_height / tiling_info.image_rect.height()};
+ 
+-  auto image_auto_dark_mode = ImageClassifierHelper::GetImageAutoDarkMode(
+-      *frame, style, dest_rect, tiling_info.image_rect);
++  auto image_auto_dark_mode =
++      is_mask ? ImageAutoDarkMode::Disabled()
++              : ImageClassifierHelper::GetImageAutoDarkMode(
++                    *frame, style, dest_rect, tiling_info.image_rect);
+   // This call takes the unscaled image, applies the given scale, and paints
+   // it into the snapped_dest_rect using phase from one_tile_rect and the
+   // given repeat spacing. Note the phase is already scaled.
+@@ -1112,8 +1123,11 @@ inline bool PaintFastBottomLayer(const Document& document,
+       inspector_paint_image_event::Data, node, *info.image,
+       gfx::RectF(image->Rect()), gfx::RectF(image_border.Rect()));
+ 
+-  auto image_auto_dark_mode = ImageClassifierHelper::GetImageAutoDarkMode(
+-      *document.GetFrame(), style, image_border.Rect(), src_rect);
++  auto image_auto_dark_mode =
++      info.is_mask ? ImageAutoDarkMode::Disabled()
++                   : ImageClassifierHelper::GetImageAutoDarkMode(
++                         *document.GetFrame(), style, image_border.Rect(),
++                         src_rect);
+ 
+   Image::ImageClampingMode clamping_mode =
+       Image::ImageClampingMode::kClampImageToSourceRect;
+@@ -1277,7 +1291,7 @@ void PaintFillLayerBackground(const Document& document,
+                         ComputeReportPaintTiming(
+                             paint_timing_layout_object, *image, *info.image,
+                             context, gfx::RectF(geometry.SnappedDestRect())),
+-                        &image_animation);
++                        &image_animation, info.is_mask);
+   }
+ }
+ 
+@@ -1357,6 +1371,12 @@ void BoxPainterBase::PaintFillLayer(
+   }
+ 
+   GraphicsContext& context = paint_info.context;
++  // CSS mask-image layers encode alpha/luminance visibility rather than visible
++  // colors; pause auto dark mode so mask gradients/shapes are never darkened.
++  std::optional<GraphicsContext::ScopedAutoDarkModeState> pause_dark_mode;
++  if (bg_layer.GetType() == EFillLayerType::kMask) {
++    pause_dark_mode.emplace(context, /*paused=*/true);
++  }
+   GraphicsContextStateSaver clip_with_scrolling_state_saver(
+       context, fill_layer_info.is_clipped_with_local_scrolling);
+   auto scrolled_paint_rect = rect;
+@@ -1378,8 +1398,12 @@ void BoxPainterBase::PaintFillLayer(
+     // Prepare compositing state first so that it's ready in case the layer
+     // references an SVG <mask> element.
+     if (ShouldApplyBlendOperation(fill_layer_info, bg_layer)) {
+-      composite_op =
+-          ToSkBlendMode(bg_layer.Composite(), bg_layer.GetBlendMode());
++      BlendMode blend_mode = bg_layer.GetBlendMode();
++      if (bg_layer.GetType() == EFillLayerType::kBackground &&
++          style_.ForceDark() && IsDarkeningBlendMode(blend_mode)) {
++        blend_mode = BlendMode::kNormal;
++      }
++      composite_op = ToSkBlendMode(bg_layer.Composite(), blend_mode);
+     }
+ 
+     if (NeedsMaskLuminanceLayer(bg_layer)) {

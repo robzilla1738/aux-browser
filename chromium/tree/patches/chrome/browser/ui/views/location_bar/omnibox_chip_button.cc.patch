@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/ui/views/location_bar/omnibox_chip_button.cc b/chrome/browser/ui/views/location_bar/omnibox_chip_button.cc
+index 474c50cfa460766fc9933a376b7d4f7849d51ea2..13358d2276602aed6e585889fffae2346bb7888f 100644
+--- a/chrome/browser/ui/views/location_bar/omnibox_chip_button.cc
++++ b/chrome/browser/ui/views/location_bar/omnibox_chip_button.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/numerics/safe_conversions.h"
+ #include "base/time/time.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_util.h"
+@@ -45,7 +46,12 @@ OmniboxChipButton::OmniboxChipButton(PressedCallback callback)
+                    std::u16string(),
+                    views::style::CONTEXT_BUTTON_MD) {
+   SetProperty(views::kElementIdentifierKey, kChipElementId);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  views::InstallRoundRectHighlightPathGenerator(
++      this, gfx::Insets(), GetLayoutConstant(LayoutConstant::kLocationBarChildCornerRadius));
++#else
+   views::InstallPillHighlightPathGenerator(this);
++#endif
+   SetHorizontalAlignment(gfx::ALIGN_LEFT);
+   SetElideBehavior(gfx::ElideBehavior::FADE_TAIL);
+   SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+@@ -104,6 +110,11 @@ gfx::Size OmniboxChipButton::CalculatePreferredSize(
+ 
+ void OmniboxChipButton::OnThemeChanged() {
+   MdTextButton::OnThemeChanged();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  const int radius = GetLayoutConstant(LayoutConstant::kLocationBarChildCornerRadius);
++  SetCornerRadius(radius);
++  views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), radius);
++#endif
+   UpdateIconAndColors();
+ }
+ 

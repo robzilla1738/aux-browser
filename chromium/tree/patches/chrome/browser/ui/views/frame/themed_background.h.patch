@@ -1,0 +1,90 @@
+diff --git a/chrome/browser/ui/views/frame/themed_background.h b/chrome/browser/ui/views/frame/themed_background.h
+index 66b5ec2944471b2cd6058f2b0e02099ac29c83d4..593051d30b987143bff44dbf9a26d8b8ad8eb3d9 100644
+--- a/chrome/browser/ui/views/frame/themed_background.h
++++ b/chrome/browser/ui/views/frame/themed_background.h
+@@ -6,13 +6,26 @@
+ #define CHROME_BROWSER_UI_VIEWS_FRAME_THEMED_BACKGROUND_H_
+ 
+ #include <optional>
++#include <string_view>
++#include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "third_party/skia/include/core/SkColor.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
+ #include "ui/views/background.h"
+ 
+ class BrowserView;
++class Profile;
++class SkRRect;
++namespace gfx {
++class Rect;
++class RectF;
++}
++namespace views {
++class Widget;
++}
+ 
+ // Background which renders the appropriate toolbar/bookmarks/etc. background
+ // on a view which must be a descendant of the browser view in the hierarchy. If
+@@ -20,6 +33,58 @@ class BrowserView;
+ class ThemedBackground : public views::Background {
+  public:
+   enum ThemeChoice { kToolbarTheme, kFrameTheme };
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The toolbar rounds only corners that meet the window edge. Both sides
++  // of its boundary with the tab strip paint from this same shape.
++  static SkRRect AuxToolbarShape(const BrowserView* browser_view,
++                                 const views::View* target,
++                                 const gfx::Rect& toolbar_bounds);
++  // Aux's one window surface, shared by the sidebar, the gutter around the
++  // page cards and the Agent card's surround: the Space's theme and backdrop
++  // when it has one, else nothing, so the window material shows everywhere.
++  static void PaintAuxWindowSurface(gfx::Canvas* canvas, const views::View* view,
++                                    const BrowserView* browser_view);
++  // Paint the target Space's surface with the same window coordinates and
++  // grain as the live sidebar. Use the current mode until the ink changes.
++  static void PaintAuxSpacePreview(gfx::Canvas* canvas, const views::View* view,
++                                   const BrowserView* browser_view, Profile* profile,
++                                   std::string_view space_id, SkAlpha opacity);
++  // Repaints the window surface everywhere it's drawn after its shade changes
++  // without a theme change (a Space swipe's transition shade). Views with
++  // their own layers keep their last paint otherwise: the root view's repaint
++  // doesn't reach them.
++  static void RepaintAuxWindowSurface(views::Widget& widget);
++  // The backdrop is laid out over the whole window, so a view's paint of it
++  // holds only while the view keeps its place in the window and the window its
++  // size. A view that only moves (a sidebar sliding in or out, an ancestor's
++  // move, the full-screen bar's reveal) isn't repainted by Views, and kept the
++  // light of its last paint, cut off in a hard line where its edge was then.
++  // This repaints every view, in the window and its full-screen overlays,
++  // whose backdrop was painted for a place it is no longer in. BrowserView
++  // calls it after each layout.
++  static void RepaintMovedAuxBackdrops(BrowserView& browser_view);
++  // An Aura theme's light over its ground (aux_theme_presets.h): `shades` are
++  // the ground, then the halo and core, already held to their text. `surface`
++  // is the whole lit area in the canvas's coordinates (the window, or a theme
++  // tile), so every view painting a part of it lines up. In a window the
++  // light rises from the lower leading corner (the trailing one when
++  // `mirrored`) and leaves the sidebar's top rows on the ground; a tile is the
++  // light itself, filling it from low on its leading side.
++  // `aura` shapes the window's light; a tile keeps its own shape and takes
++  // only the strength, corner and rim.
++  enum class AuraLayout { kWindow, kTile };
++  static void PaintAura(gfx::Canvas* canvas, const gfx::RectF& surface,
++                        const std::vector<SkColor>& shades, const aux_theme::Aura& aura,
++                        bool dark, bool mirrored, AuraLayout layout = AuraLayout::kWindow);
++  // Whether the Space's theme has a backdrop to show (an Aura light or grain)
++  // in `view`'s window and mode.
++  static bool HasAuxBackdrop(const views::View* view, const BrowserView* browser_view);
++  // The window surface with tabs across the top in a window that isn't
++  // see-through: the shade with the Space's backdrop, laid out over the whole
++  // window, behind the strip, the toolbar and the pages alike.
++  static void PaintAuxPageCard(gfx::Canvas* canvas, const views::View* view,
++                               const BrowserView* browser_view);
++#endif
+   // Construct a themed background for the specified browser.
+   explicit ThemedBackground(BrowserView* browser_view,
+                             ThemeChoice theme_choice = kToolbarTheme);

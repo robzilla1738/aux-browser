@@ -1,0 +1,125 @@
+diff --git a/ui/views/controls/scroll_view.cc b/ui/views/controls/scroll_view.cc
+index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..2ee3f8c6f5cd74f4f454931af1715f580dd6edf2 100644
+--- a/ui/views/controls/scroll_view.cc
++++ b/ui/views/controls/scroll_view.cc
+@@ -38,6 +38,7 @@
+ #include "ui/views/property_effects.h"
+ #include "ui/views/style/platform_style.h"
+ #include "ui/views/view.h"
++#include "ui/views/view_tracker.h"
+ #include "ui/views/view_utils.h"
+ #include "ui/views/widget/widget.h"
+ 
+@@ -817,7 +818,23 @@ void ScrollView::Layout(PassKey) {
+ 
+   gfx::Rect available_rect = GetContentsBounds();
+   views::SizeBounds available_size(available_rect.size());
+-  if (is_bounded() && contents_) {
++  std::optional<gfx::Size> initial_preferred_size;
++  if (contents_ && !available_rect.IsEmpty() && use_contents_preferred_size_ &&
++      use_initial_preferred_size_for_layout_ && ScrollsWithLayers()) {
++    ViewTracker owner_tracker(this);
++    ViewTracker contents_tracker(contents_);
++    const gfx::Size preferred_size =
++        contents_->GetPreferredSize(available_size);
++    // Measuring the contents can delete this view.
++    if (!owner_tracker.view()) {
++      return;
++    }
++    if (contents_ && contents_tracker.view() == contents_ &&
++        !preferred_size.IsEmpty()) {
++      initial_preferred_size = preferred_size;
++    }
++  }
++  if (is_bounded() && contents_ && !initial_preferred_size) {
+     int content_width = available_rect.width();
+     int content_height = contents_->GetHeightForWidth(content_width);
+     if (content_height > available_rect.height()) {
+@@ -878,14 +895,16 @@ void ScrollView::Layout(PassKey) {
+   viewport_bounds.set_width(viewport_bounds.width() - vert_sb_layout_width);
+   viewport_bounds.set_height(viewport_bounds.height() - horiz_sb_layout_height);
+ 
+-  // Update the bounds right now so the inner views can fit in it.
+-  contents_viewport_->SetBoundsRect(viewport_bounds);
++  if (!initial_preferred_size) {
++    // Update the bounds right now so the inner views can fit in it.
++    contents_viewport_->SetBoundsRect(viewport_bounds);
+ 
+-  // Give |contents_| a chance to update its bounds if it depends on the
+-  // viewport.
+-  if (contents_) {
+-    contents_->DeprecatedLayoutImmediately(
+-        DeprecatedLayoutImmediatelyPassKey());
++    // Give |contents_| a chance to update its bounds if it depends on the
++    // viewport.
++    if (contents_) {
++      contents_->DeprecatedLayoutImmediately(
++          DeprecatedLayoutImmediatelyPassKey());
++    }
+   }
+ 
+   bool should_layout_contents = false;
+@@ -893,8 +912,10 @@ void ScrollView::Layout(PassKey) {
+   bool vert_sb_required = false;
+   if (contents_) {
+     gfx::Size content_size = contents_->size();
+-    if (use_contents_preferred_size_ &&
+-        !contents_->GetPreferredSize(available_size).IsEmpty()) {
++    if (initial_preferred_size) {
++      content_size = *initial_preferred_size;
++    } else if (use_contents_preferred_size_ &&
++               !contents_->GetPreferredSize(available_size).IsEmpty()) {
+       content_size = contents_->GetPreferredSize(available_size);
+     }
+     ComputeScrollBarsVisibility(viewport_size, content_size, &horiz_sb_required,
+@@ -954,7 +975,7 @@ void ScrollView::Layout(PassKey) {
+ 
+   // Update to the real client size with the visible scrollbars.
+   contents_viewport_->SetBoundsRect(viewport_bounds);
+-  if (should_layout_contents && contents_) {
++  if (should_layout_contents && contents_ && !initial_preferred_size) {
+     contents_->DeprecatedLayoutImmediately(
+         DeprecatedLayoutImmediatelyPassKey());
+   }
+@@ -964,8 +985,10 @@ void ScrollView::Layout(PassKey) {
+   // events will correctly hit it, and overscroll looks correct.
+   if (contents_ && ScrollsWithLayers()) {
+     gfx::Size container_size = contents_ ? contents_->size() : gfx::Size();
+-    if (contents_ && use_contents_preferred_size_ &&
+-        !contents_->GetPreferredSize(available_size).IsEmpty()) {
++    if (initial_preferred_size) {
++      container_size = *initial_preferred_size;
++    } else if (contents_ && use_contents_preferred_size_ &&
++               !contents_->GetPreferredSize(available_size).IsEmpty()) {
+       container_size = contents_->GetPreferredSize(available_size);
+     }
+     container_size.SetToMax(viewport_bounds.size());
+@@ -1085,8 +1108,10 @@ void ScrollView::OnScrollEvent(ui::ScrollEvent* event) {
+ 
+   ui::ScrollInputHandler* compositor_scroller =
+       GetWidget()->GetCompositor()->scroll_input_handler();
+-  if (compositor_scroller && scroll_synchronizer_count_ == 0) {
+-    CHECK(scroll_with_layers_enabled_, base::NotFatalUntil::M163);
++  // Without layers there is no contents layer for the compositor to scroll,
++  // so the event falls through as a mouse wheel.
++  if (compositor_scroller && ScrollsWithLayers() &&
++      scroll_synchronizer_count_ == 0) {
+     if (compositor_scroller->OnScrollEvent(e, contents_->layer())) {
+       e.SetHandled();
+       e.StopPropagation();
+@@ -1631,6 +1656,15 @@ void ScrollView::SetUseContentsPreferredSize(bool use_contents_preferred_size) {
+   OnPropertyChanged(&use_contents_preferred_size_, PropertyEffects::kLayout);
+ }
+ 
++void ScrollView::SetUseInitialPreferredSizeForLayout(bool enabled) {
++  if (use_initial_preferred_size_for_layout_ == enabled) {
++    return;
++  }
++  use_initial_preferred_size_for_layout_ = enabled;
++  OnPropertyChanged(&use_initial_preferred_size_for_layout_,
++                    PropertyEffects::kLayout);
++}
++
+ BEGIN_METADATA(ScrollView)
+ ADD_READONLY_PROPERTY_METADATA(int, MinHeight)
+ ADD_READONLY_PROPERTY_METADATA(int, MaxHeight)

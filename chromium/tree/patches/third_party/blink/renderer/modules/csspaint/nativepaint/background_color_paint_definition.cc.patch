@@ -1,0 +1,42 @@
+diff --git a/third_party/blink/renderer/modules/csspaint/nativepaint/background_color_paint_definition.cc b/third_party/blink/renderer/modules/csspaint/nativepaint/background_color_paint_definition.cc
+index 5753e213d70f72329d349385fdafad316336bdc2..d5dfc9d9271543af523dfc471994bf346d18cbe9 100644
+--- a/third_party/blink/renderer/modules/csspaint/nativepaint/background_color_paint_definition.cc
++++ b/third_party/blink/renderer/modules/csspaint/nativepaint/background_color_paint_definition.cc
+@@ -73,10 +73,12 @@ class BackgroundColorPaintWorkletInput : public PaintWorkletInput {
+       int worklet_id,
+       scoped_refptr<CompositorAnimationColorCurve> color_curve,
+       Color main_thread_value,
+-      cc::PaintWorkletInput::PropertyKeys property_keys)
++      cc::PaintWorkletInput::PropertyKeys property_keys,
++      std::optional<uint64_t> animation_id = std::nullopt)
+       : PaintWorkletInput(container_size, worklet_id, std::move(property_keys)),
+         color_curve_(std::move(color_curve)),
+-        main_thread_value_(main_thread_value) {}
++        main_thread_value_(main_thread_value),
++        animation_id_(animation_id) {}
+ 
+   ~BackgroundColorPaintWorkletInput() override = default;
+ 
+@@ -91,9 +93,12 @@ class BackgroundColorPaintWorkletInput : public PaintWorkletInput {
+     return PaintWorkletInputType::kBackgroundColor;
+   }
+ 
++  std::optional<uint64_t> AnimationId() const override { return animation_id_; }
++
+  private:
+   scoped_refptr<CompositorAnimationColorCurve> color_curve_;
+   Color main_thread_value_;
++  std::optional<uint64_t> animation_id_;
+ };
+ 
+ }  // namespace
+@@ -250,7 +255,8 @@ scoped_refptr<Image> BackgroundColorPaintDefinition::Paint(
+   scoped_refptr<BackgroundColorPaintWorkletInput> input =
+       base::MakeRefCounted<BackgroundColorPaintWorkletInput>(
+           container_size, worklet_id_, std::move(color_curve),
+-          main_thread_value, std::move(input_property_keys));
++          main_thread_value, std::move(input_property_keys),
++          static_cast<uint64_t>(compositable_animation->SequenceNumber()));
+   return PaintWorkletDeferredImage::Create(std::move(input), container_size);
+ }
+ 

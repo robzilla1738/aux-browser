@@ -1,0 +1,94 @@
+diff --git a/chrome/browser/ui/webui_browser/webui_browser_window_mac.mm b/chrome/browser/ui/webui_browser/webui_browser_window_mac.mm
+index 8fc290cedc183e202a195bb3e875dff1de60dda7..2bac6974df0390980252e33237933d61b70ac84e 100644
+--- a/chrome/browser/ui/webui_browser/webui_browser_window_mac.mm
++++ b/chrome/browser/ui/webui_browser/webui_browser_window_mac.mm
+@@ -5,17 +5,37 @@
+ #include "chrome/browser/ui/webui_browser/webui_browser_window.h"
+ 
+ #import <AppKit/AppKit.h>
++#import <objc/runtime.h>
++
++#include <utility>
++#include <cmath>
++#include <limits>
+ 
+ #include "build/build_config.h"
++#include "base/process/process_handle.h"
++#include "base/time/time.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/apps/app_shim/app_shim_host_mac.h"
+ #include "chrome/browser/apps/app_shim/app_shim_manager_mac.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/browser_command_controller.h"
+ #include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/frame/aux_tab_switcher.h"
++#include "content/public/browser/render_widget_host.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_widget_host_view.h"
++#include "content/public/browser/web_ui.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #import "chrome/browser/ui/cocoa/browser_window_command_handler.h"
+ #import "chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.h"
+ #include "components/input/native_web_keyboard_event.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "chrome/browser/ui/webui_browser/webui_browser_ui.h"
++#include "ui/events/keycodes/keyboard_code_conversion_mac.h"
++#include "ui/content_accelerators/accelerator_util.h"
++#include "ui/views/focus/focus_manager.h"
+ #import "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
+ #include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+@@ -26,8 +46,10 @@
+ #error "This file is macOS-only and should not be included on other platforms."
+ #endif
+ 
++
+ namespace {
+ 
++
+ AppShimHost* GetHostForBrowser(BrowserWindowInterface* browser) {
+   auto* const shim_manager = apps::AppShimManager::Get();
+   CHECK(browser);
+@@ -56,6 +78,7 @@ bool ShouldHandleKeyboardEvent(const input::NativeWebKeyboardEvent& event) {
+ 
+ }  // namespace
+ 
++
+ bool WebUIBrowserWindow::HandleKeyboardEvent(
+     const input::NativeWebKeyboardEvent& event) {
+   if (!ShouldHandleKeyboardEvent(event)) {
+@@ -100,6 +123,7 @@ class WebUIBrowserNativeWidgetMac : public views::NativeWidgetMac {
+       bridge->SetCommandDispatcher(
+           [[ChromeCommandDispatcherDelegate alloc] init],
+           [[BrowserWindowCommandHandler alloc] init]);
++
+     } else {
+       if (auto* host = GetHostForBrowser(browser_)) {
+         host->GetAppShim()->CreateCommandDispatcherForWidget(
+@@ -108,6 +132,14 @@ class WebUIBrowserNativeWidgetMac : public views::NativeWidgetMac {
+     }
+   }
+ 
++  void OnWidgetInitDone() override {
++    NativeWidgetMac::OnWidgetInitDone();
++    // The bridge creates its real content view after OnWindowInitialized.
++    // Install the material only once that view and its compositor exist.
++    if ([[maybe_unused]] auto* bridge = GetInProcessNSWindowBridge()) {
++    }
++  }
++
+   bool WillExecuteCommand(
+       int32_t command,
+       ui::mojom::WindowOpenDisposition window_open_disposition,
+@@ -187,3 +219,9 @@ class WebUIBrowserNativeWidgetMac : public views::NativeWidgetMac {
+ views::NativeWidget* WebUIBrowserWindow::CreateNativeWidget() {
+   return new WebUIBrowserNativeWidgetMac(browser_.get(), widget_.get());
+ }
++
++bool WebUIBrowserWindow::IsOnCurrentWorkspace() const {
++  NSWindow* window = GetNativeWindow().GetNativeNSWindow();
++  return window && window.isOnActiveSpace;
++}
++

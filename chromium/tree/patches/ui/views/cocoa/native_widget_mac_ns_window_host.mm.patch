@@ -1,0 +1,84 @@
+diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
+index 6df3f0626c4660e284bd17d8ccbf99a7ec8d4735..a56291de1c43c3f60a48f12a46d135ff7c78cbfd 100644
+--- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
++++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
+@@ -258,6 +258,19 @@ class BridgedNativeWidgetHostDummy
+     bool was_handled = false;
+     std::move(callback).Run(was_handled);
+   }
++  void GetAuxMenuKeyEquivalent(
++      int32_t command,
++      remote_cocoa::mojom::AuxMenuKeyEquivalentPtr built_in,
++      GetAuxMenuKeyEquivalentCallback callback) override {
++    std::move(callback).Run(nullptr);
++  }
++  void ResolveAuxKeyboardShortcut(
++      const ui::Accelerator& accelerator,
++      int32_t built_in_command,
++      ResolveAuxKeyboardShortcutCallback callback) override {
++    std::move(callback).Run(
++        remote_cocoa::mojom::AuxKeyboardShortcutResolution::New());
++  }
+ };
+ 
+ std::map<uint64_t, NativeWidgetMacNSWindowHost*>& GetIdToWidgetHostImplMap() {
+@@ -1697,6 +1710,7 @@ void NativeWidgetMacNSWindowHost::OnWindowFullscreenTransitionStart(
+ void NativeWidgetMacNSWindowHost::OnWindowFullscreenTransitionComplete(
+     bool actual_fullscreen_state) {
+   in_fullscreen_transition_ = false;
++  reported_fullscreen_state_ = actual_fullscreen_state;
+ 
+   // `target_fullscreen_state_` might be different from
+   // `actual_fullscreen_state` if the window failed to enter or exit fullscreen.
+@@ -2035,6 +2049,26 @@ bool NativeWidgetMacNSWindowHost::HandleAccelerator(
+   return true;
+ }
+ 
++bool NativeWidgetMacNSWindowHost::GetAuxMenuKeyEquivalent(
++    int32_t command,
++    remote_cocoa::mojom::AuxMenuKeyEquivalentPtr built_in,
++    remote_cocoa::mojom::AuxMenuKeyEquivalentPtr* out_key_equivalent) {
++  if (native_widget_mac_->GetAuxMenuKeyEquivalent(command, built_in.get())) {
++    *out_key_equivalent = std::move(built_in);
++  }
++  return true;
++}
++
++bool NativeWidgetMacNSWindowHost::ResolveAuxKeyboardShortcut(
++    const ui::Accelerator& accelerator,
++    int32_t built_in_command,
++    remote_cocoa::mojom::AuxKeyboardShortcutResolutionPtr* out_resolution) {
++  *out_resolution = remote_cocoa::mojom::AuxKeyboardShortcutResolution::New();
++  native_widget_mac_->ResolveAuxKeyboardShortcut(accelerator, built_in_command,
++                                                 out_resolution->get());
++  return true;
++}
++
+ ////////////////////////////////////////////////////////////////////////////////
+ // NativeWidgetMacNSWindowHost,
+ // remote_cocoa::mojom::NativeWidgetNSWindowHost synchronous callbacks:
+@@ -2218,6 +2252,24 @@ void NativeWidgetMacNSWindowHost::HandleAccelerator(
+   std::move(callback).Run(was_handled);
+ }
+ 
++void NativeWidgetMacNSWindowHost::GetAuxMenuKeyEquivalent(
++    int32_t command,
++    remote_cocoa::mojom::AuxMenuKeyEquivalentPtr built_in,
++    GetAuxMenuKeyEquivalentCallback callback) {
++  remote_cocoa::mojom::AuxMenuKeyEquivalentPtr key_equivalent;
++  GetAuxMenuKeyEquivalent(command, std::move(built_in), &key_equivalent);
++  std::move(callback).Run(std::move(key_equivalent));
++}
++
++void NativeWidgetMacNSWindowHost::ResolveAuxKeyboardShortcut(
++    const ui::Accelerator& accelerator,
++    int32_t built_in_command,
++    ResolveAuxKeyboardShortcutCallback callback) {
++  remote_cocoa::mojom::AuxKeyboardShortcutResolutionPtr resolution;
++  ResolveAuxKeyboardShortcut(accelerator, built_in_command, &resolution);
++  std::move(callback).Run(std::move(resolution));
++}
++
+ ////////////////////////////////////////////////////////////////////////////////
+ // NativeWidgetMacNSWindowHost, DialogObserver:
+ 

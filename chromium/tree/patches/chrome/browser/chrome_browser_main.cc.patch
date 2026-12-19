@@ -1,0 +1,299 @@
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+index 41b28743dfe526afd45efe1dda643e3750b28a11..23c115107eecd35aebb2f77189b28eaa28bc9a3e 100644
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -43,6 +43,7 @@
+ #include "chrome/browser/first_run/first_run_features.h"
+ #include "chrome/browser/gpu/chrome_browser_main_extra_parts_gpu.h"
+ #include "chrome/browser/language/url_language_histogram_factory.h"
++#include "chrome/browser/lifetime/application_lifetime.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/media/router/chrome_media_router_factory.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+@@ -54,11 +55,32 @@
+ #include "chrome/browser/metrics/expired_histograms_array.h"
+ #include "chrome/browser/metrics/shutdown_watcher_helper.h"
+ #include "chrome/browser/net/system_network_context_manager.h"
++#include "chrome/browser/aux/actor/aux_actor_bridge.h"  // nogncheck: in //chrome/browser/ui:aux_browser_ui, linked by //chrome/browser
++#include "chrome/browser/aux/aux_startup_marks.h"
++#include "chrome/browser/aux/browser_platform.h"
++#include "chrome/browser/aux/ordinary_startup_build.h"
++#if defined(AUX_BROWSER_ONLY_NATIVE_STARTUP) && AUX_BROWSER_ONLY_NATIVE_STARTUP
++#include "chrome/browser/aux/feature_store/feature_write_participant.h"
++#endif
++#include "chrome/browser/ui/aux_browser_shutdown_drain.h"
++#include "chrome/browser/extensions/api/messaging/aux_native_messaging_lifetime.h"
++#if defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++#include "chrome/browser/aux/AuxNativeParentColdLaunch.h"
++#include "chrome/browser/aux/AuxBrowserPrivateRoots.h"
++#include "chrome/browser/aux/cli/AuxCliOpenCommand.h"
++#endif
++#include "chrome/browser/aux/profile_gate.h"
++#include "chrome/browser/extensions/api/aux_mini_popup/aux_mini_popup_api.h"
++#include "chrome/browser/ui/views/frame/aux_setup_window.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_capture_card.h"
++#endif
+ #include "chrome/browser/performance_manager/public/chrome_browser_main_extra_parts_performance_manager.h"
+ #include "chrome/browser/performance_monitor/chrome_browser_main_extra_parts_performance_monitor.h"
+ #include "chrome/browser/policy/chrome_browser_policy_connector.h"
+ #include "chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/grit/generated_resources.h"
+ #include "extensions/buildflags/buildflags.h"
+ 
+ #if BUILDFLAG(ENABLE_DOWNGRADE_PROCESSING)
+@@ -77,6 +99,12 @@
+ #include "chrome/browser/ui/color/chrome_color_mixers.h"
+ #include "chrome/browser/ui/javascript_dialogs/chrome_javascript_app_modal_dialog_view_factory.h"
+ #include "chrome/browser/ui/profiles/profile_error_dialog.h"
++#include "chrome/browser/ui/simple_message_box.h"
++#if BUILDFLAG(IS_MAC)
++#include "base/process/process.h"
++#include "chrome/app/aux_crash_reporting_mac.h"
++#include "components/crash/core/app/crashpad.h"
++#endif
+ #include "chrome/browser/ui/startup/bad_flags_prompt.h"
+ #include "chrome/browser/ui/webui/chrome_untrusted_web_ui_configs.h"
+ #include "chrome/browser/ui/webui/chrome_web_ui_configs.h"
+@@ -362,6 +390,46 @@
+ 
+ namespace {
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++// Crash reports reach Aux only with the user's yes, asked once after the last
++// session crashed and left a report behind, and only when this build has an
++// upload endpoint. A report this run wrote without crashing (a dump taken
++// while running) is no reason to say Aux quit. "Crashed" is the browser
++// process's clean-exit beacon, not the profile's exit type: the profile keeps
++// an old crash until a tabbed window acknowledges it, so it still reads
++// Crashed after a run that only showed web app windows and quit cleanly.
++void OfferAuxCrashReports() {
++  if (!aux_crash_reporting::HasConfiguredEndpoint() ||
++      aux_crash_reporting::HasUserChoice() ||
++      g_browser_process->metrics_service()->WasLastShutdownClean()) {
++    return;
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
++      base::BindOnce([] {
++        const time_t started =
++            base::Process::Current().CreationTime().ToTimeT();
++        std::vector<crash_reporter::Report> reports;
++        crash_reporter::GetReports(&reports);
++        return std::ranges::any_of(reports, [started](const auto& report) {
++          return report.capture_time < started;
++        });
++      }),
++      base::BindOnce([](bool crashed) {
++        if (!crashed || browser_shutdown::HasShutdownStarted()) return;
++        chrome::ShowQuestionMessageBoxAsync(
++            gfx::NativeWindow(), u"Send crash reports to Aux?",
++            u"Aux quit unexpectedly. Crash reports help fix problems like "
++            u"this. They contain technical details about the crash, not your "
++            u"pages, passwords or files.",
++            base::BindOnce([](chrome::MessageBoxResult result) {
++              aux_crash_reporting::SetConsent(
++                  result == chrome::MESSAGE_BOX_RESULT_YES);
++            }));
++      }));
++}
++#endif
++
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || \
+     BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ constexpr base::FilePath::CharType kMediaHistoryDatabaseName[] =
+@@ -907,6 +975,10 @@ ChromeBrowserMainParts::~ChromeBrowserMainParts() {
+   // browser_shutdown::ShutdownPostThreadsStop() I/O. The remaining
+   // content-layer exit path is short and not worth a false-positive kill.
+   shutdown_watchdog::OnShutdownComplete();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  aux::peer::ObserveNativeBrowserPartsDestroyed();
++#endif
++
+ #endif
+ }
+ 
+@@ -1027,6 +1099,13 @@ void ChromeBrowserMainParts::RecordBrowserStartupTime() {
+ 
+ int ChromeBrowserMainParts::PreEarlyInitialization() {
+   TRACE_EVENT0("startup", "ChromeBrowserMainParts::PreEarlyInitialization");
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  // Reuse/revalidate the actual capture from before Local State, or prepare it
++  // if that path was not taken. A failed capture is never reset or adopted.
++  if (!aux::peer::CaptureActualChromiumBrowserRoots() &&
++      !aux::peer::PrepareBrowserPrivateRootsBeforeProfileIO())
++    return CHROME_RESULT_CODE_MISSING_DATA;
++#endif
+   for (auto& chrome_extra_part : chrome_extra_parts_) {
+     chrome_extra_part->PreEarlyInitialization();
+   }
+@@ -1042,6 +1121,11 @@ int ChromeBrowserMainParts::PreEarlyInitialization() {
+   bool failed_to_load_resource_bundle = false;
+   const int load_local_state_result =
+       OnLocalStateLoaded(&failed_to_load_resource_bundle);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (load_local_state_result == content::RESULT_CODE_NORMAL_EXIT) {
++    aux::RecordStartupMark(aux::StartupStage::kLocalStateLoaded);
++  }
++#endif
+ 
+   if (load_local_state_result == CHROME_RESULT_CODE_MISSING_DATA &&
+       failed_to_load_resource_bundle) {
+@@ -1532,6 +1616,10 @@ int ChromeBrowserMainParts::PostCreateThreads() {
+     chrome_extra_part->PostCreateThreads();
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux::BrowserPlatform::Get().PreloadComponents();
++#endif
++
+   return content::RESULT_CODE_NORMAL_EXIT;
+ }
+ 
+@@ -1759,6 +1847,14 @@ void ChromeBrowserMainParts::PreBrowserStart() {
+ 
+ void ChromeBrowserMainParts::PostBrowserStart() {
+   TRACE_EVENT0("startup", "ChromeBrowserMainParts::PostBrowserStart");
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY) && BUILDFLAG(IS_MAC)
++  aux::cli::StartNativeOpenServiceAtActualBrowserStartup();
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  content::GetUIThreadTaskRunner({})->PostDelayedTask(
++      FROM_HERE, base::BindOnce(&OfferAuxCrashReports), base::Seconds(8));
++  aux::SweepAuxCaptureDragFiles();
++#endif
+   for (auto& chrome_extra_part : chrome_extra_parts_) {
+     chrome_extra_part->PostBrowserStart();
+   }
+@@ -1934,7 +2030,35 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
+   }
+ #endif
+ 
+-  // Desktop construction occurs here, (required before profile creation).
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#if BUILDFLAG(IS_MAC)
++  // The daemon's authenticated CDP session gets the AuxActor domain.
++  aux::actor::InstallBridge();
++#endif
++#if defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  // Product-build selection grants no authority: the native producer requires
++  // the actual signed v2 child policy and genuine provider-ready home transfer.
++  if (aux::peer::StartSealedNativeDaemonBeforeProfiles().route !=
++      aux::peer::SelectedStateHomeRoute::current) {
++    LOG(ERROR) << "Aux sealed native startup did not select a current provider";
++    return CHROME_RESULT_CODE_MISSING_DATA;
++  }
++#endif
++  // Validate bundled components and start the owned daemon. The supplied
++  // startup readiness gate runs after profile extension services initialize.
++  if (!aux::BrowserPlatform::Get().Start(
++          browser_process_->system_network_context_manager()
++              ->GetSharedURLLoaderFactory())) {
++    LOG(ERROR) << "Aux local browser startup failed";
++    return CHROME_RESULT_CODE_MISSING_DATA;
++  }
++#endif
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  if (!aux::peer::CaptureActualChromiumBrowserRoots())
++    return CHROME_RESULT_CODE_MISSING_DATA;
++#endif
++  // Create desktop/profile observers after bundled component validation.
+   PreProfileInit();
+ 
+   // Register WebUI configs before profile creation, so that profile-level
+@@ -1998,6 +2122,11 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
+   Profile* profile = profile_info.profile;
+   // Call `PostProfileInit()`and set it up for profiles created later.
+   profile_init_manager_ = std::make_unique<ProfileInitManager>(this, profile);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (profile) {
++    aux::RecordStartupMark(aux::StartupStage::kProfileReady);
++  }
++#endif
+ 
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+   // Execute first run specific code after the PrefService has been initialized
+@@ -2259,6 +2388,30 @@ void ChromeBrowserMainParts::OnFirstIdle() {
+ }
+ 
+ void ChromeBrowserMainParts::PostMainMessageLoopRun() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_BROWSER_ONLY_NATIVE_STARTUP) && AUX_BROWSER_ONLY_NATIVE_STARTUP
++  // Stop new feature work without invalidating the native selected owner.
++  // The existing authenticated daemon shutdown must finish while that browser
++  // peer and its published root FDs still validate protected SQLite closure.
++  aux::cli::CloseNativeOpenServiceAdmission();
++  aux::features::CloseNativeFeatureIoAdmission();
++  if(!extensions::CloseAuxNativeMessagingAndWaitForSettlement())
++    LOG(ERROR)<<"Aux native messaging remains unresolved before daemon shutdown";
++  extensions::ShutdownAuxMiniPopup();
++  aux::AbandonSetupWindow();
++  aux::ShutdownProfileGates();
++  aux::BrowserPlatform::Get().Shutdown();
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  aux::peer::BeginNativeBrowserShutdown();
++  aux::PrepareNativeBrowserShutdownDrain();
++#endif
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && (!defined(AUX_BROWSER_ONLY_NATIVE_STARTUP) || !AUX_BROWSER_ONLY_NATIVE_STARTUP)
++  // Keep networking and the UI task runner alive until owned daemon shutdown.
++  extensions::ShutdownAuxMiniPopup();
++  aux::ShutdownProfileGates();
++  aux::BrowserPlatform::Get().Shutdown();
++#endif
+   TRACE_EVENT_END("toplevel", perfetto::Track::FromPointer(this));
+   TRACE_EVENT0("startup", "ChromeBrowserMainParts::PostMainMessageLoopRun");
+ #if BUILDFLAG(IS_ANDROID)
+@@ -2288,6 +2441,11 @@ void ChromeBrowserMainParts::PostMainMessageLoopRun() {
+ 
+   web_usb_detector_.reset();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Every page that could read a dragged-out capture is gone.
++  aux::SweepAuxCaptureDragFiles();
++#endif
++
+   for (auto& chrome_extra_part : chrome_extra_parts_) {
+     chrome_extra_part->PostMainMessageLoopRun();
+   }
+@@ -2307,6 +2465,10 @@ void ChromeBrowserMainParts::PostMainMessageLoopRun() {
+ 
+   restart_mode_ = browser_shutdown::ShutdownPreThreadsStop();
+   browser_process_->StartTearDown();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  aux::peer::ObserveNativeBrowserProfileTeardown();
++#endif
++
+ 
+   // After the user profiles, which may own WebContents in this profile.
+   webui::DestroyTopChromeWebUIProfile();
+@@ -2322,6 +2484,10 @@ void ChromeBrowserMainParts::PostMainMessageLoopRun() {
+ }
+ 
+ void ChromeBrowserMainParts::PostDestroyThreads() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  aux::peer::ObserveNativeBrowserThreadsDestroyed();
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+   // On Android, there is no quit/exit. So the browser's main message loop will
+   // not finish.
+@@ -2381,8 +2547,16 @@ void ChromeBrowserMainParts::PostDestroyThreads() {
+ 
+   // From this point, the BrowserProcess class is no longer alive.
+   browser_process_.reset();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  aux::peer::ObserveNativeBrowserProcessDestroyed();
++#endif
++
+ 
+   browser_shutdown::ShutdownPostThreadsStop(restart_mode);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  aux::peer::ObserveNativeBrowserPostShutdownIO();
++#endif
++
+ 
+ #if !BUILDFLAG(IS_CHROMEOS)
+   master_prefs_.reset();

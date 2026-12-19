@@ -1,0 +1,174 @@
+diff --git a/chrome/browser/ui/color/chrome_color_mixers.cc b/chrome/browser/ui/color/chrome_color_mixers.cc
+index 721cb586c20bdd4c7ab8a0d6f0d51e9041b486e5..c44d7cf8938b65515c9bda144cceb8d00cb377d8 100644
+--- a/chrome/browser/ui/color/chrome_color_mixers.cc
++++ b/chrome/browser/ui/color/chrome_color_mixers.cc
+@@ -9,6 +9,9 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/no_destructor.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/color/chrome_color_mixer.h"
+ #include "chrome/browser/ui/color/chrome_color_provider_utils.h"
+ #include "chrome/browser/ui/color/material_chrome_color_mixer.h"
+@@ -21,7 +24,11 @@
+ #include "chrome/browser/ui/color/omnibox_color_mixer.h"
+ #include "chrome/browser/ui/color/product_specifications_color_mixer.h"
+ #include "chrome/browser/ui/color/tab_strip_color_mixer.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/color/color_mixer.h"
++#include "ui/color/color_provider.h"
+ #include "ui/color/color_provider_utils.h"
++#include "ui/color/color_recipe.h"
+ 
+ namespace {
+ 
+@@ -43,6 +50,128 @@ bool ChromeColorProviderUtilsCallbacks::ColorIdToCSSColorId(
+   return false;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void AddAuxBaselineColorMixer(ui::ColorProvider* provider,
++                              const ui::ColorProviderKey& key) {
++  if (key.contrast_mode != ui::ColorProviderKey::ContrastMode::kNormal ||
++      key.forced_colors != ui::ColorProviderKey::ForcedColors::kNone) {
++    return;
++  }
++
++  const bool dark = key.color_mode == ui::ColorProviderKey::ColorMode::kDark;
++  ui::ColorMixer& mixer = provider->AddMixer();
++
++  // Neutral toolbar, location bar, and omnibox surface palette.
++  const SkColor surface = dark ? SkColorSetRGB(0x17, 0x17, 0x17) : SK_ColorWHITE;
++  const SkColor ink = dark ? SkColorSetRGB(0xb3, 0xb3, 0xb3) : SK_ColorBLACK;
++  const SkColor button_text =
++      dark ? SkColorSetRGB(0xc7, 0xc7, 0xc7) : SkColorSetRGB(0x47, 0x47, 0x47);
++  const SkColor border_opaque =
++      dark ? SkColorSetRGB(0x27, 0x27, 0x27) : SkColorSetRGB(0xe5, 0xe5, 0xe5);
++  const SkColor results_bg =
++      dark ? SkColorSetRGB(0x26, 0x26, 0x26) : SkColorSetRGB(0xf1, 0xf1, 0xf1);
++  const SkColor results_hover =
++      dark ? SkColorSetRGB(0x2f, 0x2f, 0x2f) : SkColorSetRGB(0xe9, 0xe9, 0xe9);
++
++  const SkColor border = SkColorSetA(ink, 0x1a);
++  const SkColor icon_hover = SkColorSetA(ink, 0x1a);
++  const SkColor icon_pressed = SkColorSetA(ink, 0x29);
++  const SkColor ink_drop_hover = SkColorSetA(ink, 0x15);
++  const SkColor ink_drop_ripple = SkColorSetA(ink, 0x29);
++  const SkColor disabled_ink = SkColorSetA(ink, 0x61);
++  const SkColor inactive_ink = SkColorSetA(ink, 0x6e);
++  const SkColor dimmed_ink = SkColorSetA(ink, 0xb2);
++
++  mixer[kColorToolbar] = {surface};
++  mixer[kColorToolbarBackgroundSubtleEmphasis] = {surface};
++  mixer[kColorToolbarBackgroundSubtleEmphasisHovered] = {surface};
++  mixer[kColorToolbarButtonBorder] = {border};
++  mixer[kColorToolbarButtonIcon] = {ink};
++  mixer[kColorToolbarButtonIconDefault] = {ink};
++  mixer[kColorToolbarButtonIconDisabled] = {disabled_ink};
++  mixer[kColorToolbarButtonIconHovered] = {ink};
++  mixer[kColorToolbarButtonIconInactive] = {inactive_ink};
++  mixer[kColorToolbarButtonIconPressed] = {ink};
++  mixer[kColorToolbarButtonText] = {button_text};
++  mixer[kColorToolbarContentAreaSeparator] = {SK_ColorTRANSPARENT};
++  mixer[kColorToolbarInkDropHover] = {ink_drop_hover};
++  mixer[kColorToolbarInkDropRipple] = {ink_drop_ripple};
++  mixer[kColorToolbarText] = {ink};
++  mixer[kColorToolbarTextDefault] = {ink};
++  mixer[kColorToolbarTextDisabled] = {disabled_ink};
++  mixer[kColorToolbarTextDisabledDefault] = {disabled_ink};
++  mixer[kColorToolbarTopSeparatorFrameActive] = {SK_ColorTRANSPARENT};
++  mixer[kColorToolbarTopSeparatorFrameInactive] = {SK_ColorTRANSPARENT};
++
++  mixer[kColorLocationBarBackground] = {surface};
++  mixer[kColorLocationBarBackgroundHovered] = {surface};
++  mixer[kColorLocationBarBorder] = {border};
++  mixer[kColorLocationBarBorderOnMismatch] = {border};
++  mixer[kColorLocationBarBorderOpaque] = {border_opaque};
++
++  mixer[kColorOmniboxIconBackground] = {surface};
++  mixer[kColorOmniboxIconBackgroundTonal] = {surface};
++  mixer[kColorOmniboxIconForeground] = {ink};
++  mixer[kColorOmniboxIconForegroundTonal] = {ink};
++  mixer[kColorOmniboxIconHover] = {icon_hover};
++  mixer[kColorOmniboxIconPressed] = {icon_pressed};
++  mixer[kColorOmniboxResultsBackground] = {results_bg};
++  mixer[kColorOmniboxResultsBackgroundHovered] = {results_hover};
++  mixer[kColorOmniboxText] = {ink};
++  mixer[kColorOmniboxTextDimmed] = {dimmed_ink};
++
++  // Aux WebUI and settings palette.
++  const SkColor page_bg =
++      dark ? SkColorSetRGB(0x19, 0x19, 0x1b) : SkColorSetRGB(0xf4, 0xf4, 0xf5);
++  const SkColor card_bg =
++      dark ? SkColorSetRGB(0x23, 0x23, 0x26) : SK_ColorWHITE;
++  const SkColor dialog_bg =
++      dark ? SkColorSetRGB(0x26, 0x26, 0x29) : SK_ColorWHITE;
++  const SkColor dialog_container_bg =
++      dark ? SkColorSetRGB(0x1f, 0x1f, 0x22) : SkColorSetRGB(0xf4, 0xf4, 0xf5);
++  const SkColor webui_ink =
++      dark ? SkColorSetRGB(0xf2, 0xf2, 0xf4) : SkColorSetRGB(0x17, 0x17, 0x19);
++  const SkColor webui_muted = SkColorSetA(webui_ink, 0xa3);
++  const SkColor webui_hover = SkColorSetA(webui_ink, 0x0f);
++  const SkColor webui_selected = SkColorSetA(webui_ink, dark ? 0x1c : 0x12);
++  const SkColor webui_outline = SkColorSetA(webui_ink, dark ? 0x52 : 0x47);
++  const SkColor accent =
++      dark ? SkColorSetRGB(0x00, 0xb6, 0xff) : SkColorSetRGB(0x00, 0x71, 0xe8);
++
++  mixer[kColorWebuiPageBackground] = {page_bg};
++  mixer[kColorWebuiCardBackground] = {card_bg};
++  mixer[kColorWebuiDialogBackground] = {dialog_bg};
++  mixer[kColorWebuiDialogContainerBackground] = {dialog_container_bg};
++
++  mixer[kColorBookmarkManagerItemBackgroundSelected] = {webui_selected};
++  mixer[kColorBookmarkManagerItemOutline] = {webui_outline};
++  mixer[kColorBookmarkManagerItemText] = {webui_muted};
++  mixer[kColorBookmarkManagerItemTitle] = {webui_ink};
++
++  mixer[kColorExtensionManagerHighlightText] = {accent};
++
++  mixer[kColorNavMenuItem] = {webui_muted};
++  mixer[kColorNavMenuItemSelected] = {webui_ink};
++  mixer[kColorNavMenuItemBackgroundHover] = {webui_hover};
++  mixer[kColorNavMenuItemBackgroundSelected] = {webui_selected};
++
++  mixer[kColorSettingsColumnedSectionBackground] = {card_bg};
++  mixer[kColorSettingsColumnedSectionDescriptionHeader] = {accent};
++  mixer[kColorSettingsInfoCardBackground] = {card_bg};
++  mixer[kColorSettingsNavMenuItemBackground] = {webui_selected};
++  mixer[kColorSettingsNavMenuItemForeground] = {webui_muted};
++  mixer[kColorSettingsNavMenuItemForegroundSelected] = {webui_ink};
++  mixer[kColorSettingsNavMenuItemIcon] = {webui_muted};
++  mixer[kColorSettingsWebuiPageBackground] = {page_bg};
++  mixer[kColorSettingsTitleText] = {webui_ink};
++  mixer[kColorSettingsSectionBackground] = {card_bg};
++  mixer[kColorSettingsRowBackgroundHovered] = {webui_hover};
++  mixer[kColorSettingsRowBackgroundActive] = {webui_selected};
++
++  mixer[kColorTabNavItemSelected] = {accent};
++}
++#endif
++
+ }  // namespace
+ 
+ void AddChromeColorMixers(ui::ColorProvider* provider,
+@@ -66,9 +195,18 @@ void AddChromeColorMixers(ui::ColorProvider* provider,
+   // Must be the last one in order to override other mixer colors.
+   AddNativeChromeColorMixer(provider, key);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  AddAuxBaselineColorMixer(provider, key);
++#endif
++
+   if (key.custom_theme) {
+     key.custom_theme->AddColorMixers(provider, key);
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  else {
++    aux_theme::AddDefaultColorMixers(provider, key);
++  }
++#endif
+ 
+   if (key.app_controller) {
+     key.app_controller->AddColorMixers(provider, key);

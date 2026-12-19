@@ -1,0 +1,56 @@
+diff --git a/chrome/browser/ui/views/tabs/groups/recent_activity_bubble_dialog_view.cc b/chrome/browser/ui/views/tabs/groups/recent_activity_bubble_dialog_view.cc
+index b3c27e34ce735c60300a38af00044b508ec1db98..49e68050cc3a7f943a853c878ff081e35ea7b9a4 100644
+--- a/chrome/browser/ui/views/tabs/groups/recent_activity_bubble_dialog_view.cc
++++ b/chrome/browser/ui/views/tabs/groups/recent_activity_bubble_dialog_view.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <optional>
+ 
++#include "base/check.h"
+ #include "base/i18n/message_formatter.h"
+ #include "base/i18n/rtl.h"
+ #include "base/strings/string_util.h"
+@@ -924,6 +925,27 @@ RecentActivityBubbleCoordinator::RecentActivityBubbleCoordinator(
+     : scoped_unowned_user_data_(browser->GetUnownedUserDataHost(), *this) {}
+ RecentActivityBubbleCoordinator::~RecentActivityBubbleCoordinator() = default;
+ 
++bool RecentActivityBubbleCoordinator::CanPauseForAuxProfileSwitch() const {
++  // Hide clears the tracker before asynchronous widget destruction finishes.
++  // The observation must also be gone before profile-bound rows can migrate.
++  return !aux_profile_switch_paused_ && !tracker_.view() &&
++         !bubble_widget_observation_.IsObserving();
++}
++
++void RecentActivityBubbleCoordinator::PauseForAuxProfileSwitch() {
++  CHECK(CanPauseForAuxProfileSwitch());
++  aux_profile_switch_paused_ = true;
++}
++
++void RecentActivityBubbleCoordinator::ResumeForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_paused_);
++  CHECK(!tracker_.view());
++  CHECK(!bubble_widget_observation_.IsObserving());
++  // No Profile or service is cached by the dormant coordinator. Future Show
++  // calls construct their original bubble with the caller's current profile.
++  aux_profile_switch_paused_ = false;
++}
++
+ // static
+ RecentActivityBubbleCoordinator* RecentActivityBubbleCoordinator::From(
+     BrowserWindowInterface* browser) {
+@@ -942,6 +964,7 @@ void RecentActivityBubbleCoordinator::Show(
+     content::WebContents* web_contents,
+     std::vector<ActivityLogItem> activity_log,
+     Profile* profile) {
++  if (aux_profile_switch_paused_) return;
+   auto bubble = std::make_unique<RecentActivityBubbleDialogView>(
+       anchor, web_contents, std::vector<ActivityLogItem>(), activity_log,
+       profile);
+@@ -956,6 +979,7 @@ void RecentActivityBubbleCoordinator::ShowForCurrentTab(
+     std::vector<ActivityLogItem> tab_activity_log,
+     std::vector<ActivityLogItem> group_activity_log,
+     Profile* profile) {
++  if (aux_profile_switch_paused_) return;
+   auto bubble = std::make_unique<RecentActivityBubbleDialogView>(
+       anchor, web_contents, tab_activity_log, group_activity_log, profile);
+   bubble->SetArrow(views::BubbleBorder::Arrow::TOP_RIGHT);

@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.h b/chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.h
+index a1ba3daed544d3959f080bb9b540f67c3eed2bac..1d1eaa1e99c8e5d088e0be0b4e1ed2536b4e59bf 100644
+--- a/chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.h
++++ b/chrome/browser/ui/webui_browser/webui_browser_side_panel_ui.h
+@@ -6,6 +6,9 @@
+ #define CHROME_BROWSER_UI_WEBUI_BROWSER_WEBUI_BROWSER_SIDE_PANEL_UI_H_
+ 
+ #include <optional>
++#include "base/memory/weak_ptr.h"
++#include "base/unguessable_token.h"
++#include "content/public/browser/web_contents_observer.h"
+ 
+ #include "chrome/browser/ui/side_panel/side_panel_entry.h"
+ #include "chrome/browser/ui/side_panel/side_panel_ui_base.h"
+@@ -17,7 +20,8 @@ namespace views {
+ class View;
+ }  // namespace views
+ 
+-class WebUIBrowserSidePanelUI : public SidePanelUIBase {
++class WebUIBrowserSidePanelUI : public SidePanelUIBase,
++                               public content::WebContentsObserver {
+  public:
+   explicit WebUIBrowserSidePanelUI(BrowserWindowInterface* browser);
+   ~WebUIBrowserSidePanelUI() override;
+@@ -39,6 +43,10 @@ class WebUIBrowserSidePanelUI : public SidePanelUIBase {
+ 
+   void OnSidePanelClosed();
+ 
++  std::optional<SidePanelEntryKey> GetCurrentEntryKey() const {
++    return current_key() ? std::make_optional(current_key()->key) : std::nullopt;
++  }
++
+  private:
+   // SidePanelUIBase:
+   void Show(const UniqueKey& entry,
+@@ -54,12 +62,18 @@ class WebUIBrowserSidePanelUI : public SidePanelUIBase {
+       SidePanelRegistry* old_contextual_registry,
+       SidePanelRegistry* new_contextual_registry) override;
+ 
++  void DidStartNavigation(content::NavigationHandle* navigation) override;
++  void DidRedirectNavigation(content::NavigationHandle* navigation) override;
++  void DidFinishNavigation(content::NavigationHandle* navigation) override;
++  void CheckGuestNavigation(content::NavigationHandle* navigation);
++  void CloseNavigatedGuest(base::UnguessableToken content_id);
+   WebUIBrowserWindow* GetWebUIBrowserWindow();
+ 
+   // Owns the WebView of this side panel. The WebView itself is never rendered.
+   // Instead, WebViews containing WebContents will be hosted by Webium in a
+   // guest contents.
+   std::unique_ptr<views::View> current_side_panel_view_;
++  base::WeakPtrFactory<WebUIBrowserSidePanelUI> weak_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_WEBUI_BROWSER_WEBUI_BROWSER_SIDE_PANEL_UI_H_

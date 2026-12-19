@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/ui/views/permissions/chip/permission_chip_view.cc b/chrome/browser/ui/views/permissions/chip/permission_chip_view.cc
+index 28d26ed2b7ad1aef3674650dee1ae939002c6a21..a9c7d382163fc33e26a2697d00cc99d308e4c8fd 100644
+--- a/chrome/browser/ui/views/permissions/chip/permission_chip_view.cc
++++ b/chrome/browser/ui/views/permissions/chip/permission_chip_view.cc
+@@ -4,10 +4,12 @@
+ 
+ #include "chrome/browser/ui/views/permissions/chip/permission_chip_view.h"
+ 
++#include <algorithm>
+ #include <memory>
+ 
+ #include "base/numerics/safe_conversions.h"
+ #include "base/time/time.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_util.h"
+@@ -39,7 +41,12 @@ PermissionChipView::PermissionChipView(Role role, PressedCallback callback)
+                    views::style::CONTEXT_BUTTON_MD,
+                    /*use_text_color_for_icon=*/true,
+                    std::make_unique<MultiImageContainer>()) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
++                                                GetCornerRadius());
++#else
+   views::InstallPillHighlightPathGenerator(this);
++#endif
+   SetHorizontalAlignment(gfx::ALIGN_LEFT);
+   SetElideBehavior(gfx::ElideBehavior::FADE_TAIL);
+   SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+@@ -153,6 +160,12 @@ void PermissionChipView::OnGestureEvent(ui::GestureEvent* event) {
+ 
+ void PermissionChipView::OnThemeChanged() {
+   MdTextButton::OnThemeChanged();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  SetCornerRadius(GetCornerRadius());
++  views::HighlightPathGenerator::Install(
++      this, std::make_unique<views::RoundRectHighlightPathGenerator>(
++                gfx::Insets(), GetCornerRadii()));
++#endif
+   UpdateIconAndColors();
+ }
+ 

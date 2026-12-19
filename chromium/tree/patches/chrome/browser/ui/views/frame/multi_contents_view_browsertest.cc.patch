@@ -1,0 +1,127 @@
+diff --git a/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc b/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc
+index cbfd15eb66474beb0ed4268e3c4897a351de29cf..098a7ef7607b0a138da30393e5841c19abd32126 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc
+@@ -4,6 +4,15 @@
+ 
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ 
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "components/split_tabs/split_pane_tree.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/views/frame/contents_container_view.h"
++#include "chrome/browser/ui/views/frame/contents_web_view.h"
++#include "chrome/browser/buildflags.h"
++#include "ui/views/test/views_test_utils.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "content/public/test/test_utils.h"
+ #include "base/check_deref.h"
+ #include "base/files/file_path.h"
+ #include "base/notreached.h"
+@@ -97,6 +106,106 @@ void CompareLayouts(const views::ProposedLayout::ChildLayoutList& expected,
+ class MultiContentsViewBrowserTest
+     : public SplitViewBrowserTestMixin<InProcessBrowserTest> {};
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++namespace {
++// The panes the view shows, in order: visible containers' WebContents.
++std::vector<content::WebContents*> ShownPanes(MultiContentsView& view) {
++  std::vector<content::WebContents*> shown;
++  for (const auto& container : view.contents_container_views()) {
++    if (container->GetVisible()) {
++      shown.push_back(container->contents_view()->web_contents());
++    }
++  }
++  return shown;
++}
++std::vector<content::WebContents*> SplitPanes(TabStripModel& model) {
++  std::vector<content::WebContents*> panes;
++  const auto split = model.GetActiveTab()->GetSplit();
++  for (auto* tab : model.GetSplitData(*split)->ListTabs()) {
++    panes.push_back(tab->GetContents());
++  }
++  return panes;
++}
++// Makes the model's first `count` tabs one split of `count` panes, the first
++// tab active.
++void BuildSplit(TabStripModel* model, int count) {
++  model->ActivateTabAt(0);
++  model->AddToNewSplit({1}, split_tabs::SplitTabVisualData(),
++                       split_tabs::SplitTabCreatedSource::kToolbarButton);
++  for (int i = 2; i < count; ++i) {
++    ASSERT_TRUE(model->JoinTabToSplit(0, i, split_tabs::SplitPaneTree::Axis::kHorizontal,
++                                      /*before=*/false));
++  }
++}
++}  // namespace
++
++// Closing a pane out of a split of three leaves two panes, and only the two
++// split tabs' pages (with their chips) show: no pane of the closed tab stays.
++IN_PROC_BROWSER_TEST_F(MultiContentsViewBrowserTest, AuxClosePaneFromThree) {
++  for (int i = 1; i < 3; ++i) {
++    ASSERT_TRUE(AddTabAtIndex(i, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
++  }
++  TabStripModel* model = browser()->GetTabStripModel();
++  BuildSplit(model, 3);
++  ASSERT_EQ(3u, multi_contents_view()->pane_count());
++  model->CloseWebContentsAt(1, TabCloseTypes::CLOSE_NONE);
++  ASSERT_EQ(2, model->count());
++  EXPECT_EQ(2u, multi_contents_view()->pane_count());
++  EXPECT_EQ(SplitPanes(*model), ShownPanes(*multi_contents_view()));
++}
++
++// The same from four panes to three, closing the last one.
++IN_PROC_BROWSER_TEST_F(MultiContentsViewBrowserTest, AuxClosePaneFromFour) {
++  for (int i = 1; i < 4; ++i) {
++    ASSERT_TRUE(AddTabAtIndex(i, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
++  }
++  TabStripModel* model = browser()->GetTabStripModel();
++  BuildSplit(model, 4);
++  ASSERT_EQ(4u, multi_contents_view()->pane_count());
++  model->CloseWebContentsAt(3, TabCloseTypes::CLOSE_NONE);
++  ASSERT_EQ(3, model->count());
++  EXPECT_EQ(3u, multi_contents_view()->pane_count());
++  EXPECT_EQ(SplitPanes(*model), ShownPanes(*multi_contents_view()));
++}
++// ⌘W on one pane of a split of three closes that pane only: the other two stay
++// split, and only the closed tab is recorded for restore.
++IN_PROC_BROWSER_TEST_F(MultiContentsViewBrowserTest, AuxCloseTabClosesOnlyTheFocusedPane) {
++  for (int i = 1; i < 3; ++i) {
++    ASSERT_TRUE(AddTabAtIndex(i, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
++  }
++  TabStripModel* model = browser()->GetTabStripModel();
++  BuildSplit(model, 3);
++  model->ActivateTabAt(1);
++  content::WebContents* const closing = model->GetWebContentsAt(1);
++  content::WebContentsDestroyedWatcher destroyed(closing);
++  chrome::ExecuteCommand(browser(), IDC_CLOSE_TAB);
++  destroyed.Wait();
++  ASSERT_EQ(2, model->count());
++  ASSERT_TRUE(model->GetActiveTab()->IsSplit());
++  EXPECT_EQ(2u, model->GetSplitData(*model->GetActiveTab()->GetSplit())->ListTabs().size());
++  EXPECT_EQ(2u, multi_contents_view()->pane_count());
++  EXPECT_EQ(SplitPanes(*model), ShownPanes(*multi_contents_view()));
++}
++
++// A tab dragged over a split divides the pane under the pointer, not the one
++// on show: each pane's own bounds and page answer for a point inside it.
++IN_PROC_BROWSER_TEST_F(MultiContentsViewBrowserTest, AuxDropTargetsThePaneUnderThePointer) {
++  for (int i = 1; i < 3; ++i) {
++    ASSERT_TRUE(AddTabAtIndex(i, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
++  }
++  TabStripModel* model = browser()->GetTabStripModel();
++  BuildSplit(model, 3);
++  MultiContentsView* view = multi_contents_view();
++  ASSERT_EQ(3u, view->pane_count());
++  views::test::RunScheduledLayout(view);
++  for (const auto& container : view->contents_container_views()) {
++    const gfx::Point inside = container->bounds().CenterPoint();
++    EXPECT_EQ(container->contents_view()->web_contents(), view->GetAuxSplitDropContents(inside));
++    EXPECT_EQ(container->bounds(), view->GetAuxSplitDropTarget(inside));
++  }
++}
++#endif
++
+ IN_PROC_BROWSER_TEST_F(MultiContentsViewBrowserTest,
+                        HandleDropTargetViewLinkDrop_IsSupported) {
+   EXPECT_TRUE(multi_contents_view()->IsDragAndDropEnabled());

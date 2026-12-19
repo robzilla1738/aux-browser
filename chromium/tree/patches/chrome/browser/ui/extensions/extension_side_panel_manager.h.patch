@@ -1,0 +1,86 @@
+diff --git a/chrome/browser/ui/extensions/extension_side_panel_manager.h b/chrome/browser/ui/extensions/extension_side_panel_manager.h
+index 9fbdbfc3ef47055c9df34a821a69bacdc5af1e3a..9c23633b314458d03c41b5ab7e3665696ab998d9 100644
+--- a/chrome/browser/ui/extensions/extension_side_panel_manager.h
++++ b/chrome/browser/ui/extensions/extension_side_panel_manager.h
+@@ -5,9 +5,17 @@
+ #ifndef CHROME_BROWSER_UI_EXTENSIONS_EXTENSION_SIDE_PANEL_MANAGER_H_
+ #define CHROME_BROWSER_UI_EXTENSIONS_EXTENSION_SIDE_PANEL_MANAGER_H_
+ 
++#include <vector>
++
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_multi_source_observation.h"
++#include "chrome/browser/profiles/profile_observer.h"
++#include "content/public/browser/session_storage_namespace_handle.h"
+ #include "base/containers/flat_map.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/extensions/extension_side_panel_coordinator.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_registry_observer.h"
+@@ -35,7 +43,8 @@ class Extension;
+ // when extensions are loaded or unloaded. Registration of an extension's
+ // SidePanelEntry and creating the view to be shown are delegated to each
+ // extension's ExtensionSidePanelCoordinator.
+-class ExtensionSidePanelManager : public ExtensionRegistryObserver {
++class ExtensionSidePanelManager : public ExtensionRegistryObserver,
++                                  public ProfileObserver {
+  public:
+   DECLARE_USER_DATA(ExtensionSidePanelManager);
+ 
+@@ -66,6 +75,21 @@ class ExtensionSidePanelManager : public ExtensionRegistryObserver {
+   // side panel content.
+   void RegisterExtensionEntries();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Retires only this window's extension entries before changing its profile.
++  // Keeps this manager, the registry and unowned user-data registration alive.
++  bool CanRetireForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  // Requires the committed target profile and an empty tab model. Registers
++  // real target-profile entries without opening or navigating their views.
++  void RebindForAuxProfileSwitch(Profile* target_profile);
++  // Only before identity commits, after the real source tabs are restored.
++  void AbortForAuxProfileSwitch(Profile* source_profile);
++  content::SessionStorageNamespaceHandleMap TakeAuxAgentSessionStorage(
++      const Extension& extension, const GURL& url);
++  void OnProfileWillBeDestroyed(Profile* profile) override;
++#endif
++
+   // ExtensionRegistryObserver implementation.
+   void OnExtensionLoaded(content::BrowserContext* browser_context,
+                          const Extension* extension) override;
+@@ -74,6 +98,10 @@ class ExtensionSidePanelManager : public ExtensionRegistryObserver {
+                            UnloadedExtensionReason reason) override;
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  void RebuildForAuxProfileSwitch(Profile* target_profile);
++#endif
++
+   // Creates an ExtensionSidePanelCoordinator for `extension` and adds it to
+   // `coordinators_` if the extension is capable of hosting side panel content.
+   void MaybeCreateExtensionSidePanelCoordinator(const Extension* extension);
+@@ -93,6 +121,20 @@ class ExtensionSidePanelManager : public ExtensionRegistryObserver {
+   base::flat_map<ExtensionId, std::unique_ptr<ExtensionSidePanelCoordinator>>
+       coordinators_;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  struct AuxAgentStorage {
++    base::WeakPtr<Profile> profile;
++    scoped_refptr<const Extension> extension;
++    GURL url;
++    content::SessionStorageNamespaceHandleMap namespaces;
++  };
++  std::vector<AuxAgentStorage> aux_agent_storage_;
++  base::ScopedMultiSourceObservation<Profile, ProfileObserver>
++      aux_storage_profiles_{this};
++  raw_ptr<Profile> aux_switch_source_profile_ = nullptr;
++  bool aux_profile_switch_prepared_ = false;
++#endif
++
+   // Whether this class is tab-scoped or window-scoped.
+   const bool for_tab_;
+ 

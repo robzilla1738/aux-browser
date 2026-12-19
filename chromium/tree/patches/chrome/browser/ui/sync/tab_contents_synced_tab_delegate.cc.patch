@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/ui/sync/tab_contents_synced_tab_delegate.cc b/chrome/browser/ui/sync/tab_contents_synced_tab_delegate.cc
+index d77a8e4e57fb764999f7fce34a910c0a4082d6be..2e165087560a3751952a1b02c1a7bd9a0abb46a2 100644
+--- a/chrome/browser/ui/sync/tab_contents_synced_tab_delegate.cc
++++ b/chrome/browser/ui/sync/tab_contents_synced_tab_delegate.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/sync/tab_contents_synced_tab_delegate.h"
+ 
+ #include "base/memory/ref_counted.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/complex_tasks/task_tab_helper.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/supervised_user/supervised_user_navigation_observer.h"
+@@ -23,6 +24,10 @@
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ using content::NavigationEntry;
+ 
+ namespace {
+@@ -135,6 +140,13 @@ bool TabContentsSyncedTabDelegate::ShouldSync(
+     return false;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost never appears among its Space's open tabs on other devices.
++  if (aux::ghost::IsGhost(web_contents_.get())) {
++    return false;
++  }
++#endif
++
+   if (ProfileHasChildAccount()) {
+     auto* blocked_navigations = GetBlockedNavigations();
+     if (blocked_navigations && !blocked_navigations->empty()) {

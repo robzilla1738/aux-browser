@@ -1,0 +1,40 @@
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+index 31b1f2b2b066498293da5e3e2d59acfa7710a580..ec77346ec7d5f97f3ad1076d5a9a75dac97560a6 100644
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/net/profile_network_context_service.h"
+ 
++#include "chrome/browser/aux/aux_network_warmth.h"
++
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -1332,6 +1334,10 @@ ProfileNetworkContextService::GetEncryptedCachePrimaryKey() {
+ 
+ #endif  // BUILDFLAG(ENTERPRISE_CACHE_ENCRYPTION)
+ 
++void ProfileNetworkContextService::TriggerAuxLaunchNetworkWarmth() {
++  aux::AuxNetworkWarmthService::WarmOnLaunch(profile_);
++}
++
+ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+     bool in_memory,
+     const base::FilePath& relative_partition_path,
+@@ -1450,6 +1456,15 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+           profile_->ShouldRestoreOldSessionCookies();
+       network_context_params->persist_session_cookies =
+           profile_->ShouldPersistSessionCookies();
++      if (!aux_launch_warmth_scheduled_ && relative_partition_path.empty() &&
++          profile_->IsRegularProfile() && !profile_->IsOffTheRecord()) {
++        aux_launch_warmth_scheduled_ = true;
++        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE,
++            base::BindOnce(
++                &ProfileNetworkContextService::TriggerAuxLaunchNetworkWarmth,
++                weak_factory_.GetWeakPtr()));
++      }
+     } else {
+       // Copy behavior of ProfileImplIOData::InitializeAppRequestContext.
+       network_context_params->restore_old_session_cookies = false;

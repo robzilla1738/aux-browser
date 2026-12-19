@@ -1,0 +1,65 @@
+diff --git a/chrome/browser/ui/tabs/split_tab_util.cc b/chrome/browser/ui/tabs/split_tab_util.cc
+index 6382385b3f5f85ddcf3d12d9dd56cd5429486faa..38bd9a332a2ade5a953cae7386ddf54b6f339e4d 100644
+--- a/chrome/browser/ui/tabs/split_tab_util.cc
++++ b/chrome/browser/ui/tabs/split_tab_util.cc
+@@ -15,6 +15,21 @@
+ 
+ namespace split_tabs {
+ 
++std::vector<tabs::TabInterface*> GetTabsInVisualOrder(const SplitTabData& data) {
++  const auto tabs = data.ListTabs();
++  const auto& tree = data.visual_data()->pane_tree();
++  if (!tree) return tabs;
++  CHECK_EQ(tree->pane_slots().size(), tabs.size());
++  std::vector<tabs::TabInterface*> ordered;
++  for (const uint32_t slot : tree->VisualPaneSlots()) {
++    const auto member = std::ranges::find(tree->pane_slots(), slot);
++    CHECK(member != tree->pane_slots().end());
++    ordered.push_back(tabs[std::distance(tree->pane_slots().begin(), member)]);
++  }
++  CHECK_EQ(ordered.size(), tabs.size());
++  return ordered;
++}
++
+ int GetIndexOfLastActiveTab(TabStripModel* tab_strip_model,
+                             split_tabs::SplitTabId split_id) {
+   const std::vector<tabs::TabInterface*> split_tabs =
+@@ -22,12 +37,10 @@ int GetIndexOfLastActiveTab(TabStripModel* tab_strip_model,
+   // Check if a tab is activated first before comparing the WebContent's last
+   // focused time because the activation happens before focus time updates and
+   // wouldn't be accurate for tabs that just had its activation state changed.
+-  for (int index = tab_strip_model->GetIndexOfTab(split_tabs[0]);
+-       tabs::TabInterface* tab : split_tabs) {
++  for (tabs::TabInterface* tab : split_tabs) {
+     if (tab->IsActivated()) {
+-      return index;
++      return tab_strip_model->GetIndexOfTab(tab);
+     }
+-    index++;
+   }
+ 
+   tabs::TabInterface* const recently_active = *std::max_element(
+@@ -50,7 +63,8 @@ SplitTabActiveLocation GetLastActiveTabLocation(
+     split_tabs::SplitTabId split_id) {
+   split_tabs::SplitTabData* const split_tab_data =
+       tab_strip_model->GetSplitData(split_id);
+-  std::vector<tabs::TabInterface*> tabs_in_split = split_tab_data->ListTabs();
++  std::vector<tabs::TabInterface*> tabs_in_split = GetTabsInVisualOrder(*split_tab_data);
++  if (tabs_in_split.size() > 2) return SplitTabActiveLocation::kMultiple;
+   CHECK_EQ(tabs_in_split.size(), 2U);
+ 
+   const int last_active_index =
+@@ -60,8 +74,11 @@ SplitTabActiveLocation GetLastActiveTabLocation(
+   const int first_tab_index = tab_strip_model->GetIndexOfTab(tabs_in_split[0]);
+   const bool first_tab_activated = last_active_index == first_tab_index;
+ 
+-  if (split_tab_data->visual_data()->split_layout() ==
+-      SplitTabLayout::kSideBySide) {
++  const auto& visual = *split_tab_data->visual_data();
++  const bool horizontal = visual.pane_tree()
++      ? visual.pane_tree()->Find(visual.pane_tree()->root())->axis == SplitPaneTree::Axis::kHorizontal
++      : visual.split_layout() == SplitTabLayout::kSideBySide;
++  if (horizontal) {
+     return first_tab_activated ? SplitTabActiveLocation::kStart
+                                : SplitTabActiveLocation::kEnd;
+   } else {

@@ -1,0 +1,126 @@
+diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/tab_strip_model.h
+index 773ec66181b77defa96318d964dbb8743838fe1c..4b22fcff78f2853c71f502a304b435cf08d150a1 100644
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_TABS_TAB_STRIP_MODEL_H_
+ #define CHROME_BROWSER_UI_TABS_TAB_STRIP_MODEL_H_
+ 
++#include "components/split_tabs/split_pane_tree.h"
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -27,6 +28,9 @@
+ #include "base/scoped_multi_source_observation.h"
+ #include "base/scoped_observation.h"
+ #include "base/time/time.h"
++#include "base/types/pass_key.h"
++#include "base/unguessable_token.h"
++#include "chrome/browser/buildflags.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/tab_list/constants.h"
+ #include "chrome/browser/tab_list/tab_removed_reason.h"
+@@ -52,6 +56,7 @@
+ #endif
+ 
+ class DraggingTabsSession;
++class Browser;
+ class Profile;
+ class TabGroupModel;
+ class TabStripModelDelegate;
+@@ -243,6 +248,12 @@ class TabStripModel {
+   // Retrieve the Profile associated with this TabStripModel.
+   Profile* profile() const { return profile_; }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Only the prepared Browser identity commit can rebind an emptied model.
++  void RebindProfileForAuxProfileSwitch(Profile* profile,
++                                        base::PassKey<Browser>);
++#endif
++
+   // Retrieve the index of the currently active WebContents. The only time this
+   // is kNoTab is if the tab strip is being initialized or destroyed. Note that
+   // tab strip destruction is an asynchronous process.
+@@ -512,6 +523,10 @@ class TabStripModel {
+   // been moved to maintain contiguity of pinned tabs at the beginning of the
+   // tabstrip).)
+   int SetTabPinned(int index, bool pinned);
++  // Use the batch operation to keep split panes together.
++  void PinTabsForAuxSavedEntryDrop(const std::vector<int>& indices) {
++    SetTabsPinned(indices, true);
++  }
+ 
+   // Returns true if the tab at `index` is pinned.
+   // See description above class for details on pinned tabs.
+@@ -647,6 +662,15 @@ class TabStripModel {
+   void UpdateSplitRatio(split_tabs::SplitTabId split_id,
+                         double start_content_ratio,
+                         bool is_intermediate = false);
++  bool UpdateSplitPaneTree(split_tabs::SplitTabId split_id,
++                           const split_tabs::SplitPaneTree& tree,
++                           bool is_intermediate = false);
++  bool JoinTabToSplit(int target_index, int source_index,
++                      split_tabs::SplitPaneTree::Axis axis, bool before);
++  bool RestorePaneToSplit(split_tabs::SplitTabId split_id, int source_index,
++                          const split_tabs::SplitPaneTree& previous, uint32_t slot);
++
++
+ 
+   // Updates `split_tab` with `update_tab`. The split that includes
+   // `split_tab` must include the active tab in the tab strip.
+@@ -786,6 +810,14 @@ class TabStripModel {
+   // the group's header view in the Tab Strip.
+   void OpenTabGroupEditor(const tab_groups::TabGroupId& group);
+ 
++  // Updates the actual native group marker and its owned mute state.
++  void SetGroupIsAgent(const tab_groups::TabGroupId& group, bool is_agent);
++
++  // The agent extension names the group it keeps its tabs in. That group, while
++  // a debugging session holds one of its tabs, becomes the agent group. Returns
++  // whether it just became one (a new agent group starts collapsed).
++  bool MarkAgentGroup(const tab_groups::TabGroupId& group);
++
+   // Updates the group visuals and notifies observers.
+   void ChangeTabGroupVisuals(const tab_groups::TabGroupId& group,
+                              tab_groups::TabGroupVisualData visual_data,
+@@ -969,6 +1001,10 @@ class TabStripModel {
+       const content::WebContents* contents) const;
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Let saved entries reconcile their pinned state in one batch.
++  friend class PinnedTabService;
++#endif
+   FRIEND_TEST_ALL_PREFIXES(TabStripModelTest, HasTabsClosedByCommand);
+   FRIEND_TEST_ALL_PREFIXES(TabStripModelTest, GetSortedIndicesForTabs);
+   // Temporary private API.
+@@ -1104,7 +1140,8 @@ class TabStripModel {
+       int index_at_time_of_removal,
+       bool create_historical_tab,
+       TabRemovedReason web_contents_remove_reason,
+-      tabs::TabInterface::DetachReason tab_detach_reason);
++      tabs::TabInterface::DetachReason tab_detach_reason,
++      const base::UnguessableToken& creator_close_invocation = {});
+ 
+   // Removes a tab collection from `contents_data_` using
+   // `execute_detach_collection_operation`. Also sends collection specific
+@@ -1226,7 +1263,8 @@ class TabStripModel {
+   // handlers are processed.
+   bool CloseWebContentses(base::span<content::WebContents* const> items,
+                           uint32_t close_types,
+-                          DetachNotifications* notifications);
++                          DetachNotifications* notifications,
++                          base::span<const base::UnguessableToken> creator_close_invocations);
+ 
+   // Returns the WebContentses at the specified indices. Requires indices to be
+   // strictly ascending or descending.
+@@ -1353,7 +1391,8 @@ class TabStripModel {
+   std::unique_ptr<tabs::TabModel> RemoveTabFromIndexImpl(
+       int index,
+       tabs::TabInterface::DetachReason tab_detach_reason,
+-      int index_before_any_removals);
++      int index_before_any_removals,
++      const base::UnguessableToken& creator_close_invocation = {});
+ 
+   // Updates the `contents_data_` and sends out observer notifications for
+   // updating the index, pinned state or group property.

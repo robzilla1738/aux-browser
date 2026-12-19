@@ -1,0 +1,38 @@
+diff --git a/chrome/browser/ui/webui/settings/about_handler.cc b/chrome/browser/ui/webui/settings/about_handler.cc
+index 2f0eca6dc98a1906d8593b20bc4fb7c47d9e81e8..71e25ae8e86eb8272cdf7cc2930da9c5621ac5ac 100644
+--- a/chrome/browser/ui/webui/settings/about_handler.cc
++++ b/chrome/browser/ui/webui/settings/about_handler.cc
+@@ -25,6 +25,7 @@
+ #include "base/time/default_clock.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/chrome_content_browser_client.h"
+ #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -88,6 +89,12 @@
+ #include "ui/webui/webui_util.h"
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++namespace aux {
++void ShowAvailableBrowserUpdate();
++}  // namespace aux
++#endif
++
+ namespace {
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -490,6 +497,12 @@ void AboutHandler::HandlePageReady(const base::ListValue& args) {
+ 
+ void AboutHandler::HandleRefreshUpdateStatus(const base::ListValue& args) {
+   AllowJavascript();
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (args.size() == 1 && args[0].is_bool() && args[0].GetBool()) {
++    aux::ShowAvailableBrowserUpdate();
++    return;
++  }
++#endif
+   RefreshUpdateStatus();
+ }
+ 

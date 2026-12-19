@@ -1,0 +1,22 @@
+diff --git a/content/browser/service_worker/service_worker_register_job.cc b/content/browser/service_worker/service_worker_register_job.cc
+index 081b4d4e6586703942d8946a2c27416987cca22d..731d9d46e88a4b45f71c5bc0e630008263a437b5 100644
+--- a/content/browser/service_worker/service_worker_register_job.cc
++++ b/content/browser/service_worker/service_worker_register_job.cc
+@@ -977,6 +977,17 @@ void ServiceWorkerRegisterJob::CompleteInternal(
+     }
+ #endif  // DCHECK_IS_ON()
+   }
++  if (job_type_ == REGISTRATION_JOB) {
++    // A successful job either stored the registration (observers already saw
++    // OnRegistrationStored) or resolved to an already-stored one, which never
++    // reaches storage again. Tell observers which, so none waits for a store.
++    const bool registration_stored =
++        (status == blink::ServiceWorkerStatusCode::kOk ||
++         status == blink::ServiceWorkerStatusCode::kErrorExists) &&
++        registration() && !registration()->is_deleted() &&
++        registration()->IsStored();
++    context_->NotifyRegistrationJobFinished(scope_, registration_stored);
++  }
+ }
+ 
+ void ServiceWorkerRegisterJob::ResolvePromise(

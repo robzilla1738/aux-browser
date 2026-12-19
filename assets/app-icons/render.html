@@ -1,0 +1,242 @@
+<!doctype html>
+<!-- Aux's app icons: a pearl or obsidian tile with the arch mark and an edge light.
+     scripts/make-app-icons.py renders each one here and builds the app's icons from it.
+     ?v=pearl|obsidian (the tile)   ?e=aurora|lagoon|violet|ember (colors) | chrome (pattern)
+     ?beta=1 adds the BETA pill at the foot of the tile.
+     ?m=dock (macOS grid: 824 tile + shadow on 1024) | tile (the rounded tile) | bleed (the square Icon Composer
+     masks: the tile color reaches the corners and the light follows the system's own corner) | backdrop (the
+     same surface and light with no mark, full bleed, for the onboarding illustrations)
+     The edge light always has the reference's shape: a ribbon on the top-right and bottom-left edges with a pool of
+     light under it. Only its rendering changes. Computed per pixel at 2048 and downsampled.
+     The mark is the two paths from assets/brand/arch-mark.svg, unchanged. -->
+<style>html,body{margin:0;background:transparent}canvas{display:block}</style>
+<canvas id=out width=1024 height=1024></canvas>
+<script>
+const q = new URLSearchParams(location.search);
+const V = q.get('v') || 'pearl', E = q.get('e') || 'aurora', M = q.get('m') || 'dock';
+const S = 2048, H = S / 2, dark = V === 'obsidian';
+// The backdrop draws at any size (?w=&h=, in CSS pixels, at twice that): the light keeps the corners
+// at 45°, measured on the panel's own proportions, and the edge hugs a rounded rectangle of that shape.
+const BW = M === 'backdrop' ? +(q.get('w') || 1024) : 512, BH = M === 'backdrop' ? +(q.get('h') || 1024) : 512;
+const SW = M === 'backdrop' ? BW * 2 : S, SH = M === 'backdrop' ? BH * 2 : S, U = Math.min(SW, SH) / 2;
+// The backdrop's edge sits just past the canvas, so its outer violet band falls outside and the panel's
+// own corner frames the light, as the system mask frames the icon's.
+const AX = SW / 2 / U + (M === 'backdrop' ? .035 : 0), AY = SH / 2 / U + (M === 'backdrop' ? .035 : 0);
+const MARK = ['m40.02 10.25c-17.45 0-31.34 15.33-31.34 33.27v21c0 2.47 2.51 3.44 4.6 2.1 7.21-5.48 11.98-15.6 11.98-25.54v-0.81c0-8.41 6.94-14.73 14.73-14.73 7.8 0 14.7 6.69 14.7 14.73v0.81c0 10.31 4.89 20.08 11.99 25.53 2.07 1.38 4.56 0.39 4.56-2l-0.15-20.46c0-19.06-13.61-33.9-31.07-33.9z',
+  'm50.38 52.49-7.44-12.09c-0.62-1.08-1.79-1.67-2.99-1.67s-2.37 0.71-3.01 1.77l-7.35 12.02c-0.7 1.2-0.35 2.87 0.84 3.79 1.14 0.8 2.74 0.5 3.78-0.38 1.87-1.62 3.73-2.8 5.71-2.8 2.11 0 4.07 1.24 5.88 2.8 1.09 0.88 2.57 1.18 3.78 0.43 1.24-0.81 1.5-2.56 0.8-3.87z'];
+
+// ---------- math ----------
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const hex = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+function hash(x, y) { let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
+function noise(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+  const a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+function fbm(x, y, o = 5) { let s = 0, a = .5, n = 0; for (let i = 0; i < o; i++) { s += a * noise(x, y); n += a; x = x * 2.03 + 17.1; y = y * 2.03 - 9.7; a *= .5; } return s / n; }
+let seed = 7; const rnd = () => (seed = Math.imul(seed ^ (seed >>> 15), 2246822507) + 0x9e3779b9 | 0, ((seed >>> 0) % 1e6) / 1e6);
+
+// A color ramp: [[s, '#rrggbb', alpha], ...], smooth and premultiplied between stops,
+// so a fade to transparent never passes through the end stop's color.
+const ramp = stops => { stops = stops.map(([s, c, a]) => [s, hex(c), a]); return s => {
+  if (s <= stops[0][0]) return [...stops[0][1], stops[0][2]];
+  for (let i = 1; i < stops.length; i++) if (s <= stops[i][0]) {
+    const [s0, c0, a0] = stops[i - 1], [s1, c1, a1] = stops[i], t = sstep(0, 1, (s - s0) / (s1 - s0)), a = a0 + (a1 - a0) * t;
+    if (a < 1e-4) return [...(a1 > 0 ? c1 : c0), 0];
+    const p = mix(c0.map(v => v * a0), c1.map(v => v * a1), t);
+    return [p[0] / a, p[1] / a, p[2] / a, a];
+  }
+  const l = stops[stops.length - 1]; return [...l[1], l[2]];
+}; };
+
+// ---------- the tile: a rounded square, half-size 1, corners as round as the reference (radius 26% of the side) ----------
+// Icon Composer masks a full-bleed square with macOS's corner (22.5% of the side), so the light follows that one.
+const R = M === 'backdrop' ? .16 : M === 'bleed' ? .45 : .52;
+function sdf(x, y) { const qx = Math.abs(x) - AX + R, qy = Math.abs(y) - AY + R;
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - R; }
+function squircle(ctx, x0, y0, size) { ctx.beginPath(); ctx.roundRect(x0, y0, size, size, R * size / 2); }
+const BODY = dark ? [hex('#1a1b22'), hex('#0b0c10')] : [hex('#f3f4f9'), hex('#e9ebf2')];
+
+// ---------- the edge light's colors ----------
+// Aurora, as in the reference. Ribbon outside in: violet, crimson, a white-hot line, crimson; the pool under it
+// purple -> navy -> blue -> cyan; the shallow streak along the sides blue -> cyan.
+const INKS = {
+  aurora: {
+    red: ramp([[0, '#5a1468', 1], [.06, '#a0124a', 1], [.15, '#e0104c', 1], [.25, '#ff2d66', 1], [.32, '#ffb0c8', 1], [.38, '#fff6f9', 1],
+      [.45, '#ff9ab6', 1], [.55, '#ff2a62', 1], [.7, '#e01258', 1], [.86, '#7a0f6a', 1], [1, '#3a0f60', 1]]),
+    // On the dark tile the pool's tail stays saturated, so it glows into the dark instead of turning milky.
+    deep: ramp([[0, '#3a0f60', 1], [.1, '#1a1070', 1], [.22, '#080a48', 1], [.36, '#0a1290', 1], [.5, '#1540f0', 1],
+      [.62, '#1a8cff', .95], [.74, '#28d8ff', .7], ...(dark ? [[.87, '#1cc4ff', .3], [1, '#1a9cff', 0]] : [[.87, '#90f2ff', .3], [1, '#e6fcff', 0]])]),
+    shallow: ramp([[0, '#3c1a9a', 1], [.14, '#2c3ae6', 1], [.3, '#1f9fff', 1], [.5, '#14e8ff', .95],
+      ...(dark ? [[.75, '#18c8ff', .45], [1, '#1a9cff', 0]] : [[.75, '#9af4ff', .45], [1, '#e6fcff', 0]])]),
+    tip: hex('#ffd27a'),
+  },
+  // Liquid chrome: the same bands as polished metal, with a breath of dispersion where the light turns.
+  chrome: {
+    red: ramp([[0, '#2a2b31', 1], [.08, '#6d717c', 1], [.2, '#d7dce5', 1], [.32, '#ffffff', 1], [.42, '#f2f4f8', 1], [.52, '#a6abb6', 1],
+      [.66, '#4a4d56', 1], [.82, '#17181d', 1], [1, '#2c2e35', 1]]),
+    deep: ramp([[0, '#2c2e35', 1], [.12, '#0d0e12', 1], [.26, '#040406', 1], [.4, '#2e3138', 1], [.52, '#9aa0ac', 1],
+      [.6, '#e9eef6', 1], [.66, '#ffffff', 1], [.72, '#dff4ff', .9], [.8, '#ffe6f1', .6], [.9, '#eef1f6', .25], [1, '#f2f4f8', 0]]),
+    shallow: ramp([[0, '#2c2e35', 1], [.18, '#5d616c', 1], [.36, '#c7ccd6', 1], [.5, '#ffffff', .95], [.62, '#dff4ff', .7], [.78, '#ffe9f2', .35], [1, '#f2f4f8', 0]]),
+    tip: hex('#ffffff'),
+  },
+};
+// The colorways share the aurora's structure: ribbon (edge, hot line, core), pool (dark core to bright rim) and streak.
+// The light-tile tail fades to a pale tint, the dark-tile tail stays saturated so it glows.
+const tails = (pale, glow) => dark ? glow : pale;
+Object.assign(INKS, {
+  ember: {
+    red: ramp([[0, '#6a1a08', 1], [.08, '#b8300a', 1], [.18, '#ff5a12', 1], [.28, '#ff9a2e', 1], [.35, '#ffe6b0', 1], [.4, '#fffaf0', 1],
+      [.46, '#ffc35a', 1], [.58, '#ff6a1a', 1], [.74, '#d8300e', 1], [.88, '#7a140c', 1], [1, '#4a0c0a', 1]]),
+    deep: ramp([[0, '#4a0c0a', 1], [.1, '#8a1020', 1], [.22, '#5a0818', 1], [.36, '#c0201a', 1], [.5, '#e0401a', 1], [.62, '#ff7a22', .95],
+      [.74, '#ffb03a', .7], ...tails([[.87, '#ffe0a0', .3], [1, '#fff4dc', 0]], [[.87, '#ff9a2a', .3], [1, '#ff8a20', 0]])]),
+    shallow: ramp([[0, '#7a1a10', 1], [.14, '#d8401a', 1], [.3, '#ff7a22', 1], [.5, '#ffb83a', .95],
+      ...tails([[.75, '#ffe2a8', .45], [1, '#fff4dc', 0]], [[.75, '#ffa030', .45], [1, '#ff8a20', 0]])]),
+    tip: hex('#fff0a0'),
+  },
+  lagoon: {
+    red: ramp([[0, '#0a3a4a', 1], [.08, '#087a7a', 1], [.18, '#10c8a8', 1], [.28, '#4af0c0', 1], [.35, '#d8fff0', 1], [.4, '#ffffff', 1],
+      [.46, '#90ffd8', 1], [.58, '#18d8b0', 1], [.74, '#0a9a90', 1], [.88, '#0a4a5a', 1], [1, '#062a40', 1]]),
+    deep: ramp([[0, '#062a40', 1], [.1, '#04304a', 1], [.22, '#021a28', 1], [.36, '#06506a', 1], [.5, '#0a90b0', 1], [.62, '#18c8e0', .95],
+      [.74, '#7af0c8', .7], ...tails([[.87, '#c8ffe0', .3], [1, '#f0fff6', 0]], [[.87, '#40e8b0', .3], [1, '#30d8a0', 0]])]),
+    shallow: ramp([[0, '#0a3a5a', 1], [.14, '#0a7aa0', 1], [.3, '#18b8d0', 1], [.5, '#5af0c0', .95],
+      ...tails([[.75, '#c0ffe0', .45], [1, '#f0fff6', 0]], [[.75, '#40e8b0', .45], [1, '#30d8a0', 0]])]),
+    tip: hex('#e8ff7a'),
+  },
+  violet: {
+    red: ramp([[0, '#2a0a5a', 1], [.08, '#6a1aa8', 1], [.18, '#b02af0', 1], [.28, '#e070ff', 1], [.35, '#f6dcff', 1], [.4, '#ffffff', 1],
+      [.46, '#e8a0ff', 1], [.58, '#b83aff', 1], [.74, '#7a20d8', 1], [.88, '#3a1080', 1], [1, '#1c0a50', 1]]),
+    deep: ramp([[0, '#1c0a50', 1], [.1, '#200c60', 1], [.22, '#0c0630', 1], [.36, '#3a18a0', 1], [.5, '#7a4aff', 1], [.62, '#a888ff', .95],
+      [.74, '#ff9ad8', .7], ...tails([[.87, '#ffd8f0', .3], [1, '#fff2fa', 0]], [[.87, '#ff7ad0', .3], [1, '#ff6ac8', 0]])]),
+    shallow: ramp([[0, '#2a1070', 1], [.14, '#5a30e0', 1], [.3, '#9a6aff', 1], [.5, '#ff8ad8', .95],
+      ...tails([[.75, '#ffd0ee', .45], [1, '#fff2fa', 0]], [[.75, '#ff7ad0', .45], [1, '#ff6ac8', 0]])]),
+    tip: hex('#ffd0f0'),
+  },
+});
+const INK = INKS[E] || INKS.aurora;
+// Ribbon width, pool depth, and where the pool starts under the ribbon.
+// The backdrop sits under text and controls, so its light is a touch narrower and its pool shallower.
+const SHAPE = M === 'backdrop' ? { wr: .8, pool: .72, start: .96 } : { wr: 1, pool: 1, start: .96 };
+
+// ---------- the edge light's shape, as in the reference: one ribbon hugging the edge at the top-right and
+// bottom-left, the deep pool beside each corner, a streak that outruns the ribbon along the sides ----------
+const gauss = (d, c, sp, sm) => { const s = d > c ? sp : sm; return Math.exp(-(((d - c) / s) ** 2)); };
+const wrap = a => ((a + 540) % 360) - 180;
+// acc is premultiplied [r, g, b, a]: the light as its own layer, composited over the tile afterwards.
+function over(acc, c) { const a = c[3]; acc[0] = c[0] * a + acc[0] * (1 - a); acc[1] = c[1] * a + acc[1] * (1 - a); acc[2] = c[2] * a + acc[2] * (1 - a); acc[3] = a + acc[3] * (1 - a); }
+function rim(acc, x, y, d) {
+  if (d > .5) return;
+  const phi = Math.atan2(y / AY, x / AX) * 180 / Math.PI;
+  let D = null, flip = 1;
+  for (const [corner, f] of [[45, 1], [225, -1]]) { const dd = wrap(phi - corner); if (Math.abs(dd) < 90) { D = dd; flip = f; } }
+  if (D === null) return;
+  // How far along the edge each part reaches, in degrees from the corner (positive runs along the top / bottom);
+  // measured off the reference, where the top-right light runs longer along the top than the bottom-left does along the bottom.
+  const bump = (a, b, ea, eb) => sstep(a, a + ea, D) * (1 - sstep(b - eb, b, D));
+  const tr = flip > 0;
+  const gr = tr ? bump(-27, 66, 13, 56) : bump(-30, 58, 13, 44);   // the ribbon
+  const gb = tr ? gauss(D, 8, 13, 13) : gauss(D, 9, 13, 12);       // the deep pool beside the corner
+  const gs = tr ? bump(-30, 66, 18, 44) : bump(-32, 60, 18, 36);   // the streak that outruns the ribbon
+  const gc = tr ? gauss(D, 27, 15, 13) : gauss(D, 26, 14, 12);     // the haze past the pool
+  if (gr < .004 && gs < .004) return;
+  const Wr = .088 * SHAPE.wr * Math.pow(gr, .85);
+  const pool = .34 * SHAPE.pool * Math.pow(gb, 1.1), Wb = pool + (.07 * Math.pow(gs, .8) + .12 * gc) * SHAPE.pool;
+  const deep = sstep(.04, .2, pool);
+  // A slow, liquid wobble on the pool's inner edge, mirrored so both corners share a character.
+  const warp = (fbm(x * flip * 1.4 + 3, y * flip * 1.4 + 1, 4) - .5) * .09 * Math.pow(gb, .6) * sstep(Wr, Wr + .08, d);
+  const db = d < SHAPE.start * Wr ? -1 : Math.max(0, d - SHAPE.start * Wr + warp);
+  if (db >= 0) {
+    const s = clamp(db / Wb), c1 = INK.shallow(s), c2 = INK.deep(s);
+    let c = [...mix(c1, c2, deep), c1[3] + (c2[3] - c1[3]) * deep];
+    c[3] *= sstep(0, .3, Math.max(gs, gb));
+    over(acc, c);
+  }
+  if (d < Wr) {
+    const s = d / Wr, c = INK.red(s);
+    // Where the ribbon runs out it thins and burns to amber, as at both tips in the reference.
+    const tail = Math.pow(1 - gr, 1.3) * sstep(.0, .25, gr);
+    const w = mix(c, INK.tip, tail * .9 * Math.exp(-(((s - .4) / .38) ** 2)));
+    over(acc, [...w, sstep(0, .1, gr)]);
+  }
+}
+
+// ---------- render: tile and light ----------
+const work = new OffscreenCanvas(SW, SH), wc = work.getContext('2d');
+const img = wc.createImageData(SW, SH), data = img.data;
+const acc = [0, 0, 0, 0];
+for (let j = 0; j < SH; j++) {
+  const y = (SH / 2 - (j + .5)) / U;
+  for (let i = 0; i < SW; i++) {
+    const x = (i + .5 - SW / 2) / U, o = (j * SW + i) * 4;
+    const dist = sdf(x, y), cov = M === 'bleed' || M === 'backdrop' ? 1 : clamp(-dist * U + .5);
+    if (cov <= 0) { data[o + 3] = 0; continue; }
+    const px = mix(BODY[0], BODY[1], (1 - y / AY) / 2);
+    acc[0] = acc[1] = acc[2] = acc[3] = 0;
+    rim(acc, x, y, -dist);
+    px[0] = acc[0] + px[0] * (1 - acc[3]); px[1] = acc[1] + px[1] * (1 - acc[3]); px[2] = acc[2] + px[2] * (1 - acc[3]);
+    data[o] = px[0]; data[o + 1] = px[1]; data[o + 2] = px[2]; data[o + 3] = cov * 255;
+  }
+}
+wc.putImageData(img, 0, 0);
+
+// The dark tile keeps its outline on a dark desktop: a hairline of light just inside the edge, brightest along the top.
+if (dark) {
+  wc.save(); squircle(wc, 0, 0, S); wc.clip();
+  const g = wc.createLinearGradient(0, 0, 0, S); g.addColorStop(0, 'rgba(255,255,255,.2)'); g.addColorStop(.5, 'rgba(255,255,255,.08)'); g.addColorStop(1, 'rgba(255,255,255,.12)');
+  wc.strokeStyle = g; wc.lineWidth = 5; squircle(wc, 0, 0, S); wc.stroke();
+  wc.restore();
+}
+
+// The mark: centered, a touch above the middle, 59% of the tile wide, as in the reference.
+if (M !== 'backdrop') {
+  const p = new Path2D(); MARK.forEach(d => p.addPath(new Path2D(d)));
+  // The two paths' bounds in their 80-unit box, measured by rasterizing them.
+  const probe = new OffscreenCanvas(800, 800).getContext('2d'); probe.scale(10, 10); probe.fill(p);
+  const pd = probe.getImageData(0, 0, 800, 800).data; let bx0 = 800, bx1 = 0, by0 = 800, by1 = 0;
+  for (let j = 0; j < 800; j++) for (let i = 0; i < 800; i++) if (pd[(j * 800 + i) * 4 + 3] > 127) { bx0 = Math.min(bx0, i); bx1 = Math.max(bx1, i + 1); by0 = Math.min(by0, j); by1 = Math.max(by1, j + 1); }
+  bx0 /= 10; bx1 /= 10; by0 /= 10; by1 /= 10;
+  const s = ((q.get('beta') === '1' ? .5 : .592) * S) / (bx1 - bx0), cx = S / 2, cy = (q.get('beta') === '1' ? .4 : .474) * S;
+  wc.save();
+  wc.translate(cx - (bx0 + bx1) / 2 * s, cy - (by0 + by1) / 2 * s); wc.scale(s, s);
+  wc.fillStyle = dark ? '#f6f7fa' : '#050507'; wc.fill(p);
+  wc.restore();
+}
+
+// ?beta=1: a bold BETA pill across the foot of the tile, in the tile's opposite ink, so it reads at Dock size.
+if (M !== 'backdrop' && q.get('beta') === '1') {
+  const fs = .15 * S, ph = .22 * S, cy = .825 * S;
+  wc.save();
+  wc.font = `800 ${fs}px "SF Pro Rounded", -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif`;
+  if ('letterSpacing' in wc) wc.letterSpacing = `${.06 * fs}px`;
+  const tw = wc.measureText('BETA').width, pw = Math.max(tw + ph * .9, .6 * S);
+  const pill = new Path2D(); pill.roundRect(S / 2 - pw / 2, cy - ph / 2, pw, ph, ph / 2);
+  wc.shadowColor = 'rgba(0,0,0,.28)'; wc.shadowBlur = .02 * S; wc.shadowOffsetY = .006 * S;
+  wc.fillStyle = dark ? '#f6f7fa' : '#0b0b0e'; wc.fill(pill);
+  wc.shadowColor = 'transparent';
+  wc.fillStyle = dark ? '#0b0b0e' : '#f6f7fa';
+  wc.textAlign = 'center'; wc.textBaseline = 'middle';
+  // The tracking adds space after the last letter too; shift by half of it to stay centered.
+  wc.fillText('BETA', S / 2 + .03 * fs, cy + .04 * fs);
+  wc.restore();
+}
+
+// ---------- output ----------
+const out = document.getElementById('out').getContext('2d');
+out.imageSmoothingEnabled = true; out.imageSmoothingQuality = 'high';
+if (M === 'backdrop') { out.canvas.width = BW; out.canvas.height = BH; out.imageSmoothingQuality = 'high'; out.drawImage(work, 0, 0, BW, BH); }
+else if (M === 'tile' || M === 'bleed') out.drawImage(work, 0, 0, 1024, 1024);
+else {
+  // Apple's macOS grid: an 824 tile centered on 1024, with the system's soft drop shadow.
+  const T = 824, o = 100;
+  for (const [a, blur, dy] of [[.22, 26, 10], [.12, 4, 1.5]]) {
+    out.save(); out.shadowColor = `rgba(0,0,0,${a})`; out.shadowBlur = blur; out.shadowOffsetY = dy;
+    out.fillStyle = dark ? '#111' : '#ddd'; squircle(out, o + 2, o + 2, T - 4); out.fill(); out.restore();
+  }
+  out.drawImage(work, o, o, T, T);
+}
+document.title = 'done';
+</script>

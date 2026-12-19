@@ -1,0 +1,35 @@
+diff --git a/ui/views/bubble/bubble_dialog_delegate_view.h b/ui/views/bubble/bubble_dialog_delegate_view.h
+index 234d2e1a6a954f64872df368ca28fc474464c0c6..bec6851f54701973c4c668f3cea63c68647f26e2 100644
+--- a/ui/views/bubble/bubble_dialog_delegate_view.h
++++ b/ui/views/bubble/bubble_dialog_delegate_view.h
+@@ -579,6 +579,20 @@ class VIEWS_EXPORT BubbleDialogDelegate
+   virtual void OnBeforeBubbleWidgetInit(Widget::InitParams* params,
+                                         Widget* widget) const {}
+ 
++  // Aux: every bubble is one surface, a soft pane of the system's blurred
++  // material with the theme's veil over it (BubbleBorder::GlassPaneFill),
++  // wherever its window is exactly its rounded client bounds. A bubble that
++  // has to stay a solid surface says so before its widget is created.
++  void set_solid_surface(bool solid) { solid_surface_ = solid; }
++  bool solid_surface() const { return solid_surface_; }
++  // Whether this bubble's window can be that pane: the window server shadows
++  // it, so it ends at its rounded client bounds. One that draws its own shadow
++  // has margins the material would show in, and stays solid.
++  bool CanBeGlassPane() const;
++  // Whether this bubble's widget was created over that material.
++  bool glass_pane() const { return glass_pane_; }
++  void set_glass_pane(bool glass_pane) { glass_pane_ = glass_pane; }
++
+   // Get the maximum available screen space to place a bubble anchored to
+   // |anchor| at |arrow|. If offscreen adjustment is on, this would return
+   // the max space corresponding to the possible arrow positions of the bubble.
+@@ -800,6 +814,9 @@ class VIEWS_EXPORT BubbleDialogDelegate
+   // By default, all BubbleDialogDelegates have parent windows.
+   bool has_parent_ = true;
+ 
++  bool solid_surface_ = false;
++  bool glass_pane_ = false;
++
+ #if BUILDFLAG(IS_MAC)
+   // Special handler for close_on_deactivate() on Mac. Window (de)activation is
+   // suppressed by the WindowServer when clicking rapidly, so the bubble must

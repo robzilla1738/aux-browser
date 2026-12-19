@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/ui/browser_manager_service.h b/chrome/browser/ui/browser_manager_service.h
+index 4f4cc36024106c00cf5490e0801ab13d5c096aa9..202e09b18516f8d34bf49db095f807eaabad74ee 100644
+--- a/chrome/browser/ui/browser_manager_service.h
++++ b/chrome/browser/ui/browser_manager_service.h
+@@ -9,8 +9,10 @@
+ #include <vector>
+ 
+ #include "base/callback_list.h"
++#include "base/functional/callback_forward.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/observer_list.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+ #include "components/keyed_service/core/keyed_service.h"
+ 
+@@ -35,6 +37,20 @@ class BrowserManagerService : public KeyedService,
+   // async and allows graceful teardown of the tab strip and associated data.
+   static void SynchronouslyDestroyBrowser(BrowserWindowInterface* browser);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Moves the SAME regular browser between profile-owned managers and rebinds
++  // its lifecycle subscriptions. The caller must have frozen its in-place
++  // profile-switch transaction and prepared all profile-bound controller/tab
++  // state. commit_identity must synchronously update its authoritative profile
++  // and keep-alive to target without external callbacks. It cannot fail or
++  // yield. This hook is not a replacement for that complete transaction.
++  // Returns false before committing if the actual managed ownership is absent
++  // or either profile/window is unsupported; it never opens a new window.
++  static bool TransferForAuxProfileSwitch(BrowserWindowInterface* browser,
++                                          Profile* target,
++                                          base::OnceClosure commit_identity);
++#endif
++
+   // KeyedService:
+   void Shutdown() override;
+ 

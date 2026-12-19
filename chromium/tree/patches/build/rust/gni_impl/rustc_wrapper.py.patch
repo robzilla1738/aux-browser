@@ -1,0 +1,19 @@
+diff --git a/build/rust/gni_impl/rustc_wrapper.py b/build/rust/gni_impl/rustc_wrapper.py
+index b20c9fb185efd96a33bb4a23d69bb1c89e5de8eb..48f92751a65e52fd3104586cc93ff3bd35129554 100755
+--- a/build/rust/gni_impl/rustc_wrapper.py
++++ b/build/rust/gni_impl/rustc_wrapper.py
+@@ -390,6 +390,14 @@ def main():
+     abs_build_root = os.getcwd().replace('\\', '/') + '/'
+     is_windows = sys.platform == 'win32' or args.target_windows
+ 
++    # Apply the native linker filter to the selected host macro outputs.
++    import importlib.util
++    aux_filter_path = pathlib.Path(__file__).resolve().parents[2] / "toolchain/apple/aux_host_link_filter.py"
++    aux_spec = importlib.util.spec_from_file_location("aux_host_link_filter", aux_filter_path)
++    aux_filter = importlib.util.module_from_spec(aux_spec)
++    aux_spec.loader.exec_module(aux_filter)
++    ldflags = aux_filter.filter_rust_link_flags(args.o, ldflags, os.getcwd())
++
+     rustc_args.extend(["-Clink-arg=%s" % arg for arg in ldflags])
+ 
+     with open(args.rsp) as rspfile:

@@ -1,0 +1,31 @@
+diff --git a/chrome/browser/web_applications/generated_icon_fix_util.cc b/chrome/browser/web_applications/generated_icon_fix_util.cc
+index 6cb7f5d49151cdd33ed365da298d50f5424c9a11..b85bc47a2c825139a3693c48f8df13d35ba91b89 100644
+--- a/chrome/browser/web_applications/generated_icon_fix_util.cc
++++ b/chrome/browser/web_applications/generated_icon_fix_util.cc
+@@ -20,6 +20,7 @@
+ #include "base/strings/to_string.h"
+ #include "base/values.h"
+ #include "chrome/browser/web_applications/locks/with_app_resources.h"
++#include "chrome/browser/web_applications/model/web_app_icon_types.h"
+ #include "chrome/browser/web_applications/web_app.h"
+ #include "chrome/browser/web_applications/web_app_registrar.h"
+ #include "chrome/browser/web_applications/web_app_registry_update.h"
+@@ -74,6 +75,18 @@ bool HasRemainingAttempts(const WebApp& app) {
+   return generated_icon_fix->attempt_count() < kMaxAttemptCount;
+ }
+ 
++bool NeedsSiteIcons(const WebApp& app) {
++  if (app.user_chosen_icon() || app.isolation_data().has_value()) {
++    return false;
++  }
++  if (app.is_generated_icon()) {
++    return true;
++  }
++  return !app.trusted_icons().empty() &&
++         app.stored_trusted_icon_sizes(IconPurpose::ANY).empty() &&
++         app.stored_trusted_icon_sizes(IconPurpose::MASKABLE).empty();
++}
++
+ bool IsWithinFixTimeWindow(const WebApp& app) {
+   const std::optional<proto::GeneratedIconFix>& generated_icon_fix =
+       app.generated_icon_fix();

@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/chrome_content_browser_client_receiver_bindings.cc b/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
+index 98945faff3f2be986aac93c1c690848bdb64e21e..6744d3b3c7b5bf7f242ab9e33da62ba0881d2fb0 100644
+--- a/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
++++ b/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
+@@ -13,6 +13,10 @@
+ #include "chrome/browser/chrome_browser_interface_binders.h"
+ #include "chrome/browser/chrome_browser_interface_binders_webui.h"
+ #include "chrome/browser/chrome_content_browser_client.h"
++#include "chrome/browser/extensions/api/aux_adblock/cosmetic_host.h"
++#include "chrome/browser/aux/agent_extension_pages.h"  // nogncheck
++#include "chrome/browser/ui/aux_preview/aux_workspace_browser.h"  // nogncheck
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/chrome_content_browser_client_parts.h"
+ #include "chrome/browser/content_settings/content_settings_manager_delegate.h"
+ #include "chrome/browser/facilitated_payments/facilitated_payments_driver_binder.h"
+@@ -301,6 +305,9 @@ void ChromeContentBrowserClient::RegisterBrowserInterfaceBindersForFrame(
+     content::RenderFrameHost* render_frame_host,
+     mojo::BinderMapWithContext<content::RenderFrameHost*>* map) {
+   chrome::internal::PopulateChromeFrameBinders(map, render_frame_host);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  map->Add<aux_adblock::mojom::CosmeticHost>(&aux_adblock::BindCosmeticHost);
++#endif
+   chrome::internal::PopulateChromeWebUIFrameBinders(map, render_frame_host);
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+@@ -401,6 +408,15 @@ void ChromeContentBrowserClient::
+             [](content::RenderFrameHost* render_frame_host,
+                mojo::PendingAssociatedReceiver<
+                    surface_embed::mojom::SurfaceEmbedHost> receiver) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++              if (render_frame_host->IsInPrimaryMainFrame() &&
++                  aux::IsAuxChatPage(render_frame_host->GetLastCommittedURL())) {
++                auto* host = surface_embed::SurfaceEmbedHost::Create(
++                    render_frame_host, std::move(receiver));
++                host->SetGuestFilter(base::BindRepeating(&aux::OwnsWorkspaceBrowserGuest));
++                return;
++              }
++#endif
+               auto* web_ui = render_frame_host->GetWebUI();
+               if (!web_ui ||
+                   !web_ui->GetController()->GetAs<WebUIBrowserUI>()) {

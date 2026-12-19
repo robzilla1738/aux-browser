@@ -1,0 +1,235 @@
+diff --git a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+index 462ab5bd506ae64f580f56ead2cf4230f8ae5933..309812bff0c202dcdd16dbb607dda7b59f423177 100644
+--- a/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extensions_toolbar_desktop.cc
+@@ -4,6 +4,14 @@
+ 
+ #include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
+ 
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "chrome/common/webui_url_constants.h"
++#include "content/public/common/url_constants.h"
++#include "extensions/common/constants.h"
++#endif
++
+ #include <algorithm>
+ #include <memory>
+ #include <vector>
+@@ -74,6 +82,7 @@
+ 
+ namespace {
+ 
++
+ class IphWidgetActivationObserver : public views::WidgetObserver {
+  public:
+   IphWidgetActivationObserver(views::Widget* widget,
+@@ -379,6 +388,10 @@ void ExtensionsToolbarDesktop::UpdateAllIcons() {
+       }
+     }
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Existing active-tab and committed-navigation observation enters here.
++  UpdateIconVisibility(aux::kAgentExtensionId);
++#endif
+ 
+   if (close_side_panel_button_) {
+     close_side_panel_button_->UpdateIcon();
+@@ -547,6 +560,18 @@ void ExtensionsToolbarDesktop::UpdateIconVisibility(
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The Agent has its own button in the top row (toolbar_view.cc), so its
++  // extension pill never shows as a second way in.
++  if (extension_id == aux::kAgentExtensionId) {
++    GetAnimatingLayoutManager()->FadeOut(action_view);
++    // Hide the complete pill when the Agent owns the page or panel.
++    // An icon-sized transition would leave part of the label visible.
++    GetAnimatingLayoutManager()->ResetLayout();
++    return;
++  }
++#endif
++
+   // Popped out action uses a flex rule that causes it to always be visible
+   // regardless of space; default for actions is to drop out when there is
+   // insufficient space. So if an action is being forced visible, it should have
+@@ -591,6 +616,12 @@ void ExtensionsToolbarDesktop::UpdateIconVisibility(
+   } else {
+     GetAnimatingLayoutManager()->FadeOut(action_view);
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (extension_id == aux::kAgentExtensionId) {
++    // Restore the complete preferred-width pill when returning to a page.
++    GetAnimatingLayoutManager()->ResetLayout();
++  }
++#endif
+ }
+ 
+ void ExtensionsToolbarDesktop::AnchorAndShowWidgetImmediately(
+@@ -612,9 +643,19 @@ void ExtensionsToolbarDesktop::AnchorAndShowWidgetImmediately(
+   // Revisit how to handle that, likely the Widget should Close on removal which
+   // would remove the AnchoredWidget entry.
+   views::View* const anchor_view = GetViewForId(iter->extension_id);
++  views::View* aux_anchor = nullptr;
++  if (aux_sidebar_hosted_) {
++    if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
++        browser_view && browser_view->toolbar()) {
++      aux_anchor =
++          browser_view->toolbar()->GetAuxExtensionAnchorFor(iter->extension_id);
++    }
++  }
+   widget->widget_delegate()->AsBubbleDialogDelegate()->SetAnchorView(
+-      anchor_view && anchor_view->GetVisible() ? anchor_view
+-                                               : GetExtensionsButton());
++      aux_sidebar_hosted_
++          ? aux_anchor
++      : anchor_view && anchor_view->GetVisible() ? anchor_view
++                                                 : GetExtensionsButton());
+   widget->Show();
+ }
+ 
+@@ -629,6 +670,11 @@ bool ExtensionsToolbarDesktop::IsVisible() const {
+ 
+ bool ExtensionsToolbarDesktop::IsActionVisibleOnToolbar(
+     const std::string& action_id) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (action_id == aux::kAgentExtensionId) {
++    return false;
++  }
++#endif
+   return model_->IsActionPinned(action_id) || ShouldForceVisibility(action_id);
+ }
+ 
+@@ -691,8 +737,18 @@ void ExtensionsToolbarDesktop::ReorderAllChildViews() {
+     ReorderChildView(close_side_panel_button_, button_index--);
+   }
+ 
+-  // The extension button is always second to last if `close_side_panel_button_`
+-  // exists, or last otherwise.
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Place the Agent action after Extensions when pinned.
++  // Keep all other actions in their existing order and retain the pin preference.
++  if (model_->IsActionPinned(aux::kAgentExtensionId)) {
++    if (auto* agent = GetViewForId(aux::kAgentExtensionId)) {
++      ReorderChildView(agent, button_index--);
++    }
++  }
++#endif
++
++  // The Extensions button comes before a pinned Agent action, while
++  // the other actions retain their Chromium order.
+   ReorderChildView(main_item(), button_index--);
+ 
+   if (request_access_button_) {
+@@ -711,6 +767,11 @@ void ExtensionsToolbarDesktop::CreateActionViewForId(
+   // Set visibility before adding to prevent extraneous animation.
+   icon->SetVisible(ToolbarActionsModel::CanShowActionsInToolbar(*browser_) &&
+                    model_->IsActionPinned(action_id));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (action_id == aux::kAgentExtensionId) {
++    icon->SetVisible(false);
++  }
++#endif
+   views::FocusRing::Get(icon.get())->SetOutsetFocusRingDisabled(true);
+   ObserveButton(icon.get());
+   icons_.insert({action_id, AddChildView(std::move(icon))});
+@@ -1178,7 +1239,7 @@ void ExtensionsToolbarDesktop::UpdateContainerVisibility() {
+ bool ExtensionsToolbarDesktop::ShouldContainerBeVisible() const {
+   // The container (and extensions-menu button) should not be visible if we have
+   // no extensions.
+-  if (!toolbar_view_model_->HasAnyExtensions()) {
++  if (aux_sidebar_hosted_ || !toolbar_view_model_->HasAnyExtensions()) {
+     return false;
+   }
+ 
+@@ -1242,7 +1303,26 @@ void ExtensionsToolbarDesktop::OnMenuClosed() {
+   UpdateContainerVisibility();
+ }
+ 
++void ExtensionsToolbarDesktop::SetAuxSidebarHosted(bool hosted) {
++  if (aux_sidebar_hosted_ == hosted) return;
++  aux_sidebar_hosted_ = hosted;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  UpdateIconVisibility(aux::kAgentExtensionId);
++#endif
++  UpdateContainerVisibility();
++}
++
+ void ExtensionsToolbarDesktop::UpdateSidePanelState(bool is_active) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto* panel = SidePanelUI::From(browser_);
++  aux_agent_panel_active_ = is_active && panel &&
++      panel->IsSidePanelEntryShowing(SidePanelEntryKey(
++          SidePanelEntryId::kExtension, aux::kAgentExtensionId));
++  // The Agent panel supplies its own close button. Retain the default
++  // close button for other extensions.
++  is_active = is_active && !aux_agent_panel_active_;
++  UpdateIconVisibility(aux::kAgentExtensionId);
++#endif
+   close_side_panel_button_->SetVisible(is_active);
+   if (is_active) {
+     close_side_panel_button_anchor_highlight_ =
+@@ -1250,6 +1330,12 @@ void ExtensionsToolbarDesktop::UpdateSidePanelState(bool is_active) {
+   } else {
+     close_side_panel_button_anchor_highlight_.reset();
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
++      browser_view && browser_view->toolbar()) {
++    browser_view->toolbar()->UpdateAuxPinnedExtensionsState();
++  }
++#endif
+ }
+ 
+ void ExtensionsToolbarDesktop::MovePinnedAction(
+@@ -1321,11 +1407,23 @@ void ExtensionsToolbarDesktop::OnPopupShown(
+     const extensions::ExtensionId& action_id,
+     bool by_user) {
+   GetViewForId(action_id)->OnPopupShown(by_user);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
++      browser_view && browser_view->toolbar()) {
++    browser_view->toolbar()->UpdateAuxPinnedExtensionsState();
++  }
++#endif
+ }
+ 
+ void ExtensionsToolbarDesktop::OnPopupClosed(
+     const extensions::ExtensionId& action_id) {
+   GetViewForId(action_id)->OnPopupClosed();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
++      browser_view && browser_view->toolbar()) {
++    browser_view->toolbar()->UpdateAuxPinnedExtensionsState();
++  }
++#endif
+ }
+ 
+ views::FocusManager* ExtensionsToolbarDesktop::GetFocusManagerForAccelerator() {
+@@ -1334,12 +1432,24 @@ views::FocusManager* ExtensionsToolbarDesktop::GetFocusManagerForAccelerator() {
+ 
+ views::BubbleAnchor ExtensionsToolbarDesktop::GetReferenceButtonForPopup(
+     const extensions::ExtensionId& action_id) {
++  if (aux_sidebar_hosted_) {
++    if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
++        browser_view && browser_view->toolbar()) {
++      return views::BubbleAnchor(
++          browser_view->toolbar()->GetAuxExtensionAnchorFor(action_id));
++    }
++    return GetExtensionsButtonAnchor();
++  }
+   ToolbarActionView* view = GetViewForId(action_id);
+   return view ? view->GetReferenceButtonForPopup()
+               : GetExtensionsButtonAnchor();
+ }
+ 
+ views::BubbleAnchor ExtensionsToolbarDesktop::GetExtensionsButtonAnchor() {
++  if (aux_sidebar_hosted_) {
++    return views::BubbleAnchor(BrowserView::GetBrowserViewForBrowser(browser_)
++                                   ->toolbar()->GetAuxExtensionAnchor());
++  }
+   return views::BubbleAnchor(GetExtensionsButton());
+ }
+ 

@@ -1,0 +1,86 @@
+diff --git a/chrome/browser/ui/views/frame/browser_widget.cc b/chrome/browser/ui/views/frame/browser_widget.cc
+index e99957329518a0cb5fd6b3dd15b94e046630b9d5..2a902d11693a1ec97d105fb89efab1527decba0a 100644
+--- a/chrome/browser/ui/views/frame/browser_widget.cc
++++ b/chrome/browser/ui/views/frame/browser_widget.cc
+@@ -13,10 +13,15 @@
+ #include "base/metrics/user_metrics.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/app_mode/app_mode_utils.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/themes/custom_theme_supplier.h"
+ #include "chrome/browser/themes/theme_service.h"
+ #include "chrome/browser/themes/theme_service_factory.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/themes/aux_theme_editor.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#endif
+ #include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_manager_service.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+@@ -226,6 +231,15 @@ void BrowserWidget::InitBrowserWidget() {
+   }
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  // The native bridge manages the window background, including
++  // its disabled preference and fullscreen fallback. Upstream glass eligibility
++  // must not make that compositor opaque before the bridge initializes it.
++  if (BUILDFLAG(ENABLE_AUX_BROWSER)) {
++    params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
++  }
++#endif
++
+   Init(std::move(params));
+ 
+ #if BUILDFLAG(IS_LINUX)
+@@ -437,6 +451,15 @@ void BrowserWidget::ShowContextMenuForViewImpl(
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Both the sidebar body and title bar request this menu.
++  // Require a live source widget and reject reentry. The sidebar
++  // belongs to the client area, outside the caption hit test.
++  if (!source || !source->GetWidget() ||
++      (menu_runner_ && menu_runner_->IsRunning())) {
++    return;
++  }
++#else
+   // Only show context menu if point is in unobscured parts of browser, i.e.
+   // if NonClientHitTest returns :
+   // - HTCAPTION: in title bar or unobscured part of tabstrip
+@@ -445,7 +468,9 @@ void BrowserWidget::ShowContextMenuForViewImpl(
+   views::View::ConvertPointFromScreen(non_client_view(), &point_in_view_coords);
+   int hit_test = non_client_view()->NonClientHitTest(point_in_view_coords);
+   if (source_type == ui::mojom::MenuSourceType::kKeyboard ||
+-      hit_test == HTCAPTION || hit_test == HTNOWHERE) {
++      hit_test == HTCAPTION || hit_test == HTNOWHERE)
++#endif
++  {
+     menu_runner_ = std::make_unique<views::MenuRunner>(
+         GetSystemMenuModel(),
+         views::MenuRunner::HAS_MNEMONICS | views::MenuRunner::CONTEXT_MENU,
+@@ -516,6 +541,22 @@ ui::ColorProviderKey BrowserWidget::GetColorProviderKey() const {
+ 
+   key = theme_service->GetColorProviderKey(key, profile);
+   key.custom_theme = GetCustomTheme();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // GetCustomTheme selects the actual window/extension supplier after the
++  // ThemeService key. Restore the opt-in Aux wrapper on that final supplier;
++  // otherwise background/tint mixers and their contrast marker are discarded.
++  // Incognito gets Aux's dedicated dark obsidian theme (never a Space's colors),
++  // while enterprise isolation and explicit widget color overrides keep priority.
++  if (IsIncognitoBrowser() && !user_color_override().has_value()) {
++    key = aux_theme::DecorateColorProviderKey(profile, std::move(key));
++  } else if (!IsIncognitoBrowser() && !IsEnterpriseIsolatedModeBrowser() &&
++             !user_color_override().has_value()) {
++    // Each window shows its active Space's theme, else the profile's.
++    key = aux_theme::DecorateColorProviderKey(
++        profile, std::move(key),
++        aux::AuxOrganizationWindowController::ThemeSpaceIdFor(browser_view_->browser()));
++  }
++#endif
+ 
+   // Re-apply Widget overrides because GetColorProviderKey might have
+   // overwritten them.

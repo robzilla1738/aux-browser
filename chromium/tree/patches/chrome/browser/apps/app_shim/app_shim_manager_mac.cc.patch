@@ -1,0 +1,35 @@
+diff --git a/chrome/browser/apps/app_shim/app_shim_manager_mac.cc b/chrome/browser/apps/app_shim/app_shim_manager_mac.cc
+index a176d926896ba342581a7be75fb5110a167e2afb..8d49520a96b06f6f6f7b7852cc099a2b834cd475 100644
+--- a/chrome/browser/apps/app_shim/app_shim_manager_mac.cc
++++ b/chrome/browser/apps/app_shim/app_shim_manager_mac.cc
+@@ -41,6 +41,7 @@
+ #include "chrome/browser/apps/app_shim/app_shim_host_mac.h"
+ #include "chrome/browser/apps/app_shim/app_shim_listener.h"
+ #include "chrome/browser/apps/app_shim/app_shim_termination_manager.h"
++#include "chrome/browser/apps/app_shim/aux_trashed_app_shims.h"
+ #include "chrome/browser/apps/app_shim/code_signature_mac.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/browser_process_platform_part.h"
+@@ -451,6 +452,9 @@ AppShimManager::AppShimManager(std::unique_ptr<Delegate> delegate)
+   AppShimHostBootstrap::SetClient(this);
+   if (profile_manager_) {
+     profile_manager_->AddObserver(this);
++    if (!web_app::AppShimCreationAndLaunchDisabledForTest()) {
++      trashed_app_shims_ = std::make_unique<TrashedAppShims>(*profile_manager_);
++    }
+   }
+   browser_collection_observation_.Observe(
+       GlobalBrowserCollection::GetInstance());
+@@ -834,8 +838,11 @@ void AppShimManager::OnShimLaunchRequested(
+   // failed). So check first if the app is still installed.
+   // TODO(mek): Rather than this workaround, we should make sure to destroy
+   // AppShimHost and terminate app shims when an app is uninstalled.
++  // Aux: nor is a shim the person moved to the Trash made again where its app
++  // is being uninstalled (TrashedAppShims).
+   if (web_app::RecreateShimsRequested(update_behavior) &&
+-      (!delegate_->AppIsInstalled(profile, host->GetAppId()) ||
++      ((profile && TrashedAppShims::IsTrashedFor(*profile, host->GetAppId())) ||
++       !delegate_->AppIsInstalled(profile, host->GetAppId()) ||
+        !AppShimRegistry::Get()->IsAppInstalledInProfile(host->GetAppId(),
+                                                         profile->GetPath()))) {
+     LOG(ERROR)

@@ -1,0 +1,78 @@
+diff --git a/components/sessions/core/command_storage_manager.h b/components/sessions/core/command_storage_manager.h
+index ef742bc3c2029a9d468d2092034d8d600c883e06..416523cccbfc43545f243210439052b56de425f1 100644
+--- a/components/sessions/core/command_storage_manager.h
++++ b/components/sessions/core/command_storage_manager.h
+@@ -22,6 +22,8 @@
+ #include "components/os_crypt/async/common/encryptor.h"
+ #include "components/sessions/core/command_storage_read_status.h"
+ #include "components/sessions/core/sessions_export.h"
++#include "components/sessions/core/session_write_completion.h"
++#include "components/sessions/core/session_writer_admission.h"
+ 
+ namespace base {
+ class Value;
+@@ -75,7 +77,9 @@ class SESSIONS_EXPORT CommandStorageManager {
+   }
+ 
+   // Whether the next save resets the file before writing to it.
+-  void set_pending_reset(bool value) { pending_reset_ = value; }
++  void set_pending_reset(bool value) {
++    if (writer_admission_.Admit()) pending_reset_ = value;
++  }
+   bool pending_reset() const { return pending_reset_; }
+ 
+   // Returns the number of commands sent down since the last reset.
+@@ -111,10 +115,21 @@ class SESSIONS_EXPORT CommandStorageManager {
+   // Passes all pending commands to the backend for saving.
+   void Save();
+ 
++  // Save this captured pending batch and report each selected backend's actual
++  // write-method outcome. Callback is asynchronous and independent of manager
++  // destruction after tasks are posted. Not a storage shutdown/fsync barrier.
++  void SaveWithCompletion(base::OnceCallback<void(SessionWriteCompletion)> done);
++
+   // Returns true if StartSaveTimer() has been called, but a save has not yet
+   // occurred.
+   bool HasPendingSave() const;
+ 
++  // Closes this manager before posting per-owned-backend close observations.
++  // Pending commands/deferred operations remain retained and unresolved; this
++  // method does not save, delete or silently discard them to claim completion.
++  void CloseWriterAdmissionAndObserve(
++      base::OnceCallback<void(SessionManagerCloseObservation)> done);
++
+   // Moves the current session to the last session.
+   void MoveCurrentSessionToLastSession();
+ 
+@@ -125,6 +140,8 @@ class SESSIONS_EXPORT CommandStorageManager {
+   // is called once the data has arrived, and may be called after this is
+   // deleted.
+   void GetLastSessionCommands(GetCommandsCallback callback);
++  // Same encryption/fallback selection, without pruning or migration deletes.
++  void GetLastSessionCommandsPreservingFiles(GetCommandsCallback callback);
+ 
+ #if DCHECK_IS_ON()
+   // Returns the state of this class and logs for the
+@@ -138,6 +155,9 @@ class SESSIONS_EXPORT CommandStorageManager {
+ 
+  private:
+   friend class CommandStorageManagerTestHelper;
++  void SaveImpl(base::OnceCallback<void(SessionWriteCompletion)> done);
++  void GetLastSessionCommandsImpl(GetCommandsCallback callback,
++                                 bool preserve_files);
+ 
+   // Called by the backend if writing to the file failed.
+   void OnErrorWritingToFile();
+@@ -159,8 +179,11 @@ class SESSIONS_EXPORT CommandStorageManager {
+   void AppendCommandsToEncryptedBackend(
+       std::vector<std::unique_ptr<SessionCommand>> commands,
+       bool truncate,
+-      base::OnceClosure error_callback);
++      base::OnceClosure error_callback,
++      base::RepeatingCallback<void(SessionBackendWriteOutcome)> observe);
+ 
++  SessionWriterAdmission writer_admission_;
++  uint64_t active_encryption_replay_operations_ = 0;
+   const base::FilePath file_path_;
+   const SessionType session_type_;
+ 

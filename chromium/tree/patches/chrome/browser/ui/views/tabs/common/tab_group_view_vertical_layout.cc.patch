@@ -1,0 +1,27 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_group_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/tab_group_view_vertical_layout.cc
+index 85c7771c572a22635cda77b0fe9a300188d077a2..445186859920fe8bb036d53217794d310f103ed7 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_group_view_vertical_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_group_view_vertical_layout.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_group_view_vertical_layout.h"
+ 
+ #include <algorithm>
+@@ -133,6 +134,14 @@ views::ProposedLayout TabGroupViewVerticalLayout::CalculateProposedLayout(
+   // Layout children in order. Children will have their preferred height and
+   // fill available width.
+   for (auto* child : children) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A hidden tab (a split's partner, shown on its pair's row) takes no room;
++    // it left a blank slot in the group.
++    if (!child->GetVisible()) {
++      layouts.child_layouts.emplace_back(child, false, gfx::Rect());
++      continue;
++    }
++#endif
+     gfx::Rect bounds = gfx::Rect(child->GetPreferredSize(size_bounds));
+ 
+     auto drag_data = TabGroupView().GetVisualDataForDraggedView(*child);

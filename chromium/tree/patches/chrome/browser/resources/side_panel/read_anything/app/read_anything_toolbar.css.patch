@@ -1,0 +1,331 @@
+diff --git a/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.css b/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.css
+index a2a5d5424da874814e9c1f4ed217bce57923379a..a115f85a3535389493740331d3c5f73698b25f4a 100644
+--- a/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.css
++++ b/chrome/browser/resources/side_panel/read_anything/app/read_anything_toolbar.css
+@@ -11,29 +11,78 @@
+  * #scheme=relative
+  * #css_wrapper_metadata_end */
+ 
+-#audio-controls #play-pause {
+-  --cr-icon-button-icon-size: 20px;
+-  --cr-icon-button-fill-color: var(--play-pause-icon-color);
+-  --cr-icon-button-size: 28px;
+-  color: var(--color-side-panel-entry-icon);
++:host {
++  display: block;
++  width: 100%;
+ }
+ 
+-#toolbarContainer #play-pause,
+-#toolbarContainer #previousGranularity,
+-#toolbarContainer #nextGranularity {
+-  --cr-icon-button-focus-outline-color:
+-    var(--on-audio-player-focus-outline-color);
++#toolbarContainer {
++  --aux-toolbar-control-radius: min(var(--aux-popover-row-radius, 8px), 14px);
++  --cr-icon-button-fill-color-default: var(--toolbar-icon-color);
++  --play-pause-icon-color: var(--audio-player-icon-color);
++  --text-button-text-color: var(--audio-controls-icon-color);
++  --audio-controls-icon-color-internal: var(--audio-controls-icon-color);
++  align-items: center;
++  background-color: var(--background-color);
++  border: none;
++  box-sizing: border-box;
++  display: flex;
++  flex-direction: row;
++  flex-wrap: wrap;
++  font-family: var(--immersive-menu-font);
++  font-size: var(--immersive-menu-font-size);
++  font-style: normal;
++  font-weight: var(--immersive-menu-font-weight);
++  gap: 4px;
++  justify-content: flex-end;
++  line-height: var(--immersive-menu-line-height);
++  min-height: 40px;
++  outline: none;
++  overflow: visible;
++  padding: 6px 12px;
++}
++
++/* Keep lazy popover host elements out of flex flow so they never add trailing
++ * flex gap after the Settings button. Positioned at the viewport origin with
++ * zero size (and without pointer-events: none, which would inherit into
++ * shadow-DOM dialogs) so popovers stay fully interactive and viewport-aligned. */
++#toolbarContainer > :is(
++    settings-menu,
++    presentation-menu,
++    font-size-menu,
++    rate-menu,
++    highlight-menu,
++    color-menu,
++    line-spacing-menu,
++    letter-spacing-menu,
++    font-menu,
++    line-focus-menu,
++    appearance-menu,
++    audio-menu,
++    text-menu,
++    media-menu,
++    voice-selection-menu) {
++  height: 0;
++  inset-block-start: 0;
++  inset-inline-start: 0;
++  position: fixed;
++  width: 0;
+ }
+ 
+ #audio-controls {
++  align-items: center;
+   background: var(--audio-player-background-color);
+-  border-radius: 100px;
+-  display: flex;
++  border-radius: var(--aux-toolbar-control-radius);
++  box-sizing: border-box;
++  corner-shape: round;
++  display: inline-flex;
+   flex-direction: row;
+-  align-items: center;
+-  height: fit-content;
+-  margin-inline-end: 8px;
+-  padding: 0 6px;
++  flex-shrink: 0;
++  gap: 0;
++  height: 28px;
++  margin-inline-end: 2px;
++  overflow: hidden;
++  padding: 0;
+   position: relative;
+   z-index: 9998;
+ }
+@@ -44,79 +93,159 @@
+ 
+ #audio-controls cr-icon-button {
+   --cr-icon-button-fill-color: var(--audio-controls-icon-color-internal);
+-  margin: 4px 2px;
++  --cr-icon-button-icon-size: 16px;
++  --cr-icon-button-size: 28px;
++  border-radius: var(--aux-toolbar-control-radius);
++  corner-shape: round;
++  margin: 0;
++}
++
++#audio-controls #play-pause {
++  --cr-icon-button-fill-color: var(--play-pause-icon-color);
++  --cr-icon-button-icon-size: 14px;
++  --cr-icon-button-size: 28px;
++  border-radius: var(--aux-toolbar-control-radius);
++  color: var(--play-pause-icon-color);
++  corner-shape: round;
++  margin: 0;
++}
++
++#audio-controls #play-pause.playing {
++  --cr-icon-button-fill-color: var(--background-color);
++  --cr-icon-button-hover-background-color: color-mix(in srgb, var(--foreground-color) 86%, var(--background-color));
++  background-color: var(--foreground-color);
++  border-radius: var(--aux-toolbar-control-radius);
++  color: var(--background-color);
++  corner-shape: round;
++}
++
++#toolbarContainer #play-pause,
++#toolbarContainer #previousGranularity,
++#toolbarContainer #nextGranularity {
++  --cr-icon-button-focus-outline-color:
++      var(--on-audio-player-focus-outline-color);
++}
++
++#granularity-container {
++  align-items: center;
++  display: inline-flex;
++  flex-direction: row;
+ }
+ 
+ #line-focus-off {
+   --cr-button-text-color: var(--text-button-text-color);
++  --hover-bg-color: var(--toolbar-icon-hover-background-color);
++  align-items: center;
+   background: var(--audio-player-background-color);
+   border: none;
++  border-radius: var(--aux-toolbar-control-radius);
++  box-sizing: border-box;
++  corner-shape: round;
++  display: inline-flex;
++  flex-shrink: 0;
++  font-size: 12px;
++  font-weight: 500;
++  gap: 5px;
++  height: 28px;
+   margin-inline-end: auto;
++  min-width: 28px;
++  padding: 0 10px;
+   position: relative;
+   z-index: 9998;
+ }
+ 
+-#granularity-container {
+-  display: flex;
+-  flex-direction: row;
+-  align-items: center;
++#line-focus-off .line-focus-off-icon {
++  --iron-icon-height: 15px;
++  --iron-icon-width: 15px;
++  display: none;
++  flex-shrink: 0;
+ }
+ 
+-#toolbarContainer {
+-  --cr-icon-button-fill-color-default: var(--toolbar-icon-color);
+-  --play-pause-icon-color: var(--audio-player-icon-color);
+-  --text-button-text-color: var(--audio-controls-icon-color);
+-  --audio-controls-icon-color-internal: var(--audio-controls-icon-color);
+-  background-color: var(--background-color);
+-  display: flex;
+-  flex-direction: row;
+-  align-items: center;
+-  justify-content: end;
+-  overflow: visible;
+-  padding: 16px;
+-  font-family: var(--immersive-menu-font);
+-  font-size: var(--immersive-menu-font-size);
+-  font-style: normal;
+-  font-weight: var(--immersive-menu-font-weight);
+-  line-height: var(--immersive-menu-font-line-height);
+-  outline: none;
+-  border: none;
++/* Below 380px panel width, collapse Line focus off to a 28px icon button so it
++ * never collides with the Read Aloud capsule and Aa / Settings controls.
++ * Uses @media (rather than container-type) to avoid creating a stacking context
++ * that would trap #line-focus-off and #audio-controls under #lineFocus's scrim. */
++@media (max-width: 380px) {
++  #line-focus-off {
++    justify-content: center;
++    padding: 0;
++    width: 28px;
++  }
++
++  #line-focus-off .line-focus-off-icon {
++    display: inline-flex;
++  }
++
++  #line-focus-off .line-focus-off-label {
++    display: none;
++  }
+ }
+ 
+ /*
+  * Based on styling for cr-icon-button.
+- * The rate menu needs to use a text-based button instead of an icon-based
+- * button in order for the rates to be properly localized. i.e. 1,5 vs. 1.5
++ * The rate menu uses a text-based pill so localized speeds (1×, 1.5×) stay
++ * crisp and tabular at uniform 28px toolbar height.
+  */
+ #rate {
+-  --cr-focus-outline-color: var(--on-audio-player-focus-outline-color);
+   --cr-button-text-color: var(--text-button-text-color);
++  --cr-focus-outline-color: var(--on-audio-player-focus-outline-color);
++  --hover-bg-color: var(--toolbar-icon-hover-background-color);
++  align-items: center;
+   background-color: transparent;
+   border: none;
+-  border-radius: 50%;
+-  display: flex;
+-  align-items: center;
+-  justify-content: center;
++  border-radius: var(--aux-toolbar-control-radius);
++  box-sizing: border-box;
++  corner-shape: round;
++  display: inline-flex;
++  flex-shrink: 0;
+   font-size: 12px;
++  font-variant-numeric: tabular-nums;
+   font-weight: 500;
+   height: 28px;
+-  margin: 4px 2px;
+-  min-width: 0;
+-  padding: 0;
+-  width: 28px;
++  justify-content: center;
++  margin: 0;
++  min-width: 32px;
++  padding: 0 7px;
++  width: auto;
++}
++
++#font-size,
++#more,
++#close {
++  --cr-icon-button-icon-size: 16px;
++  --cr-icon-button-size: 28px;
++  border-radius: var(--aux-toolbar-control-radius);
++  corner-shape: round;
++  flex-shrink: 0;
++  margin: 0;
++  position: relative;
++  z-index: 9998;
+ }
+ 
+ .spinner {
+-  display: inline-block;
+-  height: 100%;
+-  vertical-align: middle;
++  align-items: center;
++  display: inline-flex;
++  height: 28px;
++  justify-content: center;
++  width: 24px;
++}
++
++.spinner img {
++  height: 14px;
++  width: 14px;
+ }
+ 
+ #ai-playback-toggle {
+-  --cr-icon-button-size: 32px;
+-  background-color: var(--toggle-inactive-background-color);
+   --cr-icon-button-fill-color: var(--toolbar-icon-color);
+-  border-radius: 50%;
++  --cr-icon-button-icon-size: 16px;
++  --cr-icon-button-size: 28px;
++  background-color: var(--toggle-inactive-background-color);
++  border-radius: var(--aux-toolbar-control-radius);
++  corner-shape: round;
++  flex-shrink: 0;
++  margin: 0;
++  position: relative;
++  z-index: 9998;
+ }
+ 
+ #ai-playback-toggle:hover:not(.active) {
+@@ -127,9 +256,16 @@
+ }
+ 
+ #ai-playback-toggle.active {
+-  background-color: var(--toggle-active-background-color);
+   --cr-icon-button-fill-color: var(--background-color);
+-  border-radius: 12px;
++  background-color: var(--toggle-active-background-color);
++  border-radius: var(--aux-toolbar-control-radius);
++  corner-shape: round;
++}
++
++@media (max-width: 220px) {
++  #toolbarContainer {
++    padding: 6px 8px;
++  }
+ }
+ 
+ @media (forced-colors: active) {
+@@ -139,6 +275,11 @@
+     --cr-icon-button-fill-color: CanvasText;
+   }
+ 
++  #audio-controls #play-pause.playing {
++    --cr-icon-button-fill-color: HighlightText;
++    background-color: Highlight;
++  }
++
+   #rate {
+     --cr-button-text-color: CanvasText;
+   }

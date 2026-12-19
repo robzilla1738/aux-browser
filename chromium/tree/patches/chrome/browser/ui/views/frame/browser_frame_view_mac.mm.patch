@@ -1,0 +1,183 @@
+diff --git a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
+index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb2503e69a 100644
+--- a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
+@@ -2,6 +2,10 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "ui/views/view_utils.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/multi_contents_background_view.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view_mac.h"
+ 
+ #include <algorithm>
+@@ -15,9 +19,22 @@
+ #include "base/numerics/safe_conversions.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "cc/paint/paint_flags.h"
++#include "chrome/browser/buildflags.h"
++#include "ui/gfx/aux_continuous_corners.h"
++#include "ui/gfx/geometry/rrect_f.h"
++#include "ui/gfx/scoped_canvas.h"
++#include "ui/gfx/geometry/skia_conversions.h"
++#include "third_party/skia/include/core/SkRRect.h"
++#include "third_party/skia/include/core/SkRegion.h"
++#include "chrome/browser/ui/views/frame/themed_background.h"
++#include "chrome/browser/ui/views/frame/top_container_view.h"
++#include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
+ #include "chrome/browser/headless/headless_mode_util.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
+ #include "chrome/browser/themes/theme_properties.h"
+ #include "chrome/browser/themes/theme_service.h"
+ #include "chrome/browser/themes/theme_service_factory.h"
+@@ -67,6 +84,7 @@
+ #include "ui/views/layout/layout_types.h"
+ #include "ui/views/widget/widget.h"
+ 
++
+ namespace {
+ 
+ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+@@ -87,7 +105,12 @@ BrowserFrameViewMac::BrowserFrameViewMac(BrowserWidget* frame,
+                                          BrowserView* browser_view)
+     : BrowserFrameView(frame, browser_view),
+       fullscreen_session_timer_(std::make_unique<base::OneShotTimer>()) {
+-  // GlassFrameService is only available if glass frame is enabled.
++  // Keep the compositor's frame clear above the bridge material.
++  // Its own preference/fullscreen lifecycle supplies the native fallback.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  SetPaintToLayer();
++  layer()->SetFillsBoundsOpaquely(false);
++#else
+   if (auto* const glass_service = GlassFrameService::GetInstance()) {
+     SetPaintToLayer();
+     is_glass_frame_eligible_ =
+@@ -100,6 +123,7 @@ BrowserFrameViewMac::BrowserFrameViewMac(BrowserWidget* frame,
+                 &BrowserFrameViewMac::OnGlassFrameEligibilityChanged,
+                 base::Unretained(this)));
+   }
++#endif
+ 
+   if (web_app::AppBrowserController::IsWebApp(browser_view->browser())) {
+     auto* provider =
+@@ -344,6 +368,11 @@ void BrowserFrameViewMac::PaintAsActiveChanged() {
+ 
+ void BrowserFrameViewMac::OnThemeChanged() {
+   UpdateCaptionButtonPlaceholderContainerBackground();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (auto* const widget = GetWidget()) {
++    aux::frame_metrics::ApplyWindowCorner(*widget);
++  }
++#endif
+   BrowserFrameView::OnThemeChanged();
+ }
+ 
+@@ -356,6 +385,15 @@ views::LayoutAlignment BrowserFrameViewMac::GetWindowTitleAlignment() const {
+ }
+ 
+ gfx::RoundedCornersF BrowserFrameViewMac::GetWindowRoundedCorners() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (auto* const widget = GetWidget();
++      widget && !widget->IsFullscreen() &&
++      (GetBrowserView()->ShouldDrawVerticalTabStrip() || aux_theme::GlassMaterial())) {
++    // The browser surface follows the corner macOS draws for the window, so
++    // the page card inside it stays concentric (aux_frame_metrics.h).
++    return gfx::RoundedCornersF(aux::frame_metrics::WindowCornerRadius());
++  }
++#endif
+   if (auto* const widget = GetWidget();
+       widget && !widget->IsFullscreen() && !widget->IsMaximized()) {
+     return gfx::RoundedCornersF(
+@@ -407,6 +445,22 @@ int BrowserFrameViewMac::NonClientHitTest(const gfx::Point& point) {
+   // those points.
+   const int component =
+       browser_widget()->client_view()->NonClientHitTest(point);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The gutter around the page card drags the window, like a title bar.
++  if (component == HTCLIENT) {
++    auto* view = GetBrowserView();
++    auto* multi = view ? view->multi_contents_view() : nullptr;
++    if (multi && multi->aux_card_layout() && multi->GetVisible()) {
++      gfx::Point local = point;
++      views::View::ConvertPointToTarget(this, multi, &local);
++      if (multi->HitTestPoint(local)) {
++        const views::View* target = multi->GetEventHandlerForPoint(local);
++        if (target == multi || views::IsViewClass<MultiContentsBackgroundView>(target))
++          return HTCAPTION;
++      }
++    }
++  }
++#endif
+   return (component == HTNOWHERE && bounds().Contains(point)) ? HTCAPTION
+                                                               : component;
+ }
+@@ -509,6 +563,41 @@ void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The bridge's material is the frame; painting here would cover it. Tabs
++  // across the top are the exception: the strip, the toolbar and the ground
++  // around the pages are one window surface, the Space's theme with its Aura
++  // light and grain running on through all of them, as the sidebar and the
++  // page ground are with tabs in the sidebar. Only the
++  // selected tab and the address field are raised fills on it. In a window
++  // that isn't see-through this view paints that surface behind everything;
++  // in a see-through one, above the pages (the ground around them paints its
++  // own, multi_contents_background_view.cc), over the bare material. A window
++  // in full screen has no material showing: nothing is behind it.
++  BrowserView* const browser_view = GetBrowserView();
++  if (browser_view->GetIsWebAppType()) {
++    // An app's window belongs to its site: its title bar is the site's
++    // colour (theme-color, the page's before the manifest's), as upstream
++    // paints it, and Aux's calm frame colour for a site that names none. The
++    // title and buttons take the caption colour, which contrasts with it.
++    // Revealed in full screen, the title bar paints this too (TopContainerView).
++    canvas->DrawColor(GetFrameColor(BrowserFrameActiveState::kUseCurrent));
++    return;
++  }
++  if (!browser_view->ShouldDrawVerticalTabStrip()) {
++    if (!aux_theme::GlassWindow(GetWidget())) {
++      ThemedBackground::PaintAuxPageCard(canvas, this, browser_view);
++    } else if (const views::View* const top = browser_view->top_container();
++               top && top->GetVisible() && top->GetWidget() == GetWidget()) {
++      const gfx::Rect above_pages(
++          0, 0, width(), views::View::ConvertRectToTarget(top, this, top->GetLocalBounds()).bottom());
++      gfx::ScopedCanvas scoped_canvas(canvas);
++      canvas->ClipRect(above_pages);
++      ThemedBackground::PaintAuxWindowSurface(canvas, this, browser_view);
++    }
++  }
++  return;
++#else
+   if (is_glass_frame_eligible_) {
+     // In glass mode, painting to frame color happens in the opaque background
+     // view instead.
+@@ -524,6 +613,7 @@ void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
+   if (!theme_service->UsingSystemTheme()) {
+     PaintThemedFrame(canvas);
+   }
++#endif
+ }
+ 
+ void BrowserFrameViewMac::Layout(PassKey) {
+@@ -593,9 +683,13 @@ void BrowserFrameViewMac::UpdateCaptionButtonPlaceholderContainerBackground() {
+   if (caption_button_placeholder_container_) {
+     caption_button_placeholder_container_->SetBackground(
+         views::CreateSolidBackground(
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++            SK_ColorTRANSPARENT));
++#else
+             is_glass_frame_eligible_
+                 ? SK_ColorTRANSPARENT
+                 : GetFrameColor(BrowserFrameActiveState::kUseCurrent)));
++#endif
+   }
+ }
+ 

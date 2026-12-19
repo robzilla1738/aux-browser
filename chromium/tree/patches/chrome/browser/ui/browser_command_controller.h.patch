@@ -1,0 +1,64 @@
+diff --git a/chrome/browser/ui/browser_command_controller.h b/chrome/browser/ui/browser_command_controller.h
+index 927639acd28959d67e31f9a4386a329669bf846c..43b3760d885f78c05bed6079386b5b7e4356cdf0 100644
+--- a/chrome/browser/ui/browser_command_controller.h
++++ b/chrome/browser/ui/browser_command_controller.h
+@@ -13,6 +13,7 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/command_updater.h"
+ #include "chrome/browser/command_updater_delegate.h"
+ #include "chrome/browser/command_updater_impl.h"
+@@ -107,6 +108,12 @@ class BrowserCommandController : public CommandUpdater,
+   void TabKeyboardFocusChangedTo(std::optional<int> index);
+   void WebContentsFocusChanged();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Called by the frozen in-place profile transaction after authoritative
++  // identity changes. previous_profile remains alive until rebinding ends.
++  void RebindForAuxProfileSwitch(Profile* previous_profile);
++#endif
++
+   // Helper method to show the customize chrome sidepanel and optionally scroll
+   // to a specific section.
+   void ShowCustomizeChromeSidePanel(
+@@ -186,6 +193,11 @@ class BrowserCommandController : public CommandUpdater,
+   // be shown. Used for updating window command states only.
+   bool IsShowingLocationBar();
+ 
++  void InitProfilePrefObservers();
++  void InitProfileServiceObservers();
++  void TearDownProfileObservers(Profile* previous_profile);
++  void ScheduleBookmarkModelLoadUpdate();
++
+   // Initialize state for all browser commands.
+   void InitCommandState();
+ 
+@@ -291,6 +303,13 @@ class BrowserCommandController : public CommandUpdater,
+   // Updates the QR code generator action enabled state.
+   void UpdateQRCodeGeneratorActionEnabledState();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Smart Copy follows Copy URL's policy and its switch in Settings ›
++  // Experiments.
++  void UpdateAuxSmartCopyState();
++  void UpdateAuxSmartPasteState();
++#endif
++
+   void UpdateCommandAndActionEnabled(int command_id,
+                                      actions::ActionId action_id,
+                                      bool enabled);
+@@ -336,6 +355,12 @@ class BrowserCommandController : public CommandUpdater,
+   // Callback subscription for listening to TTC session state changes.
+   base::CallbackListSubscription ttc_state_subscription_;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Bookmark All Tabs and Move to New Window follow the Space's tabs, loaded
++  // or not, which change without the tab strip changing.
++  base::CallbackListSubscription aux_window_state_subscription_;
++#endif
++
+   // Observes for extension state changes (load/unload).
+   class ExtensionStateObserver;
+   std::unique_ptr<ExtensionStateObserver> extension_state_observer_;

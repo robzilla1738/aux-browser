@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h b/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h
+index 1286ea4175bf9686faca91353691806a203bd679..47e871686c7e997cd4a5f9bad7d1e90231324629 100644
+--- a/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h
++++ b/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h
+@@ -12,6 +12,8 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
+ #include "base/memory/weak_ptr.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ #include "ui/views/widget/widget_observer.h"
+@@ -113,6 +115,12 @@ class DeletionDialogController : public TabStripModelObserver {
+   DeletionDialogController& operator=(const DeletionDialogController&) = delete;
+   ~DeletionDialogController() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool CanRebindForAuxProfileSwitch() const;
++  void RebindForAuxProfileSwitch(BrowserWindowInterface* browser,
++                                Profile* target_profile);
++#endif
++
+   // If the BrowserWindow is currently in state where the dialog can be shown.
+   bool CanShowDialog() const;
+ 
+@@ -161,7 +169,7 @@ class DeletionDialogController : public TabStripModelObserver {
+ 
+   // The profile this controller is created for. Provides prefs and sync
+   // settings.
+-  const raw_ref<Profile> profile_;
++  raw_ref<Profile> profile_;
+ 
+   // The state needed for showing the dialog. Only exists if the dialog is
+   // currently showing.
+@@ -174,6 +182,10 @@ class DeletionDialogController : public TabStripModelObserver {
+   raw_ptr<views::Widget> widget_;
+   const raw_ref<TabStripModel> tab_strip_model_;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool aux_showing_dialog_model_ = false;
++#endif
++
+   base::WeakPtrFactory<DeletionDialogController> weak_ptr_factory_{this};
+ };
+ 

@@ -1,0 +1,75 @@
+diff --git a/chrome/browser/extensions/chrome_extension_system.cc b/chrome/browser/extensions/chrome_extension_system.cc
+index 53e2ad0e842216fe3cc59387c08b7c0d9d216958..25fc8846b77376e3f8dd9717d5c8b4006df32fb7 100644
+--- a/chrome/browser/extensions/chrome_extension_system.cc
++++ b/chrome/browser/extensions/chrome_extension_system.cc
+@@ -18,6 +18,14 @@
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
++#include "base/scoped_observation.h"
++#include "base/supports_user_data.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/aux/aux_startup_marks.h"
++#include "chrome/browser/aux/browser_platform.h"
++#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/common/manifest.h"
+ #include "chrome/browser/extensions/blocklist_factory.h"
+ #include "chrome/browser/extensions/chrome_content_verifier_delegate.h"
+ #include "chrome/browser/extensions/chrome_extension_system_factory.h"
+@@ -285,6 +293,55 @@ void ChromeExtensionSystem::Shared::Init(bool extensions_enabled) {
+ 
+   bool skip_session_extensions = false;
+   auto* component_loader = ComponentLoader::Get(profile_);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  CHECK(aux::BrowserPlatform::Get().RegisterProfileComponents(
++      base::BindRepeating(
++          [](ComponentLoader* loader, base::DictValue manifest,
++             const base::FilePath& directory) {
++            return loader->Add(std::move(manifest), directory);
++          }, base::Unretained(component_loader))))
++      << "Aux component extension registration failed";
++  if (profile_->IsRegularProfile() &&
++      !aux::HasStartupMark(aux::StartupStage::kExtensionReady)) {
++    if (auto* registry = ExtensionRegistry::Get(profile_)) {
++      const auto is_aux_agent = [](const Extension* extension) {
++        return extension && extension->id() == aux::kAgentExtensionId &&
++               Manifest::IsComponentLocation(extension->location());
++      };
++      if (is_aux_agent(
++              registry->ready_extensions().GetByID(aux::kAgentExtensionId))) {
++        aux::RecordStartupMark(aux::StartupStage::kExtensionReady);
++      } else {
++        class AgentExtensionReadyMark final : public base::SupportsUserData::Data,
++                                              public ExtensionRegistryObserver {
++         public:
++          explicit AgentExtensionReadyMark(ExtensionRegistry* registry) {
++            observation_.Observe(registry);
++          }
++          void OnExtensionReady(content::BrowserContext*,
++                                const Extension* extension) override {
++            if (extension && extension->id() == aux::kAgentExtensionId &&
++                Manifest::IsComponentLocation(extension->location())) {
++              aux::RecordStartupMark(aux::StartupStage::kExtensionReady);
++              observation_.Reset();
++            }
++          }
++          void OnShutdown(ExtensionRegistry*) override { observation_.Reset(); }
++         private:
++          base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>
++              observation_{this};
++        };
++        static constexpr char kAuxExtensionReadyMarkKey[] =
++            "aux.startup.agent_extension_ready_mark";
++        if (!profile_->GetUserData(kAuxExtensionReadyMarkKey)) {
++          profile_->SetUserData(
++              kAuxExtensionReadyMarkKey,
++              std::make_unique<AgentExtensionReadyMark>(registry));
++        }
++      }
++    }
++  }
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Skip loading session extensions if we are not in a user session or if the
+   // profile is the sign-in or lock screen app profile, which don't correspond

@@ -1,0 +1,48 @@
+diff --git a/chrome/browser/lifetime/application_lifetime_mac.mm b/chrome/browser/lifetime/application_lifetime_mac.mm
+index 2ac59286ed0756cf034f557e0181e4c3237f678e..7c27dadcf00236418945851bd8f70b2c68af5459 100644
+--- a/chrome/browser/lifetime/application_lifetime_mac.mm
++++ b/chrome/browser/lifetime/application_lifetime_mac.mm
+@@ -8,13 +8,43 @@
+ 
+ #include "chrome/browser/lifetime/application_lifetime.h"
+ 
++#import <objc/message.h>
++
+ #include "base/check.h"
++#include "chrome/browser/buildflags.h"
+ #import "chrome/browser/chrome_browser_application_mac.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "ui/views/widget/widget.h"
+ 
+ namespace chrome {
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Routes update relaunches (e.g., chrome://settings/help NEARLY_UPDATED)
++// through AuxSparkleUpdater by class name so lifetime has no link dependency
++// on Sparkle.
++bool TryAuxSparkleUpdateRelaunch() {
++  Class updater_class = NSClassFromString(@"AuxSparkleUpdater");
++  if (!updater_class) {
++    return false;
++  }
++  SEL shared_sel = NSSelectorFromString(@"sharedUpdater");
++  if (![updater_class respondsToSelector:shared_sel]) {
++    return false;
++  }
++  id updater =
++      reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(updater_class, shared_sel);
++  if (!updater) {
++    return false;
++  }
++  SEL relaunch_sel = NSSelectorFromString(@"relaunchToInstallUpdate");
++  if (![updater respondsToSelector:relaunch_sel]) {
++    return false;
++  }
++  return reinterpret_cast<BOOL (*)(id, SEL)>(objc_msgSend)(updater,
++                                                           relaunch_sel);
++}
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER)
++
+ // At this point, the user is trying to quit (or the system is forcing the
+ // application to quit) and all browsers have been successfully closed. The
+ // final step in shutdown is to post the NSApplicationWillTerminateNotification

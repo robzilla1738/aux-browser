@@ -1,0 +1,790 @@
+diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422e13cdab0 100644
+--- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+@@ -4,12 +4,20 @@
+ 
+ #include "chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h"
+ 
++#include <algorithm>
++
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/i18n/rtl.h"
++#include "base/memory/raw_ref.h"
++#include "base/scoped_observation.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/glic/public/glic_enabling.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_actions.h"
+ #include "chrome/browser/ui/browser_commands.h"
+@@ -24,6 +32,12 @@
+ #include "chrome/browser/ui/tabs/tab_strip_prefs.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/frame/aux_agent_tabs_bubble.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_sidebar_view.h"
++#include "chrome/browser/ui/views/frame/aux_space_switcher.h"
++#include "chrome/browser/ui/views/frame/aux_vertical_sidebar_profile_button.h"
++#include "chrome/browser/ui/views/frame/aux_vertical_sidebar_profile_button_controller.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/safe_invoke/safe_invoke.h"
+ #include "chrome/browser/ui/views/tab_search_bubble_host.h"
+@@ -32,6 +46,8 @@
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
+ #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
++#include "chrome/browser/ui/views/tabs/horizontal/horizontal_tab_strip_overflow_indicator_view.h"
++#include "chrome/browser/ui/views/tabs/horizontal/tab_scroll_button_container.h"
+ #include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h"
+ #include "chrome/browser/ui/views/tabs/new_tab_button.h"
+ #include "chrome/browser/ui/views/tabs/shared/new_tab_button.h"
+@@ -46,7 +62,10 @@
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/common/buildflags.h"
++#include "chrome/common/pref_names.h"
+ #include "chrome/grit/generated_resources.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "components/prefs/pref_service.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/vector_icons/vector_icons.h"
+ #include "ui/base/clipboard/clipboard_constants.h"
+@@ -63,19 +82,176 @@
+ #include "ui/views/actions/action_view_controller.h"
+ #include "ui/views/border.h"
+ #include "ui/views/cascading_property.h"
++#include "ui/views/controls/button/button.h"
++#include "ui/views/controls/scroll_view.h"
+ #include "ui/views/interaction/view_subregion_anchor.h"
+ #include "ui/views/layout/flex_layout.h"
+ #include "ui/views/layout/flex_layout_types.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/view_observer.h"
+ #include "ui/views/view_utils.h"
+ 
+ #if BUILDFLAG(IS_MAC)
+ inline constexpr int kTabStripRegionInternalPaddingMac = 12;
+ #endif
+ 
++// Host the horizontal strip in a Chromium scroll container.
++// Width-policy and preferred-size observation follow the former Chromium
++// TabStripScrollContainer; keep the existing default strip implementation.
++class TabStripScrollContainer final : public views::View,
++                                      public views::ViewObserver {
++  METADATA_HEADER(TabStripScrollContainer, views::View)
++
++ public:
++  TabStripScrollContainer(BrowserView* browser_view,
++                          std::unique_ptr<TabStrip> tab_strip)
++      : tab_strip_(tab_strip.get()), profile_(browser_view->GetProfile()) {
++    tab_strip_observation_.Observe(tab_strip_);
++    scroll_view_ = AddChildView(std::make_unique<views::ScrollView>(
++        views::ScrollView::ScrollWithLayers::kEnabled));
++    scroll_view_->SetBackgroundColor(std::nullopt);
++    scroll_view_->SetUseContentsPreferredSize(true);
++    scroll_view_->SetHorizontalScrollBarMode(
++        views::ScrollView::ScrollBarMode::kHiddenButEnabled);
++    scroll_view_->SetVerticalScrollBarMode(
++        views::ScrollView::ScrollBarMode::kDisabled);
++    scroll_view_->SetTreatAllScrollEventsAsHorizontal(true);
++    scroll_view_->SetCustomOverflowIndicator(
++        views::OverflowIndicatorAlignment::kLeft,
++        std::make_unique<HorizontalTabStripOverflowIndicatorView>(
++            views::OverflowIndicatorAlignment::kLeft, browser_view),
++        HorizontalTabStripOverflowIndicatorView::GetMaxTotalThickness(), false);
++    scroll_view_->SetCustomOverflowIndicator(
++        views::OverflowIndicatorAlignment::kRight,
++        std::make_unique<HorizontalTabStripOverflowIndicatorView>(
++            views::OverflowIndicatorAlignment::kRight, browser_view),
++        HorizontalTabStripOverflowIndicatorView::GetMaxTotalThickness(), false);
++    scroll_view_->SetContents(std::move(tab_strip));
++    scroll_buttons_ = AddChildView(std::make_unique<TabScrollButtonContainer>(
++        browser_view->browser()));
++    scroll_buttons_->SetScrollView(scroll_view_);
++    scroll_buttons_->SetVisible(false);
++    scrolled_subscription_ = scroll_view_->AddContentsScrolledCallback(
++        base::BindRepeating(&TabStripScrollContainer::OnContentsScrolled,
++                            base::Unretained(this)));
++    local_state_registrar_.Init(g_browser_process->local_state());
++    local_state_registrar_.Add(
++        tabs::kAuxHorizontalTabShrinkEnabled,
++        base::BindRepeating(&TabStripScrollContainer::OnShrinkChanged,
++                            base::Unretained(this)));
++    profile_registrar_.Init(profile_->GetPrefs());
++    profile_registrar_.Add(
++        tabs::kAuxProfileHorizontalTabShrinkEnabled,
++        base::BindRepeating(&TabStripScrollContainer::OnShrinkChanged,
++                            base::Unretained(this)));
++    profile_registrar_.Add(
++        prefs::kTabScrollButtonsPinnedToTabstrip,
++        base::BindRepeating(&TabStripScrollContainer::InvalidateLayout,
++                            base::Unretained(this), false));
++  }
++
++  // Chromium constructs the TabContainer during region initialization,
++  // after this wrapper. Reattach when the region initializes again.
++  void InitializeTabStrip() {
++    tab_strip_->SetAvailableWidthCallback(base::BindRepeating(
++        &TabStripScrollContainer::GetTabStripAvailableWidth,
++        base::Unretained(this)));
++  }
++
++  ~TabStripScrollContainer() override {
++    scroll_buttons_->SetScrollView(nullptr);
++  }
++
++  void OnViewPreferredSizeChanged(views::View* view) override {
++    CHECK_EQ(view, tab_strip_);
++    PreferredSizeChanged();
++    InvalidateLayout();
++  }
++
++  gfx::Size CalculatePreferredSize(
++      const views::SizeBounds& available_size) const override {
++    return tab_strip_->GetPreferredSize(available_size);
++  }
++
++  gfx::Size GetMinimumSize() const override {
++    return gfx::Size(0, tab_strip_->GetMinimumSize().height());
++  }
++
++  bool IsRectInWindowCaption(const gfx::Rect& rect) {
++    const auto target_rect = [&](views::View* target) {
++      return gfx::ToEnclosingRect(views::View::ConvertRectToTarget(
++          this, target, gfx::RectF(rect)));
++    };
++    if (scroll_buttons_->GetVisible() &&
++        scroll_buttons_->bounds().Intersects(rect)) {
++      return scroll_buttons_->IsPositionInWindowCaption(
++          target_rect(scroll_buttons_).origin());
++    }
++    if (scroll_view_->bounds().Intersects(rect)) {
++      return tab_strip_->IsRectInWindowCaption(target_rect(tab_strip_));
++    }
++    return true;
++  }
++
++  void Layout(PassKey) override {
++    const int minimum_content_width = ShrinkEnabled()
++        ? tab_strip_->GetMinimumSize().width()
++        : tab_strip_->GetPreferredSize({}).width();
++    const bool show_buttons = minimum_content_width > width() &&
++        profile_->GetPrefs()->GetBoolean(prefs::kTabScrollButtonsPinnedToTabstrip);
++    scroll_buttons_->SetVisible(show_buttons);
++    const int button_width = show_buttons
++        ? std::min(width(), scroll_buttons_->GetPreferredSize().width()) : 0;
++    scroll_view_->SetBounds(0, 0, std::max(0, width() - button_width), height());
++    scroll_buttons_->SetBounds(width() - button_width, 0, button_width, height());
++    scroll_view_->SetDrawOverflowIndicator(
++        minimum_content_width > scroll_view_->width());
++    scroll_view_->DeprecatedLayoutImmediately();
++  }
++
++ private:
++  bool ShrinkEnabled() const {
++    return tabs::GetAuxHorizontalTabShrinkEnabled(
++        g_browser_process->local_state(), profile_->GetPrefs());
++  }
++
++  int GetTabStripAvailableWidth() const {
++    return ShrinkEnabled() ? scroll_view_->width()
++                           : tab_strip_->GetPreferredSize({}).width();
++  }
++
++  void OnShrinkChanged() {
++    tab_strip_->InvalidateLayout();
++    PreferredSizeChanged();
++    InvalidateLayout();
++  }
++
++  void OnContentsScrolled() {
++    tab_strip_->UpdateHoverCard(nullptr,
++        HoverCardUpdateType::kAnimating);
++  }
++
++  const raw_ptr<TabStrip> tab_strip_;
++  const raw_ptr<Profile> profile_;
++  raw_ptr<views::ScrollView> scroll_view_ = nullptr;
++  raw_ptr<TabScrollButtonContainer> scroll_buttons_ = nullptr;
++  base::ScopedObservation<views::View, views::ViewObserver>
++      tab_strip_observation_{this};
++  PrefChangeRegistrar local_state_registrar_;
++  PrefChangeRegistrar profile_registrar_;
++  base::CallbackListSubscription scrolled_subscription_;
++};
++
++BEGIN_METADATA(TabStripScrollContainer)
++END_METADATA
++
+ namespace {
+ 
++constexpr bool kTrailingTabSearch =
++    BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC);
++
+ class FrameGrabHandle : public views::View {
+   METADATA_HEADER(FrameGrabHandle, views::View)
+ 
+@@ -152,6 +328,140 @@ void UpdateBorderInsetsIfNeeded(views::View* view,
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Aux's frame is glass: the tab search chevron is a bare icon on the frame,
++// like the new tab button, not a filled header-container square.
++void MakeComboButtonTransparentForGlass(TabStripComboButton* combo_button) {
++  for (TabStripFlatEdgeButton* button :
++       {combo_button->start_button(), combo_button->end_button()}) {
++    if (button) {
++      button->SetPaintTransparent(true);
++    }
++  }
++}
++#endif
++
++// With tabs across the top the current Space's mark sits at the strip's
++// trailing end, before the search control. A primary
++// click lists Spaces and a secondary click opens the Space menu.
++views::Button* AddAuxSpaceSwitcher(views::View& region,
++                                   BrowserWindowInterface& browser,
++                                   views::View* combo_button,
++                                   views::View* grab_handle) {
++  views::View* const before = kTrailingTabSearch && combo_button ? combo_button : grab_handle;
++  auto* const switcher = region.AddChildViewAt(
++      std::make_unique<aux::AuxSpaceSwitcher>(browser),
++      region.GetIndexOf(before).value_or(region.children().size()));
++  switcher->SetProperty(views::kCrossAxisAlignmentKey, views::LayoutAlignment::kCenter);
++  switcher->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
++                               views::MaximumFlexSizeRule::kPreferred)
++          .WithOrder(3));
++  return switcher;
++}
++
++// The strip's trailing icon controls are this size, the Space mark's.
++constexpr int kAuxTrailingControlSize = 28;
++// From the Space mark's control to the profile circle's. With the padding each
++// keeps around its glyph, the mark and the circle then sit as far apart as the
++// Agent Tabs pill and the mark do.
++constexpr int kAuxProfileLeadingGap = 4;
++// The profile picture's size inside its control.
++constexpr int kAuxProfileAvatar = 20;
++
++// The profile button of the sidebar's footer, ending the strip when tabs are
++// across the top: the same control fed by the same controller, as the avatar
++// alone in a square the Space mark's size, with no chevron (two menu buttons
++// side by side read as one row of icons, and the arrow is what this replaced).
++// It opens the footer's menu, under itself.
++class AuxStripProfileButton final : public aux::VerticalTabSidebarProfileButton {
++  METADATA_HEADER(AuxStripProfileButton, aux::VerticalTabSidebarProfileButton)
++
++ public:
++  explicit AuxStripProfileButton(BrowserView& browser_view)
++      : aux::VerticalTabSidebarProfileButton(
++            base::BindRepeating(&AuxStripProfileButton::ShowMenu,
++                                base::Unretained(this))),
++        browser_view_(browser_view),
++        controller_(&browser_view, this,
++                    base::BindRepeating(&AuxStripProfileButton::Apply,
++                                        base::Unretained(this))) {
++    SetSquareSize(kAuxTrailingControlSize);
++  }
++
++ private:
++  void ShowMenu() {
++    ShowAuxProfileMenu(browser_view_->browser(), this, /*below=*/true);
++  }
++  void Apply(const aux::SidebarProfileButtonState& state) {
++    SetDisplayName(state.display_name, state.auth_paused);
++    SetAvatarImage(state.avatar_image, state.avatar_diameter,
++                   state.show_monogram, state.profile_image);
++  }
++
++  const raw_ref<BrowserView> browser_view_;
++  aux::VerticalTabSidebarProfileButtonController controller_;
++};
++
++BEGIN_METADATA(AuxStripProfileButton)
++END_METADATA
++
++// Adds the profile button as the strip's last control, after the Space mark.
++views::Button* AddAuxProfileButton(views::View& region,
++                                   BrowserView& browser_view,
++                                   views::View* combo_button,
++                                   views::View* grab_handle) {
++  views::View* const before = kTrailingTabSearch && combo_button ? combo_button : grab_handle;
++  auto* const profile = region.AddChildViewAt(
++      std::make_unique<AuxStripProfileButton>(browser_view),
++      region.GetIndexOf(before).value_or(region.children().size()));
++  profile->SetProperty(views::kCrossAxisAlignmentKey, views::LayoutAlignment::kCenter);
++  profile->SetProperty(views::kMarginsKey,
++                       gfx::Insets::TLBR(0, kAuxProfileLeadingGap, 0, 0));
++  profile->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
++                               views::MaximumFlexSizeRule::kPreferred)
++          .WithOrder(3));
++  return profile;
++}
++
++// The profile circle ends the strip as far from the window's edge as the
++// traffic lights begin from the other. The margin is what puts the picture's
++// own edge there, less whatever the region already leaves before the window's.
++// True when the margin changed and the strip has to lay out again.
++bool UpdateAuxTrailingInset(views::View& region, views::View* profile) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  views::Widget* const widget = region.GetWidget();
++  if (!profile || !widget) {
++    return false;
++  }
++  const gfx::Rect window_bounds = widget->GetWindowBoundsInScreen();
++  const gfx::Rect region_bounds = region.GetBoundsInScreen();
++  const gfx::Rect controls = aux::frame_metrics::WindowControlsBounds(*widget);
++  const int lights =
++      controls.IsEmpty()
++          ? 0
++          : std::min(controls.x(),
++                     std::max(0, window_bounds.width() - controls.right()));
++  const int padding = (kAuxTrailingControlSize - kAuxProfileAvatar) / 2;
++  const int beyond = base::i18n::IsRTL()
++                         ? region_bounds.x() - window_bounds.x()
++                         : window_bounds.right() - region_bounds.right();
++  const gfx::Insets margins = gfx::Insets::TLBR(
++      0, kAuxProfileLeadingGap, 0, std::max(0, lights - padding - beyond));
++  const gfx::Insets* const current = profile->GetProperty(views::kMarginsKey);
++  if (current && *current == margins) {
++    return false;
++  }
++  profile->SetProperty(views::kMarginsKey, margins);
++  return true;
++#else
++  return false;
++#endif
++}
++
+ std::unique_ptr<TabStrip> CreateTabStrip(
+     TabStripRegionView* tab_strip_region_view,
+     BrowserView* browser_view) {
+@@ -183,17 +493,29 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+ 
+   if (browser &&
+       (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL)) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // Aux's strip ends with the profile button, not a tab search chevron. The
++    // container is made with no leaf, as the sidebar's is, and hides itself;
++    // tab search stays on its command and shortcut, which open it from the
++    // address field (BrowserView::CreateTabSearchBubble).
++    constexpr auto combo_buttons = TabStripComboButton::Buttons::kNone;
++#else
++    constexpr auto combo_buttons = TabStripComboButton::Buttons::kBoth;
++#endif
+     combo_button_ = AddChildView(std::make_unique<TabStripComboButton>(
+-        browser, TabStripComboButton::Context::kHorizontalTabStrip));
++        browser, TabStripComboButton::Context::kHorizontalTabStrip,
++        combo_buttons));
+     combo_button_->SetProperty(views::kCrossAxisAlignmentKey,
+                                views::LayoutAlignment::kCenter);
+-    // Set ignore layout here before Layout() runs so that the layout manager
+-    // does not set visibility of the combo button to false. This can happen
+-    // when it reports a preferred size of 0. See b/567198990.
+-    combo_button_->SetProperty(views::kViewIgnoredByLayoutKey, true);
++    if (!kTrailingTabSearch) {
++      // The leading Chromium button overlaps the tab strip.
++      combo_button_->SetProperty(views::kViewIgnoredByLayoutKey, true);
++    }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    MakeComboButtonTransparentForGlass(combo_button_);
++#endif
+   }
+ 
+-
+   // Add and configure the TabStripComboButton.
+   std::unique_ptr<TabStripActionContainer> tab_strip_action_container;
+   if (browser &&
+@@ -211,7 +533,18 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+     }
+   }
+ 
+-  tab_strip_ = AddChildView(CreateTabStrip(this, browser_view));
++  auto tab_strip = CreateTabStrip(this, browser_view);
++  tab_strip_ = tab_strip.get();
++  auto* local_state = g_browser_process->local_state();
++  if (local_state &&
++      local_state->FindPreference(tabs::kAuxHorizontalTabShrinkEnabled)) {
++    tab_strip_scroll_container_ = AddChildView(
++        std::make_unique<TabStripScrollContainer>(browser_view,
++                                                 std::move(tab_strip)));
++    tab_strip_container_ = tab_strip_scroll_container_;
++  } else {
++    tab_strip_container_ = AddChildView(std::move(tab_strip));
++  }
+ 
+   // Allow the |tab_strip_| to grow into the free space available in
+   // the HorizontalTabStripRegionViewOld.
+@@ -219,7 +552,7 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+       views::FlexSpecification(views::LayoutOrientation::kHorizontal,
+                                views::MinimumFlexSizeRule::kScaleToZero,
+                                views::MaximumFlexSizeRule::kPreferred);
+-  tab_strip_->SetProperty(views::kFlexBehaviorKey, tab_strip_flex_spec);
++  tab_strip_container_->SetProperty(views::kFlexBehaviorKey, tab_strip_flex_spec);
+ 
+   if (ShouldShowNewTabButton(browser)) {
+     std::unique_ptr<TabStripControlButton> tab_strip_control_button =
+@@ -261,10 +594,15 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+     tab_strip_action_container_ =
+         AddChildView(std::move(tab_strip_action_container));
+   }
++  if (kTrailingTabSearch && combo_button_)
++    ReorderChildView(combo_button_, children().size() - 1);
+   UpdateTabStripMargin();
+ }
+ 
+ HorizontalTabStripRegionViewOld::~HorizontalTabStripRegionViewOld() {
++  if (aux_agent_tabs_) {
++    RemoveChildViewT(std::exchange(aux_agent_tabs_, nullptr));
++  }
+   // These objects have pointers to TabStripController, which is also destoroyed
+   // by this class. Remove child views that hold raw_ptr to TabStripController.
+   if (tab_strip_action_container_) {
+@@ -296,7 +634,14 @@ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
+   // the |tab_strip_| and the |tab_strip_| but not over the same
+   // pixels. This could lead to this returning false when it should be returning
+   // true.
+-  if (IsHitInView(tab_strip_, point)) {
++  if (tab_strip_scroll_container_ &&
++      IsHitInView(tab_strip_scroll_container_, point)) {
++    gfx::RectF rect(gfx::Rect(point, gfx::Size(1, 1)));
++    View::ConvertRectToTarget(this, tab_strip_scroll_container_, &rect);
++    return tab_strip_scroll_container_->IsRectInWindowCaption(
++        gfx::ToEnclosingRect(rect));
++  }
++  if (!tab_strip_scroll_container_ && IsHitInView(tab_strip_, point)) {
+     gfx::RectF rect_in_target_coords_f(gfx::Rect(point, gfx::Size(1, 1)));
+     View::ConvertRectToTarget(this, tab_strip_, &rect_in_target_coords_f);
+     return tab_strip_->IsRectInWindowCaption(
+@@ -306,7 +651,7 @@ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
+   // The child could have a non-rectangular shape, so if the rect is not in the
+   // visual portions of the child view we treat it as a click to the caption.
+   for (View* const child : children()) {
+-    if (child != tab_strip_ && child != reserved_grab_handle_space_ &&
++    if (child != tab_strip_container_ && child != reserved_grab_handle_space_ &&
+         child->GetVisible() && IsHitInView(child, point)) {
+       return false;
+     }
+@@ -318,8 +663,8 @@ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
+ views::View::Views HorizontalTabStripRegionViewOld::GetChildrenInZOrder() {
+   views::View::Views children;
+ 
+-  if (tab_strip_) {
+-    children.emplace_back(tab_strip_.get());
++  if (tab_strip_container_) {
++    children.emplace_back(tab_strip_container_.get());
+   }
+ 
+   if (new_tab_button_) {
+@@ -334,6 +679,16 @@ views::View::Views HorizontalTabStripRegionViewOld::GetChildrenInZOrder() {
+     children.emplace_back(tab_strip_action_container_.get());
+   }
+ 
++  if (aux_agent_tabs_) {
++    children.emplace_back(aux_agent_tabs_.get());
++  }
++  if (aux_space_switcher_) {
++    children.emplace_back(aux_space_switcher_.get());
++  }
++  if (aux_profile_) {
++    children.emplace_back(aux_profile_.get());
++  }
++
+   if (reserved_grab_handle_space_) {
+     children.emplace_back(reserved_grab_handle_space_.get());
+   }
+@@ -350,9 +705,12 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
+   }
+ 
+   UpdateTabStripMargin();
++  if (UpdateAuxTrailingInset(*this, aux_profile_)) {
++    InvalidateLayout();
++  }
+   LayoutSuperclass<views::AccessiblePaneView>(this);
+ 
+-  if (combo_button_) {
++  if (!kTrailingTabSearch && combo_button_) {
+     AdjustViewBoundsRect(combo_button_, 0);
+   }
+ 
+@@ -365,7 +723,7 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
+ 
+     // The y position is measured from the bottom of the tabstrip, and then
+     // padding and button height are removed.
+-    int x = tab_strip_->bounds().right() -
++    int x = tab_strip_container_->bounds().right() -
+             TabStyle::Get()->GetBottomExtensionWidth() +
+             GetLayoutConstant(LayoutConstant::kTabStripPadding) +
+             GetLayoutConstant(LayoutConstant::kNewTabButtonLeadingMargin);
+@@ -454,12 +812,53 @@ void HorizontalTabStripRegionViewOld::InitializeTabStrip() {
+   }
+ 
+   tab_strip_->Initialize();
++  if (tab_strip_scroll_container_) {
++    tab_strip_scroll_container_->InitializeTabStrip();
++  }
+   static_cast<BrowserTabStripController*>(tab_strip_->controller())
+       ->InitFromModel(tab_strip_);
+   tab_strip_set_ = true;
++
++  BrowserWindowInterface* const browser = browser_view_->browser();
++  const bool off_the_record =
++      browser && browser->GetProfile() && browser->GetProfile()->IsOffTheRecord();
++  if (!aux_agent_tabs_ && browser && !off_the_record &&
++      browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++    aux_agent_tabs_ =
++        AddChildViewAt(CreateAuxAgentTabsButton(browser, tab_strip_),
++                       kTrailingTabSearch
++                           ? GetIndexOf(combo_button_).value_or(children().size())
++                           : GetIndexOf(reserved_grab_handle_space_).value());
++    aux_agent_tabs_->SetProperty(views::kCrossAxisAlignmentKey,
++                                 views::LayoutAlignment::kCenter);
++    aux_agent_tabs_->SetProperty(views::kMarginsKey,
++                                 gfx::Insets::TLBR(0, 0, 0, 8));
++    aux_agent_tabs_->SetProperty(
++        views::kFlexBehaviorKey,
++        views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
++                                 views::MaximumFlexSizeRule::kPreferred)
++            .WithOrder(3));
++  }
++  if (!aux_space_switcher_ && browser && !off_the_record &&
++      browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++    aux_space_switcher_ = AddAuxSpaceSwitcher(*this, *browser, combo_button_,
++                                              reserved_grab_handle_space_);
++  }
++  // After the Space mark, so the strip ends: Agent Tabs, Space, profile.
++  if (!aux_profile_ && kTrailingTabSearch && browser &&
++      browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++    aux_profile_ = AddAuxProfileButton(*this, *browser_view_, combo_button_,
++                                       reserved_grab_handle_space_);
++  }
+ }
+ 
+ void HorizontalTabStripRegionViewOld::ResetTabStrip() {
++  // A mode notification can arrive while the horizontal strip has never
++  // been initialized (or has already been reset). Match InitializeTabStrip
++  // and the collection-based region: retire only an owned live strip.
++  if (!tab_strip_set_) {
++    return;
++  }
+   tab_strip_set_ = false;
+   static_cast<BrowserTabStripController*>(tab_strip_->controller())->Reset();
+   tab_strip_->Reset();
+@@ -572,6 +971,8 @@ HorizontalTabStripRegionViewOld::GetExpandOnHoverLock(
+ }
+ 
+ bool HorizontalTabStripRegionViewOld::HasLeadingButtons() const {
++  if (kTrailingTabSearch)
++    return false;
+   if (combo_button_ && combo_button_->GetVisible() &&
+       ((combo_button_->start_button() &&
+         combo_button_->start_button()->GetVisible()) ||
+@@ -650,10 +1051,7 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
+   std::optional<int> tab_strip_left_margin;
+   int current_leading_width = 0;
+ 
+-  if (combo_button_ && ((combo_button_->start_button() &&
+-                         combo_button_->start_button()->GetVisible()) ||
+-                        (combo_button_->end_button() &&
+-                         combo_button_->end_button()->GetVisible()))) {
++  if (HasLeadingButtons()) {
+     combo_button_->SetPaintToLayer();
+     combo_button_->layer()->SetFillsBoundsOpaquely(false);
+     current_leading_width +=
+@@ -686,7 +1084,7 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
+   UpdateButtonBorders();
+ 
+   if (tab_strip_left_margin.has_value() || tab_strip_right_margin.has_value()) {
+-    tab_strip_->SetProperty(
++    tab_strip_container_->SetProperty(
+         views::kMarginsKey,
+         gfx::Insets::TLBR(0, tab_strip_left_margin.value_or(0), 0,
+                           tab_strip_right_margin.value_or(0)));
+@@ -696,7 +1094,12 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
+ void HorizontalTabStripRegionViewOld::AdjustViewBoundsRect(View* view,
+                                                            int offset) {
+   const gfx::Size view_size = view->GetPreferredSize();
+-  const int x = tab_strip_->x() + TabStyle::Get()->GetBottomExtensionWidth() -
++  // Position against the strip's direct child in this region. When Aux wraps
++  // the strip in TabStripScrollContainer, tab_strip_->x() is relative to the
++  // scroll viewport (0, or negative once scrolled), which put the tab search
++  // button at the window's leading edge, over the macOS traffic lights.
++  const int x = tab_strip_container_->x() +
++                TabStyle::Get()->GetBottomExtensionWidth() -
+                 GetLayoutConstant(LayoutConstant::kTabStripPadding) -
+                 view_size.width() - offset;
+   const gfx::Rect new_bounds =
+@@ -736,14 +1139,23 @@ HorizontalTabStripRegionViewNew::HorizontalTabStripRegionViewNew(
+   std::unique_ptr<TabStripActionContainer> tab_strip_action_container;
+   if (browser &&
+       (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL)) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // No tab search chevron in Aux's strip (see the class above).
++    constexpr auto combo_buttons = TabStripComboButton::Buttons::kNone;
++#else
++    constexpr auto combo_buttons = TabStripComboButton::Buttons::kBoth;
++#endif
+     combo_button_ = AddChildView(std::make_unique<TabStripComboButton>(
+-        browser, TabStripComboButton::Context::kHorizontalTabStrip));
++        browser, TabStripComboButton::Context::kHorizontalTabStrip,
++        combo_buttons));
+     combo_button_->SetProperty(views::kCrossAxisAlignmentKey,
+                                views::LayoutAlignment::kCenter);
+-    // Set ignore layout here before Layout() runs so that the layout manager
+-    // does not set visibility of the combo button to false. This can happen
+-    // when it reports a preferred size of 0. See b/567198990.
+-    combo_button_->SetProperty(views::kViewIgnoredByLayoutKey, true);
++    if (!kTrailingTabSearch) {
++      combo_button_->SetProperty(views::kViewIgnoredByLayoutKey, true);
++    }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    MakeComboButtonTransparentForGlass(combo_button_);
++#endif
+ 
+     if (glic::GlicEnabling::IsProfileEligible(browser_view->GetProfile())) {
+       tab_strip_action_container =
+@@ -781,11 +1193,16 @@ HorizontalTabStripRegionViewNew::HorizontalTabStripRegionViewNew(
+     tab_strip_action_container_ =
+         AddChildView(std::move(tab_strip_action_container));
+   }
++  if (kTrailingTabSearch && combo_button_)
++    ReorderChildView(combo_button_, children().size() - 1);
+ 
+   UpdateButtonBorders();
+ }
+ 
+ HorizontalTabStripRegionViewNew::~HorizontalTabStripRegionViewNew() {
++  if (aux_agent_tabs_) {
++    RemoveChildViewT(std::exchange(aux_agent_tabs_, nullptr));
++  }
+   if (tab_strip_action_container_) {
+     RemoveChildViewT(std::exchange(tab_strip_action_container_, nullptr));
+   }
+@@ -835,6 +1252,16 @@ views::View::Views HorizontalTabStripRegionViewNew::GetChildrenInZOrder() {
+   if (combo_button_) {
+     children.emplace_back(combo_button_.get());
+   }
++  if (aux_agent_tabs_) {
++    children.emplace_back(aux_agent_tabs_.get());
++  }
++  if (aux_space_switcher_) {
++    children.emplace_back(aux_space_switcher_.get());
++  }
++  if (aux_profile_) {
++    children.emplace_back(aux_profile_.get());
++  }
++
+   if (reserved_grab_handle_space_) {
+     children.emplace_back(reserved_grab_handle_space_.get());
+   }
+@@ -850,6 +1277,8 @@ void HorizontalTabStripRegionViewNew::ChildPreferredSizeChanged(
+ }
+ 
+ bool HorizontalTabStripRegionViewNew::HasLeadingButtons() const {
++  if (kTrailingTabSearch)
++    return false;
+   if (combo_button_ && combo_button_->GetVisible() &&
+       ((combo_button_->start_button() &&
+         combo_button_->start_button()->GetVisible()) ||
+@@ -862,9 +1291,12 @@ bool HorizontalTabStripRegionViewNew::HasLeadingButtons() const {
+ 
+ void HorizontalTabStripRegionViewNew::Layout(PassKey) {
+   UpdateTabStripMargin();
++  if (UpdateAuxTrailingInset(*this, aux_profile_)) {
++    InvalidateLayout();
++  }
+   LayoutSuperclass<BaseTabStripRegionView>(this);
+ 
+-  if (combo_button_) {
++  if (!kTrailingTabSearch && combo_button_) {
+     AdjustViewBoundsRect(combo_button_, 0);
+   }
+ 
+@@ -930,6 +1362,20 @@ gfx::Rect HorizontalTabStripRegionViewNew::GetTabStripDraggableBounds() const {
+     trailing_reserved_width += GetNewTabButtonReservedWidth(new_tab_button_);
+   }
+ 
++  if (kTrailingTabSearch) {
++    for (views::View* control :
++         {static_cast<views::View*>(aux_agent_tabs_.get()),
++          static_cast<views::View*>(aux_space_switcher_.get()),
++          static_cast<views::View*>(aux_profile_.get()),
++          static_cast<views::View*>(combo_button_.get())}) {
++      if (control && control->GetVisible()) {
++        const auto* margins = control->GetProperty(views::kMarginsKey);
++        trailing_reserved_width +=
++            control->width() + (margins ? margins->width() : 0);
++      }
++    }
++  }
++
+   const gfx::Rect tab_strip_bounds = tab_strip_view()->GetBoundsInScreen();
+   const gfx::Rect region_bounds = GetBoundsInScreen();
+   const bool is_rtl = base::i18n::IsRTL();
+@@ -1027,8 +1473,38 @@ void HorizontalTabStripRegionViewNew::AddTabStripView(
+       views::kFlexBehaviorKey,
+       views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToZero,
+                                views::MaximumFlexSizeRule::kPreferred));
+-  const size_t index = combo_button_ ? 1 : 0;
++  const size_t index = !kTrailingTabSearch && combo_button_ ? 1 : 0;
+   AddChildViewAt(std::move(view), index);
++  BrowserWindowInterface* const browser = browser_view()->browser();
++  const bool off_the_record =
++      browser && browser->GetProfile() && browser->GetProfile()->IsOffTheRecord();
++  if (!aux_agent_tabs_ && browser && !off_the_record &&
++      browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++    aux_agent_tabs_ =
++        AddChildViewAt(CreateAuxAgentTabsButton(browser, nullptr),
++                       kTrailingTabSearch
++                           ? GetIndexOf(combo_button_).value_or(children().size())
++                           : GetIndexOf(reserved_grab_handle_space_).value());
++    aux_agent_tabs_->SetProperty(views::kCrossAxisAlignmentKey,
++                                 views::LayoutAlignment::kCenter);
++    aux_agent_tabs_->SetProperty(views::kMarginsKey,
++                                 gfx::Insets::TLBR(0, 0, 0, 8));
++    aux_agent_tabs_->SetProperty(
++        views::kFlexBehaviorKey,
++        views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
++                                 views::MaximumFlexSizeRule::kPreferred)
++            .WithOrder(3));
++  }
++  if (!aux_space_switcher_ && browser && !off_the_record &&
++      browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++    aux_space_switcher_ = AddAuxSpaceSwitcher(*this, *browser, combo_button_,
++                                              reserved_grab_handle_space_);
++  }
++  if (!aux_profile_ && kTrailingTabSearch && browser &&
++      browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++    aux_profile_ = AddAuxProfileButton(*this, *browser_view(), combo_button_,
++                                       reserved_grab_handle_space_);
++  }
+   UpdateTabStripMargin();
+ }
+ 
+@@ -1075,10 +1551,7 @@ void HorizontalTabStripRegionViewNew::UpdateTabStripMargin() {
+   std::optional<int> tab_strip_left_margin;
+   int current_leading_width = 0;
+ 
+-  if (combo_button_ && ((combo_button_->start_button() &&
+-                         combo_button_->start_button()->GetVisible()) ||
+-                        (combo_button_->end_button() &&
+-                         combo_button_->end_button()->GetVisible()))) {
++  if (HasLeadingButtons()) {
+     combo_button_->SetPaintToLayer();
+     combo_button_->layer()->SetFillsBoundsOpaquely(false);
+     current_leading_width +=

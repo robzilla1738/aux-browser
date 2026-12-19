@@ -1,0 +1,124 @@
+diff --git a/net/dns/host_cache.cc b/net/dns/host_cache.cc
+index b4f1d794bbfe8b3d3b66017f4bb96389ec1c7f6b..21e767e0d00227c31484503b8f77bd9569e4f241 100644
+--- a/net/dns/host_cache.cc
++++ b/net/dns/host_cache.cc
+@@ -395,6 +395,21 @@ HostCache::Entry::Entry(
+       MergeLists(ip_endpoints_, data_result->AsData().endpoints());
+       MergeLists(text_records_, data_result->AsData().strings());
+       MergeLists(hostnames_, data_result->AsData().hosts());
++      if (data_result->source() == HostResolverInternalResult::Source::kDns &&
++          (data_result->query_type() == DnsQueryType::A ||
++           data_result->query_type() == DnsQueryType::AAAA)) {
++        for (const auto& endpoint : data_result->AsData().endpoints()) {
++          if ((data_result->query_type() == DnsQueryType::A &&
++               endpoint.address().IsIPv4()) ||
++              (data_result->query_type() == DnsQueryType::AAAA &&
++               endpoint.address().IsIPv6())) {
++            if (const auto owner =
++                    CanonicalReceiptHost(data_result->domain_name())) {
++              canonical_names_by_address_[endpoint.address()].insert(*owner);
++            }
++          }
++        }
++      }
+       canonical_names_.insert(data_result->domain_name());
+       aliases.push_back(data_result->domain_name());
+     }
+@@ -446,12 +461,15 @@ std::vector<HostResolverEndpointResult> HostCache::Entry::GetEndpoints() const {
+       endpoints.emplace_back();
+       endpoints.back().ip_endpoints = ip_endpoints_;
+       endpoints.back().metadata = std::move(metadata);
++      endpoints.back().metadata.dns_canonical_names =
++          canonical_names_by_address_;
+     }
+   }
+ 
+   // Add a final non-alternative endpoint at the end.
+   endpoints.emplace_back();
+   endpoints.back().ip_endpoints = ip_endpoints_;
++  endpoints.back().metadata.dns_canonical_names = canonical_names_by_address_;
+ 
+   return endpoints;
+ }
+@@ -494,6 +512,10 @@ HostCache::Entry HostCache::Entry::MergeEntries(Entry front, Entry back) {
+   MergeLists(front.text_records_, back.text_records());
+   MergeLists(front.hostnames_, back.hostnames());
+   MergeContainers(front.canonical_names_, back.canonical_names_);
++  for (const auto& [address, names] : back.canonical_names_by_address_) {
++    front.canonical_names_by_address_[address].insert(names.begin(),
++                                                      names.end());
++  }
+ 
+   // Only expected to merge entries from same source.
+   DCHECK_EQ(front.source(), back.source());
+@@ -561,6 +583,7 @@ std::vector<ServiceEndpoint> HostCache::Entry::ConvertToServiceEndpoints(
+       endpoint.ipv4_endpoints = ipv4_endpoints;
+       endpoint.ipv6_endpoints = ipv6_endpoints;
+       endpoint.metadata = metadata;
++      endpoint.metadata.dns_canonical_names = canonical_names_by_address_;
+       endpoints.emplace_back(std::move(endpoint));
+     }
+ 
+@@ -570,6 +593,8 @@ std::vector<ServiceEndpoint> HostCache::Entry::ConvertToServiceEndpoints(
+     ServiceEndpoint non_alternative_endpoint;
+     non_alternative_endpoint.ipv4_endpoints = ipv4_endpoints;
+     non_alternative_endpoint.ipv6_endpoints = ipv6_endpoints;
++    non_alternative_endpoint.metadata.dns_canonical_names =
++        canonical_names_by_address_;
+     endpoints.emplace_back(std::move(non_alternative_endpoint));
+   }
+ 
+@@ -606,6 +631,7 @@ HostCache::Entry::Entry(const HostCache::Entry& entry,
+       source_(entry.source()),
+       pinning_(entry.pinning()),
+       canonical_names_(entry.canonical_names()),
++      canonical_names_by_address_(entry.canonical_names_by_address()),
+       ttl_(entry.ttl()),
+       expires_(now + ttl),
+       network_changes_(network_changes) {}
+@@ -725,6 +751,10 @@ base::DictValue HostCache::Entry::GetAsValue(bool include_staleness) const {
+       canonical_names_list.Append(canonical_name);
+     }
+     entry_dict.Set(kCanonicalNamesKey, std::move(canonical_names_list));
++    if (!canonical_names_by_address_.empty()) {
++      entry_dict.Set("canonical_names_by_address",
++                     DnsCanonicalNamesToValue(canonical_names_by_address_));
++    }
+   }
+ 
+   return entry_dict;
+@@ -1266,6 +1296,26 @@ bool HostCache::RestoreFromListValue(const base::ListValue& old_cache) {
+       }
+     }
+ 
++    DnsCanonicalNamesByAddress names_by_address;
++    if (const auto* value = entry_dict.Find("canonical_names_by_address")) {
++      const auto* names = value->GetIfDict();
++      if (!names) {
++        return false;
++      }
++      const auto restored = DnsCanonicalNamesFromValue(*names);
++      if (!restored) {
++        return false;
++      }
++      names_by_address = *restored;
++      for (const auto& [address, owners] : names_by_address) {
++        if (!std::ranges::any_of(ip_endpoints, [&](const IPEndPoint& endpoint) {
++              return endpoint.address() == address;
++            })) {
++          return false;
++        }
++      }
++    }
++
+     Key key(std::move(host), dns_query_type.value(), flags,
+             static_cast<HostResolverSource>(host_resolver_source),
+             network_anonymization_key, handles::kInvalidNetworkHandle);
+@@ -1282,6 +1332,7 @@ bool HostCache::RestoreFromListValue(const base::ListValue& old_cache) {
+           Entry::SOURCE_UNKNOWN, expiration_time, network_changes_ - 1);
+       new_entry.set_pinning(maybe_pinned.value_or(false));
+       new_entry.set_canonical_names(std::move(canonical_names));
++      new_entry.set_canonical_names_by_address(std::move(names_by_address));
+       AddEntry(key, std::move(new_entry));
+       restore_size_++;
+     }

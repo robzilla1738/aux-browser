@@ -1,0 +1,36 @@
+diff --git a/ui/views/controls/focus_ring.cc b/ui/views/controls/focus_ring.cc
+index adac5fb9d81275bd18bd920ecf22b7e360b74fce..d5e1a6bba71e7bba87030478bbda3ad200e668de 100644
+--- a/ui/views/controls/focus_ring.cc
++++ b/ui/views/controls/focus_ring.cc
+@@ -21,6 +21,7 @@
+ #include "ui/color/color_id.h"
+ #include "ui/color/color_provider.h"
+ #include "ui/compositor/layer.h"
++#include "ui/gfx/aux_continuous_corners.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/rect_conversions.h"
+@@ -258,6 +259,8 @@ void FocusRing::ViewHierarchyChanged(
+ 
+ void FocusRing::OnPaint(gfx::Canvas* canvas) {
+   SkRRect ring_rect = GetRingRoundRect();
++  // Aux's corners are continuous (aux_continuous_corners.h).
++  const SkPath ring_path = gfx::ContinuousRoundRectPath(gfx::RRectF(ring_rect));
+   cc::PaintFlags paint;
+   paint.setAntiAlias(true);
+   paint.setStyle(cc::PaintFlags::kStroke_Style);
+@@ -269,12 +272,12 @@ void FocusRing::OnPaint(gfx::Canvas* canvas) {
+       // the outline thickness on both sides of the FocusRing.
+       paint.setStrokeWidth(halo_thickness_ + 2 * kOutlineThickness);
+       paint.setColor(GetCascadingBackgroundColor(this));
+-      canvas->sk_canvas()->drawRRect(ring_rect, paint);
++      canvas->sk_canvas()->drawPath(ring_path, paint);
+     }
+   }
+   paint.setColor(GetPaintColor(this, !invalid_));
+   paint.setStrokeWidth(halo_thickness_);
+-  canvas->sk_canvas()->drawRRect(ring_rect, paint);
++  canvas->sk_canvas()->drawPath(ring_path, paint);
+ }
+ 
+ SkRRect FocusRing::GetRingRoundRect() const {

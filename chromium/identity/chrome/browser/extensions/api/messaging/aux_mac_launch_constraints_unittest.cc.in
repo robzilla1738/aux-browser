@@ -1,0 +1,241 @@
+// Copyright 2026 Aux Authors. BSD-style license: see //LICENSE.
+
+#include "chrome/browser/extensions/api/messaging/aux_mac_launch_constraints.h"
+
+#include <sys/stat.h>
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
+#include "testing/gtest/include/gtest/gtest.h"
+
+namespace extensions {
+namespace {
+
+std::vector<uint8_t> DerNodeBytes(uint8_t tag,
+                                  const std::vector<uint8_t>& payload) {
+  std::vector<uint8_t> out;
+  out.push_back(tag);
+  const size_t n = payload.size();
+  if (n < 0x80) {
+    out.push_back(static_cast<uint8_t>(n));
+  } else if (n <= 0xff) {
+    out.push_back(0x81);
+    out.push_back(static_cast<uint8_t>(n));
+  } else {
+    out.push_back(0x82);
+    out.push_back(static_cast<uint8_t>((n >> 8) & 0xff));
+    out.push_back(static_cast<uint8_t>(n & 0xff));
+  }
+  out.insert(out.end(), payload.begin(), payload.end());
+  return out;
+}
+
+std::vector<uint8_t> Concat(std::initializer_list<std::vector<uint8_t>> parts) {
+  std::vector<uint8_t> out;
+  for (const auto& part : parts) {
+    out.insert(out.end(), part.begin(), part.end());
+  }
+  return out;
+}
+
+std::vector<uint8_t> DerUtf8(std::string_view text) {
+  return DerNodeBytes(0x0c, std::vector<uint8_t>(text.begin(), text.end()));
+}
+
+std::vector<uint8_t> DerInt(int64_t value) {
+  return DerNodeBytes(0x02, {static_cast<uint8_t>(value & 0xff)});
+}
+
+std::vector<uint8_t> DerBool(bool value) {
+  return DerNodeBytes(0x01, {static_cast<uint8_t>(value ? 0xff : 0x00)});
+}
+
+std::vector<uint8_t> DerPair(std::string_view key,
+                             const std::vector<uint8_t>& value) {
+  return DerNodeBytes(0x30, Concat({DerUtf8(key), value}));
+}
+
+std::vector<uint8_t> DerDict(
+    std::initializer_list<std::vector<uint8_t>> pairs) {
+  return DerNodeBytes(0xb0, Concat(pairs));
+}
+
+std::vector<uint8_t> DerArray(
+    std::initializer_list<std::vector<uint8_t>> items) {
+  return DerNodeBytes(0x30, Concat(items));
+}
+
+std::vector<uint8_t> WrapLwcrBlob(const std::vector<uint8_t>& reqs_dict) {
+  const auto top = DerDict({
+      DerPair("ccat", DerInt(0)),
+      DerPair("comp", DerInt(1)),
+      DerPair("reqs", reqs_dict),
+      DerPair("vers", DerInt(1)),
+  });
+  const auto root = DerNodeBytes(0x70, Concat({DerInt(1), top}));
+  const uint32_t total = static_cast<uint32_t>(8 + root.size());
+  std::vector<uint8_t> blob = {
+      0xfa, 0xde, 0x81, 0x81,
+      static_cast<uint8_t>((total >> 24) & 0xff),
+      static_cast<uint8_t>((total >> 16) & 0xff),
+      static_cast<uint8_t>((total >> 8) & 0xff),
+      static_cast<uint8_t>(total & 0xff),
+  };
+  blob.insert(blob.end(), root.begin(), root.end());
+  return blob;
+}
+
+std::vector<uint8_t> BuildApplePasswordManagerStyleBlob() {
+  const auto entitlement_branch = DerPair(
+      "$and",
+      DerDict({DerPair(
+          "entitlements",
+          DerDict({DerPair(
+              "$query",
+              DerArray({
+                  DerNodeBytes(
+                      0x30,
+                      Concat({DerInt(1),
+                              DerUtf8("com.apple.developer.web-browser."
+                                      "public-key-credential")})),
+                  DerNodeBytes(0x30, Concat({DerInt(5), DerBool(true)})),
+              }))}))}));
+  const auto chrome_branch = DerPair(
+      "$and",
+      DerDict({
+          DerPair("signing-identifier",
+                  DerDict({DerPair("$in",
+                                   DerArray({DerUtf8("com.google.Chrome"),
+                                             DerUtf8("com.google.Chrome.beta")}))})),
+          DerPair("team-identifier", DerUtf8("EQHXZ8M8AV")),
+      }));
+  return WrapLwcrBlob(
+      DerDict({DerPair("$or-array", DerArray({entitlement_branch, chrome_branch}))}));
+}
+
+TEST(AuxMacLaunchConstraintsTest, EvaluatesAppleStyleParentConstraint) {
+  const auto blob = BuildApplePasswordManagerStyleBlob();
+
+  ParentProcessCodeIdentity aux_without_passkey;
+  aux_without_passkey.signing_identifier = "dev.aux.browser";
+  aux_without_passkey.team_identifier = "@SIGNING_TEAM@";
+  EXPECT_EQ(EvaluateParentLaunchConstraintBlob(blob, aux_without_passkey),
+            LaunchConstraintVerdict::kUnsatisfied);
+
+  ParentProcessCodeIdentity aux_with_passkey = aux_without_passkey;
+  aux_with_passkey
+      .bool_entitlements["com.apple.developer.web-browser.public-key-credential"] =
+      true;
+  EXPECT_EQ(EvaluateParentLaunchConstraintBlob(blob, aux_with_passkey),
+            LaunchConstraintVerdict::kSatisfied);
+
+  ParentProcessCodeIdentity chrome;
+  chrome.signing_identifier = "com.google.Chrome";
+  chrome.team_identifier = "EQHXZ8M8AV";
+  EXPECT_EQ(EvaluateParentLaunchConstraintBlob(blob, chrome),
+            LaunchConstraintVerdict::kSatisfied);
+
+  ParentProcessCodeIdentity chrome_wrong_team;
+  chrome_wrong_team.signing_identifier = "com.google.Chrome";
+  chrome_wrong_team.team_identifier = "WRONGTEAM0";
+  EXPECT_EQ(EvaluateParentLaunchConstraintBlob(blob, chrome_wrong_team),
+            LaunchConstraintVerdict::kUnsatisfied);
+
+  // Presence query (opcode 4) matches non-boolean/non-string entitlements too.
+  const auto presence_blob = WrapLwcrBlob(DerDict({DerPair(
+      "entitlements",
+      DerDict({DerPair(
+          "$query",
+          DerArray({
+              DerNodeBytes(0x30,
+                           Concat({DerInt(1),
+                                   DerUtf8("com.apple.security.application-groups")})),
+              DerNodeBytes(0x30, Concat({DerInt(4)})),
+          }))}))}));
+  EXPECT_EQ(EvaluateParentLaunchConstraintBlob(presence_blob, aux_without_passkey),
+            LaunchConstraintVerdict::kUnsatisfied);
+  ParentProcessCodeIdentity aux_with_group = aux_without_passkey;
+  aux_with_group.present_entitlements.insert(
+      "com.apple.security.application-groups");
+  EXPECT_EQ(EvaluateParentLaunchConstraintBlob(presence_blob, aux_with_group),
+            LaunchConstraintVerdict::kSatisfied);
+}
+
+TEST(AuxMacLaunchConstraintsTest, FailsOpenOnUnknownOrMalformedConstraints) {
+  ParentProcessCodeIdentity aux;
+  aux.signing_identifier = "dev.aux.browser";
+  aux.team_identifier = "@SIGNING_TEAM@";
+
+  // Malformed magic or truncated blob -> kIndeterminate (never falsely block).
+  const std::vector<uint8_t> bad_magic = {0x00, 0x01, 0x02, 0x03,
+                                          0x00, 0x00, 0x00, 0x08};
+  EXPECT_EQ(EvaluateParentLaunchConstraintBlob(bad_magic, aux),
+            LaunchConstraintVerdict::kIndeterminate);
+
+  // Unknown fact inside `$or-array` -> kIndeterminate (fail-open).
+  const auto unknown_branch =
+      DerPair("$and", DerDict({DerPair("future-amfi-fact", DerBool(true))}));
+  const auto unsatisfied_branch =
+      DerPair("$and", DerDict({DerPair("team-identifier", DerUtf8("OTHER"))}));
+  const auto mixed_blob = WrapLwcrBlob(DerDict(
+      {DerPair("$or-array", DerArray({unsatisfied_branch, unknown_branch}))}));
+  EXPECT_EQ(EvaluateParentLaunchConstraintBlob(mixed_blob, aux),
+            LaunchConstraintVerdict::kIndeterminate);
+}
+
+TEST(AuxMacLaunchConstraintsTest, StandardAndScriptHostsAreAllowed) {
+  ParentProcessCodeIdentity aux;
+  aux.signing_identifier = "dev.aux.browser";
+  aux.team_identifier = "@SIGNING_TEAM@";
+
+  EXPECT_EQ(EvaluateParentLaunchConstraintForFile(
+                base::FilePath("/usr/bin/true"), aux),
+            LaunchConstraintVerdict::kSatisfied);
+
+  base::ScopedTempDir temp;
+  ASSERT_TRUE(temp.CreateUniqueTempDir());
+  const base::FilePath script = temp.GetPath().AppendASCII("host.sh");
+  ASSERT_TRUE(base::WriteFile(script, "#!/bin/sh\nexit 0\n"));
+  ASSERT_EQ(chmod(script.value().c_str(), 0755), 0);
+  EXPECT_EQ(EvaluateParentLaunchConstraintForFile(script, aux),
+            LaunchConstraintVerdict::kSatisfied);
+}
+
+TEST(AuxMacLaunchConstraintsTest, RealApplePasswordManagerHelperConstraint) {
+  const base::FilePath helper(
+      "/System/Cryptexes/App/System/Library/CoreServices/"
+      "PasswordManagerBrowserExtensionHelper.app/Contents/MacOS/"
+      "PasswordManagerBrowserExtensionHelper");
+  if (!base::PathExists(helper)) {
+    GTEST_SKIP() << "Apple PasswordManagerBrowserExtensionHelper not present on "
+                    "this macOS version.";
+  }
+
+  ParentProcessCodeIdentity aux_without_passkey;
+  aux_without_passkey.signing_identifier = "dev.aux.browser";
+  aux_without_passkey.team_identifier = "@SIGNING_TEAM@";
+  EXPECT_EQ(EvaluateParentLaunchConstraintForFile(helper, aux_without_passkey),
+            LaunchConstraintVerdict::kUnsatisfied);
+
+  ParentProcessCodeIdentity aux_with_passkey = aux_without_passkey;
+  aux_with_passkey
+      .bool_entitlements["com.apple.developer.web-browser.public-key-credential"] =
+      true;
+  EXPECT_EQ(EvaluateParentLaunchConstraintForFile(helper, aux_with_passkey),
+            LaunchConstraintVerdict::kSatisfied);
+
+  ParentProcessCodeIdentity chrome;
+  chrome.signing_identifier = "com.google.Chrome";
+  chrome.team_identifier = "EQHXZ8M8AV";
+  EXPECT_EQ(EvaluateParentLaunchConstraintForFile(helper, chrome),
+            LaunchConstraintVerdict::kSatisfied);
+}
+
+}  // namespace
+}  // namespace extensions

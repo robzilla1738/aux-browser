@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/predictors/network_hints_handler_impl.cc b/chrome/browser/predictors/network_hints_handler_impl.cc
+index fd78d2de8dc0c6fa4d3fad35d005db7006938dcb..08e2fdb9e7487c53eb1f13c5b442358c2130c7b4 100644
+--- a/chrome/browser/predictors/network_hints_handler_impl.cc
++++ b/chrome/browser/predictors/network_hints_handler_impl.cc
+@@ -10,6 +10,7 @@
+ #include "chrome/browser/predictors/loading_predictor.h"
+ #include "chrome/browser/predictors/loading_predictor_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/buildflags.h"
+ #include "content/public/browser/preconnect_manager.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+@@ -66,6 +67,10 @@ constexpr net::NetworkTrafficAnnotationTag kNetworkHintsTrafficAnnotation =
+       "faster page loads."
+ )");
+ 
++bool AllowSpeculation(content::RenderFrameHost* frame) {
++  return true;
++}
++
+ // Preconnects can be received from the renderer before commit messages, so
+ // need to use the key from the pending navigation, and not the committed
+ // navigation, unlike other consumers. This does mean on navigating away from a
+@@ -99,6 +104,8 @@ void NetworkHintsHandlerImpl::PrefetchDNS(
+       content::RenderFrameHost::FromID(render_frame_host_id_);
+   if (!render_frame_host)
+     return;
++  if (!AllowSpeculation(render_frame_host)) return;
++
+ 
+   std::vector<GURL> gurls;
+   for (const auto& url : urls) {
+@@ -130,6 +137,8 @@ void NetworkHintsHandlerImpl::Preconnect(const url::SchemeHostPort& url,
+       content::RenderFrameHost::FromID(render_frame_host_id_);
+   if (!render_frame_host)
+     return;
++  if (!AllowSpeculation(render_frame_host)) return;
++
+ 
+   base::UnguessableToken network_restrictions_id =
+       render_frame_host->GetNetworkRestrictionsID();

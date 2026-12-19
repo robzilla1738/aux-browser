@@ -1,0 +1,51 @@
+diff --git a/chrome/browser/ui/views/tabs/tab/tab_title.cc b/chrome/browser/ui/views/tabs/tab/tab_title.cc
+index b0b58ef9437fc525b7c1e3a3c7daf7b360956c36..7679536114dcd9dcc040eea85a096f0655755df3 100644
+--- a/chrome/browser/ui/views/tabs/tab/tab_title.cc
++++ b/chrome/browser/ui/views/tabs/tab/tab_title.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "chrome/browser/ui/tab_contents/core_tab_helper.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/gfx/text_utils.h"
+ 
+ TabTitle::TabTitle() {
+   SetHorizontalAlignment(gfx::ALIGN_TO_HEAD);
+@@ -22,5 +23,38 @@ TabTitle::TabTitle() {
+   SetCollapseWhenHidden(true);
+ }
+ 
++void TabTitle::SetTitle(std::u16string title) {
++  title_ = std::move(title);
++  Fit();
++}
++
++void TabTitle::OnBoundsChanged(const gfx::Rect& previous_bounds) {
++  views::Label::OnBoundsChanged(previous_bounds);
++  if (previous_bounds.width() != width()) {
++    Fit();
++  }
++}
++
++void TabTitle::Fit() {
++  // Aux joins a title's parts with a chevron padded by spaces and no-break
++  // spaces; a part that doesn't fit goes with its chevron.
++  std::u16string text = title_;
++  while (width() > 0 && gfx::GetStringWidth(text, font_list()) > width()) {
++    const size_t cut = text.rfind(u'\u203a');
++    if (cut == std::u16string::npos) {
++      break;
++    }
++    text.resize(cut);
++    while (!text.empty() && (text.back() == u' ' || text.back() == u'\u00a0')) {
++      text.pop_back();
++    }
++    if (text.empty()) {
++      text = title_;
++      break;
++    }
++  }
++  SetText(text);
++}
++
+ BEGIN_METADATA(TabTitle)
+ END_METADATA

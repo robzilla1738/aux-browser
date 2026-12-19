@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/signin/account_consistency_mode_manager.cc b/chrome/browser/signin/account_consistency_mode_manager.cc
+index 04b273a20e8cfb5fd4ecf9081ba940f17848b905..39fcfd1febcb835f2782eb7fea3d424132233434 100644
+--- a/chrome/browser/signin/account_consistency_mode_manager.cc
++++ b/chrome/browser/signin/account_consistency_mode_manager.cc
+@@ -9,6 +9,7 @@
+ #include "base/command_line.h"
+ #include "base/logging.h"
+ #include "base/metrics/field_trial_params.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/strings/string_util.h"
+ #include "build/build_config.h"
+@@ -115,16 +116,22 @@ AccountConsistencyModeManager::AccountConsistencyModeManager(Profile* profile)
+   CHECK(profile_, base::NotFatalUntil::M162);
+   CHECK(ShouldBuildServiceForProfile(profile), base::NotFatalUntil::M162);
+ #if BUILDFLAG(ENABLE_DICE_SUPPORT)
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
+   auto* entry = g_browser_process->profile_manager()
+                     ? g_browser_process->profile_manager()
+                           ->GetProfileAttributesStorage()
+                           .GetProfileAttributesWithPath(profile_->GetPath())
+                     : nullptr;
++#endif
+   PrefService* prefs = profile_->GetPrefs();
+   // Propagate settings changes from the previous launch to the signin-allowed
+   // pref.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool signin_allowed = false;
++#else
+   bool signin_allowed = IsDiceSignInAllowed(entry) &&
+                         prefs->GetBoolean(prefs::kSigninAllowedOnNextStartup);
++#endif
+ 
+   // Disable sign-in if experimental-ai is enabled, regardless of channel.
+   auto* command_line = base::CommandLine::ForCurrentProcess();
+@@ -148,7 +155,9 @@ AccountConsistencyModeManager::~AccountConsistencyModeManager() = default;
+ // static
+ void AccountConsistencyModeManager::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
+-  registry->RegisterBooleanPref(prefs::kSigninAllowedOnNextStartup, true);
++  // Aux has no Google account sign-in or sync.
++  registry->RegisterBooleanPref(prefs::kSigninAllowedOnNextStartup,
++                                !BUILDFLAG(ENABLE_AUX_BROWSER));
+ }
+ 
+ // static

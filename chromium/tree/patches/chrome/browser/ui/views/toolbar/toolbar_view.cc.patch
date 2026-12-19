@@ -1,0 +1,931 @@
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+index 92f0a46aa4976d206b03b5552c710d4217fe177c..95b233d10759cebdabc375d845f52d3965b5f268 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -4,10 +4,30 @@
+ 
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ 
++#include "chrome/browser/ui/views/location_bar/aux_agent_button.h"
++
++#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_controls.h"
++#include "chrome/browser/aux/component_bootstrap.h"
++#include "chrome/browser/ui/views/frame/aux_agent_identity.h"
++#endif
++
++#include "chrome/browser/ui/views/toolbar/toolbar_chip_button.h"
++
+ #include <algorithm>
++#include <initializer_list>
+ #include <memory>
+ #include <utility>
++#include <vector>
+ 
++#include "base/logging.h"
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/command_line.h"
+ #include "base/containers/fixed_flat_map.h"
+ #include "base/feature_list.h"
+@@ -77,6 +97,9 @@
+ #include "chrome/browser/ui/views/extensions/extensions_toolbar_coordinator.h"
+ #include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_pinned_extensions_view.h"
++#endif
+ #include "chrome/browser/ui/views/frame/custom_corners_background.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/glic/glic_button_interface.h"
+@@ -287,6 +310,11 @@ ToolbarView::ToolbarView(BrowserWindowInterface* browser,
+     scoped_unowned_user_data_.emplace(browser_->GetUnownedUserDataHost(),
+                                       *this);
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (display_mode_ == DisplayMode::kNormal) {
++    aux_agent_identity_ = std::make_unique<aux::AuxAgentIdentity>(*browser);
++  }
++#endif
+ 
+   SetID(VIEW_ID_TOOLBAR);
+   SetProperty(views::kElementIdentifierKey, kToolbarElementId);
+@@ -306,6 +334,11 @@ ToolbarView::ToolbarView(BrowserWindowInterface* browser,
+ }
+ 
+ ToolbarView::~ToolbarView() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_pinned_extensions_) {
++    aux_pinned_extensions_->DetachFromToolbarModel();
++  }
++#endif
+   if (glic_split_button_controller_) {
+     glic_split_button_controller_->SetVerticalTabsDelegate(nullptr);
+   }
+@@ -323,6 +356,203 @@ ToolbarView::~ToolbarView() {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool ToolbarView::CanRebindOwnedActionsForAuxProfileSwitch() const {
++  if (!(!aux_owned_actions_prepared_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.01";
++    return false;
++  }
++  if (!(initialized_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.02";
++    return false;
++  }
++  if (!(display_mode_ == DisplayMode::kNormal)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.03";
++    return false;
++  }
++  if (!(browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.04";
++    return false;
++  }
++  if (!(browser_->GetProfile()->IsRegularProfile())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.05";
++    return false;
++  }
++  if (!(!toolbar_webview_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.06";
++    return false;
++  }
++  if (!(!features::IsWebUIToolbarEnabled())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.08";
++    return false;
++  }
++  if (!(!features::IsWebUIExtensionsContainerEnabled())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.09";
++    return false;
++  }
++  if (!(!features::IsWebUIPinnedToolbarActionsEnabled())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.10";
++    return false;
++  }
++  if (!(extensions_container_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.11";
++    return false;
++  }
++  if (!(extensions_container_->parent() == this)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.12";
++    return false;
++  }
++  if (!(pinned_toolbar_actions_container_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.13";
++    return false;
++  }
++  if (!(pinned_toolbar_actions_container_->parent() == this)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.14";
++    return false;
++  }
++  if (!(pinned_toolbar_actions_.get() == pinned_toolbar_actions_container_.get())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.15";
++    return false;
++  }
++  if (!(overflow_button_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.16";
++    return false;
++  }
++  if (!((!toolbar_controller_ || !toolbar_controller_->IsMenuRunning()))) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.toolbar-actions.17";
++    return false;
++  }
++  return true;
++}
++
++void ToolbarView::PrepareOwnedActionsForAuxProfileSwitch() {
++  CHECK(CanRebindOwnedActionsForAuxProfileSwitch());
++  aux_switch_source_profile_ = browser_->GetProfile();
++  aux_owned_actions_prepared_ = true;
++  aux_extensions_child_index_ = GetIndexOf(extensions_container_);
++  aux_pinned_actions_child_index_ = GetIndexOf(pinned_toolbar_actions_container_);
++  CHECK(aux_extensions_child_index_.has_value());
++  CHECK(aux_pinned_actions_child_index_.has_value());
++
++  // No callback may dereference the retiring pinned subtree. PrefMember::Init
++  // is one-shot, so destroy actual old members and construct fresh ones later.
++  show_forward_button_.reset();
++  show_home_button_.reset();
++  show_chrome_labs_button_.reset();
++  aux_overflow_button_was_enabled_ = overflow_button_->GetEnabled();
++  overflow_button_->SetEnabled(false);
++  overflow_button_->set_toolbar_controller(nullptr);
++  toolbar_controller_.reset();
++  if (aux_pinned_extensions_) {
++    aux_pinned_extensions_->DetachFromToolbarModel();
++  }
++  extensions_toolbar_coordinator_.reset();
++
++  // The caller has already deregistered window extension side-panel entries,
++  // releasing their old BrowserActions references. Destructors close the real
++  // anchored extension widgets and remove old model/user-data observations.
++  auto* const extensions = extensions_container_.get();
++  extensions_container_ = nullptr;
++  auto* const pinned = pinned_toolbar_actions_container_.get();
++  pinned_toolbar_actions_container_ = nullptr;
++  pinned_toolbar_actions_ = nullptr;
++  RemoveChildViewT(extensions).reset();
++  RemoveChildViewT(pinned).reset();
++}
++
++void ToolbarView::RebindOwnedActionsForAuxProfileSwitch(Profile* target_profile) {
++  CHECK(browser_->GetTabStripModel());
++  CHECK(browser_->GetTabStripModel()->empty());
++  RebuildOwnedActionsForAuxProfileSwitch(target_profile);
++}
++
++void ToolbarView::AbortOwnedActionsForAuxProfileSwitch(Profile* source_profile) {
++  CHECK(aux_owned_actions_prepared_);
++  CHECK(aux_switch_source_profile_);
++  CHECK_EQ(source_profile, aux_switch_source_profile_);
++  CHECK_EQ(browser_->GetProfile(), source_profile);
++  auto* model = browser_->GetTabStripModel();
++  CHECK(model);
++  // Validate restored source collections, without pretending the model is empty
++  // or allowing target-profile reconstruction on the rollback path.
++  for (int i = 0; i < model->count(); ++i) {
++    CHECK_EQ(model->GetWebContentsAt(i)->GetBrowserContext(), source_profile);
++  }
++  RebuildOwnedActionsForAuxProfileSwitch(source_profile);
++}
++
++void ToolbarView::RebuildOwnedActionsForAuxProfileSwitch(Profile* target_profile) {
++  CHECK(aux_owned_actions_prepared_);
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  CHECK_EQ(browser_->GetProfile(), target_profile);
++  CHECK(browser_->GetTabStripModel());
++  CHECK(!extensions_container_);
++  CHECK(!pinned_toolbar_actions_container_);
++  CHECK(!pinned_toolbar_actions_);
++  CHECK(!extensions_toolbar_coordinator_);
++  CHECK(!toolbar_controller_);
++
++  // Preserve the actual accessible child positions. The constructors read the
++  // real committed target profile and register fresh target model/user-data.
++  auto add_extensions = [&] {
++    extensions_container_ = AddChildViewAt(
++        std::make_unique<ExtensionsToolbarDesktop>(browser_),
++        *aux_extensions_child_index_);
++    extensions_toolbar_coordinator_ =
++        std::make_unique<ExtensionsToolbarCoordinator>(extensions_container_);
++  };
++  auto add_pinned = [&] {
++    pinned_toolbar_actions_container_ = AddChildViewAt(
++        std::make_unique<PinnedToolbarActionsContainer>(browser_view_, this),
++        *aux_pinned_actions_child_index_);
++    pinned_toolbar_actions_ = pinned_toolbar_actions_container_;
++  };
++  if (*aux_extensions_child_index_ < *aux_pinned_actions_child_index_) {
++    add_extensions();
++    add_pinned();
++  } else {
++    add_pinned();
++    add_extensions();
++  }
++
++  PrefService* const prefs = target_profile->GetPrefs();
++  show_forward_button_ = std::make_unique<BooleanPrefMember>();
++  show_forward_button_->Init(
++      prefs::kShowForwardButton, prefs,
++      base::BindRepeating(&ToolbarView::OnShowForwardButtonChanged,
++                          base::Unretained(this)));
++  show_home_button_ = std::make_unique<BooleanPrefMember>();
++  show_home_button_->Init(
++      prefs::kShowHomeButton, prefs,
++      base::BindRepeating(&ToolbarView::OnShowHomeButtonChanged,
++                          base::Unretained(this)));
++  show_chrome_labs_button_ = std::make_unique<BooleanPrefMember>();
++  if (IsChromeLabsEnabled() && ShouldShowChromeLabsUI(target_profile)) {
++    show_chrome_labs_button_->Init(
++        chrome_labs_prefs::kBrowserLabsEnabledEnterprisePolicy, prefs,
++        base::BindRepeating(&ToolbarView::OnChromeLabsPrefChanged,
++                            base::Unretained(this)));
++    pinned_toolbar_actions_container_->GetActionItemFor(kActionShowChromeLabs)
++        ->SetVisible(show_chrome_labs_button_->GetValue());
++  }
++  SetForwardButtonVisibility(show_forward_button_->GetValue());
++  if (home_) {
++    home_->SetVisible(show_home_button_->GetValue());
++  }
++  // Existing InitLayout replaces the layout/controller and their target model
++  // binding. It does not construct the permanent toolbar child controls.
++  InitLayout();
++  // The new container starts unhosted.
++  HostAuxExtensionsInAddressField();
++  aux_extensions_child_index_.reset();
++  aux_pinned_actions_child_index_.reset();
++  aux_switch_source_profile_ = nullptr;
++  aux_owned_actions_prepared_ = false;
++  overflow_button_->SetEnabled(aux_overflow_button_was_enabled_);
++}
++#endif
++
+ // Forwards the early teardown request to the WebUI toolbar web view to stop
+ // renderer script execution before IPC disconnection.
+ void ToolbarView::DestroyWebUIToolbarWebContents() {
+@@ -383,10 +613,24 @@ void ToolbarView::Init() {
+     pinned_toolbar_actions_container_ = AddChildView(
+         std::make_unique<PinnedToolbarActionsContainer>(browser_view_, this));
+     pinned_toolbar_actions_ = pinned_toolbar_actions_container_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // Web popup windows (OAuth, window.open popups) use Aux's window surface
++    // and subtle breathing room around the read-only address field rather than
++    // a flat stock Chromium location strip.
++    SetBackground(views::CreateSolidBackground(kColorToolbar));
++#else
+     SetBackground(views::CreateSolidBackground(kColorLocationBarBackground));
++#endif
+     SetLayoutManager(std::make_unique<views::FlexLayout>())
+         ->SetOrientation(views::LayoutOrientation::kHorizontal)
+         .SetCrossAxisAlignment(views::LayoutAlignment::kCenter)
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++        .SetInteriorMargin(
++            browser_->GetType() == BrowserWindowInterface::TYPE_POPUP &&
++                    !aux::preview::GetKind(browser_)
++                ? gfx::Insets::VH(4, 8)
++                : gfx::Insets())
++#endif
+         .SetDefault(views::kFlexBehaviorKey,
+                     views::FlexSpecification(
+                         views::LayoutOrientation::kHorizontal,
+@@ -412,19 +656,17 @@ void ToolbarView::Init() {
+   PrefService* const prefs = browser_->GetProfile()->GetPrefs();
+ 
+   std::unique_ptr<ExtensionsToolbarDesktop> extensions_container;
+-  std::unique_ptr<ToolbarDivider> toolbar_divider;
+ 
+   // Do not create the extensions or browser actions container if it is a guest
+   // profile (only regular and incognito profiles host extensions).
+   if (!browser_->GetProfile()->IsGuestSession() &&
+       !features::IsWebUIExtensionsContainerEnabled()) {
+     extensions_container = std::make_unique<ExtensionsToolbarDesktop>(browser_);
+-
+-    toolbar_divider = std::make_unique<ToolbarDivider>();
+   }
+ 
+   std::unique_ptr<MediaToolbarButtonView> media_button;
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#if (BUILDFLAG(IS_MAC) && !BUILDFLAG(ENABLE_AUX_BROWSER)) || \
++    BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+   if (!features::IsWebUIMediaButtonEnabled()) {
+     media_button = std::make_unique<MediaToolbarButtonView>(
+         browser_view_, std::make_unique<MediaToolbarButtonContextualMenu>(
+@@ -432,6 +674,9 @@ void ToolbarView::Init() {
+   }
+ #endif
+ 
++  // Aux has no sidebar toggle button in the toolbar either (see
++  // vertical_tab_strip_top_container.cc); Command-Shift-L brings the sidebar back.
++
+   // Always add children in order from left to right, for accessibility.
+   if (!features::IsWebUIBackForwardButtonEnabled()) {
+     back_ = AddChildView(std::make_unique<BackForwardButton>(
+@@ -476,7 +721,6 @@ void ToolbarView::Init() {
+   } else {
+     location_bar_ = toolbar_webview_->GetLocationBar();
+   }
+-
+   bool is_glic_left_of_profile =
+       features::kGlicToolbarButtonLocationParam.Get() ==
+           features::GlicToolbarButtonLocation::kLeftOfProfileChip ||
+@@ -501,16 +745,6 @@ void ToolbarView::Init() {
+     }
+   }
+ 
+-  if (extensions_container) {
+-    extensions_container_ = AddChildView(std::move(extensions_container));
+-    extensions_toolbar_coordinator_ =
+-        std::make_unique<ExtensionsToolbarCoordinator>(extensions_container_);
+-  }
+-
+-  if (toolbar_divider) {
+-    toolbar_divider_ = AddChildView(std::move(toolbar_divider));
+-  }
+-
+   if (!features::IsWebUIPinnedToolbarActionsEnabled()) {
+     pinned_toolbar_actions_container_ = AddChildView(
+         std::make_unique<PinnedToolbarActionsContainer>(browser_view_, this));
+@@ -525,7 +759,7 @@ void ToolbarView::Init() {
+     const bool should_show_chrome_labs_ui =
+         ShouldShowChromeLabsUI(browser_->GetProfile());
+     if (should_show_chrome_labs_ui) {
+-      show_chrome_labs_button_.Init(
++      show_chrome_labs_button_->Init(
+           chrome_labs_prefs::kBrowserLabsEnabledEnterprisePolicy, prefs,
+           base::BindRepeating(&ToolbarView::OnChromeLabsPrefChanged,
+                               base::Unretained(this)));
+@@ -535,7 +769,7 @@ void ToolbarView::Init() {
+       // value. Only call OnChromeLabsPrefChanged if there is a change from
+       // the initial value.
+       pinned_toolbar_actions_container_->GetActionItemFor(kActionShowChromeLabs)
+-          ->SetVisible(show_chrome_labs_button_.GetValue() &&
++          ->SetVisible(show_chrome_labs_button_->GetValue() &&
+                        should_show_chrome_labs_ui);
+     }
+   }
+@@ -559,6 +793,32 @@ void ToolbarView::Init() {
+     media_button_ = AddChildView(std::move(media_button));
+   }
+ 
++  if (extensions_container) {
++    extensions_container_ = AddChildView(std::move(extensions_container));
++    extensions_toolbar_coordinator_ =
++        std::make_unique<ExtensionsToolbarCoordinator>(extensions_container_);
++  }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The toolbar starts with navigation controls and ends with the Agent
++  // after the extensions. The Space switcher lives in the tab strip
++  // (horizontal_tab_strip_region_view.cc). Control-Command-E
++  // (main_menu_builder.mm) opens the Agent from anywhere.
++  if (browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++    if (extensions_container_) {
++      aux_pinned_extensions_ = AddChildView(
++          std::make_unique<aux::AuxPinnedExtensionsView>(
++              *browser_, base::BindRepeating(&ToolbarView::ShowAuxSitePanel,
++                                             base::Unretained(this))));
++    }
++    aux_agent_button_ = AddChildView(std::make_unique<aux::AuxAgentButton>(*browser_));
++    // One control height along the row: back, forward, reload, the address
++    // field and the Agent. Its edge then sits as far from the card's trailing
++    // edge as the back button's does from the leading one.
++    aux_agent_button_->SetPreferredSize(GetToolbarButtonSize());
++  }
++#endif
++
+   if (glic::GlicEnabling::IsProfileEligible(browser_view_->GetProfile())) {
+     if (ttc::AiOverlayDialogController::IsEnabledForProfile(
+             browser_view_->GetProfile()) &&
+@@ -638,26 +898,31 @@ void ToolbarView::Init() {
+   // the widget (widget found by way of app_menu_button_->GetWidget()).
+   app_menu_icon_controller_.UpdateDelegate();
+ 
++  // The macOS menu bar hosts the browser menu.
++  if (app_menu_button_) {
++    app_menu_button_->SetVisible(false);
++  }
++
+   if (location_bar_view_) {
+     location_bar_view_->Init();
+   } else {
+     toolbar_webview_->GetLocationBar()->Init(toolbar_webview_.get());
+   }
+ 
+-  show_forward_button_.Init(
++  show_forward_button_->Init(
+       prefs::kShowForwardButton, prefs,
+       base::BindRepeating(&ToolbarView::OnShowForwardButtonChanged,
+                           base::Unretained(this)));
+ 
+-  SetForwardButtonVisibility(show_forward_button_.GetValue());
++  SetForwardButtonVisibility(show_forward_button_->GetValue());
+ 
+-  show_home_button_.Init(
++  show_home_button_->Init(
+       prefs::kShowHomeButton, prefs,
+       base::BindRepeating(&ToolbarView::OnShowHomeButtonChanged,
+                           base::Unretained(this)));
+ 
+   if (home_) {
+-    home_->SetVisible(show_home_button_.GetValue());
++    home_->SetVisible(show_home_button_->GetValue());
+   }
+ 
+   auto* vertical_tab_strip_state_controller =
+@@ -701,7 +966,47 @@ void ToolbarView::Init() {
+   }
+ 
+   initialized_ = true;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  HostAuxExtensionsInAddressField();
++#endif
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void ToolbarView::InitAuxQuickExtensions() {
++  // Init() runs before a preview has a kind. Only a registered Little Aux
++  // gets its own action models, bound to this window's profile and active tab.
++  if (display_mode_ != DisplayMode::kLocation || extensions_container_ ||
++      aux::preview::GetKind(browser_) != aux::preview::Kind::kQuick ||
++      browser_->GetProfile()->IsGuestSession()) {
++    return;
++  }
++  extensions_container_ =
++      AddChildView(std::make_unique<ExtensionsToolbarDesktop>(browser_));
++  extensions_toolbar_coordinator_ =
++      std::make_unique<ExtensionsToolbarCoordinator>(extensions_container_);
++  HostAuxExtensionsInAddressField();
++}
++
++void ToolbarView::HostAuxExtensionsInAddressField() {
++  // Keep Chromium's stock ExtensionsToolbarDesktop hidden so its puzzle button
++  // and chrome-styled strip never leak into Aux. Pinned extensions appear in
++  // Aux's native `aux_pinned_extensions_` strip (toolbar in horizontal tabs,
++  // directly beneath the address field in vertical tabs), and unpinned or
++  // overflowed extensions remain in the address field's Site Panel.
++  if (!extensions_container_ ||
++      (browser_->GetType() != BrowserWindowInterface::TYPE_NORMAL &&
++       aux::preview::GetKind(browser_) != aux::preview::Kind::kQuick)) {
++    return;
++  }
++  aux_extensions_in_field_ = true;
++  extensions_container_->SetAuxSidebarHosted(true);
++  extensions_container_->UpdateAllIcons();
++  if (aux_pinned_extensions_) {
++    aux_pinned_extensions_->AttachToToolbarModel(
++        extensions_container_->GetToolbarViewModel());
++  }
+ }
++#endif
+ 
+ void ToolbarView::InitGlicContainer() {
+   if ((base::FeatureList::IsEnabled(features::kGlicActorUi) &&
+@@ -1223,6 +1528,11 @@ void ToolbarView::Update(WebContents* tab) {
+   if (extensions_container_) {
+     extensions_container_->UpdateAllIcons();
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_pinned_extensions_) {
++    aux_pinned_extensions_->UpdateIcons();
++  }
++#endif
+ 
+   if (pinned_toolbar_actions_container_) {
+     pinned_toolbar_actions_container_->UpdateAllIcons();
+@@ -1412,8 +1722,169 @@ bool ToolbarView::GetAcceleratorForCommandId(
+ ////////////////////////////////////////////////////////////////////////////////
+ // ToolbarView, views::View overrides:
+ 
++bool ToolbarView::IsAuxNavigationInteractionActive() const {
++  // Focus is tracked separately in FramePresentationInputs::navigation_has_focus
++  // so initial window placement can distinguish fresh Omnibox focus from an
++  // active toolbar menu.
++  if (const auto* menu = GetAppMenuControl(); menu && menu->IsMenuShowing())
++    return true;
++  std::vector<const views::View*> pending{this};
++  while (!pending.empty()) {
++    const auto* view = pending.back();
++    pending.pop_back();
++    if (const auto* button = views::AsViewClass<ToolbarButton>(view);
++        button && button->IsMenuShowing())
++      return true;
++    for (const views::View* child : view->children())
++      pending.push_back(child);
++  }
++  return false;
++}
++
++bool ToolbarView::CanUseAuxSidebarNavigationLayout() const {
++  return initialized_ && display_mode_ == DisplayMode::kNormal &&
++         location_bar_view_ && back_ && !toolbar_webview_ && layout_manager_;
++}
++
++void ToolbarView::SetAuxMinimalUiLayout(bool enabled) {
++  if (aux_minimal_ui_layout_ == enabled)
++    return;
++  aux_minimal_ui_layout_ = enabled;
++  if (initialized_ && display_mode_ == DisplayMode::kNormal && layout_manager_) {
++    LayoutCommon();
++    PreferredSizeChanged();
++    InvalidateLayout();
++  }
++}
++
++bool ToolbarView::SetAuxSidebarNavigationLayout(bool enabled) {
++  if (enabled && !CanUseAuxSidebarNavigationLayout())
++    return false;
++  if (aux_sidebar_navigation_layout_ == enabled)
++    return true;
++  if (enabled) {
++    aux_location_bar_was_ignored_ =
++        location_bar_view_->GetProperty(views::kViewIgnoredByLayoutKey);
++    aux_sidebar_hidden_was_ignored_.clear();
++    aux_sidebar_hidden_was_visible_.clear();
++    for (auto* view : AuxSidebarHiddenViews()) {
++      aux_sidebar_hidden_was_ignored_.push_back(
++          view->GetProperty(views::kViewIgnoredByLayoutKey));
++      aux_sidebar_hidden_was_visible_.push_back(view->GetVisible());
++    }
++    if (extensions_container_)
++      aux_extensions_was_ignored_ =
++          extensions_container_->GetProperty(views::kViewIgnoredByLayoutKey);
++  }
++  aux_sidebar_navigation_layout_ = enabled;
++  if (aux_agent_button_)
++    aux_agent_button_->SetVisible(!enabled);
++  // In the sidebar the address field has its own row above Tabs, which sets
++  // its bounds by hand, so no layout manager may size it there.
++  location_bar_view_->SetProperty(views::kViewIgnoredByLayoutKey,
++      enabled ? true : aux_location_bar_was_ignored_);
++  location_bar_view_->set_aux_sidebar_navigation(enabled);
++  if (enabled) {
++    aux_location_bar_index_ = GetIndexOf(location_bar_view_).value();
++    browser_view_->vertical_tab_strip_region_view()->HostAuxAddressField(
++        RemoveChildViewT(location_bar_view_.get()));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (aux_pinned_extensions_ && aux_pinned_extensions_->parent() == this) {
++      aux_pinned_extensions_index_ = GetIndexOf(aux_pinned_extensions_).value();
++      aux_pinned_extensions_->SetInSidebar(true);
++      browser_view_->vertical_tab_strip_region_view()->HostAuxPinnedExtensions(
++          RemoveChildViewT(aux_pinned_extensions_.get()));
++    }
++#endif
++  } else {
++    ReclaimAuxLocationBar();
++  }
++  // In the sidebar the address row holds the address field and the site panel
++  // its extensions, and the button row only back, forward and reload.
++  const auto hidden = AuxSidebarHiddenViews();
++  for (size_t i = 0; i < hidden.size(); ++i) {
++    hidden[i]->SetProperty(views::kViewIgnoredByLayoutKey,
++        enabled || (i < aux_sidebar_hidden_was_ignored_.size() &&
++                    aux_sidebar_hidden_was_ignored_[i]));
++    if (!enabled && i < aux_sidebar_hidden_was_visible_.size())
++      hidden[i]->SetVisible(aux_sidebar_hidden_was_visible_[i]);
++  }
++  if (extensions_container_) {
++    extensions_container_->SetProperty(views::kViewIgnoredByLayoutKey,
++        enabled ? true : aux_extensions_was_ignored_);
++    // The address field hosts the extensions in both layouts; only where the
++    // field is changes.
++    extensions_container_->SetAuxSidebarHosted(enabled || aux_extensions_in_field_);
++    extensions_container_->UpdateAllIcons();
++  }
++  LayoutCommon();
++  PreferredSizeChanged();
++  InvalidateLayout();
++  return true;
++}
++
++void ToolbarView::ReclaimAuxLocationBar() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_pinned_extensions_ && aux_pinned_extensions_->parent() &&
++      aux_pinned_extensions_->parent() != this) {
++    aux_pinned_extensions_->SetInSidebar(false);
++    AddChildViewAt(
++        aux_pinned_extensions_->parent()->RemoveChildViewT(
++            aux_pinned_extensions_.get()),
++        std::min(aux_pinned_extensions_index_, children().size()));
++  }
++#endif
++  if (location_bar_view_->parent() == this)
++    return;
++  AddChildViewAt(
++      location_bar_view_->parent()->RemoveChildViewT(location_bar_view_.get()),
++      std::min(aux_location_bar_index_, children().size()));
++}
++
++void ToolbarView::SetAuxSidebarNavigationLeadingInset(int inset) {
++  inset = std::max(inset, 0);
++  if (aux_sidebar_navigation_leading_inset_ == inset)
++    return;
++  aux_sidebar_navigation_leading_inset_ = inset;
++  if (!aux_sidebar_navigation_layout_)
++    return;
++  LayoutCommon();
++  InvalidateLayout();
++}
++
++std::vector<views::View*> ToolbarView::AuxSidebarHiddenViews() const {
++  // Splits are made by dropping a tab on a tab, downloads have the sidebar
++  // footer button, battery and memory saver report in Settings, and Incognito
++  // / Guest identity lives in the sidebar header and footer (keeping the wide
++  // toolbar avatar pill out of the narrow sidebar caption row so sidebar
++  // navigation docks cleanly in Incognito too).
++  // Extensions move to the address row (see Layout).
++  std::vector<views::View*> views;
++  for (views::View* view : std::initializer_list<views::View*>{
++           split_tabs_, pinned_toolbar_actions_container_,
++           battery_saver_button_, performance_intervention_button_, avatar_}) {
++    if (view)
++      views.push_back(view);
++  }
++  return views;
++}
++
++int ToolbarView::AuxSidebarNavigationLeadingExtra() const {
++  return aux_sidebar_navigation_layout_
++             ? std::max(0, aux_sidebar_navigation_leading_inset_ -
++                               GetLayoutInsets(LayoutInset::TOOLBAR_INTERIOR_MARGIN).left())
++             : 0;
++}
++
+ gfx::Size ToolbarView::CalculatePreferredSize(
+     const views::SizeBounds& available_size) const {
++  if (aux_sidebar_navigation_layout_) {
++    auto compact = AccessiblePaneView::CalculatePreferredSize(available_size);
++    compact.set_width(std::max(compact.width(),
++        location_bar_->MinimumSize().width() +
++        GetLayoutInsets(LayoutInset::TOOLBAR_INTERIOR_MARGIN).width()));
++    return compact;
++  }
+   gfx::Size size;
+   switch (display_mode_) {
+     case DisplayMode::kCustomTab:
+@@ -1421,6 +1892,14 @@ gfx::Size ToolbarView::CalculatePreferredSize(
+       break;
+     case DisplayMode::kLocation:
+       size = location_bar_->PreferredSize();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      if (aux::preview::GetKind(browser_)) {
++        size.Enlarge(aux::preview::NativePreviewControlsWidth(browser_),
++                     2 * aux::preview::NativePreviewBarPadding(browser_));
++      } else if (browser_->GetType() == BrowserWindowInterface::TYPE_POPUP) {
++        size.Enlarge(16, 8);
++      }
++#endif
+       break;
+     case DisplayMode::kNormal:
+       size = AccessiblePaneView::CalculatePreferredSize(available_size);
+@@ -1442,6 +1921,32 @@ gfx::Size ToolbarView::CalculatePreferredSize(
+ }
+ 
+ gfx::Size ToolbarView::GetMinimumSize() const {
++  if (aux_sidebar_navigation_layout_) {
++    auto compact = AccessiblePaneView::GetMinimumSize();
++    // The shared caption row overflows buttons; it never refuses the sidebar.
++    compact.set_width(std::max(0, compact.width() -
++        AuxSidebarNavigationLeadingExtra()));
++    compact.set_width(std::max(compact.width(),
++        location_bar_->MinimumSize().width() +
++        GetLayoutInsets(LayoutInset::TOOLBAR_INTERIOR_MARGIN).width()));
++    // The responsive controller still needs its actual overflow affordance.
++    if (overflow_button_ && !overflow_button_->GetVisible())
++      compact.set_width(std::max(compact.width(),
++          AccessiblePaneView::GetMinimumSize().width() -
++          AuxSidebarNavigationLeadingExtra() +
++          overflow_button_->GetMinimumSize().width() +
++          GetLayoutConstant(LayoutConstant::kToolbarIconDefaultMargin)));
++    // The shared row stays wide enough for traffic lights and navigation.
++    const auto interior = GetLayoutInsets(LayoutInset::TOOLBAR_INTERIOR_MARGIN);
++    int row = std::max(interior.left(), aux_sidebar_navigation_leading_inset_) + interior.right();
++    for (const views::View* view : {static_cast<views::View*>(back_.get()),
++                                    static_cast<views::View*>(forward_.get()), static_cast<views::View*>(reload_.get())}) {
++      if (view)
++        row += view->GetPreferredSize().width() + GetLayoutConstant(LayoutConstant::kToolbarIconDefaultMargin);
++    }
++    compact.set_width(std::max(compact.width(), row));
++    return compact;
++  }
+   gfx::Size size;
+   switch (display_mode_) {
+     case DisplayMode::kCustomTab:
+@@ -1449,6 +1954,14 @@ gfx::Size ToolbarView::GetMinimumSize() const {
+       break;
+     case DisplayMode::kLocation:
+       size = location_bar_->MinimumSize();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      if (aux::preview::GetKind(browser_)) {
++        size.Enlarge(aux::preview::NativePreviewControlsWidth(browser_),
++                     2 * aux::preview::NativePreviewBarPadding(browser_));
++      } else if (browser_->GetType() == BrowserWindowInterface::TYPE_POPUP) {
++        size.Enlarge(16, 8);
++      }
++#endif
+       break;
+     case DisplayMode::kNormal:
+       size = AccessiblePaneView::GetMinimumSize();
+@@ -1515,8 +2028,15 @@ void ToolbarView::Layout(PassKey) {
+     }
+   }
+ 
+-  // Call super implementation to ensure layout manager and child layouts
+-  // happen.
++  // The normal responsive flex row owns every existing button.
++  if (aux_sidebar_navigation_layout_) {
++    // Hidden, not just zero-sized: a zero-sized button can still take focus
++    // and anchor a popup nowhere.
++    for (auto* view : AuxSidebarHiddenViews()) {
++      view->SetBoundsRect(gfx::Rect());
++      view->SetVisible(false);
++    }
++  }
+   LayoutSuperclass<AccessiblePaneView>(this);
+ }
+ 
+@@ -1550,7 +2070,8 @@ void ToolbarView::ChildPreferredSizeChanged(views::View* child) {
+ 
+ void ToolbarView::ChildVisibilityChanged(views::View* child) {
+   if (child == home_) {
+-    if (!home_->GetVisible() && show_home_button_.GetValue()) {
++    if (!home_->GetVisible() && show_home_button_ &&
++        show_home_button_->GetValue()) {
+       base::UmaHistogramBoolean("Toolbar.Overflow.HomeButton", true);
+     }
+   }
+@@ -1563,7 +2084,9 @@ void ToolbarView::ChildVisibilityChanged(views::View* child) {
+ // the location bar gets focus, not the first control in the toolbar - and
+ // also so that it selects all content in the location bar.
+ views::View* ToolbarView::GetDefaultFocusableChild() {
+-  return location_bar_view_;
++  // In the sidebar the field is outside this pane.
++  return aux_sidebar_navigation_layout_ ? static_cast<views::View*>(back_)
++                                        : location_bar_view_;
+ }
+ 
+ void ToolbarView::InitLayout() {
+@@ -1618,6 +2141,19 @@ void ToolbarView::InitLayout() {
+                                        extensions_flex_rule);
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_pinned_extensions_) {
++    aux_pinned_extensions_->SetProperty(
++        views::kFlexBehaviorKey,
++        views::FlexSpecification(views::LayoutOrientation::kHorizontal,
++                                 views::MinimumFlexSizeRule::kScaleToMinimum,
++                                 views::MaximumFlexSizeRule::kPreferred)
++            .WithOrder(kExtensionsFlexOrder));
++    aux_pinned_extensions_->SetProperty(views::kMarginsKey,
++                                        gfx::Insets::VH(0, 2));
++  }
++#endif
++
+   if (pinned_toolbar_actions_container_) {
+     pinned_toolbar_actions_container_->SetProperty(
+         views::kFlexBehaviorKey,
+@@ -1716,6 +2252,13 @@ void ToolbarView::LayoutCommon() {
+ 
+   gfx::Insets interior_margin =
+       GetLayoutInsets(LayoutInset::TOOLBAR_INTERIOR_MARGIN);
++  if (aux_minimal_ui_layout_ && !aux_sidebar_navigation_layout_) {
++    // With a collapsed sidebar the trusted URL stays visible. Reclaim only
++    // redundant vertical padding; native controls retain their minimum hit
++    // target sizes and the existing frame layout derives the resulting bounds.
++    interior_margin.set_top(0);
++    interior_margin.set_bottom(0);
++  }
+ 
+   if (app_menu_button_) {
+     const bool expanded = app_menu_button_->IsLabelPresentAndVisible();
+@@ -1762,7 +2305,15 @@ void ToolbarView::LayoutCommon() {
+       interior_margin.set_right(0);
+     }
+   }
++  if (aux_sidebar_navigation_layout_) {
++    interior_margin.set_left(std::max(interior_margin.left(),
++                                      aux_sidebar_navigation_leading_inset_));
++  }
+   layout_manager_->SetInteriorMargin(interior_margin);
++  // In the sidebar back, forward and reload sit at the end of the caption row.
++  layout_manager_->SetMainAxisAlignment(aux_sidebar_navigation_layout_
++                                            ? views::LayoutAlignment::kEnd
++                                            : views::LayoutAlignment::kStart);
+ 
+   // Extend buttons to the window edge if we're either in a maximized or
+   // fullscreen window. This makes the buttons easier to hit, see Fitts' law.
+@@ -1772,7 +2323,8 @@ void ToolbarView::LayoutCommon() {
+   // `SetIsMaximizedOrFullscreen` remains reliably synchronized with window
+   // bounds without requiring supplemental widget observation hooks.
+   const bool is_maximized_or_fullscreen =
+-      browser_->GetWindow() && (browser_->GetWindow()->IsMaximized() ||
++      !aux_sidebar_navigation_layout_ && browser_->GetWindow() &&
++      (browser_->GetWindow()->IsMaximized() ||
+                                 browser_->GetWindow()->IsFullscreen());
+ 
+   const int margin = is_maximized_or_fullscreen ? leading_interior_margin : 0;
+@@ -1832,7 +2384,7 @@ void ToolbarView::UpdateTypeAndSeverity(
+ }
+ 
+ ExtensionsContainerViews* ToolbarView::GetExtensionsContainerViews() {
+-  if (features::IsWebUIExtensionsContainerEnabled()) {
++  if (toolbar_webview_ && features::IsWebUIExtensionsContainerEnabled()) {
+     return toolbar_webview_->extensions_container_views();
+   }
+   return extensions_container_;
+@@ -1853,7 +2405,41 @@ gfx::Size ToolbarView::GetToolbarButtonSize() const {
+   return gfx::Size(size, size);
+ }
+ 
++views::View* ToolbarView::GetAuxExtensionAnchor() {
++  return location_bar_view_->GetAuxExtensionAnchor();
++}
++
++views::View* ToolbarView::GetAuxExtensionAnchorFor(
++    const std::string& action_id) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_pinned_extensions_) {
++    if (views::View* anchor =
++            aux_pinned_extensions_->GetAnchorViewForAction(action_id);
++        anchor && anchor->IsDrawn() && !anchor->GetBoundsInScreen().IsEmpty()) {
++      return anchor;
++    }
++  }
++#endif
++  return GetAuxExtensionAnchor();
++}
++
++void ToolbarView::UpdateAuxPinnedExtensionsState() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_pinned_extensions_) {
++    aux_pinned_extensions_->UpdateStates();
++  }
++#endif
++}
++
++void ToolbarView::ShowAuxSitePanel() {
++  if (location_bar_view_) {
++    location_bar_view_->ShowAuxSitePanel();
++  }
++}
++
+ views::BubbleAnchor ToolbarView::GetDefaultExtensionDialogAnchor() {
++  if (aux_sidebar_navigation_layout_ || aux_extensions_in_field_)
++    return views::BubbleAnchor(GetAuxExtensionAnchor());
+   ExtensionsContainerViews* extensions_container =
+       GetExtensionsContainerViews();
+   if (extensions_container && extensions_container->IsVisible()) {
+@@ -2026,11 +2612,14 @@ views::View* ToolbarView::GetViewForDrop() {
+ }
+ 
+ void ToolbarView::OnChromeLabsPrefChanged() {
++  if (!show_chrome_labs_button_) {
++    return;
++  }
+   actions::ActionItem* chrome_labs_action =
+       pinned_toolbar_actions_container_->GetActionItemFor(
+           kActionShowChromeLabs);
+   chrome_labs_action->SetVisible(
+-      show_chrome_labs_button_.GetValue() &&
++      show_chrome_labs_button_->GetValue() &&
+       ShouldShowChromeLabsUI(browser_->GetProfile()));
+   GetViewAccessibility().AnnounceText(l10n_util::GetStringUTF16(
+       chrome_labs_action->GetVisible()
+@@ -2044,16 +2633,27 @@ void ToolbarView::LoadImages() {
+   if (extensions_container_) {
+     extensions_container_->UpdateAllIcons();
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_pinned_extensions_) {
++    aux_pinned_extensions_->UpdateIcons();
++  }
++#endif
+ }
+ 
+ void ToolbarView::OnShowForwardButtonChanged() {
+-  SetForwardButtonVisibility(show_forward_button_.GetValue());
++  if (!show_forward_button_) {
++    return;
++  }
++  SetForwardButtonVisibility(show_forward_button_->GetValue());
+   InvalidateLayout();
+ }
+ 
+ void ToolbarView::OnShowHomeButtonChanged() {
++  if (!show_home_button_) {
++    return;
++  }
+   if (home_) {
+-    home_->SetVisible(show_home_button_.GetValue());
++    home_->SetVisible(show_home_button_->GetValue());
+   }
+ }
+ 

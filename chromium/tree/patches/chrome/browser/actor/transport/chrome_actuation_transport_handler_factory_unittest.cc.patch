@@ -1,0 +1,35 @@
+diff --git a/chrome/browser/actor/transport/chrome_actuation_transport_handler_factory_unittest.cc b/chrome/browser/actor/transport/chrome_actuation_transport_handler_factory_unittest.cc
+index c11cbe85e2cef9d013b9d2289582a5f336dc1b2a..dded863a80d4336a703f500299ff3476f4063270 100644
+--- a/chrome/browser/actor/transport/chrome_actuation_transport_handler_factory_unittest.cc
++++ b/chrome/browser/actor/transport/chrome_actuation_transport_handler_factory_unittest.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/actor/transport/chrome_actuation_transport_handler_factory.h"
+ 
++#include "chrome/browser/buildflags.h"
++
+ #include <memory>
+ #include <string>
+ #include <string_view>
+@@ -157,6 +159,13 @@ TEST_F(ChromeActuationTransportHandlerFactoryTest,
+ 
+ TEST_F(ChromeActuationTransportHandlerFactoryTest,
+        RegisteredWithTransportServiceWhenEnabled) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux: Google's cloud transport never exists, even with kBrowserActuator
++  // on, so the actor service registers nothing with it.
++  EXPECT_FALSE(
++      browser_actuator::transport::TransportServiceFactory::GetForProfile(
++          profile_));
++#else
+   browser_actuator::transport::TransportService* transport_service =
+       browser_actuator::transport::TransportServiceFactory::GetForProfile(
+           profile_);
+@@ -192,6 +201,7 @@ TEST_F(ChromeActuationTransportHandlerFactoryTest,
+       registry
+           ->GetFactories(browser_actuator::transport::PayloadType::kActuation)
+           .empty());
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER)
+ }
+ 
+ }  // namespace

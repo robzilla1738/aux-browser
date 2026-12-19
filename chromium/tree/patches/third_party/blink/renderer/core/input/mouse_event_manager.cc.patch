@@ -1,0 +1,71 @@
+diff --git a/third_party/blink/renderer/core/input/mouse_event_manager.cc b/third_party/blink/renderer/core/input/mouse_event_manager.cc
+index db8237277b2d3ca935bd81f2e5d76896fb395ff6..1d433b8004cada19ad47dcc26d58a5f87f62cdbe 100644
+--- a/third_party/blink/renderer/core/input/mouse_event_manager.cc
++++ b/third_party/blink/renderer/core/input/mouse_event_manager.cc
+@@ -26,6 +26,7 @@
+ #include "third_party/blink/renderer/core/events/mouse_event.h"
+ #include "third_party/blink/renderer/core/events/pointer_event_factory.h"
+ #include "third_party/blink/renderer/core/events/web_input_event_conversion.h"
++#include "third_party/blink/renderer/core/frame/aux_context_actions.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+@@ -224,6 +225,14 @@ MouseEventManager::DispatchMouseEvent(
+ 
+   if (target && target->ToNode()) {
+     Node* target_node = target->ToNode();
++    const bool actionable = mouse_event_type == event_type_names::kMousedown ||
++                            mouse_event_type == event_type_names::kMouseup ||
++                            mouse_event_type == event_type_names::kClick ||
++                            mouse_event_type == event_type_names::kAuxclick;
++    if (!AuxContextActions::ValidateActivePointerTarget(target_node,
++                                                        actionable)) {
++      return {nullptr, WebInputEventResult::kHandledSuppressed};
++    }
+     int click_count = 0;
+     if (mouse_event_type == event_type_names::kMouseup ||
+         mouse_event_type == event_type_names::kMousedown ||
+@@ -271,6 +280,21 @@ MouseEventManager::DispatchMouseEvent(
+                                  target_node->GetDocument().GetFrame(), *event);
+ 
+       if (should_dispatch) {
++        if (!AuxContextActions::ValidateActivePointerTarget(target_node,
++                                                            actionable)) {
++          return {nullptr, WebInputEventResult::kHandledSuppressed};
++        }
++        const auto context_event =
++            mouse_event_type == event_type_names::kMousedown
++                ? AuxContextActions::InputEvent::kPress
++            : mouse_event_type == event_type_names::kMouseup
++                ? AuxContextActions::InputEvent::kRelease
++            : mouse_event_type == event_type_names::kClick
++                ? AuxContextActions::InputEvent::kClick
++                : AuxContextActions::InputEvent::kOther;
++        if (!AuxContextActions::MarkActiveInputDispatched(context_event)) {
++          return {nullptr, WebInputEventResult::kHandledSuppressed};
++        }
+         input_event_result = event_handling_util::ToWebInputEventResult(
+             target->DispatchEvent(*event));
+         return {event, input_event_result};
+@@ -289,6 +313,21 @@ MouseEventManager::DispatchMouseEvent(
+                                  target_node->GetDocument().GetFrame(), *event);
+ 
+       if (should_dispatch) {
++        if (!AuxContextActions::ValidateActivePointerTarget(target_node,
++                                                            actionable)) {
++          return {nullptr, WebInputEventResult::kHandledSuppressed};
++        }
++        const auto context_event =
++            mouse_event_type == event_type_names::kMousedown
++                ? AuxContextActions::InputEvent::kPress
++            : mouse_event_type == event_type_names::kMouseup
++                ? AuxContextActions::InputEvent::kRelease
++            : mouse_event_type == event_type_names::kClick
++                ? AuxContextActions::InputEvent::kClick
++                : AuxContextActions::InputEvent::kOther;
++        if (!AuxContextActions::MarkActiveInputDispatched(context_event)) {
++          return {nullptr, WebInputEventResult::kHandledSuppressed};
++        }
+         input_event_result = event_handling_util::ToWebInputEventResult(
+             target->DispatchEvent(*event));
+         return {event, input_event_result};

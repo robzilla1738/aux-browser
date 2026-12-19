@@ -1,0 +1,372 @@
+diff --git a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+index 6abb5907caa39b6bf53e74d1189420f88c2d2d12..af0ba267222eaba825e0c6af1965a867f6a31b7c 100644
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -5,12 +5,22 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_VERTICAL_TAB_STRIP_REGION_VIEW_H_
+ #define CHROME_BROWSER_UI_VIEWS_FRAME_VERTICAL_TAB_STRIP_REGION_VIEW_H_
+ 
++#include <array>
+ #include <memory>
+ #include <optional>
++#include <cstdint>
+ 
+ #include "base/callback_list.h"
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
+ #include "base/containers/flat_set.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "chrome/browser/ui/views/frame/aux_frame_presentation_state.h"
++#include "chrome/browser/ui/views/frame/aux_profile_preview_admission.h"
++#include "chrome/browser/ui/views/frame/aux_sidebar_presentation.h"
++#include "chrome/browser/ui/views/frame/aux_cross_section_drag_coordinator.h"
++#include "ui/gfx/image/image_skia.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "chrome/browser/ui/animation/browser_animation_types.h"
+@@ -33,8 +43,32 @@
+ #include "ui/views/controls/resize_area_delegate.h"
+ #include "ui/views/focus/focus_manager.h"
+ #include "ui/views/layout/delegating_layout_manager.h"
++#include "ui/views/layout/flex_layout.h"
++#include "ui/views/view_targeter_delegate.h"
++
++class Browser;
++class LocationBarView;
++class ToolbarView;
++namespace aux {
++class MouseDownMonitor;
++class AuxOrganizationTreeView;
++class AuxSidebarBody;
++class AuxSpaceCreateView;
++class ProfilePreviewRegionOwner;
++class ProfilePreviewAdmission;
++class ProfilePreviewRetention;
++class ProfilePreviewInput;
++class AuxMediaPlayer;
++class AuxSpacePill;
++class AuxSidebarToast;
++class VerticalTabSidebarProfileHeader;
++class VerticalTabSidebarProfileButton;
++class ProfileSearchButton;
++}
+ 
+ class BrowserView;
++class Profile;
++class VerticalPinnedTabEntriesView;
+ class VerticalTabStripTopContainer;
+ class VerticalTabStripBottomContainer;
+ class VerticalTabStripFocusSwipeController;
+@@ -58,12 +92,20 @@ class VerticalTabStripRegionView final
+       public OmniboxTabHelper::Observer,
+       public tabs::VerticalTabStripStateController::Delegate,
+       public OrganizerPanelHost,
+-      public views::LayoutDelegate {
++      public views::LayoutDelegate,
++      public aux::ProfilePreviewAdmission::Delegate,
++      public aux::CrossSectionDragCoordinator::Delegate,
++      public views::ViewTargeterDelegate {
+   METADATA_HEADER(VerticalTabStripRegionView, BaseTabStripRegionView)
+ 
+  public:
+   DECLARE_CLASS_CUSTOM_ELEMENT_EVENT_TYPE(kAnimationCompletedEvent);
+ 
++  void OnPaintBackground(gfx::Canvas* canvas) override;
++
++  // The narrowest the expanded sidebar may be.
++  int UncollapsedMinWidth() const;
++
+   explicit VerticalTabStripRegionView(
+       tabs::VerticalTabStripStateController* state_controller,
+       actions::ActionItem* root_action_item,
+@@ -73,6 +115,107 @@ class VerticalTabStripRegionView final
+       delete;
+   ~VerticalTabStripRegionView() override;
+ 
++  // Retire source-bound body children before the root collection destroys
++  // their genuine unpinned container during a live tab-strip reset.
++  void ResetTabStrip() override;
++
++  // The region keeps the sidebar, footer and their callback lists
++  // alive when switching the current window to a different profile.
++  bool CanRebindForAuxProfileSwitch(Profile* target) const;
++  uint64_t BeginAuxProfileSwitch(Profile* target);
++  void RebindAuxProfileSwitch();
++  void EndAuxProfileSwitch(uint64_t generation);
++
++  // Root supplies persisted per-profile preferences. This method delegates to
++  // the existing collapse/animation controller; it creates no second timer.
++  void SetAuxSidebarMode(aux::SidebarMode mode);
++  // The address field's row: at the top of the sidebar, or in the list above
++  // Tabs and sticky at its top (aux::kSidebarAddressPositionPref).
++  void HostAuxAddressField(std::unique_ptr<views::View> field);
++  void HostAuxPinnedExtensions(std::unique_ptr<views::View> pinned);
++  // 0 while the field is in the toolbar.
++  int GetAuxAddressFieldHeight() const;
++  // The list's slot above Tabs: the field's row with its gaps, or 0 when the
++  // field is elsewhere (in the toolbar or at the top of the sidebar).
++  int GetAuxAddressSlotHeight() const;
++  // Puts the field's row where the profile's preference says.
++  void UpdateAuxAddressPosition();
++  void LayoutAuxAddressRow();
++  // The Space pager holds hover cards off while the sidebar slides.
++  TabHoverCardController* GetAuxHoverCardController() const { return hover_card_controller(); }
++  aux::AuxOrganizationTreeView* aux_pinned_folders_tree() const {
++    return aux_pinned_folders_tree_;
++  }
++  void SetAuxNavigationPlacementHold(bool held);
++  // Terminal detach/profile pause revokes ownership without starting layout.
++  void ClearAuxNavigationPlacementHoldWithoutLayout();
++  // The collapsed sidebar has slid out as a card one gutter inside the window,
++  // carrying the traffic lights; the titlebar centers them one gutter lower
++  // to sit on its row (browser_native_widget_mac.mm).
++  bool aux_window_controls_floating() const {
++    return aux_window_controls_floating_;
++  }
++  aux::FramePresentationInputs GetAuxFramePresentationInputs() const;
++
++  // True when the pinned container's presentation changed.
++  bool RefreshAuxPinnedPresentation();
++  void ClearAuxEmptyPinnedDrop();
++  std::unique_ptr<ExpandOnHoverLock> AcquireDragExpansionLock() override;
++  void SavedPinConversionCompleted() override;
++  void BookmarkConversionCompleted() override;
++  views::View* GetPinnedTabEntriesViewForAuxProfilePreview();
++  // The five views used when presenting a profile preview.
++  std::array<views::View*, 5> GetAuxProfilePreviewSurfaces() const;
++  views::View* GetAuxProfilePreviewTopBoundary() const;
++  // Installed only with the real region effect delegate/collapse owner.
++  // Installation does not attach preview input or invoke native capture.
++  void InstallAuxProfilePreviewAdmission(
++      std::unique_ptr<aux::ProfilePreviewAdmission> admission);
++  aux::ProfilePreviewAdmission* GetAuxProfilePreviewAdmission() const;
++  aux::ProfilePreviewRetention* GetAuxProfilePreviewRetention() const;
++  // Actual header parent and leaves, never the whole Sidebar substitute.
++  views::View* GetAuxProfileHeaderContainer() const;
++  // The footer, whose Downloads button the window's downloads go to.
++  aux::VerticalTabSidebarProfileHeader* aux_profile_header() const { return aux_profile_header_; }
++  aux::VerticalTabSidebarProfileButton* GetAuxSidebarProfileButton() const;
++  // A Space's own content, which a Space swipe moves: pins, the pane
++  // controls, the body and the Create a Space panel, then the address row,
++  // whose height depends on what sits above it.
++  std::vector<views::View*> GetAuxSpaceContent() const;
++  views::View* GetAuxAddressRow() const { return aux_address_row_; }
++  aux::AuxSidebarBody* GetAuxSidebarBody() const { return aux_sidebar_; }
++  // The sidebar's toast: what just happened, and Undo for it.
++  aux::AuxSidebarToast* aux_toast() const { return aux_toast_; }
++  aux::ProfileSearchButton* GetAuxSidebarSearchButton() const;
++  // Create a Space takes the place of the body until creation or cancellation.
++  void ShowAuxSpaceCreation();
++  void EndAuxSpaceCreation();
++  // Takes everything of the current Space out of the sidebar (pins, the list
++  // and its note) while Create a Space stands in its place, and brings it back.
++  void SetAuxSpaceContentReplaced(bool replaced);
++  // Clips the sidebar to its bounds while its pages slide.
++  void SetAuxPagesSliding(bool sliding);
++  bool SelectAuxProfilePreview(const base::FilePath& target);
++  bool AuxProfilePreviewIdle() const;
++  // The sidebar's swipe input, which also owns its Library.
++  aux::ProfilePreviewInput* GetAuxProfilePreviewInput() const {
++    return aux_profile_preview_input_.get();
++  }
++  // Real delegate calls after setting actual pinned temporary width.
++  void ApplyAuxProfileHoverExpansion(bool expanded);
++
++  // The preview page belongs to the region. The input controller handles
++  // gestures, progress and frame timing.
++  bool BeginAuxProfilePreview(const base::FilePath& target, int direction);
++  void UpdateAuxProfilePreview(float progress);
++  void OnAuxProfilePreviewFrame();
++  bool CommitAuxProfilePreview(base::OnceCallback<void(Browser*)> completion);
++  void CancelAuxProfilePreview();
++
++
++
++  TabDragTarget* GetTabDragTarget(const gfx::Point& point_in_screen) override;
++
+   VerticalTabStripTopContainer* GetTopContainer() {
+     return top_button_container_;
+   }
+@@ -83,6 +226,14 @@ class VerticalTabStripRegionView final
+ 
+   bool IsPositionInWindowCaption(const gfx::Point& point) override;
+ 
++  // Whether the docked toolbar's button row merges onto the sidebar's caption
++  // row (with the Space switcher at the leading edge and nav buttons trailing).
++  static bool ShouldMergeAuxNavigationRow(bool has_navigation,
++                                          int leading_width,
++                                          bool can_share,
++                                          bool is_fullscreen,
++                                          bool leading_controls);
++
+   // These methods provide the toolbar height and exclusion width, before the
+   // layout of this view, for use in calculating positioning of child views. If
+   // an exclusion width is provided, nothing can be rendered within the
+@@ -102,6 +253,7 @@ class VerticalTabStripRegionView final
+   void AddedToWidget() override;
+   void RemovedFromWidget() override;
+   void Layout(PassKey) override;
++  views::View* GetTooltipHandlerForPoint(const gfx::Point& point) override;
+   gfx::Size GetMinimumSize() const override;
+   gfx::Size CalculatePreferredSize(
+       const views::SizeBounds& available_size) const override;
+@@ -142,6 +294,9 @@ class VerticalTabStripRegionView final
+   int uncollapsed_width() const {
+     return target_collapse_state_.uncollapsed_width;
+   }
++  // While the sidebar slides in or out at its full width, only `clip` (in this
++  // view's coordinates) shows beside the page. Empty clears the clip.
++  void SetAuxSlideClip(const gfx::Rect& clip);
+ 
+   views::ResizeArea* resize_area_for_testing() { return resize_area_; }
+   tabs::VerticalTabStripState target_collapse_state_for_testing() {
+@@ -153,6 +308,21 @@ class VerticalTabStripRegionView final
+   }
+ 
+  private:
++  // views::ViewTargeterDelegate:
++  views::View* TargetForRect(views::View* root, const gfx::Rect& rect) override;
++
++  // The docked toolbar when its button row may share the caption row.
++  ToolbarView* AuxHostedNavigation();
++  void LayoutAuxNavigationRow(ToolbarView* toolbar);
++  // The current Space's name, between the traffic lights and `toolbar`'s
++  // buttons while it fits there.
++  void LayoutAuxSpaceName(ToolbarView* toolbar);
++  // Lights the sidebar's edge while the resize area is hovered or dragged.
++  void UpdateAuxResizeEdge();
++  // Shows the address row with the Space's content, hides it without.
++  void UpdateAuxAddressRowVisibility();
++  bool IsInAuxNavigationLeading(const gfx::Point& point) const;
++
+   // Since VerticalTabStripRegionView inherits from AccessiblePaneView, which is
+   // a FocusChangeListener, we need to have a separate focus listener to avoid
+   // conflicts with the base class implementation which conditionally listens
+@@ -208,7 +378,7 @@ class VerticalTabStripRegionView final
+   void UpdateExpandOnHoverState(std::optional<bool> hovered = std::nullopt);
+   void OnMouseVelocityHeuristicInterval();
+   void CalculateMouseVelocityForExpandOnHover();
+-  void ResetExpandOnHoverTimers();
++  void ResetExpandOnHoverTimers() override;
+   void AnimateExpandOnHover(bool expand);
+ 
+   void RegisterExpandOnHoverLock(VerticalTabStripExpandOnHoverLock* lock);
+@@ -223,16 +393,84 @@ class VerticalTabStripRegionView final
+ 
+   void OnActiveTabChanged(const tabs::TabInterface* active_tab) override;
+ 
++  // The address field when it is hosted in this sidebar's address row.
++  LocationBarView* AuxHostedLocationBar() const;
++  bool AuxAddressPopupOpen() const;
++  // A press outside the sidebar's address field ends its edit, as a click on
++  // the page ends one in the toolbar: the suggestions close, the text reverts
++  // and the page takes focus.
++  void DismissAuxAddressField(views::View* target);
++  // Focus that leaves the field for another view closes what is still open.
++  void OnAuxFocusChanged(views::View* focused_before, views::View* focused_now);
++  std::unique_ptr<ui::EventHandler> aux_address_dismisser_;
++  // Presses on the sidebar that Views never sees (the empty space drags the
++  // window) let go of the address field too.
++  void OnAuxAppMouseDown(gfx::NativeWindow window, const gfx::Point& screen);
++  std::unique_ptr<aux::MouseDownMonitor> aux_mouse_down_monitor_;
++
+   // Organizer panel:
+   raw_ptr<views::View> organizer_panel_view_ = nullptr;
+   double organizer_panel_show_percent_ = 0.0;
+ 
+   raw_ptr<views::View> content_area_view_ = nullptr;
++  raw_ptr<views::FlexLayout> flex_layout_ = nullptr;
++  // ProfilePreviewAdmission::Delegate shares the existing hover timer
++  // with the region.
++  void StopSharedHoverTimer() override;
++  bool SharedHoverTimerIsRunning() const override;
++  void StartSharedHoverTimer(base::TimeDelta, base::OnceClosure) override;
++  bool RetainedPointerInside() const override;
++  gfx::NativeWindow RetentionWindow() const override;
++  void UpdateAuxWindowControls();
++  bool KeepExpandedLocked() const override;
++  void UpdateExpandOnHover(std::optional<bool>) override;
++  void RetentionAcquired() override;
++  void HoverExpandedChanged(bool) override;
++  void StartCollapseMotion(bool) override;
++  void ClearFrameAnimation() override;
++  void CollapseTransitionStarted() override;
++  void CollapseTransitionProgressed() override;
++  void CollapseTransitionSettled(bool) override;
++  void CollapseStateChanged(bool) override;
++  void ApplyRetainedLayout() override;
++  void InitializeAuxProfilePreview();
++  void RetireAuxProfilePreviewInput();
++  bool AdmitsAuxProfilePreview() const;
++  void SetAuxProfilePreviewPinnedWidth();
++  void HoldAuxProfileHeaderGeometry();
++  void ReleaseAuxProfileHeaderGeometry();
++
+   raw_ptr<VerticalTabStripTopContainer> top_button_container_ = nullptr;
+   raw_ptr<views::Separator> top_button_separator_ = nullptr;
++  raw_ptr<VerticalPinnedTabEntriesView> pinned_tab_entries_ = nullptr;
++  raw_ptr<views::View> aux_pins_host_ = nullptr;
++  std::optional<uint64_t> pinned_profile_switch_generation_;
++  raw_ptr<aux::AuxSidebarBody> aux_sidebar_ = nullptr;
++  raw_ptr<views::View> aux_address_row_ = nullptr;
++  bool aux_window_controls_hidden_ = false;
++  bool aux_pages_sliding_ = false;
++  bool aux_window_controls_floating_ = false;
++  raw_ptr<aux::AuxOrganizationTreeView> aux_pinned_folders_tree_ = nullptr;
++  raw_ptr<views::View> aux_live_folders_section_ = nullptr;
++  base::CallbackListSubscription aux_address_scrolled_;
++  base::CallbackListSubscription aux_address_stretched_;
++  base::CallbackListSubscription aux_window_state_;
++  raw_ptr<aux::AuxSpaceCreateView> aux_space_create_ = nullptr;
++  // Only a live drag can show the empty pinned area.
++  bool aux_empty_pinned_drop_active_ = false;
++  bool aux_navigation_placement_hold_ = false;
++  // Region x where the hosted navigation row begins when it shares the caption
++  // row with the collapse toggle. Zero when the rows are separate.
++  int aux_navigation_row_split_ = 0;
++  raw_ptr<views::View> aux_space_name_ = nullptr;
++  bool aux_navigation_row_merged_ = false;
++  raw_ptr<views::View> aux_navigation_row_host_ = nullptr;
++  void SetAuxNavigationRowMerged(bool merged);
++  void SetAuxNavigationRowTopMargin(int top);
+   raw_ptr<VerticalTabStripBottomContainer> bottom_button_container_ = nullptr;
+   raw_ptr<views::View> gemini_button_ = nullptr;
+   raw_ptr<views::ResizeArea> resize_area_ = nullptr;
++  raw_ptr<views::View> aux_resize_edge_ = nullptr;
+   raw_ptr<ShadowFrameView> shadow_frame_ = nullptr;
+   int resize_area_width_;
+ 
+@@ -247,6 +485,9 @@ class VerticalTabStripRegionView final
+   // The width of the vertical tabstrip at the beginning of the current resize
+   // operation. Is std::nullopt when not resizing.
+   std::optional<int> starting_width_on_resize_;
++  // Aux: the stop (narrowest, widest or the default width) a width drag
++  // rests on, as last felt on the trackpad.
++  std::optional<int> resize_stop_;
+ 
+   // The intended collapse state by the user as a result of dragging the resize
+   // area. This differs from the state controller in that its uncollapsed_width
+@@ -296,6 +537,22 @@ class VerticalTabStripRegionView final
+   // popup/bubble focus handoffs) before collapsing expand-on-hover.
+   base::OneShotTimer paint_as_active_timer_;
+   base::CallbackListSubscription paint_as_active_subscription_;
++  raw_ptr<aux::AuxSidebarToast> aux_toast_ = nullptr;
++  raw_ptr<aux::AuxMediaPlayer> aux_media_player_ = nullptr;
++  raw_ptr<views::View> aux_pane_controls_ = nullptr;
++  raw_ptr<aux::AuxSpacePill> aux_space_pill_ = nullptr;
++  raw_ptr<aux::VerticalTabSidebarProfileHeader> aux_profile_header_ = nullptr;
++  std::optional<gfx::Rect> aux_profile_header_held_bounds_;
++  std::optional<bool> aux_profile_pager_held_visibility_;
++  bool aux_profile_header_holding_ = false;
++  std::unique_ptr<aux::ProfilePreviewRegionOwner> aux_profile_preview_owner_;
++  std::unique_ptr<aux::ProfilePreviewInput> aux_profile_preview_input_;
++  // The pinned container's presentation as last applied, and to which one.
++  std::optional<aux::PinnedPresentation> aux_pinned_presentation_;
++  raw_ptr<const views::View> aux_pinned_presentation_container_ = nullptr;
++  std::unique_ptr<aux::ProfilePreviewAdmission> aux_profile_preview_admission_;
++  std::unique_ptr<aux::ProfilePreviewRetention> aux_profile_preview_retention_;
++  base::WeakPtrFactory<VerticalTabStripRegionView> aux_preview_weak_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_FRAME_VERTICAL_TAB_STRIP_REGION_VIEW_H_

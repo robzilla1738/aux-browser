@@ -1,0 +1,56 @@
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.h b/third_party/blink/renderer/core/html/media/html_media_element.h
+index 562c33e4137747ed2d35eee05c138aa403340be8..f11c85d788ccdb722e3eede122c812bfbd9deb14 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.h
++++ b/third_party/blink/renderer/core/html/media/html_media_element.h
+@@ -30,6 +30,7 @@
+ #include <limits>
+ #include <memory>
+ #include <optional>
++#include <utility>
+ #include <variant>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -66,6 +67,7 @@
+ #include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "third_party/webrtc_overrides/low_precision_timer.h"
++#include "ui/gfx/geometry/size.h"
+ 
+ namespace gfx {
+ class Size;
+@@ -255,6 +257,11 @@ class CORE_EXPORT HTMLMediaElement
+   double duration() const;
+   bool paused() const;
+   void SetPaused(bool);
++  // Paused only because its page or frame was hidden, not by the page or the
++  // person; entering picture-in-picture resumes it.
++  bool IsPausedBecauseHidden() const { return paused_because_hidden_; }
++  // Muted ever since it started, so the browser treats it as silent.
++  bool PlayedOnlyMuted() const { return was_always_muted_; }
+   double defaultPlaybackRate() const;
+   void setDefaultPlaybackRate(double);
+   double playbackRate() const;
+@@ -672,8 +679,15 @@ class CORE_EXPORT HTMLMediaElement
+   void RequestSeekForward(base::TimeDelta seek_time) override;
+   void RequestSeekBackward(base::TimeDelta seek_time) override;
+   void RequestSeekTo(base::TimeDelta seek_time) override;
++  void RequestEnterAutomaticPictureInPicture(
++      const base::UnguessableToken& /*ticket*/,
++      const gfx::Size& /*min_size*/) override {}
+   void RequestEnterPictureInPicture(
+       const std::optional<gfx::Size>& min_size) override {}
++  void RequestAutoPictureInPictureSize(
++      RequestAutoPictureInPictureSizeCallback callback) override {
++    std::move(callback).Run(gfx::Size());
++  }
+   void RequestMute(bool mute) override;
+   void SetVolumeMultiplier(double multiplier) override;
+   void SetPersistentState(bool persistent) override {}
+@@ -947,6 +961,7 @@ class CORE_EXPORT HTMLMediaElement
+   bool muted_is_default_ : 1 = true;
+   bool muted_ : 1 = false;
+   bool paused_ : 1 = true;
++  bool paused_because_hidden_ : 1 = false;
+   bool seeking_ : 1 = false;
+   bool show_poster_flag_ : 1 = true;
+ 

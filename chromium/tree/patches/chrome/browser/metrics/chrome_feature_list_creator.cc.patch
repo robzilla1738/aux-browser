@@ -1,0 +1,106 @@
+diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/browser/metrics/chrome_feature_list_creator.cc
+index dbf10a26eae44aa286126ac39aff016932b44b46..cc47876b9f0a6e507bf5ada7edc6c57b18a63460 100644
+--- a/chrome/browser/metrics/chrome_feature_list_creator.cc
++++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
+@@ -11,6 +11,7 @@
+ #include "base/base64.h"
+ #include "base/command_line.h"
+ #include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/path_service.h"
+@@ -20,12 +21,24 @@
+ #include "base/trace_event/trace_event.h"
+ #include "chrome/browser/about_flags.h"
+ #include "chrome/browser/devtools/features.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/aux_perf_features.h"
++#endif
+ #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
+ #include "chrome/browser/first_run/first_run.h"
+ #include "chrome/browser/metrics/chrome_metrics_services_manager_client.h"
+ #include "chrome/browser/prefs/browser_prefs.h"
+ #include "chrome/browser/prefs/chrome_pref_service_factory.h"
++#include "chrome/common/chrome_constants.h"
+ #include "chrome/common/chrome_paths.h"
++#include "chrome/common/chrome_paths_internal.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/aux/ordinary_startup_build.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++#include "chrome/browser/aux/AuxBrowserPrivateRoots.h"
++#include "chrome/browser/aux/AuxNativeParentColdLaunch.h"
++#endif
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/installer/util/initial_preferences.h"
+ #include "components/content_settings/core/common/features.h"
+@@ -47,6 +60,11 @@
+ #include "components/variations/android/variations_seed_bridge.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "components/os_crypt/common/aux_safe_storage.h"
++#include "components/os_crypt/common/keychain_password_mac.h"
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+ #include "chrome/installer/util/google_update_settings.h"
+ #include "components/language/core/browser/pref_names.h"
+@@ -128,10 +146,36 @@ ChromeFeatureListCreator::ChromeFeatureListCreator() {
+ }
+ 
+ void ChromeFeatureListCreator::CreatePrefService() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
++  // Native provenance alone cannot authorize the Local State read.
++  CHECK(aux::peer::CaptureActualChromiumBrowserRoots() ||
++        aux::peer::PrepareBrowserPrivateRootsBeforeProfileIO());
++  CHECK(aux::peer::StartSealedNativeDaemonBeforeProfiles().route ==
++        aux::peer::SelectedStateHomeRoute::current);
++  CHECK(aux::peer::AuthorizeNativeBrowserStartupBeforeLocalState());
++#endif
+   base::FilePath local_state_file;
+   bool result =
+       base::PathService::Get(chrome::FILE_LOCAL_STATE, &local_state_file);
+   CHECK(result, base::NotFatalUntil::M161);
++#if BUILDFLAG(IS_MAC)
++  // Before Local State is made: with none, nothing here is encrypted under an
++  // earlier key, so the key is made in Aux's own Keychain item and the item
++  // other Chromium apps share is never read (which made macOS ask for the
++  // login password at first launch, before onboarding had said a word). The
++  // Keychain item is the person's, not the folder's, so the usual home counts
++  // too: a launch pointed at another, empty folder is not a new home while
++  // the usual one holds data.
++  base::FilePath usual_home;
++  aux::SetSafeStorageHomeIsNew(
++      !base::PathExists(local_state_file) &&
++      chrome::GetDefaultUserDataDirectory(&usual_home) &&
++      !base::PathExists(usual_home.Append(chrome::kLocalStateFilename)));
++  // Start reading the Safe Storage key on a background queue right after
++  // SafeStorageHomeIsNew is known so Keychain IPC overlaps with Local State
++  // and early profile setup.
++  KeychainPassword::PrefetchAsync();
++#endif
+ 
+   auto pref_registry = base::MakeRefCounted<PrefRegistrySimple>();
+   RegisterLocalState(pref_registry.get());
+@@ -253,13 +297,16 @@ void ChromeFeatureListCreator::SetUpFieldTrials() {
+   std::vector<std::string> variation_ids =
+       about_flags::RegisterAllFeatureVariationParameters(&flags_storage,
+                                                          feature_list.get());
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux::RegisterAuxPerformanceFeatures(feature_list.get());
++#endif
+ 
+   variations::VariationsService* variations_service =
+       metrics_services_manager_->GetVariationsService();
++  auto extra_overrides = content::GetSwitchDependentFeatureOverrides(
++      *base::CommandLine::ForCurrentProcess());
+   variations_service->SetUpFieldTrials(
+-      variation_ids,
+-      content::GetSwitchDependentFeatureOverrides(
+-          *base::CommandLine::ForCurrentProcess()),
++      variation_ids, extra_overrides,
+       std::move(feature_list), browser_field_trials_.get());
+   metrics_services_manager_client_->OnFieldTrialsInitialized();
+ 

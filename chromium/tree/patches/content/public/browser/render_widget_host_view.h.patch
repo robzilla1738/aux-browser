@@ -1,0 +1,79 @@
+diff --git a/content/public/browser/render_widget_host_view.h b/content/public/browser/render_widget_host_view.h
+index 4617a149d20c43c44ce1c486c687e7f17dd80177..877ec385b244df1c871c7997b86e75442045ef9e 100644
+--- a/content/public/browser/render_widget_host_view.h
++++ b/content/public/browser/render_widget_host_view.h
+@@ -4,14 +4,19 @@
+ 
+ #ifndef CONTENT_PUBLIC_BROWSER_RENDER_WIDGET_HOST_VIEW_H_
+ #define CONTENT_PUBLIC_BROWSER_RENDER_WIDGET_HOST_VIEW_H_
+-
+ #include <optional>
+ #include <string>
++#include <utility>
++#include <vector>
+ 
++#include "base/callback_list.h"
+ #include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
++#include "base/functional/callback.h"
+ #include "base/types/expected.h"
+ #include "build/build_config.h"
++#include "components/viz/common/frame_sinks/copy_output_result.h"
++#include "components/viz/common/surfaces/surface_id.h"
+ #include "content/common/content_export.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/mojom/input/pointer_lock_result.mojom.h"
+@@ -65,6 +70,7 @@ using CopyFromSurfaceResult =
+     base::expected<viz::CopyOutputBitmapWithMetadata, CopyFromSurfaceError>;
+ 
+ class RenderWidgetHost;
++class WeakDocumentPtr;
+ class TouchSelectionControllerClientManager;
+ 
+ // RenderWidgetHostView is an interface implemented by an object that acts as
+@@ -83,6 +89,23 @@ class CONTENT_EXPORT RenderWidgetHostView {
+  public:
+   virtual ~RenderWidgetHostView() {}
+ 
++  // Explicit platform capability. Unsupported views cannot admit native
++  // person input for a protected agent attachment.
++  virtual bool HasNativeInputAdmissionForDocument(
++      const WeakDocumentPtr& document) const;
++  // Fixed native attachment readiness only; never grants script/input scope.
++  // Unsupported embeddings refuse. Callers must recheck original authority
++  // immediately before attaching after this callback.
++  virtual void AwaitNativeInputAdmissionForDocument(
++      const WeakDocumentPtr& document,
++      base::OnceCallback<void(bool)> callback);
++
++  // Last-mile retirement only, never grants permission. Unsupported views
++  // return no subscription and cannot produce guarded context input proofs.
++  virtual base::CallbackListSubscription ObserveNativeInputAdmissionRetirement(
++      const WeakDocumentPtr&,
++      base::RepeatingClosure);
++
+   // Initialize this object for use as a drawing area.  |parent_view| may be
+   // left as nullptr on platforms where a parent view is not required to
+   // initialize a child window.
+@@ -171,6 +194,9 @@ class CONTENT_EXPORT RenderWidgetHostView {
+   // SetBackgroundColor is called to set the default color of the view,
+   // which is shown if the background color of the renderer is not available.
+   virtual void SetBackgroundColor(SkColor color) = 0;
++  // Overrides both renderer-content and default backgrounds. Nullopt restores
++  // their normal precedence. A present color must be transparent or opaque.
++  virtual void SetBackgroundColorOverride(std::optional<SkColor> color) = 0;
+   // GetBackgroundColor returns the current background color of the view.
+   virtual std::optional<SkColor> GetBackgroundColor() = 0;
+   // Copy background color from another view if other view has background color.
+@@ -267,6 +293,11 @@ class CONTENT_EXPORT RenderWidgetHostView {
+       base::TimeDelta timeout,
+       base::OnceCallback<void(const CopyFromSurfaceResult&)> callback) = 0;
+ 
++  virtual viz::SurfaceId GetAuxPersonCaptureSurfaceId() const;
++  virtual void CopyAuxPersonCaptureSurface(const viz::SurfaceId& surface,
++      const std::vector<viz::SurfaceId>& required_surfaces, const std::vector<uint32_t>& required_tokens,
++      base::TimeDelta timeout, base::OnceCallback<void(const CopyFromSurfaceResult&)> callback);
++
+   // Creates a video capturer, which will allow the caller to receive a stream
+   // of media::VideoFrames captured from this view. The capturer is configured
+   // to target this view, so there is no need to call ChangeTarget() before

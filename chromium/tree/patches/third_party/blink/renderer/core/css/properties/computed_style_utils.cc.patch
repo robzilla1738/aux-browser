@@ -1,0 +1,30 @@
+diff --git a/third_party/blink/renderer/core/css/properties/computed_style_utils.cc b/third_party/blink/renderer/core/css/properties/computed_style_utils.cc
+index 5ce06f25f7c8ce8ef89b88394ee74a24f94ebf43..0bf2916bbd1dda1fc1e510dce5eada47da10c769 100644
+--- a/third_party/blink/renderer/core/css/properties/computed_style_utils.cc
++++ b/third_party/blink/renderer/core/css/properties/computed_style_utils.cc
+@@ -204,6 +204,14 @@ const CSSValue* ComputedStyleUtils::ValueForColor(
+     const ComputedStyle& style,
+     const Color* override_current_color,
+     CSSValuePhase value_phase) {
++  if (value_phase == CSSValuePhase::kResolvedValue &&
++      style.ColorSchemeForced()) {
++    const Color current_color = override_current_color
++                                    ? *override_current_color
++                                    : style.GetLightSchemeCurrentColor();
++    return cssvalue::CSSColor::Create(style_color.ResolveForColorScheme(
++        current_color, mojom::blink::ColorScheme::kLight));
++  }
+   const Color current_color = override_current_color ? *override_current_color
+                                                      : style.GetCurrentColor();
+   return cssvalue::CSSColor::Create(
+@@ -5067,8 +5075,8 @@ const CSSValue* ComputedStyleUtils::ValueForStyleAutoColor(
+     const StyleAutoColor& color,
+     CSSValuePhase value_phase) {
+   if (color.IsAutoColor()) {
+-    return cssvalue::CSSColor::Create(StyleColor::CurrentColor().Resolve(
+-        style.GetCurrentColor(), style.UsedColorScheme()));
++    return ValueForColor(StyleColor::CurrentColor(), style, nullptr,
++                         value_phase);
+   }
+   return ComputedStyleUtils::CurrentColorOrValidColor(
+       style, color.ToStyleColor(), value_phase);

@@ -1,0 +1,51 @@
+diff --git a/content/public/browser/render_widget_host.h b/content/public/browser/render_widget_host.h
+index f30a1a4fb60031871ce4eab5450960faa19db151..45c11ee9e8bd4e38655be8ac51e926b96cac4474 100644
+--- a/content/public/browser/render_widget_host.h
++++ b/content/public/browser/render_widget_host.h
+@@ -20,6 +20,9 @@
+ #include "components/input/native_web_keyboard_event.h"
+ #include "content/common/content_export.h"
+ #include "content/public/common/drop_data.h"
++#include "third_party/blink/public/common/input/native_mouse_link_capture.h"
++#include "third_party/blink/public/common/input/web_gesture_event.h"
++#include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/common/page/drag_operation.h"
+ #include "third_party/blink/public/mojom/input/input_event_result.mojom-shared.h"
+ #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
+@@ -60,6 +63,7 @@ class FrameSinkId;
+ namespace content {
+ struct GlobalDOMNodeId;
+ struct GlobalRenderFrameHostId;
++class RenderFrameHost;
+ class RenderProcessHost;
+ class RenderWidgetHostIterator;
+ class RenderWidgetHostObserver;
+@@ -181,6 +185,12 @@ class CONTENT_EXPORT RenderWidgetHost {
+ 
+   // Forwards the given message to the renderer. These are called by
+   // the view when it has received a message.
++  // Admit only the genuine hit test of an already-dispatched native input.
++  // This is also used during synchronous window.open(), before its input ACK.
++  virtual bool AcceptNativeMouseDownLink(
++      RenderFrameHost* original_frame,
++      const blink::NativeMouseLinkObservation& link) = 0;
++
+   virtual void ForwardMouseEvent(
+       const blink::WebMouseEvent& mouse_event) = 0;
+   virtual void ForwardWheelEvent(
+@@ -229,6 +239,15 @@ class CONTENT_EXPORT RenderWidgetHost {
+   virtual void AddMouseEventCallback(const MouseEventCallback& callback) = 0;
+   virtual void RemoveMouseEventCallback(const MouseEventCallback& callback) = 0;
+ 
++  // Ends the page's mouse press because the browser took the rest of the
++  // drag (a MouseEventCallback that keeps the remaining events). The page gets
++  // pointercancel, never a mouseup or click.
++  virtual void CancelMousePress() = 0;
++
++  // The primary-button press the page was sent and still holds, if any: the
++  // browser's own record of it, which the page cannot choose.
++  virtual const blink::WebMouseEvent* GetHeldMousePress() const = 0;
++
+   // Adds a callback that, when it returns true, will suppress IME
+   // display.
+   using SuppressShowingImeCallback = base::RepeatingCallback<bool()>;

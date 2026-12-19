@@ -1,0 +1,161 @@
+--- a/src/process_wrap.cc
++++ b/src/process_wrap.cc
+@@ -22,0 +23,4 @@
++#include "AuxNativeExecReservation.h"
++#include "AuxNativeExecDescriptorPolicy.h"
++#include "AuxExecSpawnEnvelope.h"
++#include "AuxNativeExecProviderPolicy.h"
+@@ -193,0 +198,17 @@
++    // Reserve before callback-capable argument/stdio property access. Failure
++    // cannot enter the ordinary unrestricted producer as a fallback.
++    struct PendingExec {
++      void* token = AuxNativeExecBeginCurrent();
++      const bool provider = !token;
++      void* Admitted() noexcept {
++        if (provider) token = AuxNativeProviderExecBeginCurrent();
++        return token;
++      }
++      ~PendingExec() { if (token) AuxNativeExecSpawnFailed(token); }
++      void* TakeCreated() noexcept {
++        void* saved = token;
++        token = nullptr;
++        return saved;
++      }
++    } pending;
++    if (!pending.Admitted()) { args.GetReturnValue().Set(UV_EPERM); return; }
+@@ -198,0 +220 @@
++    if (wrap->aux_exec_reservation_) { args.GetReturnValue().Set(UV_EBUSY); return; }
+@@ -324,0 +347,8 @@
++    AuxExecNativeDeniedRoots denied_roots{};
++    AuxExecSpawnEnvelope envelope;
++    if (err == 0 && !(pending.provider ? AuxExecProviderOptionsAllowed(options)
++                                       : AuxExecDescriptorOptionsAllowed(options)))
++      err = UV_EPERM;
++    if (err == 0 && AuxNativeExecCopyDeniedRoots(pending.token, &denied_roots) != 0)
++      err = UV_EPERM;
++    if (err == 0 && !envelope.Prepare(options, denied_roots)) err = UV_EPERM;
+@@ -326,2 +356,15 @@
+-      err = uv_spawn(env->event_loop(), &wrap->process_, &options);
+-      wrap->MarkAsInitialized();
++      options.file = envelope.File();
++      options.args = envelope.Args();
++      options.cwd = envelope.Cwd();
++      options.env = envelope.Env();
++      if (!AuxNativeExecCanSpawn(pending.token)) err = UV_EPERM;
++    }
++    if (err == 0) {
++      if (AuxNativeExecEnterUvSpawn(pending.token) != 0) err = UV_EPERM;
++      else {
++        err = uv_spawn(env->event_loop(), &wrap->process_, &options);
++        if (AuxNativeExecLeaveUvSpawn() == 1)
++          wrap->aux_exec_reservation_ = pending.TakeCreated();
++        // Publish custody before this or any JS-visible result operation.
++        wrap->MarkAsInitialized();
++      }
+@@ -366,0 +410,4 @@
++    AuxNativeExecDirectExitObserved(wrap->aux_exec_reservation_,
++                                   handle->pid, exit_status, term_signal);
++    // The host retains its direct-child/descendant uncertainty even if JS
++    // callbacks fail or this ProcessWrap is destroyed after the native exit.
+@@ -380,0 +428 @@
++  void* aux_exec_reservation_ = nullptr;
+--- a/src/spawn_sync.cc
++++ b/src/spawn_sync.cc
+@@ -22,0 +23,3 @@
++#include "AuxNativeExecReservation.h"
++#include "AuxNativeExecDescriptorPolicy.h"
++#include "AuxExecSpawnEnvelope.h"
+@@ -380,0 +384,5 @@
++  struct PendingExec {
++    void* token = AuxNativeExecBeginCurrent();
++    ~PendingExec() { if (token) AuxNativeExecSpawnFailed(token); }
++    void* Release() noexcept { void* saved = token; token = nullptr; return saved; }
++  } pending;
+@@ -381,0 +390,4 @@
++  if (!pending.token) {
++    THROW_ERR_INVALID_STATE(env, "Aux protected command owner is unavailable");
++    return;
++  }
+@@ -401 +413 @@
+-  SyncProcessRunner p(env);
++  SyncProcessRunner p(env, pending.Release());
+@@ -407 +419 @@
+-SyncProcessRunner::SyncProcessRunner(Environment* env)
++SyncProcessRunner::SyncProcessRunner(Environment* env, void* native_reservation)
+@@ -434 +446 @@
+-      env_(env) {}
++      env_(env) { aux_exec_pending_ = native_reservation; }
+@@ -439,0 +452 @@
++  if (aux_exec_pending_) AuxNativeExecSpawnFailed(aux_exec_pending_);
+@@ -470,0 +484 @@
++  if (!aux_exec_pending_) { SetError(UV_EPERM); return JustVoid(); }
+@@ -515,0 +530,12 @@
++  AuxExecNativeDeniedRoots denied_roots{};
++  AuxExecSpawnEnvelope envelope;
++  if (!AuxExecDescriptorOptionsAllowed(uv_process_options_) ||
++      AuxNativeExecCopyDeniedRoots(aux_exec_pending_, &denied_roots) != 0 ||
++      !envelope.Prepare(uv_process_options_, denied_roots)) {
++    SetError(UV_EPERM);
++    return JustVoid();
++  }
++  uv_process_options_.file = envelope.File();
++  uv_process_options_.args = envelope.Args();
++  uv_process_options_.cwd = envelope.Cwd();
++  uv_process_options_.env = envelope.Env();
+@@ -516,0 +543,8 @@
++  if (!AuxNativeExecCanSpawn(aux_exec_pending_)) {
++    SetError(UV_EPERM);
++    return JustVoid();
++  }
++  if (AuxNativeExecEnterUvSpawn(aux_exec_pending_) != 0) {
++    SetError(UV_EPERM);
++    return JustVoid();
++  }
+@@ -517,0 +552,4 @@
++  if (AuxNativeExecLeaveUvSpawn() == 1) {
++    aux_exec_reservation_ = aux_exec_pending_;
++    aux_exec_pending_ = nullptr;
++  }
+@@ -1220,0 +1259,2 @@
++  AuxNativeExecDirectExitObserved(self->aux_exec_reservation_,
++                                 handle->pid, exit_status, term_signal);
+--- a/src/spawn_sync.h
++++ b/src/spawn_sync.h
+@@ -152 +152 @@
+-  explicit SyncProcessRunner(Environment* env_);
++  explicit SyncProcessRunner(Environment* env_, void* native_reservation);
+@@ -218,0 +219,2 @@
++  void* aux_exec_reservation_ = nullptr;
++  void* aux_exec_pending_ = nullptr;
+--- a/deps/uv/src/unix/process.c
++++ b/deps/uv/src/unix/process.c
+@@ -39,0 +40 @@
++# include "AuxNativeExecReservation.h"
+@@ -147 +148,4 @@
+-    assert(pid == process->pid);
++    /* Aux: the sole native reaper must observe this exact terminal child.
++     * A nonterminal/impossible result cannot become a successful JS exit. */
++    if (pid != process->pid || (!WIFEXITED(status) && !WIFSIGNALED(status)))
++      continue;
+@@ -709 +713,2 @@
+-    do
++    do {
++      if (!AuxNativeExecUvCanSpawn()) return EPERM;
+@@ -711 +716,2 @@
+-    while (err == EINTR);
++      if (err == 0) AuxNativeExecUvChildCreated(*pid);
++    } while (err == EINTR);
+@@ -753 +759,2 @@
+-    do
++    do {
++      if (!AuxNativeExecUvCanSpawn()) return EPERM;
+@@ -755 +762,2 @@
+-    while (err == EINTR);
++      if (err == 0) AuxNativeExecUvChildCreated(*pid);
++    } while (err == EINTR);
+@@ -897,2 +905,3 @@
+-  if (err != UV_ENOSYS)
+-    return err;
++  /* Aux protected runtime: CLOEXEC_DEFAULT is mandatory. ENOSYS must not
++   * silently select fork/exec with inherited non-CLOEXEC private descriptors. */
++  return err;

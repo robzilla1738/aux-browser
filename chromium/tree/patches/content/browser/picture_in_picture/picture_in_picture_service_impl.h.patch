@@ -1,0 +1,43 @@
+diff --git a/content/browser/picture_in_picture/picture_in_picture_service_impl.h b/content/browser/picture_in_picture/picture_in_picture_service_impl.h
+index f833349eee154dbe2adbc1ebbe06eeb00ab0a537..affdac3b670f42996f2800e5413e64f40774297e 100644
+--- a/content/browser/picture_in_picture/picture_in_picture_service_impl.h
++++ b/content/browser/picture_in_picture/picture_in_picture_service_impl.h
+@@ -5,6 +5,9 @@
+ #ifndef CONTENT_BROWSER_PICTURE_IN_PICTURE_PICTURE_IN_PICTURE_SERVICE_IMPL_H_
+ #define CONTENT_BROWSER_PICTURE_IN_PICTURE_PICTURE_IN_PICTURE_SERVICE_IMPL_H_
+ 
++#include "base/functional/callback.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "base/unguessable_token.h"
+ #include "base/memory/weak_ptr.h"
+ #include "content/common/content_export.h"
+ #include "content/public/browser/document_service.h"
+@@ -63,15 +66,27 @@ class CONTENT_EXPORT PictureInPictureServiceImpl final
+       const media::VideoSpatialFormat& spatial_format,
+       StartSessionCallback) final;
+ 
++  void StartAutomaticSession(
++      const base::UnguessableToken& ticket, uint32_t player_id,
++      mojo::PendingAssociatedRemote<media::mojom::MediaPlayer> player_remote,
++      const viz::SurfaceId& surface_id, const gfx::Size& natural_size,
++      bool show_play_pause_button,
++      mojo::PendingRemote<blink::mojom::PictureInPictureSessionObserver> observer,
++      const gfx::Rect& source_bounds,
++      const media::VideoSpatialFormat& spatial_format,
++      StartAutomaticSessionCallback callback) final;
++
+  private:
+   friend class PictureInPictureSession;
+-
+   struct PendingSession;
+ 
+   ~PictureInPictureServiceImpl() override;
+ 
+   VideoPictureInPictureWindowControllerImpl& GetController();
+ 
++  void DispatchAutomaticSession(const base::UnguessableToken& ticket,
++                                std::unique_ptr<PendingSession> pending_session);
++
+   void StartSessionInternal(std::unique_ptr<PendingSession> pending_session,
+                             std::optional<ImmersiveOptions> immersive_options);
+ 

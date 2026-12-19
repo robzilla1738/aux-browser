@@ -1,0 +1,654 @@
+/* Shared Settings kit, form, and Project dialog primitives used by aux-app.html, New Tab's New chat,
+   and Settings pages. Settings-only page rules stay in settings.css so non-Settings surfaces avoid ~78 KB
+   of unused CSS. */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--aux-ground);
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+}
+
+/* Over an Aura theme, Settings in the window (not the side panel) sits on the window's light, as New Tab does: the
+   browser leaves the ground clear under it and the page leaves its own clear (platform/window-page.ts). Doubled :root so
+   it holds against any page-specific ground. */
+:root:root[data-aux-aura][data-aux-window-page] body {
+  background: transparent;
+}
+
+/* ---- The page kit */
+
+/* A page's header: its mark at 44, then its name large and tight beside it. */
+.settings-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 32px;
+}
+
+.settings-title h1 {
+  margin: 0;
+  font: 600 28px / 34px var(--aux-font-display);
+  letter-spacing: -0.022em;
+}
+
+.settings-title p {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-small);
+  text-wrap: pretty;
+}
+
+/* The placeholder holds a page's own head and body (Shell.tsx), so it adds no room of its own between them. */
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+}
+
+.settings-section {
+  scroll-margin-top: 40px;
+}
+
+.settings-section__heading {
+  margin: 0 0 10px;
+  padding-inline: 4px;
+  color: var(--aux-muted-text);
+  font: 600 13px / 18px var(--aux-font-display);
+  letter-spacing: -0.005em;
+}
+
+/* A section whose heading is not shown still names itself to search, the rail and a screen reader. */
+.settings-section__heading--unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A heading with an action for the whole section at its right (Section's `action`): the line keeps the heading's own
+   height and gap to the card, the 28 button centred on it. */
+.settings-section__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 18px;
+  margin-bottom: 10px;
+}
+
+.settings-section__header > .settings-section__heading {
+  flex: 1;
+  margin: 0;
+}
+
+.settings-section__count {
+  margin-inline-start: 6px;
+  opacity: 0.75;
+}
+
+.settings-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* A group is one card: a fill with a hair of rim and, by day, a soft lift; its rows are parted by a line that starts
+   where their words do. */
+.settings-group {
+  overflow: hidden;
+  border-radius: calc(14px * var(--aux-corner-extent));
+  background: var(--aux-settings-card);
+  box-shadow: inset 0 0 0 1px var(--aux-settings-line), 0 1px 2px light-dark(rgb(16 24 48 / 5%), transparent);
+}
+
+.settings-group:empty {
+  display: none;
+}
+
+.settings-group--borderless {
+  background: none;
+  box-shadow: none;
+}
+
+/* Every row is its measured height plus the same air, half above its content and half below, so the
+   rows of every page breathe by one amount (--aux-settings-row-air). */
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: calc(52px + var(--aux-settings-row-air));
+  padding: calc(10px + var(--aux-settings-row-air) / 2) 12px calc(10px + var(--aux-settings-row-air) / 2) 12px;
+  background: var(--aux-settings-card);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+/* The line between a group's rows, inset to where the words start; a hovered row's fill covers it. */
+.settings-group > * + * {
+  background-image: linear-gradient(var(--aux-settings-line), var(--aux-settings-line));
+  background-position: 16px 0;
+  background-size: calc(100% - 16px) 1px;
+  background-repeat: no-repeat;
+}
+
+.settings-group > * + *:dir(rtl) {
+  background-position: 0 0;
+}
+
+.settings-row__control:has(> .kit-select) {
+  min-width: 0;
+  max-width: 55%;
+}
+
+/* A row that is a button has no edge of its own: a group parts its rows (.settings-group > * + *). */
+button.settings-row {
+  border: 0;
+}
+
+.settings-row--top {
+  align-items: flex-start;
+}
+
+.settings-row__label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding-inline: 4px;
+}
+
+.settings-row__title {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--aux-text);
+  font: var(--aux-weight-medium) 14px / 20px var(--aux-font);
+  overflow-wrap: break-word;
+}
+
+.settings-row__description {
+  margin-top: 1px;
+  overflow-wrap: break-word;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-regular) 12.5px / 17px var(--aux-font);
+  text-wrap: pretty;
+}
+
+.settings-row__control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  color: var(--aux-muted-text);
+}
+
+.settings-row--pressable {
+  cursor: pointer;
+  transition: background-color var(--aux-duration) var(--aux-ease);
+}
+
+.settings-row--pressable:hover:not(:disabled) {
+  /* E9: a pressable Settings row is accent in the dark. */
+  background: light-dark(var(--aux-muted), var(--aux-accent));
+}
+
+.settings-row--pressable:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.settings-row--pressable:focus-visible {
+  outline: var(--aux-focus-outline);
+  outline-offset: -3px;
+}
+
+.settings-row--action {
+  gap: 4px;
+  min-height: calc(48px + var(--aux-settings-row-air));
+  padding-inline-start: 10px;
+  color: var(--aux-muted-text);
+}
+
+.settings-row--action > svg {
+  margin-inline-start: 2px;
+}
+
+.settings-row--action .settings-row__title {
+  padding-inline-start: 4px;
+  color: inherit;
+}
+
+.settings-row.settings-row--stacked {
+  flex-flow: column nowrap;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.settings-row--stacked > .settings-row__label {
+  flex: none;
+}
+
+.settings-row--stacked > .settings-row__control {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  color: inherit;
+  white-space: normal;
+}
+
+.settings-row__menu {
+  flex: none;
+  color: var(--aux-text);
+}
+
+.settings-row--iconed {
+  gap: 4px;
+}
+
+.settings-row--iconed > svg:first-child {
+  flex: none;
+  margin-inline: 4px;
+  color: var(--aux-muted-text);
+}
+
+.settings-row--iconed > .kit-button,
+.settings-row--iconed > .kit-select,
+.settings-row--iconed > .kit-switch {
+  margin-inline-start: 8px;
+}
+
+.settings-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 192px;
+  background: var(--aux-settings-card);
+  color: var(--aux-muted-text);
+  text-align: center;
+}
+
+.settings-empty p {
+  margin: 0;
+}
+
+.settings-empty__title {
+  color: var(--aux-text);
+  font-weight: var(--aux-weight-medium);
+}
+
+.settings-empty .kit-button {
+  margin-top: 8px;
+}
+
+.settings-textarea {
+  height: auto;
+  min-height: 80px;
+  padding: 8px 10px;
+  resize: none;
+}
+
+.settings-textarea[rows='4'] {
+  min-height: 64px;
+  margin-top: 2px;
+  padding: 8px 10px;
+  border-color: var(--aux-border-input);
+  background: light-dark(transparent, color-mix(in oklab, var(--aux-border-input) 30%, transparent));
+  field-sizing: content;
+  resize: vertical;
+}
+
+.settings-textarea[rows='4']:focus-visible {
+  border-color: var(--aux-focus-border);
+}
+
+.settings-textarea[rows='4']::placeholder {
+  color: var(--aux-muted-text);
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.settings-form__hint {
+  margin-top: 2px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  opacity: 0.85;
+}
+
+.settings-form .kit-input[aria-invalid='true'] {
+  border-color: var(--aux-destructive);
+}
+
+.settings-form__error {
+  min-height: 16px;
+  margin: -8px 0 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.settings-form__error[role='alert'] {
+  color: var(--aux-destructive);
+}
+
+.settings-form__left {
+  margin-inline-end: auto;
+}
+
+.settings-form__error:empty {
+  display: none;
+}
+
+.settings-form--tight {
+  gap: 12px;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.settings-field small {
+  color: var(--aux-muted-text);
+  font-size: 12px;
+}
+
+.settings-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--aux-space-2);
+}
+
+.settings-remote {
+  gap: 14px;
+}
+
+.settings-remote__box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  background: light-dark(oklch(97% 0 0), var(--aux-settings-card));
+}
+
+.settings-remote__box p {
+  margin: 0;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+}
+
+.settings-remote__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.settings-remote__box .settings-remote__command {
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  color: var(--aux-text);
+  font: 12px / 16px var(--aux-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-remote__box .settings-remote__error {
+  color: var(--aux-destructive);
+}
+
+.settings-skill-page__plain {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+/* One field the size and fill of the kit's select (the Location below it): the colour button inside its frame. */
+.project-name-field {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding-inline: 2px;
+  border: 1px solid var(--aux-border-input);
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  background: light-dark(var(--aux-surface-1), color-mix(in oklab, var(--aux-border-input) 30%, transparent));
+  box-shadow: var(--aux-shadow-xs);
+}
+.project-name-field:has(.kit-input:focus-visible) { border-color: var(--aux-muted-text); }
+.project-name-field .kit-input { flex: 1; min-width: 0; height: 100%; padding-inline: 6px 8px; background: transparent; border: 0; box-shadow: none; outline: none; }
+.project-name-field .kit-button { order: -1; width: 26px; height: 26px; }
+.project-name-field .kit-button:focus-visible { outline: 1px solid var(--aux-muted-text); outline-offset: -2px; }
+.project-sources { margin: 0; padding: 0; min-width: 0; border: 0; }
+.project-sources legend { margin-bottom: 8px; padding: 0; font: var(--aux-text-small); }
+.project-sources__box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--aux-settings-line);
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+}
+.project-sources__hint { color: var(--aux-muted-text); font: var(--aux-text-small); }
+.project-sources ul { width: 100%; max-height: min(32vh, 220px); overflow-y: auto; margin: 0; padding: 0; }
+.project-sources li { display: flex; align-items: center; gap: 8px; padding-block: 4px; }
+.project-sources li > span { flex: 1; min-width: 0; }
+.project-sources li strong, .project-sources li small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.project-sources li small { color: var(--aux-muted-text); }
+.project-sources__default { display: flex; align-items: center; gap: 4px; color: var(--aux-muted-text); font: var(--aux-text-small); }
+.project-sources__default input { margin: 0; accent-color: var(--aux-primary); }
+.project-sources__default input:not(:checked) + span { visibility: hidden; }
+.project-sources__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.project-sources__file-input {
+  display: none;
+}
+.settings-colors {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+}
+
+.settings-colors button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: none;
+  cursor: pointer;
+}
+
+.settings-colors button[aria-pressed='true'] {
+  background: var(--aux-muted);
+}
+
+.settings-colors i {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: currentcolor;
+}
+
+/* ---- SSH hosts, Remote Route Controls & Thread Handoff */
+.ssh-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+@media (max-width: 440px) {
+  .ssh-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ssh-host-row__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ssh-host-row__status {
+  display: inline-flex;
+  align-items: center;
+  padding-inline: 6px;
+  height: 18px;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-success) 12%, transparent);
+  color: light-dark(oklch(42% 0.118 165.612), oklch(84.5% 0.143 164.978));
+  font: var(--aux-weight-medium) 11px / 14px var(--aux-font);
+}
+
+.ssh-host-row__actions,
+.remote-route-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.project-ssh-box {
+  align-items: stretch;
+}
+
+.project-ssh-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.project-ssh-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-ssh-row > .kit-button {
+  flex-shrink: 0;
+  min-width: 6.25rem;
+  justify-content: center;
+}
+
+/* ── SSH Projects: the host, its test and its folders: begin ── */
+.ssh-location { display: flex; flex-direction: column; gap: 10px; }
+.ssh-location__status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-small);
+}
+.ssh-location__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; corner-shape: round; background: var(--aux-primary); }
+.ssh-location__failure {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 10px 10px 12px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-destructive) 8%, transparent);
+  font: var(--aux-text-small);
+}
+/* Inside the folder browser the failure is the box's last band: the browser's own corners round it. */
+.ssh-location__browser > .ssh-location__failure { border-radius: 0; }
+.ssh-location__failure > svg { flex: none; margin-top: 2px; color: var(--aux-destructive); }
+.ssh-location__failure > span { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.ssh-location__failure strong { font-weight: var(--aux-weight-medium); }
+.ssh-location .ssh-location__failure code { padding: 0; background: none; color: var(--aux-muted-text); font: 12px / 16px var(--aux-font-mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.ssh-location__failure > .kit-button { flex: none; align-self: center; }
+.ssh-location__browser {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--aux-settings-line);
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+}
+.ssh-location__path { display: flex; align-items: center; gap: 4px; padding: 6px; background: var(--aux-line-soft); }
+.ssh-location__path .kit-input { flex: 1; min-width: 0; font-family: var(--aux-font-mono); }
+/* Doubled so the Create Project form's `.project-sources ul/li` rules don't reach the browser's list and rows. */
+.ssh-location .ssh-location__folders { max-height: min(32vh, 232px); overflow-y: auto; margin: 0; padding: 4px; list-style: none; }
+.ssh-location .ssh-location__folders > li { padding-block: 0; }
+.ssh-location__folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: transparent;
+  color: inherit;
+  font: var(--aux-text-small);
+  text-align: start;
+}
+button.ssh-location__folder:hover { background: var(--aux-line-soft); }
+button.ssh-location__folder:focus-visible { outline: 1px solid var(--aux-muted-text); outline-offset: -1px; }
+.ssh-location__folder > svg { flex: none; color: var(--aux-muted-text); }
+.ssh-location .ssh-location__folder > .kit-skeleton { flex: none; }
+.ssh-location__folder > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssh-location__empty { margin: 0; padding: 14px 12px; color: var(--aux-muted-text); font: var(--aux-text-small); }
+.settings-project__host { flex: 0 1 auto; min-width: 0; margin-inline-end: 12px; overflow: hidden; color: var(--aux-muted-text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+/* ── SSH Projects: end ── */
+
+.handoff-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--aux-text);
+  font: var(--aux-text-small);
+  cursor: pointer;
+}
+
+.handoff-checkbox input {
+  margin: 0;
+  accent-color: var(--aux-primary);
+}
+
+.code-remote-server {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.code-remote-server > .code-row {
+  flex: 1;
+  min-width: 0;
+}

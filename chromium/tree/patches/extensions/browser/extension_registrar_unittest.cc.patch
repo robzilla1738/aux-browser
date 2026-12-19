@@ -1,0 +1,49 @@
+diff --git a/extensions/browser/extension_registrar_unittest.cc b/extensions/browser/extension_registrar_unittest.cc
+index f7415f2a4786b243070bbdf1c3f717ea019900bb..0e8075450354bd6f84d8040f84c7d2908846c9e1 100644
+--- a/extensions/browser/extension_registrar_unittest.cc
++++ b/extensions/browser/extension_registrar_unittest.cc
+@@ -16,6 +16,7 @@
+ #include "extensions/browser/blocklist_extension_prefs.h"
+ #include "extensions/browser/extension_prefs.h"
+ #include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extensions_test.h"
+ #include "extensions/browser/management_policy.h"
+ #include "extensions/browser/test_extension_registry_observer.h"
+@@ -658,4 +659,36 @@ TEST_F(ExtensionRegistrarTest,
+       mojom::APIPermissionID::kBookmark));
+ }
+ 
++TEST_F(ExtensionRegistrarTest, RejectsNonComponentSpoofOfAuxAgentExtensionId) {
++  scoped_refptr<const Extension> spoof =
++      ExtensionBuilder("Spoof Agent")
++          .SetID(util::kAuxAgentExtensionId)
++          .SetLocation(mojom::ManifestLocation::kUnpacked)
++          .Build();
++  ASSERT_TRUE(spoof);
++  EXPECT_FALSE(util::IsTrustedAuxAgentExtension(spoof.get()));
++
++  EXPECT_CALL(*delegate(), PostActivateExtension(_)).Times(0);
++  registrar()->AddExtension(spoof);
++  EXPECT_EQ(nullptr, ExtensionRegistry::Get(browser_context())
++                         ->GetInstalledExtension(util::kAuxAgentExtensionId));
++
++  scoped_refptr<const Extension> genuine =
++      ExtensionBuilder("Genuine Agent")
++          .SetID(util::kAuxAgentExtensionId)
++          .SetLocation(mojom::ManifestLocation::kComponent)
++          .Build();
++  ASSERT_TRUE(genuine);
++  EXPECT_TRUE(util::IsTrustedAuxAgentExtension(genuine.get()));
++
++  EXPECT_CALL(*delegate(), PostActivateExtension(genuine));
++  registrar()->AddExtension(genuine);
++  EXPECT_EQ(genuine.get(),
++            ExtensionRegistry::Get(browser_context())
++                ->enabled_extensions()
++                .GetByID(util::kAuxAgentExtensionId));
++  EXPECT_TRUE(util::IsTrustedAuxAgentExtension(util::kAuxAgentExtensionId,
++                                               browser_context()));
++}
++
+ }  // namespace extensions

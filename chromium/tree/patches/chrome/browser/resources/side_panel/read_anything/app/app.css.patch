@@ -1,0 +1,791 @@
+diff --git a/chrome/browser/resources/side_panel/read_anything/app/app.css b/chrome/browser/resources/side_panel/read_anything/app/app.css
+index 6d3c0c7f73c0118d3f4a35dc87c2bd11b664fdac..5d7272724b76c83fb652a98391df722c74494644 100644
+--- a/chrome/browser/resources/side_panel/read_anything/app/app.css
++++ b/chrome/browser/resources/side_panel/read_anything/app/app.css
+@@ -10,14 +10,166 @@
+  * #include=sp-shared-style cr-hidden-style-lit
+  * #scheme=relative
+  * #css_wrapper_metadata_end */
++
+ :host {
+   display: flex;
+   flex-direction: column;
++  /* Chromium's default kAccessibilityReadAnythingFontScale is 2.0 (100%).
++   * Basing :host at 8px renders 100% at a calm 16px editorial body size and
++   * 200% (4.0) at 32px, while allowing tests that set inline app.style.fontSize
++   * (e.g. 10px) to override cleanly. */
++  font-size: 8px;
+   height: 100%;
+-  --immersive-menu-font: 'Google Sans Text', 'Google Sans', system-ui, sans-serif;
++  --immersive-menu-font: var(--aux-font, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
++  --color-menu-background: var(--aux-popover, light-dark(#fafafb, #24252a));
+   --immersive-menu-font-size: 13px;
+   --immersive-menu-line-height: 20px;
+   --immersive-menu-font-weight: 400;
++
++  /* Aux-native palettes mapped onto the 8 ColorSuffix slots. Inline style
++   * properties set on <read-anything-app> (including in unit tests) override
++   * these :host defaults cleanly. */
++
++  /* Match Space (Default) */
++  --color-read-anything-foreground: var(--color-toolbar-text, var(--color-sys-on-surface));
++  --color-read-anything-link-default: var(--aux-space-link, var(--color-sys-on-surface));
++  --color-read-anything-link-visited: var(--aux-space-link-visited, color-mix(in srgb, var(--foreground-color) 82%, var(--background-color)));
++  --color-read-anything-audio-player-background: color-mix(in srgb, var(--foreground-color) 7%, transparent);
++  --color-read-anything-audio-player-icon: var(--foreground-color);
++  --color-read-anything-audio-controls-icon: color-mix(in srgb, var(--foreground-color) 84%, transparent);
++  --color-read-anything-toolbar-icon: color-mix(in srgb, var(--foreground-color) 82%, transparent);
++  --color-read-anything-toolbar-icon-hover-background: color-mix(in srgb, var(--foreground-color) 9%, transparent);
++  --color-read-anything-toolbar-focus-outline: var(--foreground-color);
++  --color-read-anything-on-audio-player-focus-outline: var(--foreground-color);
++  --color-read-anything-full-page-scrollbar: color-mix(in srgb, var(--foreground-color) 28%, transparent);
++
++  /* Paper (Light) — archival off-white, deep indigo links (6.8:1) */
++  --color-read-anything-background-light: #faf9f6;
++  --color-read-anything-foreground-light: #1c1c1e;
++  --color-read-anything-link-default-light: #1652b8;
++  --color-read-anything-link-visited-light: #5b3e96;
++  --color-read-anything-current-read-aloud-highlight-light: rgba(22, 82, 184, 0.14);
++  --color-read-anything-previous-read-aloud-highlight-light: #5f5e5b;
++  --color-read-anything-text-selection-light: rgba(22, 82, 184, 0.22);
++  --color-read-anything-line-focus-light: #1652b8;
++  --color-read-anything-audio-player-background-light: color-mix(in srgb, var(--foreground-color) 7%, transparent);
++  --color-read-anything-audio-player-icon-light: var(--foreground-color);
++  --color-read-anything-audio-controls-icon-light: color-mix(in srgb, var(--foreground-color) 84%, transparent);
++  --color-read-anything-toolbar-icon-light: color-mix(in srgb, var(--foreground-color) 82%, transparent);
++  --color-read-anything-toolbar-icon-hover-background-light: color-mix(in srgb, var(--foreground-color) 9%, transparent);
++  --color-read-anything-toolbar-focus-outline-light: var(--foreground-color);
++  --color-read-anything-on-audio-player-focus-outline-light: var(--foreground-color);
++  --color-read-anything-full-page-scrollbar-light: color-mix(in srgb, var(--foreground-color) 28%, transparent);
++
++  /* Dark — Aux obsidian charcoal, crisp sky links (8.65:1).
++   * Note: -toolbar-icon-dark stays light even when used over the dark window
++   * line-focus scrim on light themes. */
++  --color-read-anything-background-dark: #161618;
++  --color-read-anything-foreground-dark: #e8e8ec;
++  --color-read-anything-link-default-dark: #75b8ff;
++  --color-read-anything-link-visited-dark: #b69eff;
++  --color-read-anything-current-read-aloud-highlight-dark: rgba(117, 184, 255, 0.22);
++  --color-read-anything-previous-read-aloud-highlight-dark: #9a9aa3;
++  --color-read-anything-text-selection-dark: rgba(117, 184, 255, 0.28);
++  --color-read-anything-line-focus-dark: #75b8ff;
++  --color-read-anything-audio-player-background-dark: color-mix(in srgb, var(--foreground-color) 7%, transparent);
++  --color-read-anything-audio-player-icon-dark: var(--foreground-color);
++  --color-read-anything-audio-controls-icon-dark: color-mix(in srgb, var(--foreground-color) 84%, transparent);
++  --color-read-anything-toolbar-icon-dark: #e8e8ec;
++  --color-read-anything-toolbar-icon-hover-background-dark: rgba(232, 232, 236, 0.11);
++  --color-read-anything-toolbar-focus-outline-dark: #e8e8ec;
++  --color-read-anything-on-audio-player-focus-outline-dark: #e8e8ec;
++  --color-read-anything-full-page-scrollbar-dark: rgba(232, 232, 236, 0.28);
++
++  /* Sepia (Yellow) — warm editorial book paper, sienna links (6.07:1) */
++  --color-read-anything-background-yellow: #f4ecd8;
++  --color-read-anything-foreground-yellow: #352a1f;
++  --color-read-anything-link-default-yellow: #8a4512;
++  --color-read-anything-link-visited-yellow: #6c4730;
++  --color-read-anything-current-read-aloud-highlight-yellow: rgba(138, 69, 18, 0.14);
++  --color-read-anything-previous-read-aloud-highlight-yellow: #695847;
++  --color-read-anything-text-selection-yellow: rgba(138, 69, 18, 0.22);
++  --color-read-anything-line-focus-yellow: #8a4512;
++  --color-read-anything-audio-player-background-yellow: color-mix(in srgb, var(--foreground-color) 7%, transparent);
++  --color-read-anything-audio-player-icon-yellow: var(--foreground-color);
++  --color-read-anything-audio-controls-icon-yellow: color-mix(in srgb, var(--foreground-color) 84%, transparent);
++  --color-read-anything-toolbar-icon-yellow: color-mix(in srgb, var(--foreground-color) 82%, transparent);
++  --color-read-anything-toolbar-icon-hover-background-yellow: color-mix(in srgb, var(--foreground-color) 9%, transparent);
++  --color-read-anything-toolbar-focus-outline-yellow: var(--foreground-color);
++  --color-read-anything-on-audio-player-focus-outline-yellow: var(--foreground-color);
++  --color-read-anything-full-page-scrollbar-yellow: color-mix(in srgb, var(--foreground-color) 28%, transparent);
++
++  /* Mist (Blue) — cool slate paper, cobalt links (6.97:1) */
++  --color-read-anything-background-blue: #e9eff6;
++  --color-read-anything-foreground-blue: #1d2733;
++  --color-read-anything-link-default-blue: #1a4f96;
++  --color-read-anything-link-visited-blue: #4f3f86;
++  --color-read-anything-current-read-aloud-highlight-blue: rgba(26, 79, 150, 0.14);
++  --color-read-anything-previous-read-aloud-highlight-blue: #4c5c6e;
++  --color-read-anything-text-selection-blue: rgba(26, 79, 150, 0.22);
++  --color-read-anything-line-focus-blue: #1a4f96;
++  --color-read-anything-audio-player-background-blue: color-mix(in srgb, var(--foreground-color) 7%, transparent);
++  --color-read-anything-audio-player-icon-blue: var(--foreground-color);
++  --color-read-anything-audio-controls-icon-blue: color-mix(in srgb, var(--foreground-color) 84%, transparent);
++  --color-read-anything-toolbar-icon-blue: color-mix(in srgb, var(--foreground-color) 82%, transparent);
++  --color-read-anything-toolbar-icon-hover-background-blue: color-mix(in srgb, var(--foreground-color) 9%, transparent);
++  --color-read-anything-toolbar-focus-outline-blue: var(--foreground-color);
++  --color-read-anything-on-audio-player-focus-outline-blue: var(--foreground-color);
++  --color-read-anything-full-page-scrollbar-blue: color-mix(in srgb, var(--foreground-color) 28%, transparent);
++
++  /* High contrast — deep black, yellow text (16.9:1), distinct cyan links (14.6:1) */
++  --color-read-anything-background-high-contrast: #0a0a0c;
++  --color-read-anything-foreground-high-contrast: #fff15a;
++  --color-read-anything-link-default-high-contrast: #66f0ff;
++  --color-read-anything-link-visited-high-contrast: #df9bff;
++  --color-read-anything-current-read-aloud-highlight-high-contrast: rgba(255, 241, 90, 0.24);
++  --color-read-anything-previous-read-aloud-highlight-high-contrast: #c7c280;
++  --color-read-anything-text-selection-high-contrast: rgba(102, 240, 255, 0.30);
++  --color-read-anything-line-focus-high-contrast: #66f0ff;
++  --color-read-anything-audio-player-background-high-contrast: color-mix(in srgb, var(--foreground-color) 10%, transparent);
++  --color-read-anything-audio-player-icon-high-contrast: var(--foreground-color);
++  --color-read-anything-audio-controls-icon-high-contrast: var(--foreground-color);
++  --color-read-anything-toolbar-icon-high-contrast: var(--foreground-color);
++  --color-read-anything-toolbar-icon-hover-background-high-contrast: color-mix(in srgb, var(--foreground-color) 14%, transparent);
++  --color-read-anything-toolbar-focus-outline-high-contrast: var(--foreground-color);
++  --color-read-anything-on-audio-player-focus-outline-high-contrast: var(--foreground-color);
++  --color-read-anything-full-page-scrollbar-high-contrast: rgba(255, 241, 90, 0.45);
++
++  /* Warm Stone (Low-contrast light) — gentle contrast for light-sensitive readers (~6.1:1) */
++  --color-read-anything-background-low-contrast-light: #dfd8ce;
++  --color-read-anything-foreground-low-contrast-light: #54473e;
++  --color-read-anything-link-default-low-contrast-light: #2b5368;
++  --color-read-anything-link-visited-low-contrast-light: #5c4461;
++  --color-read-anything-current-read-aloud-highlight-low-contrast-light: rgba(84, 71, 62, 0.14);
++  --color-read-anything-previous-read-aloud-highlight-low-contrast-light: #6a5d54;
++  --color-read-anything-text-selection-low-contrast-light: rgba(43, 83, 104, 0.22);
++  --color-read-anything-line-focus-low-contrast-light: #2b5368;
++  --color-read-anything-audio-player-background-low-contrast-light: color-mix(in srgb, var(--foreground-color) 7%, transparent);
++  --color-read-anything-audio-player-icon-low-contrast-light: var(--foreground-color);
++  --color-read-anything-audio-controls-icon-low-contrast-light: color-mix(in srgb, var(--foreground-color) 84%, transparent);
++  --color-read-anything-toolbar-icon-low-contrast-light: color-mix(in srgb, var(--foreground-color) 82%, transparent);
++  --color-read-anything-toolbar-icon-hover-background-low-contrast-light: color-mix(in srgb, var(--foreground-color) 9%, transparent);
++  --color-read-anything-toolbar-focus-outline-low-contrast-light: var(--foreground-color);
++  --color-read-anything-on-audio-player-focus-outline-low-contrast-light: var(--foreground-color);
++  --color-read-anything-full-page-scrollbar-low-contrast-light: color-mix(in srgb, var(--foreground-color) 28%, transparent);
++
++  /* Dusk (Low-contrast dark) — gentle dark contrast for light-sensitive readers (~5.6:1) */
++  --color-read-anything-background-low-contrast-dark: #2a2725;
++  --color-read-anything-foreground-low-contrast-dark: #a49e96;
++  --color-read-anything-link-default-low-contrast-dark: #8bb4dd;
++  --color-read-anything-link-visited-low-contrast-dark: #b39ec8;
++  --color-read-anything-current-read-aloud-highlight-low-contrast-dark: rgba(164, 158, 150, 0.16);
++  --color-read-anything-previous-read-aloud-highlight-low-contrast-dark: #8e8881;
++  --color-read-anything-text-selection-low-contrast-dark: rgba(139, 180, 221, 0.24);
++  --color-read-anything-line-focus-low-contrast-dark: #8bb4dd;
++  --color-read-anything-audio-player-background-low-contrast-dark: color-mix(in srgb, var(--foreground-color) 7%, transparent);
++  --color-read-anything-audio-player-icon-low-contrast-dark: var(--foreground-color);
++  --color-read-anything-audio-controls-icon-low-contrast-dark: color-mix(in srgb, var(--foreground-color) 84%, transparent);
++  --color-read-anything-toolbar-icon-low-contrast-dark: color-mix(in srgb, var(--foreground-color) 82%, transparent);
++  --color-read-anything-toolbar-icon-hover-background-low-contrast-dark: color-mix(in srgb, var(--foreground-color) 9%, transparent);
++  --color-read-anything-toolbar-focus-outline-low-contrast-dark: var(--foreground-color);
++  --color-read-anything-on-audio-player-focus-outline-low-contrast-dark: var(--foreground-color);
++  --color-read-anything-full-page-scrollbar-low-contrast-dark: color-mix(in srgb, var(--foreground-color) 28%, transparent);
+ }
+ 
+ /* Scope #lineFocus to the direct child of #appFlexParent so it cannot match
+@@ -40,8 +192,8 @@
+ }
+ 
+ #lineFocus.line-mode {
+-  --line-focus-left: var(--sp-card-block-padding);
+-  --line-focus-right: var(--sp-card-block-padding);
++  --line-focus-left: var(--aux-panel-gutter, 6px);
++  --line-focus-right: var(--aux-panel-gutter, 6px);
+ }
+ 
+ #lineFocus.window-mode {
+@@ -54,60 +206,197 @@
+   --line-focus-right: var(--immersive-scrollbar-width);
+ }
+ 
+-#empty-state-container {
+-  background: var(--background-color);
+-  border-radius: 12px;
+-  height: 100%;
+-  margin: 0 8px;
+-  margin-bottom: var(--sp-card-block-padding);
+-  overflow: auto;
+-  padding: 20px;
++#appFlexParent {
++  background-color: var(--color-side-panel-content-background);
++  display: flex;
++  flex: 1;
++  flex-direction: column;
++  height: auto;
++  min-height: 0;
++  overflow-x: hidden;
++  width: 100%;
+ }
+ 
+-.sp-scroller {
+-  display: block;
++:host([data-theme='default']) #appFlexParent,
++#appFlexParent.full-page {
++  background-color: var(--background-color);
+ }
+ 
+-/* Provides a fading effect to containerScroller after scrolling. */
+-.sp-scroller.fade {
+-  --scrollbar-margin: calc(var(--sp-card-block-padding) * 2);
+-  --text-top-margin: calc((var(--letter-spacing) + var(--font-size)) / 2);
++/* Reading surface: edge-to-edge in Match Space or Full Page; deliberate
++ * borderless paper sheet with native gutter and card radius in explicit themes. */
++#readingSurface {
++  background-color: var(--background-color);
++  border: none;
++  border-radius: 0;
++  display: flex;
++  flex: 1;
++  flex-direction: column;
++  margin: 0;
++  min-height: 0;
++  overflow: visible;
++  width: 100%;
++  box-sizing: border-box;
++}
+ 
+-  /* Fade out the text at the top of the scroller. */
+-  mask-image: linear-gradient(to bottom, transparent, black var(--text-top-margin)),
+-  /* Prevent fading from extending to the scrollbar. */
+-  linear-gradient(to left, black var(--scrollbar-margin),transparent var(--scrollbar-margin));
++:host(:not([data-theme='default'])) #appFlexParent:not(.full-page) #readingSurface {
++  border-radius: var(--aux-card-radius, 10px);
++  margin: 0 var(--aux-panel-gutter, 6px) var(--aux-panel-gutter, 6px);
++  width: calc(100% - (var(--aux-panel-gutter, 6px) * 2));
+ }
+ 
+ #toolbar-container {
++  background-color: var(--background-color);
++  border-start-start-radius: inherit;
++  border-start-end-radius: inherit;
++  flex-shrink: 0;
++  position: relative;
+   width: 100%;
+ }
+ 
+-#appFlexParent {
+-  display: flex;
++/* When Window Line Focus is active, its dark scrim (z-index: 9997) darkens the
++ * toolbar background while interactive controls rise above it (z-index: 9998).
++ * Keep the capsule and line-focus-off button legible above the dark scrim on
++ * light themes as well as dark themes. */
++#appFlexParent:has(> #lineFocus.window-mode) #toolbar-container {
++  --audio-player-background-color: rgba(255, 255, 255, 0.14);
++  --audio-player-icon-color: #f2f2f5;
++  --audio-controls-icon-color: rgba(242, 242, 245, 0.88);
++  --toolbar-icon-hover-background-color: rgba(255, 255, 255, 0.14);
++}
++
++#readingProgress {
++  background-color: var(--aux-progress-accent, var(--foreground-color));
++  height: 2px;
++  inset-block-end: 0;
++  inset-inline-start: 0;
++  opacity: var(--reading-progress-visible, 0);
++  pointer-events: none;
++  position: absolute;
++  transform: scaleX(var(--reading-progress, 0));
++  transform-origin: left;
++  transition: transform 120ms ease-out, opacity 160ms ease;
++  width: 100%;
++}
++
++:host-context([dir='rtl']) #readingProgress {
++  transform-origin: right;
++}
++
++@media (prefers-reduced-motion: reduce) {
++  #readingProgress {
++    transition: none;
++  }
++}
++
++#empty-state-container {
++  background: var(--background-color);
++  border-end-start-radius: inherit;
++  border-end-end-radius: inherit;
++  border-radius: 0;
+   flex: 1;
+-  flex-direction: column;
+-  height: auto;
++  margin: 0;
+   min-height: 0;
+-  overflow-x: hidden;
++  overflow: auto;
++  padding: clamp(24px, 6vh, 56px) 20px 24px;
++  box-sizing: border-box;
++}
++
++#empty-state-container.is-loading {
++  padding: 0;
++}
++
++.visually-hidden {
++  border: 0;
++  clip: rect(0 0 0 0);
++  height: 1px;
++  margin: -1px;
++  overflow: hidden;
++  padding: 0;
++  position: absolute;
++  white-space: nowrap;
++  width: 1px;
++}
++
++/* Loading skeleton reserves header + opening body lines at the final font scale. */
++#loadingSkeleton {
++  box-sizing: border-box;
++  margin: 0 auto;
++  max-width: var(--max-width);
++  padding: 12px 20px 40px;
+   width: 100%;
+ }
+ 
+-#appFlexParent.immersive {
+-  background-color: var(--background-color);
++.skeleton-bar {
++  background: color-mix(in srgb, var(--foreground-color) 10%, transparent);
++  border-radius: 4px;
++}
++
++.skeleton-meta {
++  height: 12px;
++  margin-block-end: 14px;
++  width: 34%;
++}
++
++.skeleton-title {
++  height: calc(var(--font-size, 2em) * 1.4);
++  margin-block-end: 10px;
++  width: 86%;
++}
++
++.skeleton-title-short {
++  height: calc(var(--font-size, 2em) * 1.4);
++  margin-block-end: 24px;
++  width: 58%;
++}
++
++.skeleton-line {
++  height: calc(var(--font-size, 2em) * 0.92);
++  margin-block-end: calc(var(--font-size, 2em) * (var(--line-height, 1.5) - 0.92));
++  width: 100%;
++}
++
++.skeleton-line-medium {
++  width: 92%;
++}
++
++.skeleton-line-short {
++  margin-block-end: var(--paragraph-spacing, 1.2em);
++  width: 68%;
++}
++
++.sp-scroller {
++  display: block;
++}
++
++/* Provides a fading effect to containerScroller after scrolling. */
++.sp-scroller.fade {
++  --scrollbar-margin: 14px;
++  --text-top-margin: calc(var(--font-size) * var(--line-height, 1.5) * 1.15);
++
++  /* Fade out the text cleanly across at least a full line height so no
++   * half-glyph sits cut off against the progress hairline. */
++  mask-image: linear-gradient(to bottom, transparent, black var(--text-top-margin)),
++  /* Prevent fading from extending to the scrollbar. */
++  linear-gradient(to left, black var(--scrollbar-margin), transparent var(--scrollbar-margin));
++}
++
++:host-context([dir='rtl']) .sp-scroller.fade {
++  mask-image: linear-gradient(to bottom, transparent, black var(--text-top-margin)),
++  linear-gradient(to right, black var(--scrollbar-margin), transparent var(--scrollbar-margin));
+ }
+ 
+ #appFlexParent #containerParent {
+   background: var(--background-color);
++  border-radius: 0;
++  border-end-start-radius: inherit;
++  border-end-end-radius: inherit;
+   display: flex;
+-  flex-grow:1;
++  flex-grow: 1;
+   height: 100%;
+-  margin-bottom: var(--sp-card-block-padding);
++  margin: 0;
+   min-height: 0;
+-  padding-top: 2px;
+-  padding-left: var(--sp-card-block-padding);
+-  padding-right: var(--sp-card-block-padding);
+-  padding-bottom: var(--sp-card-block-padding);
++  overflow: hidden;
++  padding: 0;
+ }
+ 
+ /* While waiting for translation, keep the content laid out at full size so it
+@@ -121,19 +410,69 @@
+   visibility: hidden;
+ }
+ 
+-/* Provides vertical and horizontal scrolling */
++/* Provides vertical and horizontal scrolling. Flex-start prevents short
++ * articles from floating in the middle of the panel with a dead top gap. */
+ #appFlexParent #containerScroller {
+-  align-items: safe center;
+-  background:transparent;
+-  display:flex;
++  align-items: center;
++  background: transparent;
++  box-sizing: border-box;
++  display: flex;
+   flex: 1 1 0%;
+-  justify-content: center;
+-  /* Display the scroll bars in the gutters outside the card. */
+-  margin-bottom:calc(var(--sp-card-block-padding) * -1);
++  flex-direction: column;
++  justify-content: flex-start;
++  margin: 0;
+   overflow: auto;
+-  padding-bottom: var(--sp-card-block-padding);
+-  margin-inline-end: calc(var(--sp-card-block-padding) * -2);
+-  padding-inline-end: calc(var(--sp-card-block-padding) * 2);
++  padding: 0;
++  width: 100%;
++}
++
++/* Single owner of the reading column measure (--max-width) using the reading
++ * font's ch metric so #articleHeader and #container share one exact edge. */
++#articleColumn {
++  box-sizing: border-box;
++  font-family: var(--font-family);
++  font-size: var(--font-size);
++  margin: 0 auto;
++  max-width: var(--max-width);
++  padding-block: 12px 48px;
++  width: 100%;
++}
++
++#articleHeader {
++  box-sizing: border-box;
++  color: var(--foreground-color);
++  margin-block-end: 12px;
++  padding-inline: 20px;
++  width: 100%;
++}
++
++#articleHeader .article-meta {
++  align-items: center;
++  color: color-mix(in srgb, var(--foreground-color) 62%, transparent);
++  display: flex;
++  flex-wrap: wrap;
++  font-family: var(--immersive-menu-font);
++  font-size: 12px;
++  font-weight: 400;
++  gap: 6px;
++  letter-spacing: 0;
++  line-height: 18px;
++}
++
++#articleHeader .article-meta-sep {
++  opacity: 0.55;
++}
++
++#articleHeader .article-title {
++  color: var(--foreground-color);
++  font-family: var(--font-family);
++  font-size: 1.45em;
++  font-weight: 650;
++  letter-spacing: -0.02em;
++  line-height: 1.24;
++  margin: 8px 0 0;
++  overflow-wrap: break-word;
++  text-wrap: balance;
+ }
+ 
+ .sp-scroller::-webkit-scrollbar-track,
+@@ -167,7 +506,7 @@
+ 
+ .immersive.full-page .sp-scroller::-webkit-scrollbar-track {
+   background-color: transparent;
+-  border-left: 1px solid transparent;
++  border-inline-start: 1px solid transparent;
+ }
+ 
+ .immersive.full-page .sp-scroller::-webkit-scrollbar-thumb {
+@@ -179,7 +518,7 @@
+ }
+ 
+ .immersive.full-page .sp-scroller.scrollbar-hovered::-webkit-scrollbar-track {
+-  border-inline-start: 1px solid rgba(128, 128, 128, 0.3);
++  border-inline-start: 1px solid color-mix(in srgb, var(--foreground-color) 16%, transparent);
+ }
+ 
+ .immersive.full-page .sp-scroller.scrollbar-hovered::-webkit-scrollbar-thumb {
+@@ -199,25 +538,97 @@
+ 
+ #appFlexParent #container {
+   background: var(--background-color);
++  box-sizing: border-box;
+   color: var(--foreground-color);
+   font-family: var(--font-family);
+-  font-size: var(--font-size);
+   letter-spacing: var(--letter-spacing);
+   word-spacing: var(--letter-spacing);
+   line-height: var(--line-height);
+-  margin: 0 auto;
+-  max-width: var(--max-width);
++  margin: 0;
++  max-width: 100%;
+   overflow-wrap: break-word;
+-  padding-left: 20px;
+-  padding-top: var(--line-focus-padding);
+-  padding-bottom: var(--line-focus-padding);
++  padding-inline: 20px;
++  padding-top: var(--line-focus-padding, 0);
++  padding-bottom: var(--line-focus-padding, 0);
++  text-rendering: optimizeLegibility;
++  -webkit-font-smoothing: antialiased;
+   width: 100%; /* Wrap text to width even with horizontal scroll bar */
+ }
+ 
++@media (max-width: 220px) {
++  #articleHeader,
++  #appFlexParent #container,
++  #loadingSkeleton {
++    padding-inline: 12px;
++  }
++}
++
++#appFlexParent #container :is(h1, h2, h3, h4, h5, h6) {
++  color: var(--foreground-color);
++  letter-spacing: -0.015em;
++  text-wrap: balance;
++}
++
++#appFlexParent #container h1 {
++  font-size: 1.45em;
++  font-weight: 650;
++  line-height: 1.24;
++  margin-block: 0.2em 0.65em;
++}
++
++#appFlexParent #container > :first-child:is(h1, h2, div > h1) {
++  margin-block-start: 0;
++}
++
++#appFlexParent #container h2 {
++  font-size: 1.22em;
++  font-weight: 600;
++  line-height: 1.3;
++  margin-block: 1.4em 0.5em;
++}
++
++#appFlexParent #container h3 {
++  font-size: 1.08em;
++  font-weight: 600;
++  line-height: 1.35;
++  margin-block: 1.2em 0.4em;
++}
++
++#appFlexParent #container h4 {
++  font-size: 1em;
++  font-weight: 600;
++  line-height: 1.4;
++  margin-block: 1.1em 0.35em;
++}
++
+ #appFlexParent p {
++  margin-block-start: 0;
+   margin-bottom: var(--paragraph-spacing);
+ }
+ 
++#appFlexParent a {
++  font-weight: inherit;
++  text-decoration: underline;
++  text-decoration-color: currentColor;
++  text-decoration-skip-ink: auto;
++  text-decoration-thickness: 1px;
++  text-underline-offset: 0.18em;
++}
++
++#appFlexParent a:hover {
++  text-decoration-thickness: 1.5px;
++}
++
++#appFlexParent a:focus-visible {
++  border-radius: 2px;
++  outline: 2px solid currentColor;
++  outline-offset: 2px;
++}
++
++:host([data-theme='high-contrast']) #appFlexParent a {
++  text-decoration-thickness: 2px;
++}
++
+ #appFlexParent a:link {
+   color: var(--link-color);
+ }
+@@ -226,16 +637,77 @@
+   color: var(--visited-link-color);
+ }
+ 
++#appFlexParent #container blockquote {
++  border-inline-start: 2px solid color-mix(in srgb, var(--foreground-color) 24%, transparent);
++  color: color-mix(in srgb, var(--foreground-color) 86%, transparent);
++  margin-block: 1.1em;
++  margin-inline: 0;
++  padding-inline-start: 16px;
++}
++
++#appFlexParent #container :is(ul, ol) {
++  margin-block: 0 var(--paragraph-spacing);
++  padding-inline-start: 1.4em;
++}
++
++#appFlexParent #container li {
++  margin-block-end: 0.35em;
++}
++
++#appFlexParent #container hr {
++  border: none;
++  border-block-start: 1px solid color-mix(in srgb, var(--foreground-color) 14%, transparent);
++  margin-block: 1.6em;
++}
++
++#appFlexParent #container code {
++  background: color-mix(in srgb, var(--foreground-color) 7%, transparent);
++  border-radius: 4px;
++  font-family: var(--aux-font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
++  font-size: 0.88em;
++  overflow-wrap: anywhere;
++  padding: 0.08em 0.32em;
++}
++
++#appFlexParent #container pre:has(> code) {
++  background: color-mix(in srgb, var(--foreground-color) 5.5%, transparent);
++  border-radius: 8px;
++  box-sizing: border-box;
++  margin-block: 1.1em;
++  max-width: 100%;
++  overflow-x: auto;
++  padding: 12px 14px;
++}
++
++#appFlexParent #container pre > code {
++  background: none;
++  font-size: 0.86em;
++  overflow-wrap: normal;
++  padding: 0;
++}
++
++#appFlexParent #container figcaption {
++  color: color-mix(in srgb, var(--foreground-color) 62%, transparent);
++  font-size: 0.85em;
++  line-height: 1.45;
++  margin-block-start: 6px;
++}
++
+ #appFlexParent sp-empty-state {
+-  display: flex;
+-  margin: 0 auto 16px auto;
+-  font-family: var(--font-family);
+-  letter-spacing: var(--letter-spacing);
+-  --sp-empty-state-heading-font-size: calc(var(--font-size) * 1.2);
+-  --sp-empty-state-body-font-size: var(--font-size);
++  margin: 0 auto;
++  max-inline-size: 300px;
++  font-family: var(--immersive-menu-font);
++  --sp-empty-state-heading-font-size: 15px;
++  --sp-empty-state-body-font-size: 13px;
++  --sp-empty-state-heading-line-height: 21px;
++  --sp-empty-state-body-line-height: 19px;
++  --aux-reader-state-art-size: 44px;
++}
+ 
+-  --sp-empty-state-heading-line-height: var(--line-height);
+-  --sp-empty-state-body-line-height: var(--line-height);
++@media (forced-colors: active) {
++  :host {
++    --color-menu-background: Canvas;
++  }
+ }
+ 
+ #appFlexParent ::selection {
+@@ -245,6 +717,10 @@
+ 
+ #appFlexParent .current-read-highlight {
+   background-color: var(--current-highlight-bg-color);
++  border-radius: 4px;
++  box-decoration-break: clone;
++  -webkit-box-decoration-break: clone;
++  scroll-margin-top: calc(var(--font-size) * var(--line-height, 1.5) * 1.4);
+ }
+ 
+ @media (forced-colors: active) {
+@@ -312,6 +788,10 @@
+ /* Collapse table borders to make continuous lines. */
+ #appFlexParent table {
+   border-collapse: collapse;
++  font-size: 0.92em;
++  margin-block: 1.2em;
++  max-width: 100%;
++  width: 100%;
+ }
+ 
+ /*
+@@ -322,24 +802,21 @@
+   display: none;
+ }
+ 
+-/* Apply alternating background colors to data rows only.
+-* Using :is(tbody, table) ensures it works for standard tables (<tbody>) and
+-* Wikipedia-style tables (direct <tr> children), while ignoring <thead> so the
+-* header and first row don't visually blend together.
+-*/
+-#appFlexParent :is(tbody, table) > tr:nth-child(odd of :not(:has(> th:empty:only-child))) {
+-  background-color: color-mix(in srgb, var(--foreground-color) 15%, transparent);
++#appFlexParent thead :is(th, td) {
++  border-block-end: 1px solid color-mix(in srgb, var(--foreground-color) 18%, transparent);
++  font-weight: 600;
++  text-align: start;
+ }
+ 
+-/* Apply a starting border to each table cell to act as a separator. */
+-#appFlexParent :is(th, td) {
+-  border-inline-start: 2px solid color-mix(in srgb, var(--foreground-color) 30%, transparent);
+-  padding: 4px 8px;
++/* Apply subtle 5% alternating tint to data rows only, ignoring <thead>. */
++#appFlexParent :is(tbody, table) > tr:nth-child(odd of :not(:has(> th:empty:only-child))) {
++  background-color: color-mix(in srgb, var(--foreground-color) 5%, transparent);
+ }
+ 
+-/* Remove the starting border from the first column of each row. */
+-#appFlexParent tr > :is(th, td):first-child {
++#appFlexParent :is(th, td) {
+   border-inline-start: none;
++  overflow-wrap: anywhere;
++  padding: 6px 10px;
+ }
+ 
+ /* Ensure text in <pre> preformatted tags (which can be distilled with
+@@ -378,6 +855,10 @@ img.distilled-full-width-img {
+   height: auto;
+ }
+ 
++img.distilled-full-width-img:not(.possibly-transparent-img) {
++  border-radius: 10px;
++}
++
+ img.possibly-transparent-img {
+   filter:
+     drop-shadow(0 0 1px color-mix(in srgb, var(--foreground-color) 100%, transparent))
+@@ -415,18 +896,22 @@ img.possibly-transparent-img {
+ 
+   /* Expand the scrollers so that all content prints, not just one page. */
+   #appFlexParent,
++  #readingSurface,
+   #containerParent,
+   #containerScroller {
+     display: block !important;
+     height: auto !important;
+     max-height: none;
+     overflow: visible !important;
++    margin: 0 !important;
++    border-radius: 0 !important;
+   }
+ 
+   .sp-scroller.fade {
+     mask-image: none;
+   }
+ 
++  #articleColumn,
+   #appFlexParent #container {
+     height: auto;
+     overflow: visible;

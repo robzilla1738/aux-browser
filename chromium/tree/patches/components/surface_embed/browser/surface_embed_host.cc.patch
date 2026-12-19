@@ -1,0 +1,68 @@
+diff --git a/components/surface_embed/browser/surface_embed_host.cc b/components/surface_embed/browser/surface_embed_host.cc
+index a3284db5b1c63a432c46d4b942eefd50fde06758..a0b1fb0ef455290766969c85f75a28ffb4b3a49b 100644
+--- a/components/surface_embed/browser/surface_embed_host.cc
++++ b/components/surface_embed/browser/surface_embed_host.cc
+@@ -111,6 +111,10 @@ void SurfaceEmbedHost::SetSurfaceEmbed(
+       &SurfaceEmbedHost::OnMojoDisconnect, base::Unretained(this)));
+ }
+ 
++void SurfaceEmbedHost::SetGuestFilter(GuestFilter filter) {
++  guest_filter_ = std::move(filter);
++}
++
+ void SurfaceEmbedHost::AttachConnector(const base::UnguessableToken& content_id,
+                                        bool is_embed_element_focused,
+                                        bool allow_pinch_zoom) {
+@@ -122,17 +126,27 @@ void SurfaceEmbedHost::AttachConnector(const base::UnguessableToken& content_id,
+ 
+   CHECK(!content_id.is_empty());
+ 
+-  // If this host already has a child attached, we need to detach it first. Note
+-  // that this request comes from the parent side, so we don't notify the
+-  // SurfaceEmbed as it initiated the detachment.
+-  DetachConnector();
+-
++  // Refuse a retired or foreign browser-owned guest before detaching any
++  // existing connector. The renderer cannot turn an opaque ID into authority.
+   SurfaceEmbedHandle* handle = SurfaceEmbedHandle::FromID(content_id);
+   if (!handle) {
+-    // The child may have been destroyed while the renderer was asynchronously
+-    // creating the embed element.
++    // The original guest may have been destroyed while this renderer's attach
++    // message was queued. Refuse that retired identity without retaining a
++    // previously attached guest or crashing the browser.
++    DetachConnector();
++    surface_embed_->ChildProcessGone();
+     return;
+   }
++  auto* owner = &collection_->render_frame_host();
++  if ((guest_filter_ && !guest_filter_.Run(owner, handle->web_contents())) ||
++      !handle->CanAttach(owner)) {
++    return;
++  }
++
++  // If this host already has a child attached, we need to detach it first. Note
++  // that this request comes from the parent side, so we don't notify the
++  // SurfaceEmbed as it initiated the detachment.
++  DetachConnector();
+ 
+   content::WebContents* web_contents_to_attach = handle->web_contents();
+   CHECK(web_contents_to_attach);
+@@ -223,8 +237,15 @@ void SurfaceEmbedHost::OnEmbedElementFocused(
+   }
+ 
+   if (!focused) {
+-    // TODO(crbug.com/508638062): the <embed> element in the parent frame lost
+-    // focus. Should we remove the page focus from the embedded page?
++    // Window deactivation preserves the logical focus target. An element blur
++    // instead returns keyboard ownership to the parent, so its inputs work
++    // without requiring a mouse click after programmatic focus.
++    if (focus_type != blink::mojom::FocusType::kPage &&
++        !pending_request_focus_on_embed_element_) {
++      if (auto* connector = GetConnector()) {
++        connector->FocusParentIfChildFocused();
++      }
++    }
+     return;
+   }
+ 

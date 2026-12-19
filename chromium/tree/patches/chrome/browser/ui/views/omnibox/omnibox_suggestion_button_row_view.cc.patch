@@ -1,0 +1,123 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc b/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
+index 6d00e9634bec9ffe86f543055979b1cd83715ded..5135966177067792e8afdf39d2b65ba08e8a65b9 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/memory/raw_ptr.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+@@ -34,7 +35,9 @@
+ #include "ui/base/ui_base_features.h"
+ #include "ui/base/window_open_disposition_utils.h"
+ #include "ui/gfx/geometry/size.h"
++#include "ui/gfx/geometry/size_f.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/gfx/image/image_skia_operations.h"
+ #include "ui/gfx/paint_vector_icon.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/animation/ink_drop.h"
+@@ -272,6 +275,19 @@ class OmniboxSuggestionButtonRowLayout : public views::LayoutManager {
+                             views::DISTANCE_RELATED_BUTTON_HORIZONTAL));
+ };
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++namespace {
++
++// Aux shows row actions (e.g. "Switch to tab") as a muted, right-aligned label
++// followed by a small rounded-square icon tile, instead of an outlined pill.
++constexpr int kAuxActionTileSize = 24;
++constexpr int kAuxActionTileRadius = 6;
++constexpr int kAuxActionIconSize = 14;
++constexpr int kAuxActionCornerRadius = 8;
++
++}  // namespace
++#endif
++
+ // A button, like the switch-to-tab or keyword buttons. Contains icon & text.
+ // Can be focused and selected.
+ class OmniboxSuggestionRowButton : public views::MdTextButton {
+@@ -291,6 +307,9 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+         icon_(&icon),
+         image_(image),
+         popup_view_(popup_view),
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++        aux_command_bar_style_(context != CONTEXT_OMNIBOX_TOOLBELT_BUTTON),
++#endif
+         selection_(selection) {
+     SetTriggerableEventFlags(GetTriggerableEventFlags() |
+                              ui::EF_MIDDLE_MOUSE_BUTTON);
+@@ -300,6 +319,16 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+     SetCustomPadding(ChromeLayoutProvider::Get()->GetInsetsMetric(
+         INSETS_OMNIBOX_PILL_BUTTON));
+     SetCornerRadius(GetLayoutConstant(LayoutConstant::kToolbarCornerRadius));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (aux_command_bar_style_) {
++      views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
++                                                    kAuxActionCornerRadius);
++      // Label first, icon tile trailing.
++      SetHorizontalAlignment(gfx::ALIGN_RIGHT);
++      SetCustomPadding(gfx::Insets::TLBR(2, 8, 2, 2));
++      SetCornerRadius(kAuxActionCornerRadius);
++    }
++#endif
+ 
+     auto* const ink_drop = views::InkDrop::Get(this);
+     SetAnimationDuration(base::TimeDelta());
+@@ -370,11 +399,43 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+         /*ripple_color_id=*/
+         selected ? kColorOmniboxResultsButtonInkDropSelectedRowSelected
+                  : kColorOmniboxResultsButtonInkDropSelectedRowHovered);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (aux_command_bar_style_) {
++      // Muted label and glyph that brighten on the selected row. The tile fill
++      // is translucent, so it also lifts over the row's selection highlight.
++      const SkColor glyph_color = color_provider->GetColor(
++          selected ? kColorOmniboxResultsTextSelected
++                   : kColorOmniboxResultsIcon);
++      const gfx::ImageSkia glyph =
++          image_.IsEmpty()
++              ? gfx::CreateVectorIcon(*icon_, kAuxActionIconSize, glyph_color)
++              : image_.AsImageSkia();
++      SetImageModel(
++          views::Button::STATE_NORMAL,
++          ui::ImageModel::FromImageSkia(
++              gfx::ImageSkiaOperations::CreateImageWithRoundRectBackground(
++                  gfx::SizeF(kAuxActionTileSize, kAuxActionTileSize),
++                  kAuxActionTileRadius,
++                  color_provider->GetColor(
++                      kColorOmniboxResultsBackgroundHoverOverlay),
++                  glyph)));
++      SetEnabledTextColors(color_provider->GetColor(
++          selected ? kColorOmniboxResultsTextSelected
++                   : kColorOmniboxResultsTextDimmed));
++    }
++#endif
+ 
+     views::FocusRing::Get(this)->SchedulePaint();
+   }
+ 
+   void UpdateBackgroundColor() override {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (aux_command_bar_style_) {
++      // No pill fill or outline; the row highlight carries the state.
++      SetBackground(nullptr);
++      return;
++    }
++#endif
+     const auto* const color_provider = GetColorProvider();
+     const SkColor stroke_color =
+         color_provider->GetColor(kColorOmniboxResultsButtonBorder);
+@@ -405,6 +466,9 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+   raw_ptr<const gfx::VectorIcon> icon_;
+   gfx::Image image_;
+   raw_ptr<OmniboxPopupViewViews> popup_view_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  const bool aux_command_bar_style_;
++#endif
+   OmniboxPartState theme_state_ = OmniboxPartState::NORMAL;
+ 
+   OmniboxPopupSelection selection_;

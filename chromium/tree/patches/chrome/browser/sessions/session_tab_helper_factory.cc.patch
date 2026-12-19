@@ -1,0 +1,28 @@
+diff --git a/chrome/browser/sessions/session_tab_helper_factory.cc b/chrome/browser/sessions/session_tab_helper_factory.cc
+index e634ae6fb0f06e5adfb325a337deeb8a74fd4f39..6ae8a9a631e528e6e7208c82e3a8f3efe6917f2f 100644
+--- a/chrome/browser/sessions/session_tab_helper_factory.cc
++++ b/chrome/browser/sessions/session_tab_helper_factory.cc
+@@ -15,6 +15,9 @@
+ #include "chrome/browser/sessions/session_service_factory.h"
+ #include "chrome/browser/sessions/session_service_lookup.h"
+ #include "content/public/browser/web_contents.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #endif
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+@@ -26,6 +29,13 @@ namespace {
+ #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+ sessions::SessionTabHelperDelegate* GetSessionTabHelperDelegate(
+     content::WebContents* web_contents) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost's navigations are never written to session restore. Its
++  // SessionTabHelper still exists: its ids are the extension tab ids.
++  if (aux::ghost::IsGhost(web_contents)) {
++    return nullptr;
++  }
++#endif
+   // With AppSessionService, we now need to know if the WebContents
+   // belongs to an AppSessionService or SessionService.
+   if (IsRelevantToAppSessionService(web_contents)) {

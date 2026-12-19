@@ -1,0 +1,114 @@
+diff --git a/content/browser/devtools/devtools_session.h b/content/browser/devtools/devtools_session.h
+index a4f4337d8a0a4f6ea295a7ec3120ae292eae8ef3..59545c9eca564416a2e851f445678f465aaca63e 100644
+--- a/content/browser/devtools/devtools_session.h
++++ b/content/browser/devtools/devtools_session.h
+@@ -6,6 +6,8 @@
+ #define CONTENT_BROWSER_DEVTOOLS_DEVTOOLS_SESSION_H_
+ 
+ #include <list>
++#include <optional>
++#include <cstdint>
+ #include <memory>
+ #include <string>
+ #include <type_traits>
+@@ -32,6 +34,7 @@ class DevToolsAgentHostClient;
+ class DevToolsAgentHostImpl;
+ class DevToolsExternalAgentProxyDelegate;
+ class DevToolsSession;
++class NavigationHandle;
+ class RenderProcessHost;
+ 
+ namespace protocol {
+@@ -129,17 +132,32 @@ class DevToolsSession : public protocol::FrontendChannel,
+   void SuspendSendingMessagesToAgent(SuspendMode mode = SuspendMode::kAll);
+   void ResumeSendingMessagesToAgent();
+   void ClearPendingMessages(bool did_crash);
++  // False when the session holds a tab reference (its own or its parent's) and
++  // the embedder keeps that reference out of the document |navigation| is
++  // about to commit (a security interstitial): its agent host detaches it
++  // before the commit.
++  bool MayFollowAuxNavigation(NavigationHandle* navigation);
++  // Whether the session holds a tab reference now (its own, or that of the
++  // session that attached it): the agent's session on a tab the person chose.
++  // False once the tab is let go.
++  bool HoldsAuxTabReference();
++  // Whether the session (or the one that attached it) was ever given a tab
++  // reference: true from the first capability on, after the tab is let go too.
++  bool HasAuxGuard();
+ 
+   using HandlersMap =
+       base::flat_map<std::string,
+                      std::unique_ptr<protocol::DevToolsDomainHandler>>;
+   HandlersMap& handlers() { return handlers_; }
+ 
++  // |attached_by| is the session whose Target domain attached it (the tab's,
++  // for its frames and workers): a tab reference held there covers it.
+   DevToolsSession* AttachChildSession(const std::string& session_id,
+                                       DevToolsAgentHostImpl* agent_host,
+                                       DevToolsAgentHostClient* client,
+                                       Mode mode,
+-                                      base::OnceClosure resume_callback);
++                                      base::OnceClosure resume_callback,
++                                      DevToolsSession* attached_by);
+   void DetachChildSession(const std::string& session_id);
+   bool HasChildSession(const std::string& session_id);
+   DevToolsSession* GetSessionById(const std::string& session_id);
+@@ -200,7 +218,46 @@ class DevToolsSession : public protocol::FrontendChannel,
+   void HandleCommandInternal(crdtp::Dispatchable dispatchable,
+                              base::span<const uint8_t> message);
+   void DispatchProtocolMessageInternal(crdtp::Dispatchable dispatchable,
+-                                       base::span<const uint8_t> message);
++                                       base::span<const uint8_t> message,
++                                       std::optional<std::string> aux_capability);
++  bool PrepareAuxDocumentCommand(int call_id,
++                                 crdtp::span<uint8_t> method,
++                                 const std::optional<std::string>& capability);
++  const char* AuxDocumentResponseRefusal(int call_id, bool from_agent);
++  void RefuseAuxDocumentCommand(int call_id, uint64_t serial, bool sent);
++  // Whether the client may see an event now: always, unless the session holds
++  // a tab reference and no longer holds the tab.
++  bool AuxMayNotify();
++  // The session whose tab reference guards this one: the nearest of itself
++  // and the sessions that attached it (a tab's frames and workers keep the
++  // tab's rules). A capability's guards are kept on the session it was sent
++  // on, so a browser-level client's sessions to two tabs never share them.
++  DevToolsSession* AuxGuardSession();
++  struct AuxDocumentCallGuard {
++    // The document the command was meant for is still the one shown.
++    base::RepeatingCallback<bool()> current;
++    // The session still holds the tab, whichever document it shows.
++    base::RepeatingCallback<bool()> held;
++    uint64_t serial;
++    // Whether the command already went to an agent: a refusal on its replay
++    // after a navigation then says it may have run.
++    bool sent = false;
++    // A command whose purpose is to move the tab to another document (a
++    // navigation, a reload, a step in history, an input): its answer passes
++    // while the session holds the tab. Any other answer needs `current`.
++    bool crosses = false;
++    // Page.reload: its effect is the browser's reload, done at dispatch; what
++    // falls through to the agent prepares the reloaded document, so it goes to
++    // the new agent while the session holds the tab.
++    bool reload = false;
++  };
++  // The last capability's guards: the document it names, for commands, and
++  // the tab, which it follows to new documents, for events and answers.
++  base::RepeatingCallback<bool()> aux_document_guard_;
++  base::RepeatingCallback<bool()> aux_session_guard_;
++  base::WeakPtr<DevToolsSession> aux_attached_by_;
++  base::flat_map<int, AuxDocumentCallGuard> aux_document_calls_;
++  uint64_t aux_document_serial_ = 0;
+ 
+   // protocol::FrontendChannel implementation.
+   void SendProtocolResponse(
+@@ -212,6 +269,10 @@ class DevToolsSession : public protocol::FrontendChannel,
+ 
+   // content::DevToolsAgentHostClientChannel implementation.
+   void DispatchProtocolMessageToClient(std::vector<uint8_t> message) override;
++  void DispatchProtocolResponseToClient(int call_id,
++                                        std::vector<uint8_t> message) override;
++  void DispatchProtocolNotificationToClient(
++      std::vector<uint8_t> message) override;
+ 
+   // blink::mojom::DevToolsSessionHost implementation.
+   void DispatchProtocolResponse(

@@ -1,0 +1,263 @@
+diff --git a/chrome/browser/resources/side_panel/read_anything/app/app.ts b/chrome/browser/resources/side_panel/read_anything/app/app.ts
+index 7a0cd7ba146372b49595d2ab998a6bc696101aec..13db5e2e73b5e7ac4c7538ae73ac7c6dbb506923 100644
+--- a/chrome/browser/resources/side_panel/read_anything/app/app.ts
++++ b/chrome/browser/resources/side_panel/read_anything/app/app.ts
+@@ -9,9 +9,10 @@ import '//resources/cr_elements/cr_button/cr_button.js';
+ import '//resources/cr_elements/cr_toast/cr_toast.js';
+ import '../read_aloud/language_toast.js';
+ 
+-import {ColorChangeUpdater} from '//resources/cr_components/color_change_listener/colors_css_updater.js';
++import {COLOR_PROVIDER_CHANGED, ColorChangeUpdater} from '//resources/cr_components/color_change_listener/colors_css_updater.js';
+ import {WebUiListenerMixinLit} from '//resources/cr_elements/web_ui_listener_mixin_lit.js';
+ import {assert} from '//resources/js/assert.js';
++import {loadTimeData} from '//resources/js/load_time_data.js';
+ import {isRTL} from '//resources/js/util.js';
+ import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
+ import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
+@@ -61,6 +62,7 @@ export interface AppElement {
+     containerScroller: HTMLElement,
+     lineFocus: HTMLElement,
+     settingsOverlay: HTMLElement,
++    readingProgress: HTMLElement,
+   };
+ }
+ 
+@@ -88,6 +90,7 @@ export class AppElement extends AppElementBase implements SpeechListener,
+       theme_: {type: Number},
+       lineSpacing_: {type: Number},
+       letterSpacing_: {type: Number},
++      columnWidth_: {type: Number},
+       font_: {type: String},
+       fontSize_: {type: Number},
+       speechRate_: {type: Number},
+@@ -109,6 +112,9 @@ export class AppElement extends AppElementBase implements SpeechListener,
+       hasValidSelection_: {type: Boolean},
+       isReadAnythingPinned_: {type: Boolean},
+       isHidingContentForTranslation_: {type: Boolean},
++      articleHost_: {type: String},
++      articleReadingTime_: {type: String},
++      articleHeaderTitle_: {type: String},
+     };
+   }
+ 
+@@ -185,7 +191,14 @@ export class AppElement extends AppElementBase implements SpeechListener,
+   protected accessor theme_: number = 0;
+   protected accessor lineSpacing_: number = 0;
+   protected accessor letterSpacing_: number = 0;
++  protected accessor columnWidth_: number = 1;
+   protected accessor font_: string = '';
++  protected accessor articleHost_: string = '';
++  protected accessor articleReadingTime_: string = '';
++  protected accessor articleHeaderTitle_: string = '';
++  private onColorProviderChangedBound_: () => void = () => {
++    this.styleUpdater_.updateSpaceLinkColors();
++  };
+   protected accessor fontSize_: number = 0;
+   protected accessor speechRate_: number = 1;
+   protected accessor highlightGranularity_: number = 0;
+@@ -227,6 +240,9 @@ export class AppElement extends AppElementBase implements SpeechListener,
+     // Push ShowUI() callback to the event queue to allow deferred rendering
+     // to take place.
+     setTimeout(() => this.visualBrowserProxy_.shouldShowUi(), 0);
++    this.applyNativeGeometry_();
++    ColorChangeUpdater.forDocument().eventTarget.addEventListener(
++        COLOR_PROVIDER_CHANGED, this.onColorProviderChangedBound_);
+     this.styleUpdater_.setMaxLineWidth();
+     window.addEventListener('resize', this.onWindowResize_.bind(this));
+     this.$.containerParent.addEventListener('mousemove', mouseEvent => {
+@@ -303,6 +319,14 @@ export class AppElement extends AppElementBase implements SpeechListener,
+         this.updateContent.bind(this));
+     this.contentBrowserProxy_.showLoading.addListener(
+         this.showLoading.bind(this));
++    this.visualBrowserProxy_.onAuxChromeGeometryChanged.addListener(
++        (windowStyle: string, panelGutter: number, cardRadius: number,
++         popoverRadius: number, popoverInset: number,
++         popoverRowRadius: number) => {
++          this.applyChromeGeometry_(
++              windowStyle, panelGutter, cardRadius, popoverRadius,
++              popoverInset, popoverRowRadius);
++        });
+     this.visualBrowserProxy_.onPinStateReceived.addListener(
+         (pinState: boolean) => {
+           this.isReadAnythingPinned_ = pinState;
+@@ -324,6 +348,8 @@ export class AppElement extends AppElementBase implements SpeechListener,
+     // flakiness.
+     this.voiceLanguageController_.stopWaitingForSpeechExtension();
+     this.cancelRenderedTextBlocksAnimationFrame_();
++    ColorChangeUpdater.forDocument().eventTarget.removeEventListener(
++        COLOR_PROVIDER_CHANGED, this.onColorProviderChangedBound_);
+   }
+ 
+   override updated(changedProperties: PropertyValues<this>) {
+@@ -379,6 +405,7 @@ export class AppElement extends AppElementBase implements SpeechListener,
+     this.$.containerScroller.scrollTop > fontSize ?
+         this.$.containerScroller.classList.add('fade') :
+         this.$.containerScroller.classList.remove('fade');
++    this.updateReadingProgress_();
+     this.lineFocusController_.onScroll();
+   }
+ 
+@@ -391,6 +418,10 @@ export class AppElement extends AppElementBase implements SpeechListener,
+     this.cancelRenderedTextBlocksAnimationFrame_();
+     this.contentController_.setState(ContentType.LOADING);
+     this.speechController_.resetForNewContent();
++    this.articleHost_ = '';
++    this.articleReadingTime_ = '';
++    this.articleHeaderTitle_ = '';
++    this.resetReadingProgress_();
+   }
+ 
+   updateContent() {
+@@ -416,10 +447,12 @@ export class AppElement extends AppElementBase implements SpeechListener,
+ 
+     const wordCountContainer =
+         isDistilledByReadability() ? this.$.container : newRoot;
++    const wordCount = (wordCountContainer && wordCountContainer.textContent) ?
++        getWordCount(wordCountContainer.textContent) :
++        0;
++    this.updateArticleHeader_(wordCount);
++    this.resetReadingProgress_();
+     if (!this.willDrawAgainSoon_) {
+-      const wordCount = (wordCountContainer && wordCountContainer.textContent) ?
+-          getWordCount(wordCountContainer.textContent) :
+-          0;
+       this.contentBrowserProxy_.onDistilled(wordCount);
+       if (wordCountContainer && wordCountContainer instanceof Element) {
+         this.logger_.logDistilledPageStructure(wordCountContainer);
+@@ -590,6 +623,7 @@ export class AppElement extends AppElementBase implements SpeechListener,
+ 
+   onNewPageDrawn(): void {
+     this.$.containerScroller.scrollTop = 0;
++    this.resetReadingProgress_();
+   }
+ 
+   onContentChange(): void {
+@@ -688,6 +722,7 @@ export class AppElement extends AppElementBase implements SpeechListener,
+     this.theme_ = this.visualBrowserProxy_.getColorTheme();
+     this.lineSpacing_ = this.visualBrowserProxy_.getLineSpacing();
+     this.letterSpacing_ = this.visualBrowserProxy_.getLetterSpacing();
++    this.columnWidth_ = this.visualBrowserProxy_.getColumnWidth();
+     this.font_ = this.visualBrowserProxy_.getFontName();
+     this.fontSize_ = this.visualBrowserProxy_.getFontSize();
+     this.speechRate_ = getCurrentSpeechRate();
+@@ -735,6 +770,13 @@ export class AppElement extends AppElementBase implements SpeechListener,
+     this.onTextLocationsChange_();
+   }
+ 
++  protected onColumnWidthChange_(event: CustomEvent<{data: number}>) {
++    this.visualBrowserProxy_.onColumnWidthChange(event.detail.data);
++    this.syncSettings_();
++    this.styleUpdater_.setMaxLineWidth();
++    this.onTextLocationsChange_();
++  }
++
+   protected onFontChange_(event: CustomEvent<{data: string}>) {
+     this.visualBrowserProxy_.onFontChange(event.detail.data);
+     this.logger_.logTextSettingsChange(ReadAnythingSettingsChange.FONT_CHANGE);
+@@ -873,6 +915,106 @@ export class AppElement extends AppElementBase implements SpeechListener,
+     return this.contentState_.type === ContentType.HAS_CONTENT;
+   }
+ 
++  protected isLoadingState_(): boolean {
++    return this.contentState_.type === ContentType.LOADING;
++  }
++
++  protected hasArticleHeader_(): boolean {
++    return Boolean(
++        this.articleHost_ || this.articleReadingTime_ ||
++        this.articleHeaderTitle_);
++  }
++
++  private applyNativeGeometry_() {
++    const style = loadTimeData.valueExists('auxWindowStyle') ?
++        loadTimeData.getString('auxWindowStyle') :
++        '';
++    const panelGutter = loadTimeData.valueExists('auxPanelGutter') ?
++        loadTimeData.getInteger('auxPanelGutter') :
++        0;
++    const cardRadius = loadTimeData.valueExists('auxCardRadius') ?
++        loadTimeData.getInteger('auxCardRadius') :
++        0;
++    const popoverRadius = loadTimeData.valueExists('auxPopoverRadius') ?
++        loadTimeData.getInteger('auxPopoverRadius') :
++        0;
++    const popoverInset = loadTimeData.valueExists('auxPopoverInset') ?
++        loadTimeData.getInteger('auxPopoverInset') :
++        0;
++    const popoverRowRadius = loadTimeData.valueExists('auxPopoverRowRadius') ?
++        loadTimeData.getInteger('auxPopoverRowRadius') :
++        0;
++    this.applyChromeGeometry_(
++        style, panelGutter, cardRadius, popoverRadius, popoverInset,
++        popoverRowRadius);
++  }
++
++  private applyChromeGeometry_(
++      windowStyle: string, panelGutter: number, cardRadius: number,
++      popoverRadius: number, popoverInset: number, popoverRowRadius: number) {
++    if (windowStyle) {
++      document.documentElement.dataset['auxStyle'] = windowStyle;
++    }
++    const root = document.documentElement.style;
++    if (panelGutter > 0) {
++      root.setProperty('--aux-panel-gutter', `${panelGutter}px`);
++    }
++    if (cardRadius > 0) {
++      root.setProperty('--aux-card-radius', `${cardRadius}px`);
++    }
++    if (popoverRadius > 0) {
++      root.setProperty('--aux-popover-radius', `${popoverRadius}px`);
++      root.setProperty('--aux-popover-inset', `${popoverInset}px`);
++      const rowRadius = popoverRowRadius > 0 ?
++          popoverRowRadius :
++          Math.max(4, popoverRadius - popoverInset);
++      root.setProperty('--aux-popover-row-radius', `${rowRadius}px`);
++    }
++  }
++
++  private updateArticleHeader_(wordCount: number) {
++    this.articleHost_ = this.contentBrowserProxy_.getDocumentHost();
++
++    if (wordCount > 0) {
++      const minutes = Math.max(1, Math.round(wordCount / 220));
++      this.articleReadingTime_ = loadTimeData.getStringF(
++          'readingTimeEstimate', minutes.toLocaleString());
++    } else {
++      this.articleReadingTime_ = '';
++    }
++
++    // Only render the model's distilled title on the Readability path, where
++    // `getDistilledTitleNode()` supplies exact node identity for suppression.
++    // On the non-Readability (Screen2x) path the distilled AXTree already
++    // contains the page heading, and `htmlTitle` is unset/document-title.
++    if (!isDistilledByReadability()) {
++      this.articleHeaderTitle_ = '';
++      return;
++    }
++    const modelTitle = this.contentBrowserProxy_.getHtmlTitle().trim();
++    const firstEl = this.$.container.firstElementChild;
++    const titleNode = this.contentController_.getDistilledTitleNode();
++    this.articleHeaderTitle_ =
++        (modelTitle && (!titleNode || firstEl !== titleNode)) ? modelTitle : '';
++  }
++
++  private updateReadingProgress_() {
++    const scroller = this.$.containerScroller;
++    const maxScroll = scroller.scrollHeight - scroller.clientHeight;
++    if (maxScroll <= 0 || scroller.scrollTop <= 0) {
++      this.resetReadingProgress_();
++      return;
++    }
++    const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxScroll));
++    this.style.setProperty('--reading-progress', `${ratio}`);
++    this.style.setProperty('--reading-progress-visible', '1');
++  }
++
++  private resetReadingProgress_() {
++    this.style.setProperty('--reading-progress', '0');
++    this.style.setProperty('--reading-progress-visible', '0');
++  }
++
+   // Whether content has been drawn, either shown or kept behind the loading
+   // screen until its translation is shown or fails. The drawn content must
+   // keep its layout in the latter case so it can be translated.

@@ -1,0 +1,78 @@
+diff --git a/ui/views/bubble/bubble_dialog_delegate_view.cc b/ui/views/bubble/bubble_dialog_delegate_view.cc
+index 7c694e327f16c51e01f03f67095f134f831c70f7..41231b8884b145d63b660a6409adc5177f2c3019 100644
+--- a/ui/views/bubble/bubble_dialog_delegate_view.cc
++++ b/ui/views/bubble/bubble_dialog_delegate_view.cc
+@@ -69,6 +69,10 @@
+ #include "ui/base/win/shell.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "ui/views/widget/widget_utils_mac.h"
++#endif
++
+ #if BUILDFLAG(IS_MAC)
+ #include "ui/views/widget/widget_utils_mac.h"
+ #else
+@@ -216,7 +220,22 @@ Widget* CreateBubbleWidget(BubbleDialogDelegate* bubble,
+   bubble_params.activatable = bubble->CanActivate()
+                                   ? Widget::InitParams::Activatable::kYes
+                                   : Widget::InitParams::Activatable::kNo;
++#if BUILDFLAG(IS_MAC)
++  // Aux: the one popup surface. The system's blurred material goes under the
++  // bubble, clipped to the bubble's own corners.
++  if (bubble->CanBeGlassPane()) {
++    bubble_params.glass_pane = true;
++    bubble_params.rounded_corners =
++        gfx::RoundedCornersF(bubble->GetCornerRadius());
++  }
++#endif
+   bubble->OnBeforeBubbleWidgetInit(&bubble_params, bubble_widget.get());
++#if BUILDFLAG(IS_MAC)
++  // The fill is see-through only where the material really is behind it.
++  bubble->set_glass_pane(bubble_params.glass_pane &&
++                         bubble_params.rounded_corners.has_value() &&
++                         PopupGlassAvailable());
++#endif
+   // TODO(crbug.com/580312768): CHECK-exclusion: Convert to a CHECK once we are
+   // confident it won't be triggered.
+   DCHECK(bubble_params.parent || !bubble->has_parent());
+@@ -354,7 +373,12 @@ class BubbleDialogDelegate::AnchorWidgetObserver : public WidgetObserver,
+   void OnWidgetThemeChanged(Widget* widget) override {
+     // TODO(dfried): Consider merging BubbleWidget with ThemeCopyingWidget
+     // instead of observing the theme here.
+-    owner_->GetWidget()->ThemeChanged();
++    // The anchor can notify while the delegate is being created or retired,
++    // before it has an attached bubble widget. Initialization supplies the
++    // current theme when the widget becomes available.
++    if (Widget* bubble_widget = owner_->GetWidget()) {
++      bubble_widget->ThemeChanged();
++    }
+   }
+ 
+ #if !BUILDFLAG(IS_MAC)
+@@ -648,6 +672,7 @@ std::unique_ptr<FrameView> BubbleDialogDelegate::CreateFrameView(
+   std::unique_ptr<BubbleBorder> border =
+       std::make_unique<BubbleBorder>(arrow(), GetShadow());
+   border->set_background_color(background_color());
++  border->set_glass_pane(glass_pane_);
+   if (shadow_config_.elevation.has_value()) {
+     border->set_md_shadow_elevation(shadow_config_.elevation.value());
+   }
+@@ -749,6 +774,17 @@ BubbleBorder::Shadow BubbleDialogDelegate::GetShadow() const {
+   return shadow_config_.shadow_type;
+ }
+ 
++bool BubbleDialogDelegate::CanBeGlassPane() const {
++#if BUILDFLAG(IS_MAC)
++  return !solid_surface_ && Widget::IsWindowCompositingSupported() &&
++         shadow_config_.shadow_type == BubbleBorder::NO_SHADOW &&
++         GetParams().round_corners && GetCornerRadius() > 0 &&
++         GetModalType() == ui::mojom::ModalType::kNone;
++#else
++  return false;
++#endif
++}
++
+ View* BubbleDialogDelegate::GetAnchorView() const {
+   if (!anchor_view_observer_) {
+     return nullptr;

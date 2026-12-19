@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/ui/views/user_education/impl/browser_user_education_interface_impl.cc b/chrome/browser/ui/views/user_education/impl/browser_user_education_interface_impl.cc
+index aeae6ed837538eee263504cb37a763f92da521a3..044190d559428fa412d6a048d8bd7eb1e3960b9b 100644
+--- a/chrome/browser/ui/views/user_education/impl/browser_user_education_interface_impl.cc
++++ b/chrome/browser/ui/views/user_education/impl/browser_user_education_interface_impl.cc
+@@ -14,6 +14,8 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/types/pass_key.h"
+ #include "chrome/browser/feature_engagement/tracker_factory.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/user_education/browser_user_education_service.h"
+ #include "chrome/browser/ui/views/user_education/impl/browser_feature_promo_controller.h"
+@@ -42,6 +44,40 @@ BrowserUserEducationInterfaceImpl::~BrowserUserEducationInterfaceImpl() {
+   ClearQueuedPromos();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool BrowserUserEducationInterfaceImpl::CanPrepareForAuxProfileSwitch() const {
++  return !aux_profile_switch_paused_ && state_ == State::kInitialized &&
++         queued_params_.empty() && !IsAnyFeaturePromoActive();
++}
++
++void BrowserUserEducationInterfaceImpl::PrepareForAuxProfileSwitch() {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  aux_profile_switch_paused_ = true;
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  // Use the real context invalidation protocol: outstanding forwarding
++  // preconditions drop their old profile references instead of following a
++  // mutable window into another profile's storage service.
++  TearDown();
++  user_education_context_.reset();
++}
++
++void BrowserUserEducationInterfaceImpl::RebindForAuxProfileSwitch(
++    BrowserView& browser_view) {
++  CHECK(aux_profile_switch_paused_);
++  CHECK_EQ(BrowserUserEducationInterface::From(browser_view.browser()), this);
++  CHECK(browser_view.GetProfile()->IsRegularProfile());
++  CHECK_EQ(state_, State::kTornDown);
++  CHECK(queued_params_.empty());
++  profile_ = browser_view.GetProfile();
++  state_ = State::kUninitialized;
++  aux_profile_switch_paused_ = false;
++  // Retain the same interface/userdata. Existing Init constructs a genuine
++  // target storage/context and its normal deferred completion; no startup
++  // promo request is synthesized by the migration.
++  Init(&browser_view);
++}
++#endif
++
+ void BrowserUserEducationInterfaceImpl::Init(BrowserView* browser_view) {
+   CHECK_EQ(State::kUninitialized, state_);
+   state_ = State::kInitializationPending;

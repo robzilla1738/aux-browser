@@ -1,0 +1,90 @@
+diff --git a/chrome/browser/download/download_history.cc b/chrome/browser/download/download_history.cc
+index 35b2148d9e745c483dd0f45a614e4cd00dc66742..3e402b23c757084be027eeee3f60af73c3a88686 100644
+--- a/chrome/browser/download/download_history.cc
++++ b/chrome/browser/download/download_history.cc
+@@ -46,6 +46,7 @@
+ #include "base/observer_list.h"
+ #include "base/strings/strcat.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/download/download_crx_util.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "components/download/public/common/download_features.h"
+@@ -75,6 +76,11 @@
+ #include "chrome/browser/download/download_item_web_app_data.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#include "content/public/browser/download_item_utils.h"
++#endif
++
+ using history::DownloadState;
+ 
+ namespace {
+@@ -133,16 +139,41 @@ class DownloadHistoryData : public base::SupportsUserData::Data {
+     info_.reset();
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Whether the item was started in a Ghost, decided when it is first seen.
++  bool is_ghost() const { return is_ghost_; }
++  void set_is_ghost(bool is_ghost) { is_ghost_ = is_ghost; }
++#endif
++
+  private:
+   static const char kKey[];
+ 
+   PersistenceState state_ = NOT_PERSISTED;
+   std::unique_ptr<history::DownloadRow> info_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool is_ghost_ = false;
++#endif
+ };
+ 
+ const char DownloadHistoryData::kKey[] =
+   "DownloadItem DownloadHistoryData";
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Whether `item` was started in a Ghost. The storage partition kept in its
++// embedder data says so for the item's whole life, after its tab is gone. A
++// Save Page As item keeps no partition, so its page's tab says so; that tab is
++// open when the item is created.
++bool IsGhostDownload(content::DownloadManager* manager,
++                     download::DownloadItem* item) {
++  return (manager &&
++          aux::ghost::IsGhostPartition(
++              manager->SerializedEmbedderDownloadDataToStoragePartitionConfig(
++                  item->GetSerializedEmbedderDownloadData()))) ||
++         aux::ghost::IsGhost(
++             content::DownloadItemUtils::GetOriginalWebContents(item));
++}
++#endif
++
+ history::DownloadRow GetDownloadRow(download::DownloadItem* item) {
+   std::string by_ext_id, by_ext_name;
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+@@ -731,6 +762,13 @@ void DownloadHistory::MaybeAddToHistory(download::DownloadItem* item) {
+ 
+   uint32_t download_id = item->GetId();
+   DownloadHistoryData* data = DownloadHistoryData::Get(item);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost's download lives for the session only: it is never written to its
++  // Space's download history.
++  if (data->is_ghost()) {
++    return;
++  }
++#endif
+   bool removing = removing_ids_.find(download_id) != removing_ids_.end();
+ 
+   // TODO(benjhayden): Remove IsTemporary().
+@@ -809,6 +847,9 @@ void DownloadHistory::OnDownloadCreated(content::DownloadManager* manager,
+   // All downloads should pass through OnDownloadCreated exactly once.
+   CHECK(!DownloadHistoryData::Get(item));
+   DownloadHistoryData* data = new DownloadHistoryData(item);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  data->set_is_ghost(IsGhostDownload(manager, item));
++#endif
+   if (item->GetId() == loading_id_)
+     OnDownloadRestoredFromHistory(item);
+   if (item->GetState() == download::DownloadItem::IN_PROGRESS &&

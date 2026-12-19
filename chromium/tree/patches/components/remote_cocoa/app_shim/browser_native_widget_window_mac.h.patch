@@ -1,0 +1,29 @@
+diff --git a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.h b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.h
+index 48fec9db470511cd1214d4df3acda8484bc660c7..3c33687832aeabfbf10da6cb67db7c38d9204bb4 100644
+--- a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.h
++++ b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.h
+@@ -9,9 +9,24 @@
+ 
+ REMOTE_COCOA_APP_SHIM_EXPORT
+ @interface BrowserNativeWidgetWindow : NativeWidgetMacNSWindow
++// Isolated Spaces keep independent Chromium windows. Accessibility clients
++// track one window per frame, with its actions handled by the visible Space.
++// Neither link may keep a closing browser alive.
++@property(nonatomic, weak) BrowserNativeWidgetWindow* auxFrameWindow;
++@property(nonatomic, weak) BrowserNativeWidgetWindow* auxPresentedWindow;
++
+ // When set to `YES`, the traffic lights will always be shown. When set to `NO`,
+ // the traffic lights follow the default AppKit behavior.
+ - (void)setAlwaysShowTrafficLights:(BOOL)alwaysShow;
++// The popup frame settings apply to the standard window buttons
++// and survive AppKit layout/reveal updates through the existing frame owner.
++- (void)setCloseButtonOnly:(BOOL)closeOnly;
++- (void)setTrafficLightsHidden:(BOOL)hidden;
++// Fades them, as the Aux sidebar that holds them slides in or out.
++- (void)setTrafficLightsHidden:(BOOL)hidden fadeDuration:(NSTimeInterval)duration;
++// Places them again, as after the titlebar height they center on changes.
++- (void)relayoutTrafficLights;
++
+ // A controller that keeps a small portion (0.5px) of the fullscreen AppKit
+ // NSWindow on screen.
+ // This controller is used as a workaround for an AppKit bug

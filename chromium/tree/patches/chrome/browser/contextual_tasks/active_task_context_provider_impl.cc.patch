@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc b/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc
+index abb85394d8f43269c3d7866923bc5b9e45f2576d..31dae07c0ad6c0d5ef6d96c2401a27bf4118ac2a 100644
+--- a/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc
++++ b/chrome/browser/contextual_tasks/active_task_context_provider_impl.cc
+@@ -263,6 +263,32 @@ ActiveTaskContextProviderImpl::ActiveTaskContextProviderImpl(
+   CHECK(contextual_tasks_service_);
+ }
+ 
++bool ActiveTaskContextProviderImpl::CanPauseForAuxProfileSwitch() const {
++  return local_tab_underlines_.empty() && backend_context_tabs_.empty() &&
++         !session_handle_ && !active_task_id_;
++}
++
++void ActiveTaskContextProviderImpl::PauseForAuxProfileSwitch() {
++  CHECK(CanPauseForAuxProfileSwitch());
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  ++callback_id_;
++  Observe(nullptr);
++  contextual_tasks_service_observation_.Reset();
++  if (auto* tabs = TabListInterface::From(browser_window_)) {
++    tabs->RemoveTabListInterfaceObserver(this);
++  }
++  contextual_tasks_panel_controller_ = nullptr;
++  contextual_tasks_service_ = nullptr;
++}
++
++void ActiveTaskContextProviderImpl::RebindForAuxProfileSwitch(
++    ContextualTasksService* service) {
++  CHECK(service);
++  CHECK(!contextual_tasks_service_);
++  contextual_tasks_service_ = service;
++  // The resumed coordinator injects itself and resumes observation normally.
++}
++
+ void ActiveTaskContextProviderImpl::SetContextualTasksPanelController(
+     ContextualTasksPanelController* contextual_tasks_panel_controller) {
+   contextual_tasks_panel_controller_ = contextual_tasks_panel_controller;

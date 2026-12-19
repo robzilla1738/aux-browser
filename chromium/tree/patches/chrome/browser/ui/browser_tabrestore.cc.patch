@@ -1,0 +1,60 @@
+diff --git a/chrome/browser/ui/browser_tabrestore.cc b/chrome/browser/ui/browser_tabrestore.cc
+index f2a9542aea8d31977a7918886c41d5d9a49617af..e258234f8ec7152f4eba5e6d1ddb22349a7fca4d 100644
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -3,13 +3,25 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_tabrestore.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/organization/organization_model.h"
++#include "chrome/browser/ui/tabs/aux_pinned_tab_entry_identity.h"
++#include "chrome/browser/ui/tabs/aux_reopened_tab.h"
++#endif
+ 
+ #include <map>
+ #include <memory>
+ #include <utility>
+ 
+ #include "base/containers/span.h"
+-#include "build/build_config.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/tabs/aux_bookmark_tab_representation.h"
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/aux/page_identity.h"
++#endif
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_tab_restore_data.h"
+ #include "chrome/browser/glic/glic_tab_restore_helper.h"
+@@ -88,6 +100,17 @@ std::unique_ptr<WebContents> CreateRestoredTab(
+       web_contents.get(), extra_data);
+   send_tab_to_self::SendTabToSelfActivationTracker::RestoreFromExtraData(
+       web_contents.get(), extra_data);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux::PageIdentity::RestoreFromExtraData(web_contents.get(), extra_data);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (auto id = extra_data.find(aux::kReopenedTabIdKey);
++      id != extra_data.end() && aux::organization::IsCanonicalId(id->second)) {
++    aux::RememberPinnedTabEntryId(*web_contents, id->second);
++    if (const auto order = aux::ReadReopenedTabOrder(extra_data))
++      aux::RememberReopenedEntryOrder(*web_contents, *order);
++  }
++#endif
++#endif
+ 
+   std::vector<std::unique_ptr<NavigationEntry>> entries =
+       ContentSerializedNavigationBuilder::ToNavigationEntries(
+@@ -101,6 +124,10 @@ std::unique_ptr<WebContents> CreateRestoredTab(
+   web_contents->GetController().Restore(selected_navigation,
+                                         RestoreType::kRestored, &entries);
+   DCHECK_EQ(0u, entries.size());
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::RestoreBookmarkTabRepresentationFromExtraData(web_contents.get(),
++                                                    extra_data);
++#endif
+ 
+   return web_contents;
+ }

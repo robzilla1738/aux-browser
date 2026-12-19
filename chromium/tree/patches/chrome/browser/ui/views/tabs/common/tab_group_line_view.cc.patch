@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_group_line_view.cc b/chrome/browser/ui/views/tabs/common/tab_group_line_view.cc
+index acf5639d0b38134c04653bcb4920b032982df3b8..67470bbf6b2dee8ae01252a1bb7bc4fbc69bab80 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_group_line_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_group_line_view.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_group_line_view.h"
+ 
+ #include <optional>
+@@ -34,7 +35,9 @@
+ #include "ui/views/widget/widget.h"
+ 
+ namespace {
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
+ constexpr int kGroupLineCornerRadius = 4;
++#endif
+ }  // namespace
+ 
+ TabGroupLineView::TabGroupLineView(TabGroupView& tab_group_view)
+@@ -79,6 +82,15 @@ void TabGroupLineView::OnPaint(gfx::Canvas* canvas) {
+ }
+ 
+ void TabGroupLineView::PaintVertical(gfx::Canvas* canvas, SkColor color) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A quiet rounded stroke in the group's color, not a solid bar beside rows
++  // that have none.
++  cc::PaintFlags quiet;
++  quiet.setAntiAlias(true);
++  quiet.setColor(SkColorSetA(color, 0x80));
++  const gfx::RectF line(GetLocalBounds());
++  canvas->DrawRoundRect(line, line.width() / 2, quiet);
++#else
+   cc::PaintFlags flags;
+   flags.setAntiAlias(true);
+   flags.setColor(color);
+@@ -96,6 +108,7 @@ void TabGroupLineView::PaintVertical(gfx::Canvas* canvas, SkColor color) {
+   SkPathBuilder path_builder;
+   path_builder.addRRect(rrect);
+   canvas->DrawPath(path_builder.detach(), flags);
++#endif
+ }
+ 
+ void TabGroupLineView::PaintHorizontal(gfx::Canvas* canvas, SkColor color) {

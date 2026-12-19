@@ -1,0 +1,321 @@
+diff --git a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
+index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..d2db18c03a2bed98013487e643cfe7385e7999d6 100644
+--- a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
++++ b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
+@@ -4,14 +4,21 @@
+ 
+ #include "chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h"
+ 
++#include <algorithm>
+ #include <memory>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/i18n/rtl.h"
+ #include "base/memory/raw_ptr.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/themes/theme_service.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#endif
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/ui_features.h"
+@@ -25,9 +32,18 @@
+ #include "ui/base/cursor/cursor.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "cc/paint/paint_flags.h"
++#include "third_party/skia/include/core/SkRRect.h"
+ #include "ui/base/pointer/touch_ui_controller.h"
++#include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
+ #include "ui/compositor/layer.h"
++#include "ui/gfx/aux_continuous_corners.h"
++#include "ui/gfx/geometry/rrect_f.h"
++#include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
++#include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/views/background.h"
+ #include "ui/views/bubble/bubble_border.h"
+ #include "ui/views/layout/layout_provider.h"
+ #include "ui/views/metadata/view_factory.h"
+@@ -163,8 +179,26 @@ class TopBackgroundView : public views::View {
+   explicit TopBackgroundView(const LocationBar* location_bar)
+       : location_bar_(location_bar) {}
+ 
++  // Mirror the live layer tree over the popup's material. Keep the real
++  // editor in the browser widget so a popup never resets focus or the IME.
++  void ShowEditor(views::View& field, int offset) {
++    if (!layer()) {
++      SetPaintToLayer();
++      layer()->SetFillsBoundsOpaquely(false);
++      layer()->SetMasksToBounds(true);
++    }
++    editor_bounds_ = gfx::Rect(gfx::Point(offset, 0), field.size());
++    if (mirrors_.empty()) {
++      SetBackground(nullptr);
++      AddMirror(*field.layer(), *layer(), true);
++    }
++    mirrors_.front()->SetBounds(editor_bounds_);
++    SetVisible(true);
++  }
++
+   void OnThemeChanged() override {
+     views::View::OnThemeChanged();
++    if (!mirrors_.empty()) return;
+     const SkColor background_color =
+         GetColorProvider()->GetColor(kColorOmniboxResultsBackground);
+ 
+@@ -187,14 +221,14 @@ class TopBackgroundView : public views::View {
+   // RootView directly calls OnMouseMoved as well, so override OnMouseMoved as
+   // well to catch 'em all.
+   void OnMouseMoved(const ui::MouseEvent& event) override {
+-    auto pair = GetParentWidgetAndEvent(this, &event);
++    auto pair = Forward(event);
+     if (pair.widget) {
+       pair.widget->OnMouseEvent(pair.event.get());
+     }
+   }
+ 
+   void OnMouseEvent(ui::MouseEvent* event) override {
+-    auto pair = GetParentWidgetAndEvent(this, event);
++    auto pair = Forward(*event);
+     if (pair.widget) {
+       pair.widget->OnMouseEvent(pair.event.get());
+     }
+@@ -206,7 +240,7 @@ class TopBackgroundView : public views::View {
+   }
+ 
+   ui::Cursor GetCursor(const ui::MouseEvent& event) override {
+-    const auto pair = GetParentWidgetAndEvent(this, &event);
++    const auto pair = Forward(event);
+     if (pair.widget) {
+       views::View* omnibox_view =
+           pair.widget->GetRootView()->GetEventHandlerForPoint(
+@@ -219,6 +253,27 @@ class TopBackgroundView : public views::View {
+ #endif  // !USE_AURA
+ 
+  private:
++  void AddMirror(ui::Layer& source, ui::Layer& parent, bool root) {
++    auto* mirror = mirrors_.emplace_back(source.Mirror({.sync_bounds = !root})).get();
++    parent.Add(mirror);
++    for (ui::Layer* child : source.children()) AddMirror(*child, *mirror, false);
++  }
++
++#if !defined(USE_AURA)
++  WidgetEventPair Forward(const ui::MouseEvent& event) {
++    if (editor_bounds_.IsEmpty()) return GetParentWidgetAndEvent(this, &event);
++    ui::MouseEvent adjusted(event);
++    const auto p = event.location();
++    // The wider end of the header belongs to the editor too, never to the
++    // web page behind it. Extend the text hit target to that edge.
++    adjusted.set_location(gfx::Point(
++        std::clamp(p.x(), editor_bounds_.x(), editor_bounds_.right() - 1),
++        std::clamp(p.y(), 0, editor_bounds_.height() - 1)));
++    return GetParentWidgetAndEvent(this, &adjusted);
++  }
++#endif
++  gfx::Rect editor_bounds_;
++  std::vector<std::unique_ptr<ui::Layer>> mirrors_;
+   raw_ptr<const LocationBar> location_bar_;
+ };
+ 
+@@ -228,6 +283,40 @@ END_METADATA
+ BEGIN_VIEW_BUILDER(/* no export*/, TopBackgroundView, views::View)
+ END_VIEW_BUILDER
+ 
++// How much of the list pane is its shade over the glass: 92%, as the command
++// bar's sheet, so the pinned tiles and pages under the address field's
++// suggestions remain indistinct behind the list.
++// Keep enough contrast for the results above them.
++constexpr SkAlpha kListPaneVeilAlpha = 0xeb;
++
++// A list-only pane's surface: the shade the menu background colour carries
++// (the Space's, see-through over the system's material, solid when popups are
++// solid), laid nearly solid as the command bar's sheet, and the popups' hairline.
++class ListPaneBackground final : public views::Background {
++ public:
++  explicit ListPaneBackground(int radius) : radius_(radius) {}
++
++  void Paint(gfx::Canvas* canvas, views::View* view) const override {
++    const ui::ColorProvider* colors = view->GetColorProvider();
++    if (!colors) {
++      return;
++    }
++    const SkScalar radius = SkIntToScalar(radius_);
++    const SkRRect pane = SkRRect::MakeRectXY(
++        gfx::RectToSkRect(view->GetLocalBounds()), radius, radius);
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    const SkColor shade = colors->GetColor(ui::kColorMenuBackground);
++    flags.setColor(SkColorSetA(
++        shade, std::max<SkAlpha>(SkColorGetA(shade), kListPaneVeilAlpha)));
++    canvas->sk_canvas()->drawPath(gfx::ContinuousRoundRectPath(gfx::RRectF(pane)), flags);
++    views::BubbleBorder::PaintRaisedEdge(canvas, pane, colors);
++  }
++
++ private:
++  const int radius_;
++};
++
+ }  // namespace
+ 
+ DEFINE_VIEW_BUILDER(/* no export */, TopBackgroundView)
+@@ -237,8 +326,7 @@ RoundedOmniboxResultsFrame::RoundedOmniboxResultsFrame(
+     LocationBar* location_bar,
+     bool forward_mouse_events)
+     : contents_(contents), forward_mouse_events_(forward_mouse_events) {
+-  const int corner_radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
+-      ChromeShapeContextTokens::kOmniboxExpandedRadius);
++  const int corner_radius = GetCornerRadius();
+   auto* webui_content = GetOmniboxPopupWebUIBaseContent();
+   // When the page paints the popup's shadow, this frame must not paint a
+   // background, rounded corners or a shadow: the renderer draws all of them,
+@@ -331,7 +419,26 @@ gfx::Insets RoundedOmniboxResultsFrame::GetLocationBarAlignmentInsets() {
+ // Popups that paint their own shadow reserve this margin as `body` padding.
+ // LINT.IfChange(ShadowInsets)
+ gfx::Insets RoundedOmniboxResultsFrame::GetShadowInsets() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux outlines the popup with a 1 DIP stroke (see `SetElevation()`), which
++  // the border reserves outside the contents.
++  return views::BubbleBorder::GetBorderAndShadowInsets(
++      kDefaultElevation, /*draw_border_stroke=*/true);
++#else
+   return views::BubbleBorder::GetBorderAndShadowInsets(kDefaultElevation);
++#endif
++}
++
++// static
++int RoundedOmniboxResultsFrame::GetCornerRadius() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux's popup is a compact rounded panel around the address field, with the
++  // corner every popup has (12 DIP; Capsule rounds it further).
++  return aux::frame_metrics::PopoverRadius();
++#else
++  return views::LayoutProvider::Get()->GetCornerRadiusMetric(
++      ChromeShapeContextTokens::kOmniboxExpandedRadius);
++#endif
+ }
+ // LINT.ThenChange(//chrome/browser/resources/omnibox_popup/omnibox_popup_document_style.css:ShadowMargin)
+ 
+@@ -356,7 +463,78 @@ RoundedOmniboxResultsFrame::GetOmniboxPopupWebUIBaseContent() {
+              : nullptr;
+ }
+ 
++void RoundedOmniboxResultsFrame::SetListPane() {
++  list_pane_ = true;
++  top_background_->SetVisible(false);
++  // The window server shadows the pane, so the frame keeps no margin for one.
++  SetBorder(nullptr);
++  contents_host_->SetBackground(
++      std::make_unique<ListPaneBackground>(GetCornerRadius()));
++  InvalidateLayout();
++}
++
++void RoundedOmniboxResultsFrame::AttachEditor(views::View& field, gfx::Rect& pane) {
++  const auto bounds = field.GetBoundsInScreen();
++  if (!field.layer() || bounds.IsEmpty()) return;
++  const int header = bounds.height() + 4;
++  pane.set_y(bounds.y() - 2);
++  pane.set_height(pane.height() + header);
++  static_cast<TopBackgroundView*>(top_background_.get())
++      ->ShowEditor(field, bounds.x() - pane.x());
++  if (editor_height_ != header) {
++    editor_height_ = header;
++    InvalidateLayout();
++  }
++}
++
++// static
++void RoundedOmniboxResultsFrame::OnBeforeListPaneWidgetInit(
++    views::Widget::InitParams* params) {
++  params->shadow_type = views::Widget::InitParams::ShadowType::kDefault;
++  params->rounded_corners = gfx::RoundedCornersF(GetCornerRadius());
++  params->glass_pane = true;
++}
++
++// static
++gfx::Rect RoundedOmniboxResultsFrame::ListPaneBounds(
++    const gfx::Rect& field,
++    const gfx::Rect& window,
++    const gfx::Rect& work_area) {
++  // What can be seen of the window on the field's display.
++  gfx::Rect area = window;
++  area.Intersect(work_area);
++  if (area.IsEmpty()) {
++    area = window;
++  }
++  // The pane lines up with the part of the field that is on screen.
++  gfx::Rect visible_field = field;
++  visible_field.Intersect(area);
++  if (visible_field.IsEmpty()) {
++    visible_field = field;
++  }
++  const int room =
++      std::max(visible_field.width(), area.width() - 2 * kListPaneMargin);
++  const int width = std::clamp(kListPaneMinWidth, visible_field.width(), room);
++  // From the field's leading edge when it fits; a field near the far edge
++  // grows back toward the middle instead.
++  int x;
++  if (base::i18n::IsRTL()) {
++    x = visible_field.right() - width;
++    if (x < area.x() + kListPaneMargin) {
++      x = std::min(area.right() - kListPaneMargin - width, visible_field.x());
++    }
++  } else {
++    x = visible_field.x();
++    if (x + width > area.right() - kListPaneMargin) {
++      x = std::max(area.x() + kListPaneMargin, visible_field.right() - width);
++    }
++  }
++  return gfx::Rect(x, field.bottom() + kListPaneGap, width, 0);
++}
++
+ void RoundedOmniboxResultsFrame::SetCutoutVisibility(bool visible) {
++  // A list-only pane sits under the field and never has a cutout.
++  visible = visible && !list_pane_;
+   if (visible == top_background_->GetVisible()) {
+     return;
+   }
+@@ -367,13 +545,16 @@ void RoundedOmniboxResultsFrame::SetCutoutVisibility(bool visible) {
+ }
+ 
+ void RoundedOmniboxResultsFrame::SetElevation(int elevation) {
+-  const int corner_radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
+-      ChromeShapeContextTokens::kOmniboxExpandedRadius);
++  const int corner_radius = GetCornerRadius();
+   auto border = std::make_unique<views::BubbleBorder>(
+       views::BubbleBorder::Arrow::NONE,
+       elevation == 0 ? views::BubbleBorder::Shadow::NO_SHADOW
+                      : views::BubbleBorder::Shadow::STANDARD_SHADOW);
+   border->set_rounded_corners(gfx::RoundedCornersF(corner_radius));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A subtle 1 DIP outline (ui::kColorBubbleBorder) around the soft shadow.
++  border->set_draw_border_stroke(true);
++#endif
+   if (elevation > 0) {
+     border->set_md_shadow_elevation(elevation);
+   }
+@@ -391,7 +572,9 @@ void RoundedOmniboxResultsFrame::Layout(PassKey) {
+   gfx::Rect bounds = GetContentsBounds();
+   contents_host_->SetBoundsRect(bounds);
+ 
+-  if (top_background_->GetVisible()) {
++  if (editor_height_) {
++    top_background_->SetBounds(0, 2, bounds.width(), editor_height_ - 4);
++  } else if (top_background_->GetVisible()) {
+     gfx::Rect top_bounds(contents_host_->GetContentsBounds());
+     top_bounds.set_height(GetNonResultSectionHeight(true));
+     top_bounds.Inset(GetLocationBarAlignmentInsets());
+@@ -507,6 +690,7 @@ void RoundedOmniboxResultsFrame::OnMouseEvent(ui::MouseEvent* event) {
+ 
+ // Insets used to position |contents_| within |contents_host_|.
+ gfx::Insets RoundedOmniboxResultsFrame::GetContentInsets() const {
++  if (editor_height_) return gfx::Insets::TLBR(editor_height_, 0, 0, 0);
+   return gfx::Insets::TLBR(
+       GetNonResultSectionHeight(top_background_->GetVisible()), 0, 0, 0);
+ }

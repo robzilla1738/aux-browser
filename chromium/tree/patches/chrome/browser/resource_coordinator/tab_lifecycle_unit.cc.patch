@@ -1,0 +1,56 @@
+diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+index 34162965240381385a1dd90225c9765e28fdadc9..a413fc939f6daa40eafad4e39f189ae188f450ff 100644
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+@@ -17,6 +17,7 @@
+ #include "base/notreached.h"
+ #include "base/process/process_metrics.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+@@ -43,6 +44,12 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_features.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#include "content/public/browser/security_principal.h"
++#include "content/public/browser/site_instance.h"
++#include "content/public/browser/storage_partition_config.h"
++#endif
+ #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+ #include "url/gurl.h"
+ 
+@@ -272,6 +279,18 @@ void TabLifecycleUnitSource::TabLifecycleUnit::FinishDiscard(
+     uint64_t tab_memory_footprint_estimate) {
+   content::WebContents* const old_contents = web_contents();
+   content::WebContents::CreateParams create_params(tab_strip_model_->profile());
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A discarded Ghost keeps its own clean-room partition (and holds its jar
++  // before `old_contents` drops) so reloading never lands on the Space's jar.
++  if (aux::ghost::IsGhost(old_contents)) {
++    create_params.site_instance =
++        content::SiteInstance::CreateForFixedStoragePartition(
++            tab_strip_model_->profile(), old_contents->GetLastCommittedURL(),
++            old_contents->GetSiteInstance()
++                ->GetSecurityPrincipal()
++                .GetStoragePartitionConfig());
++  }
++#endif
+   // TODO(fdoray): Consider setting |initially_hidden| to true when the tab is
+   // OCCLUDED. Will require checking that the tab reload correctly when it
+   // becomes VISIBLE.
+@@ -405,8 +424,9 @@ bool TabLifecycleUnitSource::TabLifecycleUnit::Discard(
+   }
+ 
+   discard_reason_ = reason;
+-
+-  if (base::FeatureList::IsEnabled(features::kWebContentsDiscard)) {
++  bool preserve_contents =
++      base::FeatureList::IsEnabled(features::kWebContentsDiscard);
++  if (preserve_contents) {
+     FinishDiscardAndPreserveWebContents(reason, tab_memory_footprint_estimate,
+                                         discard_start_time);
+   } else {

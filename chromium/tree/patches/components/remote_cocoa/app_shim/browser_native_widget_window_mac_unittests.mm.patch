@@ -1,0 +1,516 @@
+diff --git a/components/remote_cocoa/app_shim/browser_native_widget_window_mac_unittests.mm b/components/remote_cocoa/app_shim/browser_native_widget_window_mac_unittests.mm
+index d62d36545daed4f35503413dd521543ef628421c..f0adb80999212f9482edfc8e8a2d94de92dcb3a7 100644
+--- a/components/remote_cocoa/app_shim/browser_native_widget_window_mac_unittests.mm
++++ b/components/remote_cocoa/app_shim/browser_native_widget_window_mac_unittests.mm
+@@ -7,7 +7,9 @@
+ #include <AppKit/AppKit.h>
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -101,6 +103,67 @@ TEST(BrowserNativeWidgetWindowTest, AlwaysShowTrafficLights) {
+   EXPECT_EQ(theme_frame.zoomButton.alphaValue, 0.0);
+ }
+ 
++@interface AuxCloseTrackerDelegate : NSObject <NSWindowDelegate>
++@property(nonatomic) BOOL shouldCloseCalled;
++@end
++
++@implementation AuxCloseTrackerDelegate
++@synthesize shouldCloseCalled = _shouldCloseCalled;
++- (BOOL)windowShouldClose:(NSWindow*)sender {
++  self.shouldCloseCalled = YES;
++  return NO;
++}
++@end
++
++// Hiding the traffic lights visually (e.g. collapsed sidebar or Peek) must not
++// disable File > Close Window (⇧⌘W), Minimize, or Zoom.
++TEST(BrowserNativeWidgetWindowTest, HiddenTrafficLightsKeepCloseWindowEnabled) {
++  BrowserNativeWidgetWindow* browser_window = [[BrowserNativeWidgetWindow alloc]
++      initWithContentRect:ui::kWindowSizeDeterminedLater
++                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
++                          NSWindowStyleMaskMiniaturizable |
++                          NSWindowStyleMaskResizable
++                  backing:NSBackingStoreBuffered
++                    defer:NO];
++  AuxCloseTrackerDelegate* delegate = [[AuxCloseTrackerDelegate alloc] init];
++  browser_window.delegate = delegate;
++
++  NSMenuItem* close_item = [[NSMenuItem alloc] initWithTitle:@"Close Window"
++                                                      action:@selector(performClose:)
++                                               keyEquivalent:@"W"];
++  NSMenuItem* mini_item =
++      [[NSMenuItem alloc] initWithTitle:@"Minimize"
++                                 action:@selector(performMiniaturize:)
++                          keyEquivalent:@"m"];
++  NSMenuItem* zoom_item = [[NSMenuItem alloc] initWithTitle:@"Zoom"
++                                                     action:@selector(performZoom:)
++                                              keyEquivalent:@""];
++
++  [browser_window setTrafficLightsHidden:YES];
++  EXPECT_TRUE([browser_window validateUserInterfaceItem:close_item]);
++  EXPECT_TRUE([browser_window validateUserInterfaceItem:mini_item]);
++  EXPECT_TRUE([browser_window validateUserInterfaceItem:zoom_item]);
++
++  [browser_window performClose:nil];
++  EXPECT_TRUE(delegate.shouldCloseCalled);
++
++  // Close-button-only windows keep Minimize and Zoom disabled even when
++  // traffic lights are hidden.
++  [browser_window setCloseButtonOnly:YES];
++  EXPECT_TRUE([browser_window validateUserInterfaceItem:close_item]);
++  EXPECT_FALSE([browser_window validateUserInterfaceItem:mini_item]);
++  EXPECT_FALSE([browser_window validateUserInterfaceItem:zoom_item]);
++  [browser_window setCloseButtonOnly:NO];
++
++  // A Peek-style window without miniaturizable/resizable masks keeps Close
++  // enabled while keeping Minimize and Zoom disabled.
++  browser_window.styleMask &=
++      ~(NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable);
++  EXPECT_TRUE([browser_window validateUserInterfaceItem:close_item]);
++  EXPECT_FALSE([browser_window validateUserInterfaceItem:mini_item]);
++  EXPECT_FALSE([browser_window validateUserInterfaceItem:zoom_item]);
++}
++
+ // Test that a window with enforceNeverMadeVisible cannot be ordered in.
+ // This prevents external frameworks (e.g., AuthenticationServicesCore)
+ // from making the invisible proxy window visible as a side effect of
+@@ -283,6 +346,19 @@ class DummyNativeWidgetNSWindowHost
+                          HandleAcceleratorCallback callback) override {
+     std::move(callback).Run(false);
+   }
++  void GetAuxMenuKeyEquivalent(
++      int32_t command,
++      remote_cocoa::mojom::AuxMenuKeyEquivalentPtr built_in,
++      GetAuxMenuKeyEquivalentCallback callback) override {
++    std::move(callback).Run(nullptr);
++  }
++  void ResolveAuxKeyboardShortcut(
++      const ui::Accelerator& accelerator,
++      int32_t built_in_command,
++      ResolveAuxKeyboardShortcutCallback callback) override {
++    std::move(callback).Run(
++        remote_cocoa::mojom::AuxKeyboardShortcutResolution::New());
++  }
+ 
+   gfx::Rect last_window_bounds_in_screen_dips_;
+ };
+@@ -916,3 +992,413 @@ TEST(NativeWidgetMacNSWindowTest, AsyncLiveResizeDisabled) {
+     [window close];
+   }
+ }
++
++// Aux (761 beta feedback): a whole Option-drag, step by step, through the real
++// async path. Each step proposes a size the way AppKit does for a
++// center-anchored resize, waits for the compositor frame of that size (as
++// SetCALayerParams would deliver it), and checks the NSWindow frame lands
++// where AppKit would put it: the requested size around the original center,
++// with no drift across steps and no stale frame echoed back. Before the
++// half-delta fix the origin moved by the whole delta, so the center walked by
++// half of every step and AppKit's next proposal (measured from that moved
++// window) ran away, which is the "window jumps all over" report.
++TEST(NativeWidgetMacNSWindowTest, AsyncLiveResizeOptionKeyDragKeepsCenter) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(features::kAsyncLiveResize);
++
++  display::ScopedNativeScreen screen;
++
++  struct Step {
++    NSWindowLiveResizeEdges edges;
++    NSSize size;
++  };
++  auto run_drag = [](uint64_t bridge_id, uint64_t view_id,
++                     const std::vector<Step>& steps) {
++    @autoreleasepool {
++      TestLiveResizeNSWindow* window = [[TestLiveResizeNSWindow alloc]
++          initWithContentRect:ui::kWindowSizeDeterminedLater
++                    styleMask:NSWindowStyleMaskBorderless
++                      backing:NSBackingStoreBuffered
++                        defer:NO];
++
++      DummyNativeWidgetNSWindowHost dummy_host;
++      DummyNativeWidgetNSWindowHostHelper dummy_helper;
++      auto bridge = std::make_unique<remote_cocoa::NativeWidgetNSWindowBridge>(
++          bridge_id, &dummy_host, &dummy_helper, nullptr);
++      bridge->SetWindow(window);
++
++      const NSRect initial_frame = NSMakeRect(100, 100, 400, 300);
++      [window setFrame:initial_frame display:NO];
++      bridge->CreateContentView(view_id, gfx::Rect(0, 0, 400, 300),
++                                std::nullopt);
++
++      id<NSWindowDelegate> delegate = [window delegate];
++      ASSERT_TRUE(delegate);
++      window.mockInLiveResize = YES;
++
++      for (const Step& step : steps) {
++        window.mockLiveResizeEdges = step.edges;
++        const NSRect before = [window frame];
++        // The synchronous resize is rejected and the frame is untouched until
++        // the compositor has a frame of the new size.
++        EXPECT_TRUE(NSEqualSizes([delegate windowWillResize:window
++                                                     toSize:step.size],
++                                 before.size));
++        EXPECT_TRUE(NSEqualRects([window frame], before));
++
++        gfx::CALayerParams params;
++        params.pixel_size = gfx::Size(static_cast<int>(step.size.width),
++                                      static_cast<int>(step.size.height));
++        params.scale_factor = 1.0f;
++        bridge->SetCALayerParams(std::move(params));
++
++        const NSRect after = [window frame];
++        EXPECT_TRUE(NSEqualSizes(after.size, step.size));
++        EXPECT_EQ(NSMidX(initial_frame), NSMidX(after));
++        EXPECT_EQ(NSMidY(initial_frame), NSMidY(after));
++        EXPECT_TRUE(NSEqualRects(
++            gfx::ScreenRectToNSRect(
++                dummy_host.last_window_bounds_in_screen_dips()),
++            after));
++      }
++
++      window.mockInLiveResize = NO;
++      [window close];
++    }
++  };
++
++  // Option-drag of the right edge out, then back in past the start.
++  run_drag(31, 131,
++           {{NSWindowLiveResizeEdgesHorizontal, NSMakeSize(420, 300)},
++            {NSWindowLiveResizeEdgesHorizontal, NSMakeSize(480, 300)},
++            {NSWindowLiveResizeEdgesHorizontal, NSMakeSize(560, 300)},
++            {NSWindowLiveResizeEdgesHorizontal, NSMakeSize(500, 300)},
++            {NSWindowLiveResizeEdgesHorizontal, NSMakeSize(360, 300)}});
++
++  // Option-drag of the top edge.
++  run_drag(32, 132,
++           {{NSWindowLiveResizeEdgesVertical, NSMakeSize(400, 340)},
++            {NSWindowLiveResizeEdgesVertical, NSMakeSize(400, 420)},
++            {NSWindowLiveResizeEdgesVertical, NSMakeSize(400, 260)}});
++
++  // Shift+Option-drag of a corner: AppKit keeps the 4:3 shape and both axes
++  // grow around the center.
++  run_drag(33, 133,
++           {{NSWindowLiveResizeEdgesAll, NSMakeSize(480, 360)},
++            {NSWindowLiveResizeEdgesAll, NSMakeSize(640, 480)},
++            {NSWindowLiveResizeEdgesAll, NSMakeSize(320, 240)},
++            {NSWindowLiveResizeEdgesAll, NSMakeSize(560, 420)}});
++}
++
++// Aux (761 beta feedback): a second Option step that arrives before the
++// compositor frame of the first is queued against the stale NSWindow frame.
++// Both frames must still land around the original center, in order.
++TEST(NativeWidgetMacNSWindowTest, AsyncLiveResizeOptionKeyQueuedStep) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(features::kAsyncLiveResize);
++
++  display::ScopedNativeScreen screen;
++  @autoreleasepool {
++    TestLiveResizeNSWindow* window = [[TestLiveResizeNSWindow alloc]
++        initWithContentRect:ui::kWindowSizeDeterminedLater
++                  styleMask:NSWindowStyleMaskBorderless
++                    backing:NSBackingStoreBuffered
++                      defer:NO];
++
++    DummyNativeWidgetNSWindowHost dummy_host;
++    DummyNativeWidgetNSWindowHostHelper dummy_helper;
++    auto bridge = std::make_unique<remote_cocoa::NativeWidgetNSWindowBridge>(
++        34, &dummy_host, &dummy_helper, nullptr);
++    bridge->SetWindow(window);
++
++    const NSRect initial_frame = NSMakeRect(100, 100, 400, 300);
++    [window setFrame:initial_frame display:NO];
++    bridge->CreateContentView(134, gfx::Rect(0, 0, 400, 300), std::nullopt);
++
++    id<NSWindowDelegate> delegate = [window delegate];
++    ASSERT_TRUE(delegate);
++    window.mockInLiveResize = YES;
++    window.mockLiveResizeEdges = NSWindowLiveResizeEdgesAll;
++
++    [delegate windowWillResize:window toSize:NSMakeSize(440, 340)];
++    [delegate windowWillResize:window toSize:NSMakeSize(500, 380)];
++    EXPECT_TRUE(NSEqualRects([window frame], initial_frame));
++
++    auto deliver = [&](int width, int height) {
++      gfx::CALayerParams params;
++      params.pixel_size = gfx::Size(width, height);
++      params.scale_factor = 1.0f;
++      bridge->SetCALayerParams(std::move(params));
++    };
++
++    deliver(440, 340);
++    EXPECT_TRUE(NSEqualRects([window frame], NSMakeRect(80, 80, 440, 340)));
++    // The queued request went to the host once the first frame landed.
++    EXPECT_TRUE(NSEqualRects(
++        gfx::ScreenRectToNSRect(dummy_host.last_window_bounds_in_screen_dips()),
++        NSMakeRect(50, 60, 500, 380)));
++
++    deliver(500, 380);
++    EXPECT_TRUE(NSEqualRects([window frame], NSMakeRect(50, 60, 500, 380)));
++
++    window.mockInLiveResize = NO;
++    [window close];
++  }
++}
++
++// Records the last frame the bridge set, exactly as passed (AppKit may align a
++// window's own frame).
++@interface FrameRecordingLiveResizeNSWindow : TestLiveResizeNSWindow
++@property(nonatomic, readonly) NSRect lastSetFrame;
++@end
++
++@implementation FrameRecordingLiveResizeNSWindow
++@synthesize lastSetFrame = _lastSetFrame;
++
++- (void)setFrame:(NSRect)frameRect
++         display:(BOOL)displayFlag
++         animate:(BOOL)animateFlag {
++  _lastSetFrame = frameRect;
++  [super setFrame:frameRect display:displayFlag animate:animateFlag];
++}
++@end
++
++namespace {
++
++// One window driven through the async live-resize path, step by step.
++class LiveResizeDriver {
++ public:
++  explicit LiveResizeDriver(uint64_t id) {
++    window_ = [[FrameRecordingLiveResizeNSWindow alloc]
++        initWithContentRect:ui::kWindowSizeDeterminedLater
++                  styleMask:NSWindowStyleMaskBorderless
++                    backing:NSBackingStoreBuffered
++                      defer:NO];
++    bridge_ = std::make_unique<remote_cocoa::NativeWidgetNSWindowBridge>(
++        id, &host_, &helper_, nullptr);
++    bridge_->SetWindow(window_);
++    [window_ setFrame:kInitialFrame display:NO];
++    bridge_->CreateContentView(id + 100, gfx::Rect(0, 0, 400, 300),
++                               std::nullopt);
++    window_.mockInLiveResize = YES;
++  }
++  ~LiveResizeDriver() {
++    window_.mockInLiveResize = NO;
++    [window_ close];
++  }
++
++  static constexpr NSRect kInitialFrame = {{100, 100}, {400, 300}};
++
++  // AppKit proposes `size` with `edges` active; the step is not delivered.
++  void Propose(NSWindowLiveResizeEdges edges, NSSize size) {
++    window_.mockLiveResizeEdges = edges;
++    [[window_ delegate] windowWillResize:window_ toSize:size];
++  }
++  // The compositor's frame for the size last sent to the host arrives.
++  void Deliver() {
++    gfx::CALayerParams params;
++    params.pixel_size = host_.last_window_bounds_in_screen_dips().size();
++    params.scale_factor = 1.0f;
++    bridge_->SetCALayerParams(std::move(params));
++  }
++  NSRect Step(NSWindowLiveResizeEdges edges, NSSize size) {
++    Propose(edges, size);
++    Deliver();
++    return window_.lastSetFrame;
++  }
++
++  FrameRecordingLiveResizeNSWindow* window() { return window_; }
++  remote_cocoa::NativeWidgetNSWindowBridge* bridge() { return bridge_.get(); }
++  // AppKit's drag notifications.
++  void EndDrag() {
++    [[window_ delegate]
++        windowDidEndLiveResize:
++            [NSNotification
++                notificationWithName:NSWindowDidEndLiveResizeNotification
++                              object:window_]];
++  }
++  void StartDrag() {
++    [[window_ delegate]
++        windowWillStartLiveResize:
++            [NSNotification
++                notificationWithName:NSWindowWillStartLiveResizeNotification
++                              object:window_]];
++  }
++  // A compositor frame of `size`, whatever the bridge is waiting for.
++  void DeliverSize(NSSize size) {
++    gfx::CALayerParams params;
++    params.pixel_size = gfx::Size(static_cast<int>(size.width),
++                                  static_cast<int>(size.height));
++    params.scale_factor = 1.0f;
++    bridge_->SetCALayerParams(std::move(params));
++  }
++
++ private:
++  FrameRecordingLiveResizeNSWindow* __strong window_;
++  DummyNativeWidgetNSWindowHost host_;
++  DummyNativeWidgetNSWindowHostHelper helper_;
++  std::unique_ptr<remote_cocoa::NativeWidgetNSWindowBridge> bridge_;
++};
++
++}  // namespace
++
++// Aux: twenty one-point Option steps on a corner, each an odd change. The
++// center is placed from the drag's anchor, not from the previous step, so it
++// never strays more than 0.5 pt (upstream's per-step rounding drifts 10 pt).
++TEST(NativeWidgetMacNSWindowTest, AsyncLiveResizeOptionKeyOddStepsNoDrift) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(features::kAsyncLiveResize);
++  display::ScopedNativeScreen screen;
++  @autoreleasepool {
++    LiveResizeDriver driver(41);
++    const NSRect start = LiveResizeDriver::kInitialFrame;
++    for (int i = 1; i <= 20; ++i) {
++      const NSSize size = NSMakeSize(400 + i, 300 + i);
++      const NSRect frame = driver.Step(NSWindowLiveResizeEdgesAll, size);
++      EXPECT_TRUE(NSEqualSizes(frame.size, size)) << i;
++      EXPECT_LE(std::abs(NSMidX(frame) - NSMidX(start)), 0.5) << i;
++      EXPECT_LE(std::abs(NSMidY(frame) - NSMidY(start)), 0.5) << i;
++    }
++  }
++}
++
++// Aux: a plain left-edge drag with fractional proposed sizes. The right edge
++// stays exactly where it was (upstream rounds the shift, so it creeps).
++TEST(NativeWidgetMacNSWindowTest, AsyncLiveResizeLeftEdgeFractionalSizes) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(features::kAsyncLiveResize);
++  display::ScopedNativeScreen screen;
++  @autoreleasepool {
++    LiveResizeDriver driver(42);
++    const CGFloat right = NSMaxX(LiveResizeDriver::kInitialFrame);
++    for (CGFloat width : {400.25, 401.5, 403.75, 399.4, 410.6, 405.3}) {
++      const NSRect frame = driver.Step(NSWindowLiveResizeEdgesLeft,
++                                       NSMakeSize(width, 300));
++      EXPECT_EQ(width, frame.size.width);
++      EXPECT_NEAR(right, NSMaxX(frame), 1e-9) << width;
++      EXPECT_EQ(LiveResizeDriver::kInitialFrame.origin.y, frame.origin.y);
++    }
++  }
++}
++
++// Aux: Option pressed, then released, mid-drag. Each change of edges
++// re-anchors to the window as it stands, as AppKit does, so the window never
++// jumps: the center holds while both edges move, and the left edge holds
++// while only the right one does. The first flip happens while a frame is
++// still pending, so it must anchor to the requested frame, not the stale one
++// the NSWindow still has.
++TEST(NativeWidgetMacNSWindowTest, AsyncLiveResizeOptionKeyToggledMidDrag) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(features::kAsyncLiveResize);
++  display::ScopedNativeScreen screen;
++  @autoreleasepool {
++    LiveResizeDriver driver(43);
++
++    // Plain drag of the right edge.
++    EXPECT_TRUE(NSEqualRects(
++        driver.Step(NSWindowLiveResizeEdgesRight, NSMakeSize(420, 300)),
++        NSMakeRect(100, 100, 420, 300)));
++    driver.Propose(NSWindowLiveResizeEdgesRight, NSMakeSize(440, 300));
++    EXPECT_TRUE(NSEqualRects([driver.window() frame],
++                             NSMakeRect(100, 100, 420, 300)));
++
++    // Option pressed before the 440 frame landed: center 320 holds.
++    driver.Propose(NSWindowLiveResizeEdgesHorizontal, NSMakeSize(480, 300));
++    driver.Deliver();  // 440 lands.
++    EXPECT_TRUE(NSEqualRects([driver.window() frame],
++                             NSMakeRect(100, 100, 440, 300)));
++    driver.Deliver();  // 480 lands.
++    EXPECT_TRUE(NSEqualRects([driver.window() frame],
++                             NSMakeRect(80, 100, 480, 300)));
++    EXPECT_TRUE(NSEqualRects(
++        driver.Step(NSWindowLiveResizeEdgesHorizontal, NSMakeSize(500, 300)),
++        NSMakeRect(70, 100, 500, 300)));
++
++    // Option released: the left edge, now at 70, holds.
++    EXPECT_TRUE(NSEqualRects(
++        driver.Step(NSWindowLiveResizeEdgesRight, NSMakeSize(520, 300)),
++        NSMakeRect(70, 100, 520, 300)));
++    EXPECT_TRUE(NSEqualRects(
++        driver.Step(NSWindowLiveResizeEdgesRight, NSMakeSize(470, 300)),
++        NSMakeRect(70, 100, 470, 300)));
++  }
++}
++
++// Aux: the window is given new bounds (e.g. window.resizeTo) mid-drag, with a
++// live-resize frame still pending. The pending frame is dropped, its late
++// compositor frame does nothing, and the next Option step is centred on the
++// new bounds instead of snapping back to the drag's old anchor.
++TEST(NativeWidgetMacNSWindowTest, AsyncLiveResizeSetBoundsMidDragReanchors) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(features::kAsyncLiveResize);
++  display::ScopedNativeScreen screen;
++  @autoreleasepool {
++    LiveResizeDriver driver(44);
++    driver.Step(NSWindowLiveResizeEdgesHorizontal, NSMakeSize(440, 300));
++    driver.Propose(NSWindowLiveResizeEdgesHorizontal, NSMakeSize(480, 300));
++
++    const NSRect bounds = NSMakeRect(200, 150, 500, 300);
++    const gfx::Rect screen_bounds = gfx::ScreenRectFromNSRect(bounds);
++    driver.bridge()->SetBounds(screen_bounds.origin(), screen_bounds.size(),
++                               gfx::Size(), std::nullopt);
++    EXPECT_TRUE(NSEqualRects([driver.window() frame], bounds));
++    driver.DeliverSize(NSMakeSize(480, 300));  // Late; must not apply.
++    EXPECT_TRUE(NSEqualRects([driver.window() frame], bounds));
++
++    EXPECT_TRUE(NSEqualRects(
++        driver.Step(NSWindowLiveResizeEdgesHorizontal, NSMakeSize(540, 300)),
++        NSMakeRect(180, 150, 540, 300)));
++  }
++}
++
++// Aux: an empty edge mask (a tiling divider) mid-drag while a live-resize
++// frame is pending. AppKit applies that size itself; the pending frame must
++// not land after it and undo it, and the next step anchors to AppKit's frame.
++TEST(NativeWidgetMacNSWindowTest, AsyncLiveResizeNoEdgesWithPendingFrame) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(features::kAsyncLiveResize);
++  display::ScopedNativeScreen screen;
++  @autoreleasepool {
++    LiveResizeDriver driver(45);
++    driver.Step(NSWindowLiveResizeEdgesRight, NSMakeSize(420, 300));
++    driver.Propose(NSWindowLiveResizeEdgesRight, NSMakeSize(440, 300));
++
++    driver.window().mockLiveResizeEdges = NSWindowLiveResizeEdgesNone;
++    EXPECT_TRUE(NSEqualSizes([[driver.window() delegate]
++                                 windowWillResize:driver.window()
++                                           toSize:NSMakeSize(460, 300)],
++                             NSMakeSize(460, 300)));
++    // What AppKit then does with the accepted size.
++    const NSRect tiled = NSMakeRect(90, 100, 460, 300);
++    [driver.window() setFrame:tiled display:YES];
++
++    driver.DeliverSize(NSMakeSize(440, 300));  // Late; must not apply.
++    EXPECT_TRUE(NSEqualRects([driver.window() frame], tiled));
++
++    EXPECT_TRUE(NSEqualRects(
++        driver.Step(NSWindowLiveResizeEdgesRight, NSMakeSize(480, 300)),
++        NSMakeRect(90, 100, 480, 300)));
++  }
++}
++
++// Aux: a new drag starts before the last frame of the previous one has
++// landed. It anchors to that pending frame, where the window is about to be,
++// not to the NSWindow's frame a step behind it.
++TEST(NativeWidgetMacNSWindowTest, AsyncLiveResizeNewDragWithPendingFrame) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitAndEnableFeature(features::kAsyncLiveResize);
++  display::ScopedNativeScreen screen;
++  @autoreleasepool {
++    LiveResizeDriver driver(46);
++    driver.Step(NSWindowLiveResizeEdgesRight, NSMakeSize(420, 300));
++    driver.Propose(NSWindowLiveResizeEdgesRight, NSMakeSize(440, 300));
++    driver.EndDrag();
++
++    driver.StartDrag();
++    driver.Propose(NSWindowLiveResizeEdgesHorizontal, NSMakeSize(480, 300));
++    driver.Deliver();  // 440 lands.
++    driver.Deliver();  // 480 lands.
++    EXPECT_TRUE(NSEqualRects([driver.window() frame],
++                             NSMakeRect(80, 100, 480, 300)));
++  }
++}

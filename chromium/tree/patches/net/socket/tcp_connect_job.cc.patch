@@ -1,0 +1,24 @@
+diff --git a/net/socket/tcp_connect_job.cc b/net/socket/tcp_connect_job.cc
+index dea8542c66a067e44610456f276c8fa053ffc613..20912a69ce6fcea92fcba85dec0a3c28543efe62 100644
+--- a/net/socket/tcp_connect_job.cc
++++ b/net/socket/tcp_connect_job.cc
+@@ -898,10 +898,18 @@ int TcpConnectJob::SetDone(int result, Connector* connector) {
+     DCHECK(EndpointsCryptoReady());
+     DCHECK(connector);
+ 
+-    SetSocket(connector->PassSocket(), GetDnsAliasResults());
++    auto socket = connector->PassSocket();
+     final_service_endpoint_ = connector->PassFinalServiceEndpoint();
+     DCHECK(final_service_endpoint_);
+     DCHECK(IsEndpointResultUsable(*final_service_endpoint_));
++    IPEndPoint peer;
++    if (socket->GetPeerAddress(&peer) == OK) {
++      socket->SetDnsCanonicalNameReceipt(CaptureDnsCanonicalNameReceipt(
++          ToLegacyDestinationEndpoint(params_->destination()).host(),
++          peer.address(),
++          final_service_endpoint_->metadata.dns_canonical_names));
++    }
++    SetSocket(std::move(socket), GetDnsAliasResults());
+ 
+     auto calculate_is_connected_via_stale_dns = [&]() -> bool {
+       // If `disable_stale_dns_` is true, we explicitly requested a fresh

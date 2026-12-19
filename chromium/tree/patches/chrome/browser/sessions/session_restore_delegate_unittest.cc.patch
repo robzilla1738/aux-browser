@@ -1,0 +1,58 @@
+diff --git a/chrome/browser/sessions/session_restore_delegate_unittest.cc b/chrome/browser/sessions/session_restore_delegate_unittest.cc
+index eb879990c34d39272e557afbed611c8cd77b3930..e9b6c3f72d0f871dfee1186bd7308d6ff4fd06ad 100644
+--- a/chrome/browser/sessions/session_restore_delegate_unittest.cc
++++ b/chrome/browser/sessions/session_restore_delegate_unittest.cc
+@@ -17,6 +17,7 @@
+ #include "content/public/test/web_contents_tester.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "url/gurl.h"
+ 
+ namespace {
+ 
+@@ -82,4 +83,45 @@ TEST_F(RestoreTabsTest, RestoreTabsRestoresFavicons) {
+       base::TimeTicks::Now());
+ }
+ 
++TEST_F(RestoreTabsTest, RestoreTabsSkipsAlreadyCommittedTabs) {
++  performance_manager::policies::InstallBackgroundTabLoadingPolicyForTesting(
++      base::BindRepeating(&SessionRestore::OnTabLoaderFinishedLoadingTabs));
++
++  auto create_with_url = [&](const GURL& url) {
++    std::unique_ptr<WebContents> test_contents =
++        WebContentsTester::CreateTestWebContents(browser_context(), nullptr);
++    std::vector<std::unique_ptr<NavigationEntry>> entries;
++    auto entry = NavigationEntry::Create();
++    entry->SetURL(url);
++    entries.push_back(std::move(entry));
++    test_contents->GetController().Restore(0, content::RestoreType::kRestored,
++                                           &entries);
++    performance_manager::testing::SetPageNodeType(
++        performance_manager::testing::GetPageNodeForWebContents(
++            test_contents.get()),
++        performance_manager::PageType::kTab);
++    return test_contents;
++  };
++
++  SetContents(create_with_url(GURL("https://example.com/active")));
++  WebContentsTester::For(web_contents())
++      ->NavigateAndCommit(GURL("https://example.com/active"));
++
++  NiceMock<MockFaviconService> pinned_favicon_service;
++  std::unique_ptr<WebContents> pinned_contents =
++      create_with_url(GURL("https://example.com/pinned"));
++  ContentFaviconDriver::CreateForWebContents(pinned_contents.get(),
++                                             &pinned_favicon_service);
++
++  EXPECT_CALL(pinned_favicon_service, GetFaviconForPageURL);
++  SessionRestoreDelegate::RestoreTabs(
++      {SessionRestoreDelegate::RestoredTab(
++           web_contents(), /*is_active=*/true, /*is_app=*/false,
++           /*is_pinned=*/false, /*group=*/std::nullopt, /*split=*/std::nullopt),
++       SessionRestoreDelegate::RestoredTab(
++           pinned_contents.get(), /*is_active=*/false, /*is_app=*/false,
++           /*is_pinned=*/true, /*group=*/std::nullopt, /*split=*/std::nullopt)},
++      base::TimeTicks::Now());
++}
++
+ }  // namespace

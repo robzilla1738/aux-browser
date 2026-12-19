@@ -1,0 +1,83 @@
+diff --git a/chrome/browser/web_applications/jobs/manifest_update_job.cc b/chrome/browser/web_applications/jobs/manifest_update_job.cc
+index b171c3e7c41a5a8ba74fa6df26de2c334f6b12bc..16af222f8151fccf8dfa59393b22b8ea709965a2 100644
+--- a/chrome/browser/web_applications/jobs/manifest_update_job.cc
++++ b/chrome/browser/web_applications/jobs/manifest_update_job.cc
+@@ -149,6 +149,26 @@ GetIconSizesPerPurposeForBitmaps(const IconBitmaps& icon_bitmaps) {
+   return purpose_size_maps;
+ }
+ 
++// Aux: what the person chose for the app when they installed it, its name or
++// its icons, stays theirs. `info` takes the app's own instead of the site's,
++// so the update neither replaces the choice silently nor offers the site's
++// back as an identity update. The site still can't change what the person
++// sees; only the person can, by installing the app again.
++void KeepUserChosenIdentity(const WebApp& app, WebAppInstallInfo& info) {
++  if (app.user_chosen_name()) {
++    info.title = base::UTF8ToUTF16(app.untranslated_name());
++    for (auto& [locale, translation] : info.translations) {
++      translation.name.reset();
++      translation.short_name.reset();
++    }
++  }
++  if (app.user_chosen_icon()) {
++    info.manifest_icons = app.manifest_icons();
++    info.trusted_icons = app.trusted_icons();
++    info.is_generated_icon = app.is_generated_icon();
++  }
++}
++
+ }  // namespace
+ 
+ // static
+@@ -275,6 +295,7 @@ void ManifestUpdateJob::OnWebAppInfoCreated(
+ 
+   const WebApp* app = lock_resources_->registrar().GetAppById(app_id_);
+   CHECK(app);
++  KeepUserChosenIdentity(*app, *new_install_info_);
+ 
+   web_app_comparison_ =
+       WebAppComparison::CompareWebApps(*app, *new_install_info_);
+@@ -285,11 +306,15 @@ void ManifestUpdateJob::OnWebAppInfoCreated(
+   bool is_trusted_install = lock_resources_->registrar().AppMatches(
+                                 app_id_, WebAppFilter::IsTrusted()) ||
+                             options_.use_manifest_icons_as_trusted;
++  // Aux: icons that stand in for the site's (a generated letter, or a fallback
++  // because the manifest's icons failed to download at install) are replaced
++  // by the site's current icons, however the app was installed and even when
++  // the manifest's icon URLs are the same as at install, as long as the name
++  // the person agreed to stays. A changed name still goes to the person as a
++  // pending update.
+   bool can_fix_generated_icons =
+-      app->is_generated_icon() &&
+-      app->latest_install_source() == webapps::WebappInstallSource::SYNC &&
+-      generated_icon_fix_util::IsWithinFixTimeWindow(*app) &&
+-      web_app_comparison_.ExistingAppWithoutPendingEqualsNewUpdate();
++      generated_icon_fix_util::NeedsSiteIcons(*app) &&
++      web_app_comparison_.name_equality();
+   bool is_migration_suggestion = lock_resources_->registrar().AppMatches(
+       app_id_, WebAppFilter::IsAppSuggestedForMigration());
+   silently_update_app_identity_ =
+@@ -402,6 +427,11 @@ void ManifestUpdateJob::ContinueToFetchIcons() {
+     icon_fetch_options.shortcut_menu_item_icons =
+         !web_app_comparison_.shortcut_menu_item_infos_equality();
+   }
++  // Icons the person chose stay as they are on disk (KeepUserChosenIdentity):
++  // the site's are neither needed nor allowed to fail the update.
++  if (lock_resources_->registrar().GetAppById(app_id_)->user_chosen_icon()) {
++    icon_fetch_options.product_icons = false;
++  }
+ 
+   manifest_to_install_info_job_->FetchIcons(
+       *new_install_info_, *web_contents_,
+@@ -434,6 +464,11 @@ void ManifestUpdateJob::OnIconsFetched() {
+ void ManifestUpdateJob::FinalizeUpdateIfSilentChangesExist() {
+   // Copy over any icons that did not have manifest changes.
+   const WebApp* web_app = lock_resources_->registrar().GetAppById(app_id_);
++  if (web_app->user_chosen_icon()) {
++    new_install_info_->icon_bitmaps = existing_manifest_icon_bitmaps_;
++    new_install_info_->trusted_icon_bitmaps = existing_trusted_icon_bitmaps_;
++    new_install_info_->is_generated_icon = web_app->is_generated_icon();
++  }
+   if (web_app_comparison_.shortcut_menu_item_infos_equality()) {
+     new_install_info_->shortcuts_menu_item_infos =
+         web_app->shortcuts_menu_item_infos();

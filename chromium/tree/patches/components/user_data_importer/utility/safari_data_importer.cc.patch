@@ -1,0 +1,182 @@
+diff --git a/components/user_data_importer/utility/safari_data_importer.cc b/components/user_data_importer/utility/safari_data_importer.cc
+index 1d375fbe3e083f05acee975c0a0c75bada480d79..9883bcbae6324026f6f2e4520af2692bb70041e9 100644
+--- a/components/user_data_importer/utility/safari_data_importer.cc
++++ b/components/user_data_importer/utility/safari_data_importer.cc
+@@ -282,13 +282,16 @@ SafariDataImporter::SafariDataImporter(
+     syncer::SyncService* sync_service,
+     PrefService* pref_service,
+     std::unique_ptr<BookmarkParser> bookmark_parser,
+-    std::string app_locale)
++    std::string app_locale,
++    bool include_passwords,
++    bool include_payment_cards)
+     : blocking_queue_(base::ThreadPool::CreateSequencedTaskRunner(
+           {base::MayBlock(), base::TaskPriority::USER_VISIBLE})),
+       blocking_worker_(blocking_queue_, std::move(bookmark_parser)),
+-      password_importer_(std::make_unique<password_manager::PasswordImporter>(
+-          CHECK_DEREF(presenter),
+-          /*user_confirmation_required=*/true)),
++      password_importer_(include_passwords
++          ? std::make_unique<password_manager::PasswordImporter>(
++                CHECK_DEREF(presenter), /*user_confirmation_required=*/true)
++          : nullptr),
+       client_(CHECK_DEREF(client)),
+       payments_data_manager_(CHECK_DEREF(payments_data_manager)),
+       history_service_(CHECK_DEREF(history_service)),
+@@ -297,12 +300,17 @@ SafariDataImporter::SafariDataImporter(
+       sync_service_(sync_service),
+       pref_service_(pref_service),
+       metrics_recorder_(ImporterMetricsRecorder::Source::kSafari),
+-      app_locale_(std::move(app_locale)) {}
++      app_locale_(std::move(app_locale)),
++      include_payment_cards_(include_payment_cards) {}
+ 
+ SafariDataImporter::~SafariDataImporter() = default;
+ 
+-void SafariDataImporter::PrepareImport(const base::FilePath& path) {
++void SafariDataImporter::PrepareImport(const base::FilePath& path,
++                                       bool import_bookmarks,
++                                       bool import_history) {
+   metrics_recorder_.OnFlowStarted();
++  import_bookmarks_ = import_bookmarks;
++  import_history_ = import_history;
+ 
+   std::string zip_filename = path.AsUTF8Unsafe();
+   if (zip_filename.empty()) {
+@@ -331,8 +339,10 @@ void SafariDataImporter::CompleteImport(
+       kNumTasks, base::BindOnce(&SafariDataImporter::OnImportComplete,
+                                 weak_factory_.GetWeakPtr()));
+ 
+-  if (!IsImportBlockedByDisablingPolicy(pref_service_,
+-                                        prefs::kSavingBrowserHistoryDisabled)) {
++  if (!import_history_) {
++    barrier_closure.Run();
++  } else if (!IsImportBlockedByDisablingPolicy(
++                 pref_service_, prefs::kSavingBrowserHistoryDisabled)) {
+     history_urls_imported_ = 0;
+     RustHistoryCallback::ParseHistoryCallback parse_history_callback =
+         base::BindPostTask(
+@@ -377,25 +387,34 @@ void SafariDataImporter::CompleteImport(
+                        weak_factory_.GetWeakPtr())
+             .Then(barrier_closure));
+   } else {
+-    client_->OnPasswordsImported(password_manager::ImportResults());
++    if (password_importer_)
++      client_->OnPasswordsImported(password_manager::ImportResults());
+     // In the case where no passwords need to be imported, just run
+     // `barrier_closure` directly. This is safe because CompleteImport runs on
+     // the main sequence.
+     barrier_closure.Run();
+   }
+ 
+-  metrics_recorder_.bookmark_metrics().OnImportStarted();
+-  metrics_recorder_.reading_list_metrics().OnImportStarted();
+-  GetRunner()->PostTask(
+-      FROM_HERE, base::BindOnce(&SafariDataImporter::ContinueImportBookmarks,
+-                                weak_factory_.GetWeakPtr())
+-                     .Then(barrier_closure));
++  if (import_bookmarks_) {
++    metrics_recorder_.bookmark_metrics().OnImportStarted();
++    metrics_recorder_.reading_list_metrics().OnImportStarted();
++    GetRunner()->PostTask(
++        FROM_HERE, base::BindOnce(&SafariDataImporter::ContinueImportBookmarks,
++                                  weak_factory_.GetWeakPtr())
++                       .Then(barrier_closure));
++  } else {
++    barrier_closure.Run();
++  }
+ 
+-  metrics_recorder_.payment_card_metrics().OnImportStarted();
+-  GetRunner()->PostTask(
+-      FROM_HERE, base::BindOnce(&SafariDataImporter::ContinueImportPaymentCards,
+-                                weak_factory_.GetWeakPtr())
+-                     .Then(barrier_closure));
++  if (include_payment_cards_) {
++    metrics_recorder_.payment_card_metrics().OnImportStarted();
++    GetRunner()->PostTask(
++        FROM_HERE, base::BindOnce(&SafariDataImporter::ContinueImportPaymentCards,
++                                  weak_factory_.GetWeakPtr())
++                       .Then(barrier_closure));
++  } else {
++    barrier_closure.Run();
++  }
+ }
+ 
+ // Called after calling "Import" in order to cancel the import process.
+@@ -539,29 +558,36 @@ void SafariDataImporter::OnZipArchiveReady(bool success) {
+     return;
+   }
+ 
+-  // Passwords import may require conflict resolution, so it is done first.
+-  metrics_recorder_.password_metrics().OnPreparationStarted();
+-  blocking_worker_.AsyncCall(&BlockingWorker::Unzip)
+-      .WithArgs(FileType::Passwords)
+-      .Then(base::BindOnce(&SafariDataImporter::PreparePasswords,
+-                           weak_factory_.GetWeakPtr()));
++  if (password_importer_) {
++    metrics_recorder_.password_metrics().OnPreparationStarted();
++    blocking_worker_.AsyncCall(&BlockingWorker::Unzip)
++        .WithArgs(FileType::Passwords)
++        .Then(base::BindOnce(&SafariDataImporter::PreparePasswords,
++                             weak_factory_.GetWeakPtr()));
++  }
+ 
+-  metrics_recorder_.payment_card_metrics().OnPreparationStarted();
+-  blocking_worker_.AsyncCall(&BlockingWorker::ParsePaymentCards)
+-      .Then(base::BindOnce(&SafariDataImporter::PreparePaymentCards,
+-                           weak_factory_.GetWeakPtr()));
++  if (include_payment_cards_) {
++    metrics_recorder_.payment_card_metrics().OnPreparationStarted();
++    blocking_worker_.AsyncCall(&BlockingWorker::ParsePaymentCards)
++        .Then(base::BindOnce(&SafariDataImporter::PreparePaymentCards,
++                             weak_factory_.GetWeakPtr()));
++  }
+ 
+-  metrics_recorder_.bookmark_metrics().OnPreparationStarted();
+-  metrics_recorder_.reading_list_metrics().OnPreparationStarted();
+-  blocking_worker_.AsyncCall(&BlockingWorker::WriteBookmarksToTmpFile)
+-      .Then(base::BindOnce(&SafariDataImporter::PrepareBookmarks,
+-                           weak_factory_.GetWeakPtr()));
++  if (import_bookmarks_) {
++    metrics_recorder_.bookmark_metrics().OnPreparationStarted();
++    metrics_recorder_.reading_list_metrics().OnPreparationStarted();
++    blocking_worker_.AsyncCall(&BlockingWorker::WriteBookmarksToTmpFile)
++        .Then(base::BindOnce(&SafariDataImporter::PrepareBookmarks,
++                             weak_factory_.GetWeakPtr()));
++  }
+ 
+-  metrics_recorder_.history_metrics().OnPreparationStarted();
+-  blocking_worker_.AsyncCall(&BlockingWorker::GetUncompressedFileSizeInBytes)
+-      .WithArgs(FileType::SafariHistory)
+-      .Then(base::BindOnce(&SafariDataImporter::PrepareHistory,
+-                           weak_factory_.GetWeakPtr()));
++  if (import_history_) {
++    metrics_recorder_.history_metrics().OnPreparationStarted();
++    blocking_worker_.AsyncCall(&BlockingWorker::GetUncompressedFileSizeInBytes)
++        .WithArgs(FileType::SafariHistory)
++        .Then(base::BindOnce(&SafariDataImporter::PrepareHistory,
++                             weak_factory_.GetWeakPtr()));
++  }
+ }
+ 
+ void SafariDataImporter::PreparePasswords(std::string csv_data) {
+@@ -598,6 +624,10 @@ void SafariDataImporter::PreparePasswords(std::string csv_data) {
+ 
+ void SafariDataImporter::PreparePaymentCards(
+     SafariDataImporter::BlockingWorker::PaymentCardParseResult result) {
++  if (!include_payment_cards_) {
++    client_->OnPaymentCardsReady(base::ok(0u));
++    return;
++  }
+   if (IsImportBlockedByEnablingPolicy(
+           pref_service_, autofill::prefs::kAutofillCreditCardEnabled)) {
+     // TODO(crbug.com/407587751): Signal to UI that payment cards import is
+@@ -787,7 +817,7 @@ void SafariDataImporter::OnPasswordImportCompleted(
+ }
+ 
+ void SafariDataImporter::ContinueImportPaymentCards() {
+-  if (IsImportBlockedByEnablingPolicy(
++  if (!include_payment_cards_ || IsImportBlockedByEnablingPolicy(
+           pref_service_, autofill::prefs::kAutofillCreditCardEnabled) ||
+       cards_to_import_.empty()) {
+     client_->OnPaymentCardsImported(/* count= */ 0);

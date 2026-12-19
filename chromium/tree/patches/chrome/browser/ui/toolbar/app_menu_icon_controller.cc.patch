@@ -1,0 +1,44 @@
+diff --git a/chrome/browser/ui/toolbar/app_menu_icon_controller.cc b/chrome/browser/ui/toolbar/app_menu_icon_controller.cc
+index cf44591f69677e241f54ae0fe9b6b26ebdac1bc2..dc1ec29a2148f0b7c9b49be82dfb637e9981e833 100644
+--- a/chrome/browser/ui/toolbar/app_menu_icon_controller.cc
++++ b/chrome/browser/ui/toolbar/app_menu_icon_controller.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/toolbar/app_menu_icon_controller.h"
+ 
+ #include "base/check_op.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "base/rand_util.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+@@ -144,7 +145,31 @@ AppMenuIconController::~AppMenuIconController() {
+   upgrade_detector_->RemoveObserver(this);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void AppMenuIconController::PrepareForAuxProfileSwitch() {
++  CHECK(!aux_profile_switch_paused_);
++  aux_profile_switch_paused_ = true;
++  global_error_observation_.Reset();
++}
++
++void AppMenuIconController::RebindForAuxProfileSwitch(Profile& profile) {
++  CHECK(aux_profile_switch_paused_);
++  CHECK(profile.IsRegularProfile());
++  CHECK(!global_error_observation_.IsObserving());
++  profile_ = &profile;
++  global_error_observation_.Observe(
++      GlobalErrorServiceFactory::GetForProfile(profile_));
++  aux_profile_switch_paused_ = false;
++  UpdateDelegate();
++}
++#endif
++
+ void AppMenuIconController::UpdateDelegate() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_profile_switch_paused_) {
++    return;
++  }
++#endif
+   delegate_->UpdateTypeAndSeverity(GetTypeAndSeverity());
+ }
+ 

@@ -1,0 +1,30 @@
+diff --git a/chrome/app/chrome_exe_main_mac.cc b/chrome/app/chrome_exe_main_mac.cc
+index f812b05fd7df5f0401cbc064ee03333ade18cd02..599a80f23f17bf4467babd1878bb9fbb5e262005 100644
+--- a/chrome/app/chrome_exe_main_mac.cc
++++ b/chrome/app/chrome_exe_main_mac.cc
+@@ -7,6 +7,9 @@
+ // bundle (browser) and helper app (renderer, plugin, and friends).
+ 
+ #include <dlfcn.h>
++#if defined(AUX_BROWSER_DESCENDANT_CUSTODY) && !defined(HELPER_EXECUTABLE) && !defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
++#include "base/process/mac/aux_browser_descendant_engine.h"
++#endif
+ #include <errno.h>
+ #include <libgen.h>
+ #include <mach-o/dyld.h>
+@@ -145,6 +148,15 @@ __attribute__((used)) const char kGrossPaddingForCrbug1300598[216 * 1024] = {};
+ 
+ __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
+   partition_alloc::EarlyMallocZoneRegistration();
++#if defined(AUX_BROWSER_DESCENDANT_CUSTODY) && !defined(HELPER_EXECUTABLE) && !defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
++  // First native browser entry, before framework dlopen or any child launch.
++  // Allocator registration above creates no browser child or task authority.
++  // Endpoint Security descendant clients exist on macOS 27 and later only.
++  if (__builtin_available(macOS 27, *)) {
++    if (aux::browser_descendants::InitializeAtFreshBrowserEntry() != 0)
++      FatalError("Aux browser descendant capability unavailable.");
++  }
++#endif
+ 
+ #if defined(RENDERER_HELPER_EXECUTABLE)
+   SetLLVMProfileProcessType(ProfileProcessType::kRenderer);

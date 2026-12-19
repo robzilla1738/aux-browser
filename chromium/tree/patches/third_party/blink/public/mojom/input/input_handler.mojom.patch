@@ -1,0 +1,100 @@
+diff --git a/third_party/blink/public/mojom/input/input_handler.mojom b/third_party/blink/public/mojom/input/input_handler.mojom
+index cf1a0b7e6eea869bd92de78693bdc8c6f1661a68..e54db3feca3bbd26842a747865962889baaea62b 100644
+--- a/third_party/blink/public/mojom/input/input_handler.mojom
++++ b/third_party/blink/public/mojom/input/input_handler.mojom
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ module blink.mojom;
++import "mojo/public/mojom/base/unguessable_token.mojom";
++import "third_party/blink/public/mojom/tokens/tokens.mojom";
+ 
+ import "cc/mojom/browser_controls_offset_tag_modifications.mojom";
+ import "cc/mojom/browser_controls_state.mojom";
+@@ -10,6 +12,7 @@ import "cc/mojom/overscroll_behavior.mojom";
+ import "cc/mojom/touch_action.mojom";
+ import "mojo/public/mojom/base/big_buffer.mojom";
+ import "mojo/public/mojom/base/string16.mojom";
++import "mojo/public/mojom/base/shared_memory.mojom";
+ import "mojo/public/mojom/base/time.mojom";
+ import "third_party/blink/public/mojom/dom/dom_node_id.mojom";
+ import "third_party/blink/public/mojom/input/gesture_event.mojom";
+@@ -89,6 +92,7 @@ struct WheelData {
+ 
+ struct MouseData {
+   int32 click_count;
++  mojo_base.mojom.UnguessableToken? native_mouse_down_nonce;
+   WheelData? wheel_data;
+ };
+ 
+@@ -188,6 +192,7 @@ struct Event {
+   mojo_base.mojom.TimeTicks timestamp;
+   ui.mojom.LatencyInfo latency;
+   ui.mojom.EventLatencyMetadata event_latency_metadata;
++  mojo_base.mojom.UnguessableToken? aux_input_continuation;
+   KeyData? key_data;
+   PointerData? pointer_data;
+   GestureData? gesture_data;
+@@ -482,13 +487,52 @@ enum FocusState {
+ // an input interface for an associated Widget object. See
+ // FrameWidgetInputHandler
+ // for an interface at the frame level.
++// Native Blink hit-test observation, returned only with the original input
++// ACK. Browser validates its own nonce and saved widget/document incarnation.
++struct NativeMouseDownLink {
++  mojo_base.mojom.UnguessableToken nonce;
++  blink.mojom.DocumentToken document;
++  string href;
++};
++
++// Private Aux proof adjunct. Values are inspected only in the original main
++// document; the normal trusted input implementation remains the sole writer.
++enum AuxContextActionOperation { kFill, kClick };
++enum AuxContextActionResult { kRefused, kApplied, kUncertain };
++struct AuxContextActionParams {
++  int32 root_node_id;
++  int32 recipient_node_id;
++  int32 editor_node_id;
++  int32 action_node_id;
++  string recipient_url;
++  string before_text;
++  string text;
++  string action_id;
++  string source_digest;
++  string owner;
++  bool invitation;
++  AuxContextActionOperation operation;
++  // Native browser coordinate scale; never supplied by the protocol client.
++  float input_scale;
++  mojo_base.mojom.ReadOnlySharedMemoryRegion authority;
++  mojo_base.mojom.TimeTicks authority_deadline;
++};
++
+ interface WidgetInputHandler {
++  PrepareAuxContextAction(AuxContextActionParams params) => (string token);
++  ApplyAuxContextAction(string token, string owner, float input_scale, gfx.mojom.PointF screen_origin) => (AuxContextActionResult result);
++  RetireAuxContextAction(string token, string owner);
++
+   // Tells widget focus has been changed.
+   SetFocus(FocusState state);
+ 
+   // Tells widget mouse capture has been lost.
+   MouseCaptureLost();
+ 
++  // Ends the page's mouse press because the browser took the rest of the drag
++  // (Aux capture): pointercancel, :active cleared, no mouseup and no click.
++  CancelMousePress();
++
+   // This message notifies the renderer that the next key event is bound to one
+   // or more pre-defined edit commands. If the next key event is not handled
+   // by blink, the specified edit commands shall be executed against current
+@@ -580,7 +624,8 @@ interface WidgetInputHandler {
+           ui.mojom.LatencyInfo updated_latency,
+           blink.mojom.InputEventResultState state,
+           DidOverscrollParams? overscroll,
+-          TouchActionOptional? touch_action);
++          TouchActionOptional? touch_action,
++          NativeMouseDownLink? native_mouse_down_link);
+ 
+   // Sends a non-blocking input event to the render widget. The behaviour
+   // of this API is the same as DispatchEvent just that there is no callback

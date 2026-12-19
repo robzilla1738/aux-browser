@@ -1,0 +1,30 @@
+diff --git a/components/guest_contents/browser/guest_contents_handle.cc b/components/guest_contents/browser/guest_contents_handle.cc
+index a497b4f1df1609461c8008f0d3884694ed88996d..9dda54a5d56cb643f552f515c755b1906b1b5705 100644
+--- a/components/guest_contents/browser/guest_contents_handle.cc
++++ b/components/guest_contents/browser/guest_contents_handle.cc
+@@ -5,6 +5,7 @@
+ #include "components/guest_contents/browser/guest_contents_handle.h"
+ 
+ #include <map>
++#include <utility>
+ 
+ #include "base/no_destructor.h"
+ #include "content/public/browser/unowned_inner_web_contents_client.h"
+@@ -54,8 +55,17 @@ GuestContentsHandle::~GuestContentsHandle() {
+   GetGuestContentsMap().erase(id_);
+ }
+ 
++void GuestContentsHandle::SetAttachmentValidator(
++    base::RepeatingCallback<bool(content::RenderFrameHost*)> validator) {
++  attachment_validator_ = std::move(validator);
++}
++bool GuestContentsHandle::CanAttach(content::RenderFrameHost* outer) const {
++  return !attachment_validator_ || attachment_validator_.Run(outer);
++}
++
+ void GuestContentsHandle::AttachToOuterWebContents(
+     content::RenderFrameHost* outer_delegate_frame) {
++  if (!CanAttach(outer_delegate_frame)) return;
+   CHECK(!web_contents()->GetOuterWebContents())
+       << "This WebContents is already attached to an outer WebContents. Hint: "
+          "use GuestContentsHandle::DetachFromOuterWebContents() before "

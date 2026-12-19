@@ -1,0 +1,191 @@
+diff --git a/chrome/browser/ui/tabs/tab_menu_model.cc b/chrome/browser/ui/tabs/tab_menu_model.cc
+index 001dffea4e46244dc6bb75b119ea53a513563c02..699854747d024b88502ead22eb31de2b24248d0d 100644
+--- a/chrome/browser/ui/tabs/tab_menu_model.cc
++++ b/chrome/browser/ui/tabs/tab_menu_model.cc
+@@ -61,6 +61,12 @@
+ #include "components/vector_icons/vector_icons.h"
+ #include "content/public/browser/context_menu_params.h"
+ #include "content/public/browser/web_contents.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/aux_preview/aux_ghost.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#include "ui/gfx/vector_icon_types.h"
++#endif
+ #include "extensions/buildflags/buildflags.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/ui_base_features.h"
+@@ -76,6 +82,15 @@ using base::UserMetricsAction;
+ 
+ namespace {
+ constexpr int kTabMenuIconSize = 16;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_ghost_icons.inc"
++constexpr int kAuxGhostOpenNormallyCommand = 34167;
++// The sidebar's Copy Link, for a Ghost: TabStripModel's own Copy URL is a web
++// app's alone.
++constexpr int kAuxGhostCopyLinkCommand = 34168;
++constexpr int kAuxSplitWithGhostTabCommand = 34173;
++constexpr int kAuxGhostSeparateSplitCommand = 34174;
++#endif
+ }
+ 
+ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(TabMenuModel, kAddANoteTabMenuItem);
+@@ -323,6 +338,31 @@ void TabMenuModel::AppendAiModeItems(tabs::TabHandle context_tab,
+ // platforms use sentence case.
+ void TabMenuModel::Build(tabs::TabHandle context_tab) {
+   tabs::TabInterface* context_tab_ptr = context_tab.Get();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (content::WebContents* contents =
++          context_tab_ptr ? context_tab_ptr->GetContents() : nullptr;
++      aux::ghost::IsGhost(contents)) {
++    AddItemWithStringId(kAuxGhostOpenNormallyCommand,
++                        IDS_AUX_GHOST_OPEN_NORMALLY);
++    if (context_tab_ptr->IsSplit()) {
++      AddItemWithStringId(kAuxGhostSeparateSplitCommand,
++                          IDS_SPLIT_TAB_SEPARATE_VIEWS);
++    }
++    AddSeparator(ui::NORMAL_SEPARATOR);
++    AddItemWithStringId(kAuxGhostCopyLinkCommand, IDS_AUX_ORG_COPY_LINK);
++    AddItemWithStringId(TabStripModel::CommandDuplicate,
++                        IDS_TAB_CXMENU_DUPLICATE);
++    SetElementIdentifierAt(GetItemCount() - 1, kDuplicateMenuItem);
++    AddItemWithStringId(TabStripModel::CommandReload, IDS_TAB_CXMENU_RELOAD);
++    AddItemWithStringId(TabStripModel::CommandToggleSiteMuted,
++                        contents->IsAudioMuted() ? IDS_AUX_ORG_UNMUTE_TAB
++                                                 : IDS_AUX_ORG_MUTE_TAB);
++    AddSeparator(ui::NORMAL_SEPARATOR);
++    AddItemWithStringId(TabStripModel::CommandCloseTab,
++                        IDS_TAB_CXMENU_CLOSETAB);
++    return;
++  }
++#endif
+   const std::vector<tabs::TabHandle> tabs =
+       tab_strip_->GetTabsForCommand(context_tab);
+   const int num_tabs = tabs.size();
+@@ -369,6 +409,17 @@ void TabMenuModel::Build(tabs::TabHandle context_tab) {
+       const int add_to_split_index = GetItemCount() - 1;
+       SetEnabledAt(add_to_split_index, num_tabs == 1 || num_tabs == 2);
+       SetElementIdentifierAt(add_to_split_index, kSplitTabsMenuItem);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      if (num_tabs == 1 &&
++          aux::preview::CanSplitWithGhost(
++              tab_strip_->delegate()->GetBrowserWindowInterface(),
++              context_tab_ptr)) {
++        AddItemWithStringIdAndIcon(
++            kAuxSplitWithGhostTabCommand, IDS_AUX_MENU_SPLIT_WITH_GHOST,
++            ui::ImageModel::FromVectorIcon(kGhostIcon, ui::kColorMenuIcon,
++                                           kTabMenuIconSize));
++      }
++#endif
+     }
+   } else {
+     arrange_split_view_submenu_ = std::make_unique<SplitTabMenuModel>(
+@@ -434,6 +485,9 @@ void TabMenuModel::Build(tabs::TabHandle context_tab) {
+     }
+   }
+ 
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux has folders, not Chromium's tab groups (New Folder makes one around a
++  // tab); a group made here would never show in the sidebar.
+   if (ExistingTabGroupSubMenuModel::ShouldShowSubmenu(
+           tab_strip_, context_tab, tab_menu_model_delegate_)) {
+     // Create submenu with existing groups
+@@ -468,6 +522,7 @@ void TabMenuModel::Build(tabs::TabHandle context_tab) {
+               ui::kColorMenuIcon, ui::SimpleMenuModel::kDefaultIconSize));
+     }
+   }
++#endif  // !BUILDFLAG(ENABLE_AUX_BROWSER)
+ 
+   for (tabs::TabHandle tab : tabs) {
+     tabs::TabInterface* t = tab.Get();
+@@ -718,6 +773,12 @@ extensions::ContextMenuMatcher* TabMenuModel::GetMatcherIfExtension(
+ // Overridden to check if the checked status of the item
+ // should be evaluated by the extension matcher instead of the simple model.
+ bool TabMenuModel::IsItemCheckedAt(size_t index) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (GetCommandIdAt(index) == kAuxGhostOpenNormallyCommand ||
++      GetCommandIdAt(index) == kAuxGhostCopyLinkCommand) {
++    return false;
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   if (auto* matcher = GetMatcherIfExtension(index)) {
+     return matcher->IsCommandIdChecked(GetCommandIdAt(index));
+@@ -729,6 +790,24 @@ bool TabMenuModel::IsItemCheckedAt(size_t index) const {
+ // Overridden to check if the enabled status of the item
+ // should be evaluated by the extension matcher instead of the simple model.
+ bool TabMenuModel::IsEnabledAt(size_t index) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (GetCommandIdAt(index) == kAuxGhostOpenNormallyCommand) {
++    return tab_interface_ &&
++           aux::preview::CanOpenGhostNormally(*tab_interface_);
++  }
++  if (GetCommandIdAt(index) == kAuxGhostCopyLinkCommand) {
++    return tab_interface_ && tab_interface_->GetContents();
++  }
++  if (GetCommandIdAt(index) == kAuxSplitWithGhostTabCommand) {
++    return tab_interface_ &&
++           aux::preview::CanSplitWithGhost(
++               tab_strip_->delegate()->GetBrowserWindowInterface(),
++               tab_interface_.get());
++  }
++  if (GetCommandIdAt(index) == kAuxGhostSeparateSplitCommand) {
++    return tab_interface_ && tab_interface_->IsSplit();
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   if (auto* matcher = GetMatcherIfExtension(index)) {
+     return matcher->IsCommandIdEnabled(GetCommandIdAt(index));
+@@ -740,6 +819,14 @@ bool TabMenuModel::IsEnabledAt(size_t index) const {
+ // Overridden to check if the visible status of the item
+ // should be evaluated by the extension matcher instead of the simple model.
+ bool TabMenuModel::IsVisibleAt(size_t index) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (GetCommandIdAt(index) == kAuxGhostOpenNormallyCommand ||
++      GetCommandIdAt(index) == kAuxGhostCopyLinkCommand ||
++      GetCommandIdAt(index) == kAuxSplitWithGhostTabCommand ||
++      GetCommandIdAt(index) == kAuxGhostSeparateSplitCommand) {
++    return true;
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   if (auto* matcher = GetMatcherIfExtension(index)) {
+     return matcher->IsCommandIdVisible(GetCommandIdAt(index));
+@@ -755,6 +842,36 @@ void TabMenuModel::ActivatedAt(size_t index) {
+ // Overridden to execute core context menu command logic on activation for
+ // extension items.
+ void TabMenuModel::ActivatedAt(size_t index, int event_flags) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (GetCommandIdAt(index) == kAuxGhostOpenNormallyCommand) {
++    if (tab_interface_) {
++      aux::preview::OpenGhostNormally(tab_interface_.get());
++    }
++    return;
++  }
++  if (GetCommandIdAt(index) == kAuxGhostCopyLinkCommand) {
++    // The clean link and the "Link copied" note, as Copy Link everywhere.
++    if (content::WebContents* contents =
++            tab_interface_ ? tab_interface_->GetContents() : nullptr) {
++      tab_strip_->delegate()->CopyURL(contents);
++    }
++    return;
++  }
++  if (GetCommandIdAt(index) == kAuxSplitWithGhostTabCommand) {
++    if (tab_interface_) {
++      aux::preview::OpenSplitWithGhost(
++          tab_strip_->delegate()->GetBrowserWindowInterface(),
++          tab_interface_.get(), GURL(), nullptr);
++    }
++    return;
++  }
++  if (GetCommandIdAt(index) == kAuxGhostSeparateSplitCommand) {
++    if (tab_interface_ && tab_interface_->IsSplit()) {
++      tab_strip_->RemoveSplit(*tab_interface_->GetSplit());
++    }
++    return;
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   if (auto* matcher = GetMatcherIfExtension(index)) {
+     content::WebContents* web_contents =

@@ -1,0 +1,268 @@
+diff --git a/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.cc b/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.cc
+index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b41d2794d 100644
+--- a/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.cc
++++ b/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.cc
+@@ -2,8 +2,10 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/check.h"
+ #include "chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.h"
+ 
++#include <algorithm>
+ #include <optional>
+ 
+ #include "base/auto_reset.h"
+@@ -2179,12 +2181,91 @@ AvatarToolbarButtonStateManager::~AvatarToolbarButtonStateManager() {
+   states_.clear();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool AvatarToolbarButtonStateManager::CanRebindForAuxProfileSwitch() const {
++  auto* menu = ProfileMenuCoordinator::From(browser_);
++  return !aux_profile_switch_prepared_ && !is_updating_ && !is_initializing_ &&
++         browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         profile_->IsRegularProfile() && &profile_.get() == browser_->GetProfile() &&
++         !HasExplicitButtonState() && (!menu || !menu->IsShowing());
++}
++
++void AvatarToolbarButtonStateManager::PrepareForAuxProfileSwitch() {
++  CHECK(CanRebindForAuxProfileSwitch());
++  CHECK(states_.contains(ButtonState::kNormal));
++  aux_profile_switch_prepared_ = true;
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  scoped_identity_manager_observation_.Reset();
++  profile_observation_.Reset();
++  subscription_service_observation_.Reset();
++  gaia_id_for_signin_choice_remembered_ = GaiaId();
++
++  // Remove only old-profile coordinators/reporters, not outside observers.
++  std::erase_if(state_manager_observers_, [this](const auto& observer) {
++    return std::ranges::any_of(profile_state_manager_observers_,
++                              [&observer](const auto& profile_observer) {
++      return &observer.get() == &profile_observer.get();
++    });
++  });
++  profile_state_manager_observers_.clear();
++  const bool previous_initializing = is_initializing_;
++  is_initializing_ = true;
++  base::ScopedClosureRunner initializing_reset(base::BindOnce(
++      &AvatarToolbarButtonStateManager::RestoreAuxInitializing,
++      aux_mutation_weak_factory_.GetWeakPtr(), previous_initializing));
++  // Keep the existing real NormalStateProvider during the synchronous cold
++  // interval so view/animation getters remain valid. It has no subscriptions.
++  // All profile-observing providers and their timers/weak callbacks are retired.
++  auto normal = std::move(states_.at(ButtonState::kNormal));
++  current_active_state_pair_ = nullptr;
++  states_.clear();
++  states_.emplace(ButtonState::kNormal, std::move(normal));
++  current_active_state_pair_ = &*states_.find(ButtonState::kNormal);
++  was_update_requested_ = false;
++}
++
++void AvatarToolbarButtonStateManager::RebindForAuxProfileSwitch(
++    Profile* target_profile) {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  CHECK_EQ(browser_->GetProfile(), target_profile);
++  CHECK(!scoped_identity_manager_observation_.IsObserving());
++  CHECK(!profile_observation_.IsObserving());
++  CHECK(!subscription_service_observation_.IsObserving());
++  current_active_state_pair_ = nullptr;
++  states_.clear();
++  profile_ = raw_ref<Profile>(*target_profile);
++  aux_profile_switch_prepared_ = false;
++  // Existing factory and initialization order bind actual target identity,
++  // sync, signin, passkeys, management, preferences and subscription services.
++  auto alive = aux_mutation_weak_factory_.GetWeakPtr();
++  InitializeStates();
++  if (!alive) {
++    return;
++  }
++  UpdateAvatarButton();
++}
++#endif
++
++void AvatarToolbarButtonStateManager::RestoreAuxInitializing(bool previous) {
++  is_initializing_ = previous;
++}
++
+ void AvatarToolbarButtonStateManager::InitializeStates() {
++  auto alive = aux_mutation_weak_factory_.GetWeakPtr();
+   {
+-    base::AutoReset<bool> initializing_reset(&is_initializing_, true);
++    const bool previous_initializing = is_initializing_;
++    is_initializing_ = true;
++    base::ScopedClosureRunner initializing_reset(base::BindOnce(
++        &AvatarToolbarButtonStateManager::RestoreAuxInitializing,
++        aux_mutation_weak_factory_.GetWeakPtr(), previous_initializing));
+ 
+     // Creates the main states and listeners.
+     CreateStatesAndListeners(browser_);
++    if (!alive) {
++      return;
++    }
+ 
+     // States should initialize here, making sure that this should happen after
+     // all main states are created. This would allow the `Init()` functions of
+@@ -2192,9 +2273,19 @@ void AvatarToolbarButtonStateManager::InitializeStates() {
+     // constructor there could be a chance that no active state exist yet.
+     for (auto& state : states_) {
+       state.second->Init();
++      if (!alive) {
++        return;
++      }
+     }
+   }
+   ComputeButtonActiveState();
++  if (!alive) {
++    return;
++  }
++  if (update_deferred_during_initialization_) {
++    update_deferred_during_initialization_ = false;
++    UpdateAvatarButton();
++  }
+ }
+ 
+ StateProvider* AvatarToolbarButtonStateManager::GetActiveStateProvider() const {
+@@ -2266,6 +2357,12 @@ void AvatarToolbarButtonStateManager::RemoveObserver(
+   observer_list_.RemoveObserver(observer);
+ }
+ 
++void AvatarToolbarButtonStateManager::RegisterProfileObserver(
++    Observer* observer) {
++  RegisterObserver(observer);
++  profile_state_manager_observers_.emplace_back(*observer);
++}
++
+ void AvatarToolbarButtonStateManager::RegisterObserver(Observer* observer) {
+   state_manager_observers_.emplace_back(*observer);
+ }
+@@ -2273,6 +2370,11 @@ void AvatarToolbarButtonStateManager::RegisterObserver(Observer* observer) {
+ void AvatarToolbarButtonStateManager::HandleButtonPressed(
+     bool is_source_accelerator,
+     base::ScopedClosureRunner keep_anchor_visible) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++#endif
+ #if !BUILDFLAG(IS_CHROMEOS)
+   if (browser_ &&
+       BrowserUserEducationInterface::From(browser_)->IsFeaturePromoActive(
+@@ -2378,6 +2480,17 @@ void AvatarToolbarButtonStateManager::NotifyButtonPressed() {
+       &AvatarToolbarButtonInterface::Observer::OnButtonPressed);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void AvatarToolbarButtonStateManager::NotifyAuxSourceInvalidated() {
++  observer_list_.Notify(&AvatarToolbarButtonInterface::Observer::
++                           OnAvatarToolbarButtonSourceInvalidated);
++}
++
++void AvatarToolbarButtonStateManager::NotifyAuxTextUpdated() {
++  observer_list_.Notify(&AvatarToolbarButtonInterface::Observer::OnTextUpdated);
++}
++#endif
++
+ void AvatarToolbarButtonStateManager::NotifyIconUpdated() {
+   for (auto& state : states_) {
+     state.second->OnIconUpdated();
+@@ -2396,8 +2509,8 @@ void AvatarToolbarButtonStateManager::NotifyIPHPromoChanged(bool has_promo) {
+ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+     BrowserWindowInterface* browser) {
+   // Add each possible state for each Profile type or browser configuration,
+-  // since this structure is tied to Browser, in which a Profile cannot
+-  // change, it is correct to initialize the possible fixed states once.
++  // normally fixed for the Browser lifetime. The explicit Aux transaction
++  // retires old providers/listeners before creating the target profile states.
+ 
+   Profile* profile = browser->GetProfile();
+ 
+@@ -2413,7 +2526,7 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+   }
+ 
+   if (profile->IsRegularProfile()) {
+-    RegisterObserver(
++    RegisterProfileObserver(
+         static_cast<Observer*>(&OnSigninCoordinator::GetForProfile(*profile)));
+     states_[ButtonState::kOnSignin] =
+         std::make_unique<OnSigninStateProvider>(browser,
+@@ -2449,7 +2562,7 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+             /*state_observer=*/this);
+ 
+ #if BUILDFLAG(ENABLE_DICE_SUPPORT)
+-    RegisterObserver(static_cast<Observer*>(
++    RegisterProfileObserver(static_cast<Observer*>(
+         &PromoStateProviderCoordinator::GetOrCreateForProfile(*profile)));
+     states_[ButtonState::kPromo] =
+         std::make_unique<PromoStateProvider>(browser,
+@@ -2471,7 +2584,7 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+       states_[ButtonState::kPasskeysLockedError] =
+           std::make_unique<PasskeyStateProvider>(profile,
+                                                  /*state_observer=*/this);
+-      RegisterObserver(static_cast<Observer*>(
++      RegisterProfileObserver(static_cast<Observer*>(
+           &AvatarToolbarButtonPasskeyStateChangeReporter::GetOrCreateForProfile(
+               *profile)));
+     }
+@@ -2513,6 +2626,11 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+ 
+ void AvatarToolbarButtonStateManager::OnStateProviderUpdateRequest(
+     StateProvider* requesting_state) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++#endif
+   if (is_initializing_) {
+     return;
+   }
+@@ -2547,6 +2665,11 @@ void AvatarToolbarButtonStateManager::OnStateProviderUpdateRequest(
+ }
+ 
+ void AvatarToolbarButtonStateManager::ComputeButtonActiveState() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++#endif
+   if (is_initializing_) {
+     return;
+   }
+@@ -2606,6 +2729,12 @@ void AvatarToolbarButtonStateManager::
+ }
+ 
+ void AvatarToolbarButtonStateManager::UpdateButtonIcon() {
++  // Service observation can synchronously request a paint while the provider
++  // map is still being constructed. Replay it after active-state selection.
++  if (is_initializing_) {
++    update_deferred_during_initialization_ = true;
++    return;
++  }
+   avatar_control_->UpdateIcon();
+ }
+ 
+@@ -2615,10 +2744,21 @@ void AvatarToolbarButtonStateManager::OnAiSubscriptionTierUpdated(
+ }
+ 
+ void AvatarToolbarButtonStateManager::UpdateButtonText() {
++  // Service observation can synchronously request a paint while the provider
++  // map is still being constructed. Replay it after active-state selection.
++  if (is_initializing_) {
++    update_deferred_during_initialization_ = true;
++    return;
++  }
+   avatar_control_->UpdateText();
+ }
+ 
+ void AvatarToolbarButtonStateManager::UpdateAvatarButton() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++#endif
+   if (is_initializing_) {
+     return;
+   }

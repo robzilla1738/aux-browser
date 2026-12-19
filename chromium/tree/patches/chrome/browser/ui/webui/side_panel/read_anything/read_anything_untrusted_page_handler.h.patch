@@ -1,0 +1,63 @@
+diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h
+index e069583d96f60245a84259e6de7ef543ea249d7e..e435f77e5f6510039e225d23ca463fa5d65817fa 100644
+--- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h
++++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h
+@@ -20,6 +20,8 @@
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "base/types/expected.h"
++#include "chrome/browser/themes/theme_service.h"
++#include "chrome/browser/themes/theme_service_observer.h"
+ #include "chrome/browser/ui/read_anything/read_anything_controller.h"
+ #include "chrome/browser/ui/read_anything/read_anything_enums.h"
+ #include "chrome/browser/ui/read_anything/read_anything_lifecycle_observer.h"
+@@ -27,6 +29,7 @@
+ #include "chrome/browser/ui/webui/side_panel/read_anything/read_anything_translate_observer.h"
+ #include "chrome/common/read_anything/distillation_evaluator.mojom.h"
+ #include "chrome/common/read_anything/read_anything.mojom.h"
++#include "components/prefs/pref_change_registrar.h"
+ #include "components/translate/core/browser/translate_client.h"
+ #include "components/web_distiller/core/task_tracker.h"
+ #include "content/public/browser/tts_controller.h"
+@@ -168,7 +171,8 @@ class ReadAnythingUntrustedPageHandler :
+     public ui::AXActionHandlerObserver,
+     public read_anything::mojom::UntrustedPageHandler,
+     public ReadAnythingLifecycleObserver,
+-    public PinnedToolbarActionsModel::Observer {
++    public PinnedToolbarActionsModel::Observer,
++    public ThemeServiceObserver {
+ 
+  public:
+   ReadAnythingUntrustedPageHandler(
+@@ -240,6 +244,8 @@ class ReadAnythingUntrustedPageHandler :
+       read_anything::mojom::LineSpacing line_spacing) override;
+   void OnLetterSpaceChange(
+       read_anything::mojom::LetterSpacing letter_spacing) override;
++  void OnColumnWidthChange(
++      read_anything::mojom::ColumnWidth column_width) override;
+   void OnFontChange(const std::string& font) override;
+   void OnFontSizeChange(double font_size) override;
+   void OnLinksEnabledChanged(bool enabled) override;
+@@ -273,6 +279,12 @@ class ReadAnythingUntrustedPageHandler :
+   // PinnedToolbarModel::Observer
+   void OnActionsChanged() override;
+ 
++  // ThemeServiceObserver:
++  void OnThemeChanged() override;
++
++  void SendAuxChromeGeometry();
++  void SendDocumentHost(content::WebContents* contents);
++
+   // Checks toolbar pin status to assess whether or not to update the pin status
+   // of read anything immersive
+   void MaybeUpdateImmersivePinStatus();
+@@ -581,6 +593,9 @@ class ReadAnythingUntrustedPageHandler :
+   base::ScopedObservation<PinnedToolbarActionsModel,
+                           PinnedToolbarActionsModel::Observer>
+       pinned_toolbar_actions_observation_{this};
++  base::ScopedObservation<ThemeService, ThemeServiceObserver>
++      theme_service_observation_{this};
++  PrefChangeRegistrar local_state_pref_registrar_;
+   bool immersive_read_anything_pin_state_ = false;
+ 
+   // We keep a pointer to the pinned_toolbar to propagate changes to the pin

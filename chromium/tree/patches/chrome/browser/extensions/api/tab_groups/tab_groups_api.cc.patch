@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
+index fb4007c635c6619b5676274b28d4a77bdcdb0f5f..f93178d9812c10d114be0d77118cfb3bded87d49 100644
+--- a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
++++ b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
+@@ -11,6 +11,7 @@
+ 
+ #include "base/strings/pattern.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/extensions/api/tabs/windows_util.h"
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+@@ -21,6 +22,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/common/extensions/api/tab_groups.h"
+ #include "chrome/common/extensions/api/tabs.h"
+ #include "chrome/common/extensions/api/windows.h"
+@@ -31,8 +33,12 @@
+ #include "components/tab_groups/tab_group_visual_data.h"
+ #include "components/tabs/public/tab_group.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "ui/gfx/range/range.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/component_bootstrap.h"
++#endif
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
+@@ -276,6 +282,20 @@ ExtensionFunction::ResponseAction TabGroupsUpdateFunction::Run() {
+   }
+   tab_groups::TabGroupVisualData new_visual_data(title, color, collapsed);
+   tab_list->SetTabGroupVisualData(id, new_visual_data);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The agent extension names its group to claim it, once that name is applied
++  // (a rename is what makes an agent group ordinary); no other caller can, and
++  // the name alone (a person's rename, another extension's) never does. A new
++  // agent group starts collapsed.
++  if (util::IsTrustedAuxAgentExtension(extension()) &&
++      params->update_properties.title) {
++    if (TabStripModel* model = browser->GetTabStripModel();
++        model && model->MarkAgentGroup(id) && !collapsed) {
++      new_visual_data = tab_groups::TabGroupVisualData(title, color, /*collapsed=*/true);
++      tab_list->SetTabGroupVisualData(id, new_visual_data);
++    }
++  }
++#endif
+ 
+   if (!has_callback()) {
+     return RespondNow(NoArguments());

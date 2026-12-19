@@ -1,0 +1,58 @@
+diff --git a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.cc b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.cc
+index 111ab35bf61446edd1094450bf493ba18e421969..e1fad8d5f07bdb419e43ad9778fdb6be1521a9e6 100644
+--- a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.cc
++++ b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <numeric>
+ #include <optional>
++#include <vector>
+ 
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -16,6 +17,7 @@
+ #include "base/uuid.h"
+ #include "chrome/browser/collaboration/collaboration_service_factory.h"
+ #include "chrome/browser/collaboration/messaging/messaging_backend_service_factory.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/data_sharing/data_sharing_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+@@ -56,6 +58,7 @@
+ #include "components/saved_tab_groups/public/types.h"
+ #include "components/saved_tab_groups/public/utils.h"
+ #include "components/signin/public/identity_manager/identity_manager.h"
++#include "components/tabs/public/tab_group.h"
+ #include "components/sync/base/user_selectable_type.h"
+ #include "components/sync/service/sync_service.h"
+ #include "components/sync/service/sync_user_settings.h"
+@@ -373,6 +376,29 @@ void SavedTabGroupUtils::MaybeShowSavedTabGroupDeletionDialog(
+ 
+   CHECK(!group_ids.empty());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux recreates its Agent Tabs group whenever an agent opens a tab, so
++  // closing or ungrouping that group's last tab never asks to delete it.
++  std::vector<TabGroupId> aux_confirmable;
++  const ::TabGroupModel* aux_groups =
++      browser->GetTabStripModel() ? browser->GetTabStripModel()->group_model()
++                                  : nullptr;
++  for (const TabGroupId& id : group_ids) {
++    const ::TabGroup* group = aux_groups && aux_groups->ContainsTabGroup(id)
++                                ? aux_groups->GetTabGroup(id)
++                                : nullptr;
++    if (!group || !group->visual_data()->is_agent_group()) {
++      aux_confirmable.push_back(id);
++    }
++  }
++  if (aux_confirmable.empty()) {
++    std::move(callback).Run(
++        DeletionDialogController::DeletionDialogTiming::Synchronous);
++    return;
++  }
++  group_ids = aux_confirmable;
++#endif
++
+   // Confirmation is only needed if SavedTabGroups are being deleted. If the
+   // service doesnt exist there are no saved tab groups.
+   if (!tab_group_service) {

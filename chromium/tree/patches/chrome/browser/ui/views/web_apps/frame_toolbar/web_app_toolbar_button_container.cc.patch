@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_toolbar_button_container.cc b/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_toolbar_button_container.cc
+index 7dc23622fa0fec22060a55817d37a43cd68c1866..cedc6176fdd6d86bf9c59e10fd5c08e7bc426398 100644
+--- a/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_toolbar_button_container.cc
++++ b/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_toolbar_button_container.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/browser_actions.h"
+ #include "chrome/browser/ui/browser_command_controller.h"
+ #include "chrome/browser/ui/browser_content_setting_bubble_model_delegate.h"
+@@ -144,11 +145,18 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
+   // launch after installing, next to the origin display. Filter out
+   // preinstalled apps by default, even though the user can still uninstall
+   // them.
+-  if (base::FeatureList::IsEnabled(features::kWebAppInstallDialog) &&
++  bool show_uninstall_button =
++      base::FeatureList::IsEnabled(features::kWebAppInstallDialog) &&
+       app_controller->CanUserUninstall() &&
+       !app_controller->IsPreinstalledOnly() &&
+       !app_controller->IsIsolatedWebApp() &&
+-      app_controller->IsFirstLaunchAfterInstall()) {
++      app_controller->IsFirstLaunchAfterInstall();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux: an app's title bar holds only its page; Uninstall is in the window's
++  // menu button, every launch.
++  show_uninstall_button = false;
++#endif
++  if (show_uninstall_button) {
+     auto* button = AddChildView(
+         std::make_unique<WebAppUninstallToolbarButton>(base::BindRepeating(
+             &WebAppToolbarButtonContainer::OnUninstallButtonClicked,
+@@ -240,6 +248,12 @@ WebAppToolbarButtonContainer::WebAppToolbarButtonContainer(
+                        app_controller->IsIsolatedWebApp())
+                           ? ExtensionsToolbarDesktop::DisplayMode::kAutoHide
+                           : ExtensionsToolbarDesktop::DisplayMode::kCompact;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux: an app's window belongs to its site, so its title bar keeps no
++  // Extensions button. Extensions still run, and one opened by its shortcut
++  // or by a page's request shows here for as long as its popup is open.
++  display_mode = ExtensionsToolbarDesktop::DisplayMode::kAutoHide;
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Let the system web app decide if it needs to show the extensions container.
+   // Use compact display mode because we do not render the app menu for system

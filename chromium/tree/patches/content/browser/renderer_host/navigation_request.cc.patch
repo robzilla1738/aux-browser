@@ -1,0 +1,167 @@
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index d3bfe064331fbed28239ce40b6161d240574e1c9..dbc5f9a3001e752f3aa5a3b900a804d5c092ea3f 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "content/browser/renderer_host/navigation_request.h"
++#include "content/browser/renderer_host/aux_renderer_navigation_admission.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -1313,7 +1314,7 @@ std::unique_ptr<NavigationRequest> NavigationRequest::Create(
+       base::TimeTicks() /* before_unload_dialog_closed */,
+       started_with_transient_activation, started_by_ad, is_container_initiated,
+       has_rel_opener, std::nullopt /* script_tool_invocation_id */,
+-      /*script_injector_host=*/"");
++      /*script_injector_host=*/"", std::nullopt /* aux_input_continuation */);
+ 
+   // Shift-Reload forces bypassing caches and service workers. Note that
+   // UpdateLoadFlagsWithCacheFlags() will set net::LOAD_BYPASS_CACHE in this
+@@ -2614,6 +2615,19 @@ NavigationRequest::GetCommitDeferringConditionForTesting() {
+ }
+ 
+ void NavigationRequest::BeginNavigation() {
++  aux_migration::ScopedNavigationAdmission aux_admission(this, true);
++  if (!aux_admission.admitted()) {
++    if (frame_tree_node_->navigation_request() == this) {
++      net_error_ = net::ERR_ABORTED;
++      frame_tree_node_->ResetNavigationRequest(
++          NavigationDiscardReason::kInternalCancellation);
++      return;  // The cancellation deleted this request.
++    }
++    // A non-FrameTreeNode-owned route cannot be deleted through
++    // that owner. Preserve its original cleanup and report the gap.
++    aux_migration::ObserveUnsupportedNavigationCancellation();
++  }
++
+   begin_navigation_time_ = base::TimeTicks::Now();
+   TRACE_EVENT("navigation", "NavigationRequest::BeginNavigation",
+               perfetto::Flow::FromPointer(this));
+@@ -3004,6 +3018,19 @@ void NavigationRequest::OnFencedFrameURLMappingComplete(
+ }
+ 
+ void NavigationRequest::BeginNavigationImpl() {
++  aux_migration::ScopedNavigationAdmission aux_admission(this, false);
++  if (!aux_admission.admitted()) {
++    if (frame_tree_node_->navigation_request() == this) {
++      net_error_ = net::ERR_ABORTED;
++      frame_tree_node_->ResetNavigationRequest(
++          NavigationDiscardReason::kInternalCancellation);
++      return;  // The cancellation deleted this request.
++    }
++    // A non-FrameTreeNode-owned route cannot be deleted through
++    // that owner. Preserve its original cleanup and report the gap.
++    aux_migration::ObserveUnsupportedNavigationCancellation();
++  }
++
+   TRACE_EVENT("navigation", "NavigationRequest::BeginNavigationImpl",
+               perfetto::Flow::FromPointer(this));
+   base::ElapsedTimer timer;
+@@ -6420,6 +6447,12 @@ void NavigationRequest::OnStartChecksComplete(
+               perfetto::Flow::FromPointer(this));
+   CHECK(result.action() != NavigationThrottle::DEFER);
+   CHECK(result.action() != NavigationThrottle::BLOCK_RESPONSE);
++  aux_migration::ScopedNavigationAdmission aux_admission(this, false);
++  if (!aux_admission.admitted()) {
++    // Retain the original asynchronous failure/weak-callback cleanup below.
++    result = NavigationThrottle::ThrottleCheckResult(
++        NavigationThrottle::CANCEL_AND_IGNORE);
++  }
+ 
+   if (on_start_checks_complete_closure_) {
+     std::move(on_start_checks_complete_closure_).Run();
+@@ -7145,7 +7178,7 @@ void NavigationRequest::OnWillProcessResponseChecksComplete(
+           std::move(response_body_), std::move(url_loader_client_endpoints_),
+           ssl_info_.has_value() ? ssl_info_->cert_status : 0,
+           frame_tree_node_->frame_tree_node_id(),
+-          from_download_cross_origin_redirect_);
++          from_download_cross_origin_redirect_, GetNavigationId());
+       CHECK(this_ptr);
+ 
+       auto completion_status =
+@@ -7508,6 +7541,24 @@ bool NavigationRequest::ShouldDispatchPageSwapEvent() const {
+   return !did_fire_page_swap_;
+ }
+ 
++bool NavigationRequest::RevalidateAdmittedNonNetworkOrigin() {
++  if (!admitted_non_network_origin_) return true;
++  if (admitted_non_network_refused_) return false;
++  auto* parent = GetParentFrame();
++  auto admitted = GetContentClient()->browser()
++      ->GetAdmittedNonNetworkOpaqueOrigin(*this);
++  if (!parent || !parent->IsActive() || !parent->IsRenderFrameLive() ||
++      admitted_non_network_parent_.AsRenderFrameHostIfValid() != parent ||
++      admitted_non_network_url_ != GetURL() || !admitted || !admitted->opaque() ||
++      !admitted->CanBeDerivedFrom(GetURL()) ||
++      admitted->GetTupleOrPrecursorTupleIfOpaque() !=
++          admitted_non_network_origin_->GetTupleOrPrecursorTupleIfOpaque()) {
++    admitted_non_network_refused_ = true;
++    return false;
++  }
++  return true;
++}
++
+ void NavigationRequest::CommitNavigation() {
+   TRACE_EVENT("navigation", "NavigationRequest::CommitNavigation",
+               perfetto::Flow::FromPointer(this));
+@@ -7904,6 +7955,15 @@ void NavigationRequest::CommitNavigation() {
+   // cross-site-ness, therefore just sanitize unilaterally.
+   SanitizeRedirectsForCommit(common_params, commit_params);
+ 
++  if (!RevalidateAdmittedNonNetworkOrigin()) {
++    FrameTreeNode* original_node = frame_tree_node_;
++    GetRenderFrameHost()->NavigationRequestCancelled(
++        this, NavigationDiscardReason::kFailedSecurityCheck);
++    original_node->render_manager()->DiscardSpeculativeRFHIfUnused(
++        NavigationDiscardReason::kFailedSecurityCheck);
++    // The exact original request has been destroyed. Do not access members.
++    return;
++  }
+   GetRenderFrameHost()->CommitNavigation(
+       this, std::move(common_params), std::move(commit_params),
+       std::move(response_head), std::move(response_body_),
+@@ -11149,6 +11209,10 @@ int64_t NavigationRequest::GetNavigationId() const {
+   return navigation_id_;
+ }
+ 
++std::optional<base::UnguessableToken> NavigationRequest::GetAuxInputContinuation() const {
++  return begin_params_->aux_input_continuation;
++}
++
+ void NavigationRequest::SetBypassRedirectChecksForNextRedirect(bool bypass) {
+   bypass_redirect_checks_for_next_redirect_ = bypass;
+ }
+@@ -13433,6 +13497,31 @@ url::Origin NavigationRequest::GetOriginForURLLoaderFactoryUnchecked() {
+ 
+   // In cases not covered above, URLLoaderFactory should be associated with the
+   // origin of |common_params.url| and/or |common_params.initiator_origin|.
++  auto admitted = GetContentClient()->browser()
++      ->GetAdmittedNonNetworkOpaqueOrigin(*this);
++  auto* parent = GetParentFrame();
++  if (admitted_non_network_origin_) {
++    if (!admitted || !admitted->opaque() ||
++        !admitted->CanBeDerivedFrom(GetURL()) ||
++        GetURL() != admitted_non_network_url_ || !parent ||
++        !parent->IsActive() || !parent->IsRenderFrameLive() ||
++        admitted_non_network_parent_.AsRenderFrameHostIfValid() != parent ||
++        admitted->GetTupleOrPrecursorTupleIfOpaque() !=
++            admitted_non_network_origin_->GetTupleOrPrecursorTupleIfOpaque()) {
++      admitted_non_network_refused_ = true;
++    }
++    // Keep process-lock identity stable even after refusal. This cannot grant
++    // commit: the final effect boundary cancels refused/originally-stale work.
++    return *admitted_non_network_origin_;
++  }
++  if (admitted && admitted->opaque() &&
++      admitted->CanBeDerivedFrom(GetURL()) && parent && parent->IsActive() &&
++      parent->IsRenderFrameLive()) {
++    admitted_non_network_origin_ = *admitted;
++    admitted_non_network_url_ = GetURL();
++    admitted_non_network_parent_ = parent->GetWeakDocumentPtr();
++    return *admitted_non_network_origin_;
++  }
+   url::Origin resolved_origin = url::Origin::Resolve(
+       common_params().url,
+       common_params().initiator_origin.value_or(url::Origin()));

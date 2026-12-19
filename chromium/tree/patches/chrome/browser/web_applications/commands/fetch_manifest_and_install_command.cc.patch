@@ -1,0 +1,29 @@
+diff --git a/chrome/browser/web_applications/commands/fetch_manifest_and_install_command.cc b/chrome/browser/web_applications/commands/fetch_manifest_and_install_command.cc
+index f3e078da274d5e50f9cc7a10d291971e2d698f49..2591c0b025a5f9702bb1b2489dc9b76082e1c16c 100644
+--- a/chrome/browser/web_applications/commands/fetch_manifest_and_install_command.cc
++++ b/chrome/browser/web_applications/commands/fetch_manifest_and_install_command.cc
+@@ -588,11 +588,23 @@ void FetchManifestAndInstallCommand::OnInstallInfoObtainedMergeAndShowDialog(
+                                  true);
+       valid_manifest_for_crafted_web_app_ = false;
+ 
++      // Aux: besides the page's favicon URLs (which the renderer reports only
++      // once the page has finished loading), fetch the icons its <link> tags
++      // declare, apple-touch-icon included, with their sizes. They are in the
++      // page metadata `web_app_info_` holds until it's replaced below.
++      CHECK(web_app_info_);
++      IconUrlSizeSet page_icon_urls = GetValidIconUrlsToDownload(
++          *web_app_info_, IconUrlExtractionOptions());
++
+       web_app_info_ = std::move(install_info);
+       web_app_info_->is_diy_app = true;
++      // Aux: the letter icons generated for the failed manifest icons are only
++      // a placeholder. Drop them so the page's icons replace them: kept, they
++      // would win every size over the page's icons and be recorded as real.
++      web_app_info_->icon_bitmaps = IconBitmaps();
+ 
+       data_retriever_->GetIcons(
+-          web_contents_.get(), {},
++          web_contents_.get(), page_icon_urls,
+           /*download_page_favicons=*/true,
+           /*fail_all_if_any_fail=*/false,
+           base::BindOnce(&FetchManifestAndInstallCommand::

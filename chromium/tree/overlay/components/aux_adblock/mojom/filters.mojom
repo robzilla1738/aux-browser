@@ -1,0 +1,54 @@
+// Copyright 2026 Aux Authors. BSD-3-Clause; see //LICENSE.
+module aux_adblock.mojom;
+
+// One unconditional generic cosmetic rule keyed by its rightmost #id or .class
+// token so renderers only activate rules whose token appears in the document.
+struct IndexedCosmeticRule {
+  uint32 index;
+  bool is_id;
+  string token;
+  string selector;
+};
+
+// One unconditional generic cosmetic rule without a rightmost #id or .class
+// token (stays active via a renderer-shared user stylesheet).
+struct UnindexedCosmeticRule {
+  uint32 index;
+  string selector;
+};
+
+// Process-wide immutable generic cosmetic dataset sent once per engine
+// generation to each renderer process (omitted when renderer's cached ID
+// already matches).
+struct GenericCosmeticBundle {
+  uint64 generic_id;
+  uint32 total_count;
+  string unindexed_css;
+  array<IndexedCosmeticRule> indexed_rules;
+  array<UnindexedCosmeticRule> unindexed_rules;
+};
+
+// Structured cosmetic payload for one document. `id` is a monotonic payload
+// token (0 means empty); `specific_id` keys renderer-shared host-specific CSS;
+// `generic_id` keys the renderer-cached generic index (0 means no generic rules
+// active on this document).
+struct CosmeticRules {
+  uint64 id;
+  uint64 specific_id;
+  string specific_css;
+  uint64 generic_id;
+  uint32 max_generic_count;
+  array<string> generic_exceptions;
+  GenericCosmeticBundle? generic_bundle;
+  string procedural_json;
+};
+
+// The browser derives document identity from the bound RenderFrameHost.
+interface CosmeticClient {
+  ResourcesChanged(CosmeticRules rules);
+};
+
+interface CosmeticHost {
+  GetResources(uint64 cached_generic_id) => (CosmeticRules rules);
+  Watch(pending_remote<CosmeticClient> client, uint64 cached_generic_id);
+};

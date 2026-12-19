@@ -1,0 +1,30 @@
+diff --git a/chrome/utility/importer/firefox_importer.h b/chrome/utility/importer/firefox_importer.h
+index 838c01f39bf84add10552532c40282015ab4921c..4b0b01b140dbc0136279601f8cae2dfa4b364bde 100644
+--- a/chrome/utility/importer/firefox_importer.h
++++ b/chrome/utility/importer/firefox_importer.h
+@@ -52,6 +52,11 @@ class FirefoxImporter : public Importer {
+                    uint16_t items,
+                    ImporterBridge* bridge) override;
+ 
++  // Utility-only FD-backed snapshot route. No original filesystem path is
++  // accepted; the dedicated kService decoder supplies a registered VFS.
++  void SetAuxSnapshot(const base::FilePath& database, std::string vfs_name);
++  bool AuxSnapshotFailed() const { return aux_failed_; }
++
+   void SetBookmarkHtmlParser(
+       mojo::PendingRemote<user_data_importer::mojom::BookmarkHtmlParser> parser)
+       override;
+@@ -67,6 +72,13 @@ class FirefoxImporter : public Importer {
+     kFaviconsDatabase,
+   };
+ 
++  base::FilePath aux_database_;
++  std::string aux_vfs_name_;
++  bool aux_failed_ = false;
++  std::set<int> aux_visited_folders_;
++  size_t aux_folder_depth_ = 0;
++  size_t aux_decoded_bytes_ = 0;
++
+   using FaviconMap = std::map<int64_t, std::set<GURL>>;
+ 
+   ~FirefoxImporter() override;

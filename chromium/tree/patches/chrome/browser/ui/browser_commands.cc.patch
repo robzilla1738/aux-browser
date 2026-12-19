@@ -1,0 +1,344 @@
+diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
+index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..c0860da9a90bb2777993ead17081561706f354fe 100644
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -123,7 +123,9 @@
+ #include "chrome/browser/ui/tabs/split_tab_util.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/performance/native_performance.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_prefs.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
+ #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+@@ -223,9 +225,19 @@
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/views/focus/focus_manager.h"
+ #include "ui/views/views_features.h"
++#include "ui/views/widget/widget.h"
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_clean_link.h"
++#include "chrome/browser/ui/views/frame/aux_space_bookmarks.h"
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_preview/aux_workspace_browser.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+ #include "chrome/browser/ui/extensions/app_launch_params.h"
+ #include "chrome/browser/ui/extensions/application_launch.h"
+@@ -639,6 +651,35 @@ void FocusAdjacentTabGroupInFocusMode(TabStripModel* tab_strip_model,
+   tab_strip_model->EnterFocusMode(groups_in_order[target_index]);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++// An Aux window shows its Space's tabs in the sidebar, many of them not
++// loaded, so its tab strip holds only some of what the person sees. The
++// window's organization controller knows the rest, once it is ready.
++aux::AuxOrganizationWindowController* AuxSpaceWindow(
++    BrowserWindowInterface* browser) {
++  auto* window = aux::AuxOrganizationWindowController::FromBrowser(browser);
++  return window && window->ready() ? window : nullptr;
++}
++
++using AuxListedTabs = std::vector<aux::AuxOrganizationWindowController::ListedTab>;
++
++std::vector<BookmarkEditor::EditDetails::BookmarkData> AuxBookmarkData(
++    const AuxListedTabs& rows) {
++  std::vector<BookmarkEditor::EditDetails::BookmarkData> data;
++  for (const auto& row : rows) {
++    BookmarkEditor::EditDetails::BookmarkData item;
++    item.title = row.title;
++    if (row.url.is_empty()) {
++      item.children = AuxBookmarkData(row.children);
++    } else {
++      item.url = row.url;
++    }
++    data.push_back(std::move(item));
++  }
++  return data;
++}
++#endif  // BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++
+ }  // namespace
+ 
+ using base::UserMetricsAction;
+@@ -975,9 +1016,17 @@ BrowserWindowInterface* OpenEmptyWindow(Profile* profile,
+                                    true);
+   params.should_trigger_session_restore = should_trigger_session_restore;
+ 
++  base::TimeTicks now = base::TimeTicks::Now();
+   BrowserWindowInterface* browser =
+       waap::CreateBrowserWindowAndRecordCreationSource(
+           std::move(params), waap::NewWindowCreationSource::kNewEmptyWindow);
++  if (NativePerformance::Enabled() && !profile->IsOffTheRecord()) {
++    if (auto* observer = NativePerformance::ForWidget(
++            views::Widget::GetWidgetForNativeWindow(
++                browser->GetWindow()->GetNativeWindow()))) {
++      observer->SetWindowCreationStart(now);
++    }
++  }
+ 
+   // Startup tabs could be created during browser creation. Add an empty tab
+   // only if no tabs are created.
+@@ -1389,8 +1438,19 @@ content::WebContents& NewTab(BrowserWindowInterface* browser,
+ 
+   if (WindowFeatureController::From(browser)->SupportsWindowFeature(
+           WindowFeatureController::WindowFeature::kFeatureTabStrip)) {
+-    return *AddAndReturnTabAt(browser, GURL(), -1, /*foreground=*/true,
+-                              std::nullopt, /*pinned=*/false, window_action);
++    int insertion_index = -1;
++    auto* local_state = g_browser_process->local_state();
++    const auto* vertical_tabs =
++        tabs::VerticalTabStripStateController::From(browser);
++    if (vertical_tabs && vertical_tabs->ShouldDisplayVerticalTabs() &&
++        local_state &&
++        local_state->FindPreference(tabs::kAuxVerticalTabInsertionPosition) &&
++        local_state->GetString(tabs::kAuxVerticalTabInsertionPosition) != "bottom") {
++      insertion_index = browser->GetTabStripModel()->IndexOfFirstNonPinnedTab();
++    }
++    return *AddAndReturnTabAt(browser, GURL(), insertion_index,
++                              /*foreground=*/true, std::nullopt,
++                              /*pinned=*/false, window_action);
+   }
+ 
+   ScopedTabbedBrowserDisplayer displayer(browser->GetProfile());
+@@ -1468,9 +1528,26 @@ void CloseTab(BrowserWindowInterface* browser) {
+   // If the selection model consists of only the indices of a single split tab,
+   // decide if just the active tab in the split is closed instead of all tabs in
+   // the split.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux's splits hold up to eight panes, not two: the selection is just the
++  // active split when it holds exactly that split's tabs, however many. Then
++  // only the focused pane closes (and only it is recorded for restore); the
++  // rest stay split.
++  bool only_active_split_tab_selected = false;
++  if (active_tab->IsSplit()) {
++    TabStripModel* const model = browser->GetTabStripModel();
++    const auto members = model->GetSplitData(*active_tab->GetSplit())->ListTabs();
++    only_active_split_tab_selected =
++        model->selection_model().size() == members.size() &&
++        std::ranges::all_of(members, [model](tabs::TabInterface* member) {
++          return model->IsTabSelected(model->GetIndexOfTab(member));
++        });
++  }
++#else
+   const bool only_active_split_tab_selected =
+       active_tab->IsSplit() &&
+       browser->GetTabStripModel()->selection_model().size() == 2;
++#endif
+ 
+   if (only_active_split_tab_selected) {
+     RecordTabCloseCount(1);
+@@ -1587,6 +1664,12 @@ void MoveTabPrevious(BrowserWindowInterface* browser) {
+ void SelectNumberedTab(BrowserWindowInterface* browser,
+                        int index,
+                        TabStripUserGestureDetails gesture_detail) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Keyboard and command actions select tabs in visible order, starting with pins.
++  if (aux::AuxOrganizationWindowController::SelectNumberedTab(browser, index)) {
++    return;
++  }
++#endif
+   TabStripModel* model = browser->GetTabStripModel();
+   std::optional<tab_groups::TabGroupId> focused_group =
+       model->GetFocusedGroup();
+@@ -1607,6 +1690,11 @@ void SelectNumberedTab(BrowserWindowInterface* browser,
+ 
+ void SelectLastTab(BrowserWindowInterface* browser,
+                    TabStripUserGestureDetails gesture_detail) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux::AuxOrganizationWindowController::SelectNumberedTab(browser, -1)) {
++    return;
++  }
++#endif
+   TabStripModel* model = browser->GetTabStripModel();
+   std::optional<tab_groups::TabGroupId> focused_group =
+       model->GetFocusedGroup();
+@@ -1668,6 +1756,14 @@ bool CanMoveTabsToNewWindow(BrowserWindowInterface* browser,
+       }
+     }
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // An Aux window stays on its Space when tabs leave it: the Space's next
++  // page, or a New Tab, shows in it (MoveTabsToNewWindow). So a split, or the
++  // only loaded tab, moves out though the strip holds nothing else.
++  if (!tab_indices.empty() && AuxSpaceWindow(browser)) {
++    return true;
++  }
++#endif
+   return browser->GetTabStripModel()->count() >
+          static_cast<int>(tab_indices.size());
+ }
+@@ -1691,10 +1787,49 @@ void MoveGroupToNewWindow(BrowserWindowInterface* browser,
+ }
+ 
+ void MoveTabsToNewWindow(BrowserWindowInterface* browser,
+-                         const std::vector<int>& tab_indices) {
+-  if (tab_indices.empty()) {
++                         const std::vector<int>& indices) {
++  if (indices.empty()) {
+     return;
+   }
++  std::vector<int> tab_indices = indices;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (auto* window = AuxSpaceWindow(browser)) {
++    // A split leaves whole (DetachTabsAndCollectionsForInsertion), every pane.
++    TabStripModel* model = browser->GetTabStripModel();
++    std::vector<tabs::TabInterface*> leaving;
++    for (int index : tab_indices) {
++      tabs::TabInterface* tab = model->GetTabAtIndex(index);
++      std::vector<tabs::TabInterface*> unit{tab};
++      if (tab->GetSplit()) {
++        unit = model->GetSplitData(*tab->GetSplit())->ListTabs();
++      }
++      for (tabs::TabInterface* member : unit) {
++        if (!std::ranges::contains(leaving, member)) {
++          leaving.push_back(member);
++        }
++      }
++    }
++    std::vector<tabs::TabHandle> handles;
++    for (int index : tab_indices) {
++      handles.push_back(model->GetTabAtIndex(index)->GetHandle());
++    }
++    // The window keeps its Space in front: its next page, or a New Tab. That
++    // may add a tab, so the moving ones are found again by handle.
++    window->ShowSpacePageWithout(leaving);
++    tab_indices.clear();
++    for (const tabs::TabHandle& handle : handles) {
++      const int index = handle.Get() ? model->GetIndexOfTab(handle.Get())
++                                     : TabStripModel::kNoTab;
++      if (index != TabStripModel::kNoTab) {
++        tab_indices.push_back(index);
++      }
++    }
++    std::ranges::sort(tab_indices);
++    if (tab_indices.empty()) {
++      return;
++    }
++  }
++#endif
+ 
+   BrowserWindowInterface* new_browser;
+   if (browser->GetType() == BrowserWindowInterface::Type::TYPE_APP &&
+@@ -1806,11 +1941,17 @@ void NewSplitTab(BrowserWindowInterface* browser,
+   const int active_index = tab_strip_model->active_index();
+   // In Incognito or Enterprise Isolated modes, we can't show the regular Split
+   // View NTP so default to the regular NTP which renders special content.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux's new split opens its own New Tab page on the new side, search and
++  // all, as New Tab does; tabs to put there are a drag away in the sidebar.
++  const GURL new_tab_url = chrome::ChromeUINewTabURLAsGURL();
++#else
+   const GURL new_tab_url =
+       !browser->GetProfile()->IsPrimaryOTRProfileWithRegularParent() &&
+               tab_strip_model->count() > 1
+           ? GURL(chrome::kChromeUISplitViewNewTabPageURL)
+           : chrome::ChromeUINewTabURLAsGURL();
++#endif
+   tab_strip_model->delegate()->AddTabAt(
+       new_tab_url, active_index + 1, true,
+       tab_strip_model->GetTabGroupForTab(active_index),
+@@ -2073,8 +2214,14 @@ void BookmarkCurrentTab(BrowserWindowInterface* browser) {
+   if (!BookmarkCurrentTabHelper(browser, model, &url, &title)) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Each Space keeps its own bookmarks.
++  bool was_bookmarked_by_user =
++      aux::AddBookmarkToActiveSpace(*browser, *model, url, title);
++#else
+   bool was_bookmarked_by_user = bookmarks::IsBookmarkedByUser(model, url);
+   bookmarks::AddIfNotBookmarked(model, url, title);
++#endif
+   bool is_bookmarked_by_user = bookmarks::IsBookmarkedByUser(model, url);
+   // Make sure the model actually added a bookmark before showing the star. A
+   // bookmark isn't created if the url is invalid.
+@@ -2125,10 +2272,25 @@ bool CanBookmarkCurrentTab(BrowserWindowInterface* browser) {
+ void BookmarkAllTabs(BrowserWindowInterface* browser) {
+   base::RecordAction(UserMetricsAction("BookmarkAllTabs"));
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Every tab of the Space, loaded or not, in the sidebar's order and folders.
++  if (auto* window = AuxSpaceWindow(browser)) {
++    bookmarks::ShowBookmarkAllTabsDialog(
++        browser, AuxBookmarkData(window->ListedTabs()));
++    return;
++  }
++#endif
+   bookmarks::ShowBookmarkAllTabsDialog(browser);
+ }
+ 
+ bool CanBookmarkAllTabs(BrowserWindowInterface* browser) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Counted by id alone: this runs on every change to the window's lists,
++  // and the dialog's titles and addresses are read only when it opens.
++  if (auto* window = AuxSpaceWindow(browser)) {
++    return window->SidebarOrder().size() > 1 && CanBookmarkCurrentTab(browser);
++  }
++#endif
+   return browser->GetTabStripModel()->count() > 1 &&
+          CanBookmarkCurrentTab(browser);
+ }
+@@ -2535,7 +2697,24 @@ void FindPrevious(BrowserWindowInterface* browser) {
+ void FindInPage(BrowserWindowInterface* browser,
+                 bool find_next,
+                 bool forward_direction) {
+-  FindBarController::From(browser)->Show(find_next, forward_direction);
++  auto* controller = FindBarController::From(browser);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  auto* owner = browser->GetTabStripModel()->GetActiveWebContents();
++  auto* target = aux::FocusedWorkspaceBrowserGuest(owner);
++  auto* current = controller->web_contents();
++  if (!target && owner && controller->HasFindBar() &&
++      controller->find_bar()->HasFocus() &&
++      aux::OwnsWorkspaceBrowserGuest(owner->GetPrimaryMainFrame(), current)) {
++    target = current;
++  }
++  if (!target) {
++    target = owner;
++  }
++  if (current != target) {
++    controller->ChangeWebContents(target);
++  }
++#endif
++  controller->Show(find_next, forward_direction);
+ }
+ 
+ void ShowTabSearch(BrowserWindowInterface* browser) {
+@@ -2633,6 +2812,14 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
+ bool CanCloseFind(BrowserWindowInterface* browser) {
+   WebContents* current_tab =
+       browser->GetTabStripModel()->GetActiveWebContents();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (auto* controller = FindBarController::From(browser);
++      current_tab && controller &&
++      aux::OwnsWorkspaceBrowserGuest(current_tab->GetPrimaryMainFrame(),
++                                     controller->web_contents())) {
++    current_tab = controller->web_contents();
++  }
++#endif
+   if (!current_tab) {
+     return false;
+   }
+@@ -2954,7 +3141,14 @@ bool IsDebuggerAttachedToCurrentTab(BrowserWindowInterface* browser) {
+ void CopyURL(BrowserWindowInterface* browser,
+              content::WebContents* web_contents) {
+   ui::ScopedClipboardWriter scw(ui::ClipboardBuffer::kCopyPaste);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Super Copy: the page itself, without the parameters that only track the
++  // share (aux_clean_link.h).
++  scw.WriteText(base::UTF8ToUTF16(
++      aux::CleanLink(web_contents->GetVisibleURL()).spec()));
++#else
+   scw.WriteText(base::UTF8ToUTF16(web_contents->GetVisibleURL().spec()));
++#endif
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+   if (toast_features::IsEnabled(toast_features::kLinkCopiedToast)) {

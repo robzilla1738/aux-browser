@@ -1,0 +1,98 @@
+diff --git a/chrome/browser/ui/context_highlight/context_highlight_window_feature.cc b/chrome/browser/ui/context_highlight/context_highlight_window_feature.cc
+index 8293a45ffc65995e9626fca407638230360774a2..7179b1067f30114bad368d2fc4c6d04f57ea631d 100644
+--- a/chrome/browser/ui/context_highlight/context_highlight_window_feature.cc
++++ b/chrome/browser/ui/context_highlight/context_highlight_window_feature.cc
+@@ -2,9 +2,12 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/functional/callback_helpers.h"
+ #include "chrome/browser/ui/context_highlight/context_highlight_window_feature.h"
+ 
++#include "base/check.h"
+ #include "base/functional/bind.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/context_highlight/context_highlight_overlay_view.h"
+ #include "chrome/browser/ui/context_highlight/context_highlight_tab_feature.h"
+@@ -32,8 +35,59 @@ ContextHighlightWindowFeature* ContextHighlightWindowFeature::From(
+   return Get(browser->GetUnownedUserDataHost());
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void ContextHighlightWindowFeature::LeaveAuxMutation() {
++  CHECK(aux_update_depth_ > 0);
++  --aux_update_depth_;
++}
++
++bool ContextHighlightWindowFeature::CanPauseForAuxProfileSwitch() const {
++  return !aux_profile_switch_prepared_ && !aux_update_depth_ &&
++         From(browser_) == this &&
++         browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         browser_->GetProfile()->IsRegularProfile();
++}
++
++void ContextHighlightWindowFeature::PrepareForAuxProfileSwitch() {
++  CHECK(CanPauseForAuxProfileSwitch());
++  aux_profile_switch_prepared_ = true;
++  // Keep the actual tab renderer observations and shared window overlay alive.
++  // Only hide the stale source geometry during collection transfer.
++  if (context_highlight_view_tracker_.view()) {
++    auto* host = BrowserElementsViews::From(browser_)->GetView(
++        kContextHighlightViewElementId);
++    CHECK(host);
++    host->SetVisible(false);
++  }
++}
++
++void ContextHighlightWindowFeature::FinishForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(!aux_update_depth_);
++  CHECK(From(browser_) == this);
++  CHECK(browser_->GetProfile()->IsRegularProfile());
++  aux_profile_switch_prepared_ = false;
++  CheckAndUpdateTrackedElementRects();
++}
++#endif
++
+ void ContextHighlightWindowFeature::CheckAndUpdateTrackedElementRects() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++#endif
+   auto* tab_feature = GetActiveTabFeature();
++  if (!tab_feature) {
++    // An actually empty model has no active renderer geometry to display.
++    if (context_highlight_view_tracker_.view()) {
++      auto* host = BrowserElementsViews::From(browser_)->GetView(
++          kContextHighlightViewElementId);
++      CHECK(host);
++      host->SetVisible(false);
++    }
++    return;
++  }
+   OnTrackedElementRectsChanged(tab_feature->latest_rects(),
+                                tab_feature->latest_scale_factor());
+ }
+@@ -41,6 +95,11 @@ void ContextHighlightWindowFeature::CheckAndUpdateTrackedElementRects() {
+ void ContextHighlightWindowFeature::OnTrackedElementRectsChanged(
+     const viz::TrackedElementRects& rects,
+     float device_scale_factor) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  ++aux_update_depth_;
++  base::ScopedClosureRunner update_scope(base::BindOnce(
++      &ContextHighlightWindowFeature::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   // View is created lazyly
+   const auto kAIHighlightFeature = static_cast<viz::TrackedElementFeature>(
+       TrackedElementFeature::kAIHighlight);
+@@ -84,7 +143,7 @@ void ContextHighlightWindowFeature::OnActiveTabDidChange(
+ tabs::ContextHighlightTabFeature*
+ ContextHighlightWindowFeature::GetActiveTabFeature() {
+   tabs::TabInterface* tab = browser_->GetActiveTabInterface();
+-  return tabs::ContextHighlightTabFeature::From(tab);
++  return tab ? tabs::ContextHighlightTabFeature::From(tab) : nullptr;
+ }
+ 
+ DEFINE_USER_DATA(ContextHighlightWindowFeature);

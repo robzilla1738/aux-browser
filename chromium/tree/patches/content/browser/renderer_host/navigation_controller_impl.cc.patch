@@ -1,0 +1,98 @@
+diff --git a/content/browser/renderer_host/navigation_controller_impl.cc b/content/browser/renderer_host/navigation_controller_impl.cc
+index c5dd18784f0f614bd050e0d8612a3501d1c16af8..c483e89fdb50c0b7a28564d6b2d73d2aef56ff05 100644
+--- a/content/browser/renderer_host/navigation_controller_impl.cc
++++ b/content/browser/renderer_host/navigation_controller_impl.cc
+@@ -382,12 +382,6 @@ blink::mojom::NavigationType GetNavigationType(
+       break;  // Fall through to rest of function.
+   }
+ 
+-  if (entry->IsRestored()) {
+-    return entry->GetHasPostData()
+-               ? blink::mojom::NavigationType::RESTORE_WITH_POST
+-               : blink::mojom::NavigationType::RESTORE;
+-  }
+-
+   const bool can_be_same_document =
+       // A pending cross-document commit means this navigation will not occur in
+       // the current document, as that document would end up being replaced in
+@@ -408,11 +402,20 @@ blink::mojom::NavigationType GetNavigationType(
+       // the creation of a new browsing context group.
+       !is_unfenced_top_navigation;
+ 
+-  // History navigations.
+-  if (frame_entry && frame_entry->page_state().IsValid()) {
+-    return can_be_same_document && is_same_document_history_load
+-               ? blink::mojom::NavigationType::HISTORY_SAME_DOCUMENT
+-               : blink::mojom::NavigationType::HISTORY_DIFFERENT_DOCUMENT;
++  // Once a restored document is live, traversing its pushState entries
++  // must not unload it. A restore still takes precedence for other documents.
++  const bool valid_history = frame_entry && frame_entry->page_state().IsValid();
++  if (valid_history && can_be_same_document && is_same_document_history_load) {
++    return blink::mojom::NavigationType::HISTORY_SAME_DOCUMENT;
++  }
++  if (entry->IsRestored()) {
++    return entry->GetHasPostData()
++               ? blink::mojom::NavigationType::RESTORE_WITH_POST
++               : blink::mojom::NavigationType::RESTORE;
++  }
++
++  if (valid_history) {
++    return blink::mojom::NavigationType::HISTORY_DIFFERENT_DOCUMENT;
+   }
+   DCHECK(!is_same_document_history_load);
+ 
+@@ -4509,6 +4512,9 @@ NavigationControllerImpl::NavigateWithoutEntry(
+   ScopedPendingEntryReentrancyGuard reentrancy_guard(
+       weak_factory_.GetSafeRef());
+ 
++  if (params.devtools_navigation_created_callback) {
++    params.devtools_navigation_created_callback.Run(request.value().get());
++  }
+   std::optional<NavigationNotStartedReason> not_started_reason =
+       node->navigator().Navigate(std::move(request).value(), reload_type);
+ 
+@@ -5031,6 +5037,24 @@ NavigationControllerImpl::CreateNavigationRequestFromEntry(
+   bool is_currently_error_page =
+       frame_tree_node->current_frame_host()->IsErrorDocument();
+ 
++  // Restored entries can lack a committed origin. Only accept the history
++  // classifier's same-document result for a verified live document. Blink
++  // checks document identity again at commit.
++  if (is_same_document_history_load && entry->IsRestored()) {
++    auto* current = frame_tree_node->current_frame_host();
++    const auto* previous =
++        GetLastCommittedEntry()->GetFrameEntry(frame_tree_node);
++    is_same_document_history_load =
++        frame_tree_node->IsOutermostMainFrame() && current->IsRenderFrameLive() &&
++        previous && !frame_entry->navigation_api_key().empty() &&
++        frame_entry->document_sequence_number() > 0 &&
++        frame_entry->document_sequence_number() ==
++            previous->document_sequence_number() &&
++        dest_url.SchemeIsHTTPOrHTTPS() &&
++        current->GetLastCommittedOrigin().IsSameOriginWith(dest_url) &&
++        frame_entry->method() == "GET" && !entry->GetHasPostData();
++  }
++
+   blink::mojom::NavigationType navigation_type = GetNavigationType(
+       /*old_url=*/frame_tree_node->current_url(),
+       /*new_url=*/dest_url, reload_type, entry, frame_entry,
+@@ -5269,7 +5293,8 @@ base::WeakPtr<NavigationHandle>
+ NavigationControllerImpl::LoadPostCommitErrorPage(
+     RenderFrameHost* render_frame_host,
+     const GURL& url,
+-    const std::string& error_page_html) {
++    const std::string& error_page_html,
++    base::OnceCallback<void(NavigationHandle*)> before_begin) {
+   RenderFrameHostImpl* rfhi =
+       static_cast<RenderFrameHostImpl*>(render_frame_host);
+   std::unique_ptr<NavigationRequest> navigation_request =
+@@ -5290,6 +5315,9 @@ NavigationControllerImpl::LoadPostCommitErrorPage(
+   // Calling BeginNavigation may destroy the NavigationRequest.
+   base::WeakPtr<NavigationRequest> created_navigation_request(
+       node->navigation_request()->GetWeakPtr());
++  if (before_begin) {
++    std::move(before_begin).Run(node->navigation_request());
++  }
+   node->navigation_request()->BeginNavigation();
+   return created_navigation_request;
+ }

@@ -1,0 +1,117 @@
+diff --git a/chrome/browser/ui/browser_manager_service.cc b/chrome/browser/ui/browser_manager_service.cc
+index c9ca8806600c5af524c96c0d876feb203f09fdaf..daddd9e7ac88d453f4f01b24023e936c865fa6b8 100644
+--- a/chrome/browser/ui/browser_manager_service.cc
++++ b/chrome/browser/ui/browser_manager_service.cc
+@@ -5,8 +5,10 @@
+ #include "chrome/browser/ui/browser_manager_service.h"
+ 
+ #include <algorithm>
++#include <utility>
+ 
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/lifetime/termination_notification.h"
+@@ -21,6 +23,13 @@
+ #include "components/keep_alive_registry/keep_alive_types.h"
+ #include "printing/buildflags/buildflags.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "base/check_op.h"
++#include "base/functional/callback.h"
++#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
++#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
++#endif
++
+ BrowserManagerService::BrowserManagerService(Profile* profile)
+     : ProfileBrowserCollection(profile) {
+   AddObserver(GlobalBrowserCollection::GetInstance()->GetPlatformDelegate());
+@@ -39,6 +48,87 @@ void BrowserManagerService::SynchronouslyDestroyBrowser(
+       ->DeleteBrowser(browser);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// static
++bool BrowserManagerService::TransferForAuxProfileSwitch(
++    BrowserWindowInterface* browser,
++    Profile* target,
++    base::OnceClosure commit_identity) {
++  if (!browser || !target || !commit_identity) {
++    return false;
++  }
++  if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
++      browser->IsDeleteScheduled()) {
++    return false;
++  }
++  Profile* const source = browser->GetProfile();
++  if (!source || source == target || !source->IsRegularProfile() ||
++      !target->IsRegularProfile()) {
++    return false;
++  }
++
++  BrowserManagerService* const source_manager =
++      BrowserManagerServiceFactory::GetForProfile(source);
++  BrowserManagerService* const target_manager =
++      BrowserManagerServiceFactory::GetForProfile(target);
++  if (!source_manager || !target_manager || source_manager == target_manager) {
++    return false;
++  }
++  if (!source_manager->browsers_and_subscriptions_for_testing_.empty() ||
++      !target_manager->browsers_and_subscriptions_for_testing_.empty()) {
++    return false;
++  }
++
++  auto it = std::ranges::find_if(
++      source_manager->browsers_and_subscriptions_,
++      [browser](const BrowserAndSubscriptions& entry) {
++        return entry.browser.get() == browser;
++      });
++  if (it == source_manager->browsers_and_subscriptions_.end() ||
++      std::ranges::any_of(target_manager->browsers_and_subscriptions_,
++                          [browser](const BrowserAndSubscriptions& entry) {
++                            return entry.browser.get() == browser;
++                          })) {
++    return false;
++  }
++
++  ScopedProfileKeepAlive source_keep_alive(
++      source, ProfileKeepAliveOrigin::kBrowserWindow);
++  ScopedProfileKeepAlive target_keep_alive(
++      target, ProfileKeepAliveOrigin::kBrowserWindow);
++
++  target_manager->browsers_and_subscriptions_.reserve(
++      target_manager->browsers_and_subscriptions_.size() + 1);
++  target_manager->browsers_activation_order_.reserve(
++      target_manager->browsers_activation_order_.size() + 1);
++
++  std::erase(source_manager->browsers_activation_order_, browser);
++  BrowserAndSubscriptions entry = std::move(*it);
++  source_manager->browsers_and_subscriptions_.erase(it);
++  entry.activated_subscription = {};
++  entry.deactivated_subscription = {};
++  entry.closed_subscription = {};
++
++  std::move(commit_identity).Run();
++  CHECK_EQ(browser->GetProfile(), target);
++  CHECK(!browser->IsDeleteScheduled());
++
++  entry.activated_subscription = browser->RegisterDidBecomeActive(
++      base::BindRepeating(&BrowserManagerService::OnBrowserActivated,
++                          base::Unretained(target_manager)));
++  entry.deactivated_subscription = browser->RegisterDidBecomeInactive(
++      base::BindRepeating(&BrowserManagerService::OnBrowserDeactivated,
++                          base::Unretained(target_manager)));
++  entry.closed_subscription = browser->RegisterBrowserDidClose(
++      base::BindRepeating(&BrowserManagerService::OnBrowserClosed,
++                          base::Unretained(target_manager)));
++
++  target_manager->browsers_and_subscriptions_.push_back(std::move(entry));
++  target_manager->browsers_activation_order_.push_back(browser);
++  return true;
++}
++#endif
++
+ void BrowserManagerService::Shutdown() {
+   CHECK(browsers_and_subscriptions_for_testing_.empty());
+ 

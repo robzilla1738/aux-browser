@@ -1,0 +1,1148 @@
+diff --git a/chrome/browser/ui/views/content_setting_bubble_contents_unittest.cc b/chrome/browser/ui/views/content_setting_bubble_contents_unittest.cc
+index 104088a004533aa4d84412518e7383b8e1119f98..87f3365e81ea67421339e8be870b9b2797485813 100644
+--- a/chrome/browser/ui/views/content_setting_bubble_contents_unittest.cc
++++ b/chrome/browser/ui/views/content_setting_bubble_contents_unittest.cc
+@@ -4,18 +4,81 @@
+ 
+ #include "chrome/browser/ui/views/content_setting_bubble_contents.h"
+ 
++#include <algorithm>
++#include <cmath>
++#include <cstdlib>
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/i18n/number_formatting.h"
++#include "base/i18n/rtl.h"
++#include "base/memory/raw_ptr.h"
++#include "base/strings/escape.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/test/icu_test_util.h"
++#include "base/time/time.h"
++#include "cc/paint/paint_flags.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
+ #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
++#include "chrome/grit/generated_resources.h"
+ #include "chrome/test/base/testing_profile.h"
+ #include "chrome/test/views/chrome_views_test_base.h"
++#include "components/url_formatter/url_formatter.h"
+ #include "content/public/test/test_renderer_host.h"
+ #include "content/public/test/web_contents_tester.h"
++#include "net/base/schemeful_site.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkBlendMode.h"
++#include "third_party/skia/include/core/SkCanvas.h"
++#include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkPaint.h"
++#include "third_party/skia/include/core/SkSamplingOptions.h"
++#include "ui/base/accelerators/accelerator.h"
++#include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
++#include "ui/compositor/canvas_painter.h"
++#include "ui/compositor/layer.h"
++#include "ui/events/event.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/events/types/event_type.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "ui/gfx/font_list.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/linear_gradient.h"
++#include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/image/image_skia.h"
+ #include "ui/gfx/text_utils.h"
++#include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
++#include "ui/views/controls/button/checkbox.h"
++#include "ui/views/controls/button/image_button.h"
++#include "ui/views/controls/button/label_button.h"
++#include "ui/views/controls/button/radio_button.h"
++#include "ui/views/controls/label.h"
+ #include "ui/views/controls/link.h"
++#include "ui/views/controls/scroll_view.h"
++#include "ui/views/focus/focus_manager.h"
++#include "ui/views/paint_info.h"
++#include "ui/views/style/platform_style.h"
++#include "ui/views/test/button_test_api.h"
++#include "ui/views/view_class_properties.h"
+ #include "ui/views/view_utils.h"
++#include "ui/views/window/dialog_client_view.h"
++#include "url/gurl.h"
+ 
+ class ContentSettingBubbleContentsTest : public ChromeViewsTestBase {
+  public:
+@@ -34,6 +97,54 @@ class TestContentSettingBubbleModel : public ContentSettingBubbleModel {
+   }
+ };
+ 
++class FlexibleContentSettingBubbleModel : public ContentSettingBubbleModel {
++ public:
++  explicit FlexibleContentSettingBubbleModel(content::Page& page)
++      : ContentSettingBubbleModel(nullptr, page) {}
++
++  void SetTitle(const std::u16string& title) { set_title(title); }
++  void SetSubtitle(const std::u16string& subtitle) { set_subtitle(subtitle); }
++  void SetMessage(const std::u16string& message) { set_message(message); }
++  void AddBlockedUrl(const GURL& url, int32_t id = 0) {
++    ListItem item(nullptr, FormatUrlWithBullet(url), std::u16string(),
++                  /*has_link=*/true, /*has_blocked_badge=*/false, id);
++    item.url = url;
++    AddListItem(item);
++  }
++  void SetRadios(std::vector<std::u16string> items, int default_item = 1) {
++    RadioGroup group;
++    group.radio_items = std::move(items);
++    group.default_item = default_item;
++    set_radio_group(group);
++  }
++  void SetSites(SiteList sites) { set_site_list(std::move(sites)); }
++  void SetManage(const std::u16string& text, ManageTextStyle style) {
++    set_manage_text(text);
++    set_manage_text_style(style);
++  }
++  void SetDoneText(const std::u16string& text) { set_done_button_text(text); }
++  void SetCancelText(const std::u16string& text) {
++    set_cancel_button_text(text);
++  }
++  void SetShowLearnMore(bool show) { set_show_learn_more(show); }
++  void SetToggleDoneOnCheckbox(bool enable) {
++    toggle_done_on_checkbox_ = enable;
++  }
++
++  void OnDoneButtonClicked() override { ++done_clicks_; }
++  void OnManageCheckboxChecked(bool checked) override {
++    if (toggle_done_on_checkbox_) {
++      set_done_button_text(checked ? u"Reload" : u"OK");
++    }
++  }
++
++  int done_clicks() const { return done_clicks_; }
++
++ private:
++  int done_clicks_ = 0;
++  bool toggle_done_on_checkbox_ = false;
++};
++
+ class TestContentSettingBubbleContents : public ContentSettingBubbleContents {
+   METADATA_HEADER(TestContentSettingBubbleContents,
+                   ContentSettingBubbleContents)
+@@ -50,6 +161,8 @@ class TestContentSettingBubbleContents : public ContentSettingBubbleContents {
+     set_parent_window(parent_window);
+   }
+ 
++  void InitForVisualTest() { Init(); }
++
+   // ContentSettingBubbleContents:
+   void OnBeforeBubbleWidgetInit(views::Widget::InitParams* params,
+                                 views::Widget* widget) const override {
+@@ -94,14 +207,302 @@ class TestContentSettingUrlBubbleModel : public ContentSettingBubbleModel {
+ };
+ 
+ namespace {
++
++template <typename T>
++void CollectViews(views::View* root, std::vector<T*>* out) {
++  if (views::IsViewClass<T>(root)) {
++    out->push_back(static_cast<T*>(root));
++  }
++  for (views::View* child : root->children()) {
++    CollectViews(child, out);
++  }
++}
++
+ void FindLinks(views::View* view, std::vector<views::Link*>* links) {
+-  if (views::IsViewClass<views::Link>(view)) {
+-    links->push_back(static_cast<views::Link*>(view));
++  CollectViews(view, links);
++}
++
++views::ScrollView* FindScrollView(views::View* view) {
++  std::vector<views::ScrollView*> views_found;
++  CollectViews(view, &views_found);
++  return views_found.empty() ? nullptr : views_found.front();
++}
++
++views::View* FindByElementId(views::View* root, ui::ElementIdentifier id) {
++  if (root->GetProperty(views::kElementIdentifierKey) == id) {
++    return root;
++  }
++  for (views::View* child : root->children()) {
++    if (auto* found = FindByElementId(child, id)) {
++      return found;
++    }
++  }
++  return nullptr;
++}
++
++struct PopupThemeSpec {
++  SkColor fill;
++  SkColor ink;
++  SkColor row;
++  SkColor hairline;
++  SkColor accent;
++  SkColor stage_bg;
++};
++
++constexpr PopupThemeSpec kDarkGlassSpec{
++    SkColorSetARGB(0xd6, 0x1c, 0x1e, 0x24),
++    SK_ColorWHITE,
++    SkColorSetARGB(0x1f, 0xeb, 0xf0, 0xff),
++    SkColorSetARGB(0x24, 0xeb, 0xf0, 0xff),
++    SkColorSetRGB(0x4d, 0xa3, 0xff),
++    SkColorSetRGB(0x10, 0x12, 0x16),
++};
++
++constexpr PopupThemeSpec kLightGlassSpec{
++    SkColorSetARGB(0xdc, 0xf4, 0xf5, 0xf8),
++    SkColorSetRGB(0x14, 0x14, 0x16),
++    SkColorSetARGB(0x1f, 0x18, 0x1a, 0x20),
++    SkColorSetARGB(0x1c, 0x18, 0x1a, 0x20),
++    SkColorSetRGB(0x00, 0x71, 0xe8),
++    SK_ColorWHITE,
++};
++
++class ThemedPopoverWidget final : public views::Widget {
++ public:
++  void ApplyTheme(const PopupThemeSpec& spec) {
++    provider_ = std::make_unique<ui::ColorProvider>();
++    provider_->SetColorForTesting(ui::kColorLabelForeground, spec.ink);
++    provider_->SetColorForTesting(ui::kColorLabelForegroundDisabled,
++                                  SkColorSetA(spec.ink, 0x61));
++    provider_->SetColorForTesting(ui::kColorButtonForeground, spec.ink);
++    provider_->SetColorForTesting(ui::kColorButtonForegroundDisabled,
++                                  SkColorSetA(spec.ink, 0x61));
++    provider_->SetColorForTesting(ui::kColorMenuBackground, spec.fill);
++    provider_->SetColorForTesting(ui::kColorBubbleBorder, spec.hairline);
++    provider_->SetColorForTesting(ui::kColorMenuSeparator,
++                                  SkColorSetA(spec.ink, 0x24));
++    provider_->SetColorForTesting(ui::kColorMenuItemBackgroundHighlighted,
++                                  spec.row);
++    provider_->SetColorForTesting(ui::kColorMenuItemForeground, spec.ink);
++    provider_->SetColorForTesting(ui::kColorMenuItemForegroundSecondary,
++                                  SkColorSetA(spec.ink, 0xb8));
++    provider_->SetColorForTesting(ui::kColorMenuItemForegroundDisabled,
++                                  SkColorSetA(spec.ink, 0x61));
++    provider_->SetColorForTesting(ui::kColorMenuIcon,
++                                  SkColorSetA(spec.ink, 0xb8));
++    provider_->SetColorForTesting(ui::kColorIcon, SkColorSetA(spec.ink, 0xb8));
++    provider_->SetColorForTesting(ui::kColorToggleButtonShadow,
++                                  SkColorSetA(spec.ink, 0x52));
++    provider_->SetColorForTesting(ui::kColorToggleButtonHover, spec.row);
++    provider_->SetColorForTesting(ui::kColorToggleButtonPressed, spec.row);
++    provider_->SetColorForTesting(ui::kColorOverlayScrollbarFill,
++                                  SkColorSetA(spec.ink, 0x38));
++    provider_->SetColorForTesting(ui::kColorOverlayScrollbarFillHovered,
++                                  SkColorSetA(spec.ink, 0x52));
++    provider_->SetColorForTesting(ui::kColorOverlayScrollbarStroke,
++                                  SK_ColorTRANSPARENT);
++    provider_->SetColorForTesting(ui::kColorOverlayScrollbarStrokeHovered,
++                                  SK_ColorTRANSPARENT);
++    provider_->SetColorForTesting(ui::kColorSysPrimary, spec.accent);
++    provider_->SetColorForTesting(ui::kColorFocusableBorderFocused, spec.accent);
++    ThemeChanged();
++  }
++
++  const ui::ColorProvider* GetColorProvider() const override {
++    return provider_ ? provider_.get() : views::Widget::GetColorProvider();
++  }
++
++ private:
++  std::unique_ptr<ui::ColorProvider> provider_;
++};
++
++// Hosts a real ContentSettingBubbleContents inside an authentic Aux glass
++// popover card sized to the bubble's fixed width + margins.
++class BubbleCardHost final : public views::View {
++ public:
++  explicit BubbleCardHost(
++      std::unique_ptr<TestContentSettingBubbleContents> bubble)
++      : bubble_(AddChildView(std::move(bubble))) {}
++
++  TestContentSettingBubbleContents* bubble() const { return bubble_; }
++
++  void LayoutBubble() {
++    bubble_->InitForVisualTest();
++    const gfx::Insets m = bubble_->margins();
++    constexpr int kWidth = 320;
++    const int content_w = kWidth - m.width();
++    const int content_h = bubble_->GetHeightForWidth(content_w);
++    const int total_h = content_h + m.height();
++    SetBounds(0, 0, kWidth, total_h);
++    bubble_->SetBounds(m.left(), m.top(), content_w, content_h);
++    DeprecatedLayoutImmediately();
++  }
++
++ private:
++  void OnPaintBackground(gfx::Canvas* canvas) override {
++    aux::PaintPopupSurface(canvas, gfx::RectF(GetLocalBounds()),
++                           aux::GetPopupSurface(*this));
++  }
++
++  raw_ptr<TestContentSettingBubbleContents> bubble_ = nullptr;
++};
++
++uint8_t EvalGradientAlpha(const gfx::LinearGradient& mask, float t) {
++  const size_t count = mask.step_count();
++  if (count == 0) {
++    return 255;
++  }
++  const auto& steps = mask.steps();
++  if (t <= steps[0].fraction) {
++    return steps[0].alpha;
++  }
++  for (size_t i = 1; i < count; ++i) {
++    if (t <= steps[i].fraction) {
++      const float span = steps[i].fraction - steps[i - 1].fraction;
++      const float frac = span > 0.f ? (t - steps[i - 1].fraction) / span : 1.f;
++      return static_cast<uint8_t>(std::lround(
++          steps[i - 1].alpha + frac * (steps[i].alpha - steps[i - 1].alpha)));
++    }
++  }
++  return steps[count - 1].alpha;
++}
++
++SkBitmap RenderView2x(views::View* root);
++
++void CompositeChildLayers2x(views::View* layer_root,
++                            views::View* current,
++                            SkCanvas* dest_canvas) {
++  for (views::View* child : current->children()) {
++    if (!child->GetVisible()) {
++      continue;
++    }
++    if (ui::Layer* layer = child->layer()) {
++      const float opacity = layer->opacity();
++      if (opacity <= 0.001f || child->size().IsEmpty()) {
++        continue;
++      }
++      SkBitmap sub = RenderView2x(child);
++      if (layer->HasGradientMask() && !sub.empty()) {
++        const gfx::LinearGradient& mask = layer->gradient_mask();
++        SkCanvas mask_canvas(sub);
++        SkPaint strip_paint;
++        strip_paint.setBlendMode(SkBlendMode::kDstIn);
++        const int h = sub.height();
++        const int w = sub.width();
++        for (int py = 0; py < h; ++py) {
++          const float t = h > 1 ? static_cast<float>(py) / (h - 1) : 0.f;
++          const uint8_t alpha = EvalGradientAlpha(mask, t);
++          if (alpha < 255) {
++            strip_paint.setColor(SkColorSetA(SK_ColorWHITE, alpha));
++            mask_canvas.drawRect(SkRect::MakeXYWH(0, py, w, 1), strip_paint);
++          }
++        }
++      }
++      // Accumulate mirrored bounds origins so physical top-left is exact in
++      // both LTR and RTL (ConvertPointToTarget mirrors the point itself in RTL).
++      gfx::Point origin;
++      for (const views::View* v = child; v && v != layer_root; v = v->parent()) {
++        origin += v->GetMirroredBounds().origin().OffsetFromOrigin();
++      }
++      dest_canvas->save();
++      dest_canvas->clipRect(SkRect::MakeXYWH(
++          origin.x() * 2.f, origin.y() * 2.f, child->width() * 2.f,
++          child->height() * 2.f));
++      SkPaint blit;
++      blit.setAlphaf(opacity);
++      dest_canvas->drawImage(sub.asImage(), origin.x() * 2.f,
++                             origin.y() * 2.f, SkSamplingOptions(), &blit);
++      dest_canvas->restore();
++    } else {
++      CompositeChildLayers2x(layer_root, child, dest_canvas);
++    }
++  }
++}
++
++SkBitmap RenderView2x(views::View* view) {
++  SkBitmap bitmap;
++  {
++    ui::CanvasPainter painter(&bitmap, view->size(), /*raster_scale=*/2.0f,
++                              SK_ColorTRANSPARENT, /*is_pixel_canvas=*/true);
++    view->Paint(
++        views::PaintInfo::CreateRootPaintInfo(painter.context(), view->size()));
++  }
++  SkCanvas dest(bitmap);
++  CompositeChildLayers2x(view, view, &dest);
++  return bitmap;
++}
++
++struct CapturedCard {
++  std::u16string caption;
++  SkBitmap bitmap;
++  gfx::Size dip_size;
++};
++
++void WriteSheetPng(const base::FilePath& path,
++                   const std::u16string& heading,
++                   const std::vector<CapturedCard>& cards,
++                   SkColor stage_bg,
++                   SkColor label_color,
++                   int cols) {
++  constexpr int kPad = 24;
++  constexpr int kGapX = 24;
++  constexpr int kGapY = 24;
++  constexpr int kHeadingH = 26;
++  constexpr int kCaptionH = 18;
++  constexpr int kCardW = 320;
++
++  const int num_rows = (static_cast<int>(cards.size()) + cols - 1) / cols;
++  std::vector<int> row_heights(num_rows, 0);
++  for (size_t i = 0; i < cards.size(); ++i) {
++    const int r = static_cast<int>(i) / cols;
++    row_heights[r] = std::max(row_heights[r], cards[i].dip_size.height());
++  }
++
++  int total_h = kPad + kHeadingH + 12;
++  for (int h : row_heights) {
++    total_h += kCaptionH + 6 + h + kGapY;
++  }
++  total_h += kPad - kGapY;
++  const int total_w = kPad * 2 + cols * kCardW + (cols - 1) * kGapX;
++
++  gfx::Canvas sheet(gfx::Size(total_w, total_h), /*image_scale=*/2.0f,
++                    /*is_opaque=*/true);
++  sheet.DrawColor(stage_bg);
++
++  const gfx::FontList base_font;
++  const gfx::FontList heading_font =
++      base_font.Derive(12 - base_font.GetFontSize(), gfx::Font::NORMAL,
++                       gfx::Font::Weight::SEMIBOLD);
++  const gfx::FontList caption_font =
++      base_font.Derive(11 - base_font.GetFontSize(), gfx::Font::NORMAL,
++                       gfx::Font::Weight::MEDIUM);
++
++  sheet.DrawStringRect(heading, heading_font, SkColorSetA(label_color, 0xa8),
++                       gfx::Rect(kPad, kPad, total_w - 2 * kPad, kHeadingH));
++
++  int y = kPad + kHeadingH + 12;
++  for (int r = 0; r < num_rows; ++r) {
++    for (int c = 0; c < cols; ++c) {
++      const size_t idx = static_cast<size_t>(r * cols + c);
++      if (idx >= cards.size()) {
++        break;
++      }
++      const int x = kPad + c * (kCardW + kGapX);
++      sheet.DrawStringRect(cards[idx].caption, caption_font,
++                           SkColorSetA(label_color, 0xb8),
++                           gfx::Rect(x + 4, y, kCardW - 8, kCaptionH));
++      const gfx::ImageSkia img =
++          gfx::ImageSkia::CreateFromBitmap(cards[idx].bitmap, 2.0f);
++      sheet.DrawImageInt(img, x, y + kCaptionH + 6);
++    }
++    y += kCaptionH + 6 + row_heights[r] + kGapY;
+   }
+-  for (views::View* child : view->children()) {
+-    FindLinks(child, links);
++
++  if (auto png = gfx::PNGCodec::EncodeBGRASkBitmap(sheet.GetBitmap(), false)) {
++    ASSERT_TRUE(base::WriteFile(path, *png));
+   }
+ }
++
+ }  // namespace
+ 
+ TEST_F(ContentSettingBubbleContentsTest, BulletUrlLinkElision) {
+@@ -126,6 +527,12 @@ TEST_F(ContentSettingBubbleContentsTest, BulletUrlLinkElision) {
+       views::BubbleDialogDelegateView::CreateBubble(std::move(bubble)));
+   widget->Show();
+ 
++  // The blocked-URL scroll container must leave its background transparent so
++  // the frosted popup surface shows through without an opaque band.
++  views::ScrollView* scroll_view = FindScrollView(widget->GetContentsView());
++  ASSERT_NE(nullptr, scroll_view);
++  EXPECT_FALSE(scroll_view->GetBackgroundColor().has_value());
++
+   std::vector<views::Link*> links;
+   FindLinks(widget->GetContentsView(), &links);
+   ASSERT_EQ(1u, links.size());
+@@ -136,20 +543,19 @@ TEST_F(ContentSettingBubbleContentsTest, BulletUrlLinkElision) {
+             link->GetDirectionalityMode());
+ 
+   // Test Case 1: Large bounds (no elision).
+-  link->SetBounds(0, 0, 1000, 20);
+-  std::u16string full_expected =
+-      ContentSettingBubbleModel::FormatUrlWithBullet(url);
++  link->SetBounds(0, 0, 1000, 32);
++  std::u16string full_expected = url_formatter::FormatUrl(
++      url, url_formatter::kFormatUrlOmitUsernamePassword,
++      base::UnescapeRule::NONE, nullptr, nullptr, nullptr);
+   EXPECT_EQ(full_expected, link->GetText());
+   EXPECT_EQ(full_expected, link->GetTooltipText());
+ 
+   // Test Case 2: Narrower width. Registrable domain must stay intact.
+-  std::u16string bullet_prefix =
+-      ContentSettingBubbleModel::FormatTitleWithBullet(std::u16string());
++  const int horizontal_insets = link->GetInsets().width();
+   std::u16string domain_only = u"evildomain-mybanklongdomainname.com";
+-  float domain_width =
+-      gfx::GetStringWidthF(bullet_prefix + domain_only, link->font_list());
++  float domain_width = gfx::GetStringWidthF(domain_only, link->font_list());
+ 
+-  link->SetBounds(0, 0, domain_width + 40, 20);
++  link->SetBounds(0, 0, domain_width + horizontal_insets + 40, 32);
+   std::u16string elided_text(link->GetText());
+ 
+   EXPECT_TRUE(elided_text.find(domain_only) != std::u16string::npos)
+@@ -159,7 +565,7 @@ TEST_F(ContentSettingBubbleContentsTest, BulletUrlLinkElision) {
+   EXPECT_EQ(full_expected, link->GetTooltipText());
+ 
+   // Test Case 3: Space smaller than domain width.
+-  link->SetBounds(0, 0, domain_width - 30, 20);
++  link->SetBounds(0, 0, domain_width + horizontal_insets - 30, 32);
+   std::u16string narrow_text(link->GetText());
+ 
+   // It should NOT show "mybanklongdomainname.com" without the "evildomain-"
+@@ -173,6 +579,640 @@ TEST_F(ContentSettingBubbleContentsTest, BulletUrlLinkElision) {
+   widget->CloseNow();
+ }
+ 
++TEST_F(ContentSettingBubbleContentsTest,
++       DuplicateBlockedUrlsCollapseAndResizeOnLastRemoval) {
++  content::RenderViewHostTestEnabler test_render_host_factories;
++
++  std::unique_ptr<views::Widget> parent_widget =
++      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  parent_widget->Show();
++
++  std::unique_ptr<content::WebContents> web_contents =
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
++
++  const GURL url_a("https://boat.dev/dashboard/?desktop=1&s=alpha");
++  const GURL url_b("https://boat.dev/dashboard/?desktop=1&s=beta");
++
++  auto model = std::make_unique<TestContentSettingUrlBubbleModel>(
++      web_contents->GetPrimaryPage(), url_a);
++  auto bubble = std::make_unique<TestContentSettingBubbleContents>(
++      std::move(model), web_contents.get(), parent_widget->GetNativeView());
++  TestContentSettingBubbleContents* bubble_ptr = bubble.get();
++
++  std::unique_ptr<views::Widget> widget(
++      views::BubbleDialogDelegateView::CreateBubble(std::move(bubble)));
++  widget->Show();
++
++  const std::u16string url_a_str = url_formatter::FormatUrl(
++      url_a, url_formatter::kFormatUrlOmitUsernamePassword,
++      base::UnescapeRule::NONE, nullptr, nullptr, nullptr);
++  const std::u16string url_b_str = url_formatter::FormatUrl(
++      url_b, url_formatter::kFormatUrlOmitUsernamePassword,
++      base::UnescapeRule::NONE, nullptr, nullptr, nullptr);
++
++  // Adding an exact duplicate collapses onto the existing row with localized
++  // spoken accessible text, while a distinct URL gets its own row.
++  ContentSettingBubbleModel::ListItem dup(
++      nullptr, ContentSettingBubbleModel::FormatUrlWithBullet(url_a),
++      std::u16string(), /*has_link=*/true, /*has_blocked_badge=*/false, 1);
++  dup.url = url_a;
++  bubble_ptr->OnListItemAdded(dup);
++
++  ContentSettingBubbleModel::ListItem distinct(
++      nullptr, ContentSettingBubbleModel::FormatUrlWithBullet(url_b),
++      std::u16string(), /*has_link=*/true, /*has_blocked_badge=*/false, 2);
++  distinct.url = url_b;
++  bubble_ptr->OnListItemAdded(distinct);
++
++  std::vector<views::Link*> links;
++  FindLinks(widget->GetContentsView(), &links);
++  ASSERT_EQ(2u, links.size());
++  EXPECT_EQ(
++      links[0]->GetViewAccessibility().GetCachedName(),
++      l10n_util::GetStringFUTF16(IDS_AUX_BLOCKED_POPUP_COUNT_ACCESSIBLE,
++                                 url_a_str, base::FormatNumber(2)));
++  EXPECT_EQ(links[0]->GetTooltipText(), url_a_str);
++  EXPECT_EQ(links[1]->GetViewAccessibility().GetCachedName(), url_b_str);
++
++  // Removing one duplicate decrements the count and keeps both rows.
++  bubble_ptr->OnListItemRemovedAt(0);
++  links.clear();
++  FindLinks(widget->GetContentsView(), &links);
++  ASSERT_EQ(2u, links.size());
++  EXPECT_EQ(links[0]->GetViewAccessibility().GetCachedName(), url_a_str);
++
++  const int height_with_rows = widget->GetWindowBoundsInScreen().height();
++
++  // Removing both remaining items hides the ScrollView and shrinks the bubble.
++  bubble_ptr->OnListItemRemovedAt(0);
++  bubble_ptr->OnListItemRemovedAt(0);
++  links.clear();
++  FindLinks(widget->GetContentsView(), &links);
++  EXPECT_TRUE(links.empty());
++
++  views::ScrollView* scroll_view = FindScrollView(widget->GetContentsView());
++  ASSERT_NE(nullptr, scroll_view);
++  EXPECT_FALSE(scroll_view->GetVisible());
++  EXPECT_LT(widget->GetWindowBoundsInScreen().height(), height_with_rows);
++
++  widget->CloseNow();
++}
++
++TEST_F(ContentSettingBubbleContentsTest, RtlCountBadgeDoesNotOverlapUrl) {
++  base::test::ScopedRestoreICUDefaultLocale restore_rtl("ar");
++  ASSERT_TRUE(base::i18n::IsRTL());
++
++  content::RenderViewHostTestEnabler test_render_host_factories;
++
++  std::unique_ptr<views::Widget> parent_widget =
++      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  parent_widget->Show();
++
++  std::unique_ptr<content::WebContents> web_contents =
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
++
++  const GURL url("https://boat.dev/dashboard/?desktop=1&session=primary");
++  auto model = std::make_unique<FlexibleContentSettingBubbleModel>(
++      web_contents->GetPrimaryPage());
++  model->SetTitle(l10n_util::GetStringUTF16(IDS_AUX_POPUPS_BLOCKED_TITLE));
++  model->AddBlockedUrl(url, 0);
++  model->AddBlockedUrl(url, 1);
++
++  auto bubble = std::make_unique<TestContentSettingBubbleContents>(
++      std::move(model), web_contents.get(), parent_widget->GetNativeView());
++  std::unique_ptr<views::Widget> widget(
++      views::BubbleDialogDelegateView::CreateBubble(std::move(bubble)));
++  widget->Show();
++  widget->LayoutRootViewIfNecessary();
++
++  std::vector<views::Link*> links;
++  FindLinks(widget->GetContentsView(), &links);
++  ASSERT_EQ(1u, links.size());
++  views::Link* link = links[0];
++
++  // In RTL, OnPaint mirrors the count badge to the physical left (x = 8..8+w).
++  // SetCount must reserve badge space on the physical left border inset so
++  // Label's unmirrored GetContentsBounds() never overlaps the badge.
++  constexpr int kRowPadding = 8;
++  EXPECT_EQ(link->GetInsets().right(), kRowPadding);
++  EXPECT_GT(link->GetInsets().left(), kRowPadding + 8);
++  EXPECT_GE(link->GetContentsBounds().x(), link->GetInsets().left());
++
++  widget->CloseNow();
++}
++
++TEST_F(ContentSettingBubbleContentsTest,
++       RadioGroupArrowKeyNavigationAndIndicatorAlignment) {
++  content::RenderViewHostTestEnabler test_render_host_factories;
++
++  std::unique_ptr<views::Widget> parent_widget =
++      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  parent_widget->Show();
++
++  std::unique_ptr<content::WebContents> web_contents =
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
++
++  auto model = std::make_unique<FlexibleContentSettingBubbleModel>(
++      web_contents->GetPrimaryPage());
++  model->SetTitle(u"Pop-ups blocked");
++  model->SetRadios({u"Always allow pop-ups and redirects from boat.dev",
++                    u"Continue blocking"},
++                   /*default_item=*/1);
++
++  auto bubble = std::make_unique<TestContentSettingBubbleContents>(
++      std::move(model), web_contents.get(), parent_widget->GetNativeView());
++  TestContentSettingBubbleContents* bubble_ptr = bubble.get();
++  std::unique_ptr<views::Widget> widget(
++      views::BubbleDialogDelegateView::CreateBubble(std::move(bubble)));
++  widget->Show();
++  widget->LayoutRootViewIfNecessary();
++
++  std::vector<views::RadioButton*> radios;
++  CollectViews(widget->GetContentsView(), &radios);
++  ASSERT_EQ(2u, radios.size());
++  EXPECT_EQ(bubble_ptr->GetSelectedRadioOption(), 1);
++
++  // Two-line radio grows past 32 DIP; single-line radio sits at exact 32 DIP.
++  EXPECT_GT(radios[0]->height(), 32);
++  EXPECT_EQ(radios[1]->height(), 32);
++
++  // Arrow-key movement inside the radio group switches the checked radio.
++  widget->GetFocusManager()->SetFocusedView(radios[1]);
++  ui::KeyEvent up_key(ui::EventType::kKeyPressed, ui::VKEY_UP, ui::EF_NONE);
++  widget->OnKeyEvent(&up_key);
++  EXPECT_EQ(bubble_ptr->GetSelectedRadioOption(), 0);
++
++  ui::KeyEvent down_key(ui::EventType::kKeyPressed, ui::VKEY_DOWN, ui::EF_NONE);
++  widget->OnKeyEvent(&down_key);
++  EXPECT_EQ(bubble_ptr->GetSelectedRadioOption(), 1);
++
++  widget->CloseNow();
++}
++
++TEST_F(ContentSettingBubbleContentsTest, ReturnKeyActivatesDoneFromFocusedRow) {
++  content::RenderViewHostTestEnabler test_render_host_factories;
++
++  std::unique_ptr<views::Widget> parent_widget =
++      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  parent_widget->Show();
++
++  std::unique_ptr<content::WebContents> web_contents =
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
++
++  auto model = std::make_unique<FlexibleContentSettingBubbleModel>(
++      web_contents->GetPrimaryPage());
++  FlexibleContentSettingBubbleModel* model_ptr = model.get();
++  model->SetTitle(u"Images blocked");
++  model->SetRadios({u"Always show images on docs.example.org",
++                    u"Continue blocking images"},
++                   /*default_item=*/1);
++
++  auto bubble = std::make_unique<TestContentSettingBubbleContents>(
++      std::move(model), web_contents.get(), parent_widget->GetNativeView());
++  std::unique_ptr<views::Widget> widget(
++      views::BubbleDialogDelegateView::CreateBubble(std::move(bubble)));
++  widget->Show();
++
++  std::vector<views::RadioButton*> radios;
++  CollectViews(widget->GetContentsView(), &radios);
++  ASSERT_EQ(2u, radios.size());
++  widget->GetFocusManager()->SetFocusedView(radios[0]);
++
++  EXPECT_TRUE(widget->GetFocusManager()->ProcessAccelerator(
++      ui::Accelerator(ui::VKEY_RETURN, ui::EF_NONE)));
++  EXPECT_EQ(model_ptr->done_clicks(), 1);
++
++  widget->CloseNow();
++}
++
++TEST_F(ContentSettingBubbleContentsTest,
++       InitialFocusAndFooterlessCloseButtonBehavior) {
++  content::RenderViewHostTestEnabler test_render_host_factories;
++
++  std::unique_ptr<views::Widget> parent_widget =
++      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  parent_widget->Show();
++
++  std::unique_ptr<content::WebContents> web_contents =
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
++
++  // Footer bubble: initial focus targets Done, with platform-default focus
++  // behavior (no ring on mouse open with macOS Full Keyboard Access off), and
++  // no redundant close × button.
++  {
++    auto model = std::make_unique<FlexibleContentSettingBubbleModel>(
++        web_contents->GetPrimaryPage());
++    model->SetTitle(u"Pop-ups blocked");
++    model->SetManage(u"Manage",
++                     ContentSettingBubbleModel::ManageTextStyle::kButton);
++    auto bubble = std::make_unique<TestContentSettingBubbleContents>(
++        std::move(model), web_contents.get(), parent_widget->GetNativeView());
++    TestContentSettingBubbleContents* bubble_ptr = bubble.get();
++    std::unique_ptr<views::Widget> widget(
++        views::BubbleDialogDelegateView::CreateBubble(std::move(bubble)));
++    widget->Show();
++
++    views::View* done = FindByElementId(
++        widget->GetContentsView(), views::DialogClientView::kOkButtonElementId);
++    ASSERT_NE(nullptr, done);
++    EXPECT_EQ(bubble_ptr->GetInitiallyFocusedView(), done);
++    EXPECT_EQ(done->GetFocusBehavior(),
++              views::PlatformStyle::kDefaultFocusBehavior);
++
++    std::vector<views::ImageButton*> glyph_buttons;
++    CollectViews(bubble_ptr, &glyph_buttons);
++    EXPECT_TRUE(glyph_buttons.empty());
++    widget->CloseNow();
++  }
++
++  // Footerless bubble (kHoverButton): initial focus targets SettingsRow and a
++  // close × button is present in the header.
++  {
++    auto model = std::make_unique<FlexibleContentSettingBubbleModel>(
++        web_contents->GetPrimaryPage());
++    model->SetTitle(u"Embedded content");
++    model->SetSubtitle(u"app.example.com");
++    model->SetManage(u"Manage embedded content",
++                     ContentSettingBubbleModel::ManageTextStyle::kHoverButton);
++    auto bubble = std::make_unique<TestContentSettingBubbleContents>(
++        std::move(model), web_contents.get(), parent_widget->GetNativeView());
++    TestContentSettingBubbleContents* bubble_ptr = bubble.get();
++    std::unique_ptr<views::Widget> widget(
++        views::BubbleDialogDelegateView::CreateBubble(std::move(bubble)));
++    widget->Show();
++
++    EXPECT_NE(nullptr, bubble_ptr->GetInitiallyFocusedView());
++    std::vector<views::ImageButton*> glyph_buttons;
++    CollectViews(bubble_ptr, &glyph_buttons);
++    EXPECT_EQ(glyph_buttons.size(), 1u);
++    widget->CloseNow();
++  }
++}
++
++TEST_F(ContentSettingBubbleContentsTest, CheckboxTogglesDoneLabel) {
++  content::RenderViewHostTestEnabler test_render_host_factories;
++
++  std::unique_ptr<views::Widget> parent_widget =
++      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
++  parent_widget->Show();
++
++  std::unique_ptr<content::WebContents> web_contents =
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
++
++  auto model = std::make_unique<FlexibleContentSettingBubbleModel>(
++      web_contents->GetPrimaryPage());
++  model->SetTitle(u"Ads blocked");
++  model->SetMessage(
++      u"Aux blocked ads on this site because it tends to show intrusive ads.");
++  model->SetManage(u"Allow ads on this site",
++                   ContentSettingBubbleModel::ManageTextStyle::kCheckbox);
++  model->SetDoneText(u"OK");
++  model->SetShowLearnMore(true);
++  model->SetToggleDoneOnCheckbox(true);
++
++  auto bubble = std::make_unique<TestContentSettingBubbleContents>(
++      std::move(model), web_contents.get(), parent_widget->GetNativeView());
++  std::unique_ptr<views::Widget> widget(
++      views::BubbleDialogDelegateView::CreateBubble(std::move(bubble)));
++  widget->Show();
++
++  auto* done = views::AsViewClass<views::LabelButton>(FindByElementId(
++      widget->GetContentsView(), views::DialogClientView::kOkButtonElementId));
++  ASSERT_NE(nullptr, done);
++  EXPECT_EQ(done->GetText(), u"OK");
++
++  std::vector<views::Checkbox*> checkboxes;
++  CollectViews(widget->GetContentsView(), &checkboxes);
++  ASSERT_EQ(1u, checkboxes.size());
++
++  ui::MouseEvent click(ui::EventType::kMousePressed, gfx::Point(4, 4),
++                       gfx::Point(4, 4), base::TimeTicks::Now(),
++                       ui::EF_LEFT_MOUSE_BUTTON, ui::EF_LEFT_MOUSE_BUTTON);
++  views::test::ButtonTestApi(checkboxes[0]).NotifyClick(click);
++  EXPECT_EQ(done->GetText(), u"Reload");
++
++  views::test::ButtonTestApi(checkboxes[0]).NotifyClick(click);
++  EXPECT_EQ(done->GetText(), u"OK");
++
++  widget->CloseNow();
++}
++
++TEST_F(ContentSettingBubbleContentsTest, RenderCompiledVisualProofs) {
++  const char* out_dir_env = std::getenv("AUX_CAPTURE_BUBBLE_DIR");
++  if (!out_dir_env || !*out_dir_env) {
++    GTEST_SKIP() << "Set AUX_CAPTURE_BUBBLE_DIR to render 2x compiled proofs.";
++  }
++
++  content::RenderViewHostTestEnabler test_render_host_factories;
++  std::unique_ptr<content::WebContents> web_contents =
++      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
++  const base::FilePath out_dir(out_dir_env);
++
++  auto capture_one = [&](const PopupThemeSpec& theme,
++                         std::unique_ptr<FlexibleContentSettingBubbleModel>
++                             model,
++                         bool check_checkbox = false) -> CapturedCard {
++    auto widget = std::make_unique<ThemedPopoverWidget>();
++    views::Widget::InitParams params(
++        views::Widget::InitParams::CLIENT_OWNS_WIDGET,
++        views::Widget::InitParams::TYPE_WINDOW_FRAMELESS);
++    params.bounds = gfx::Rect(0, 0, 360, 480);
++    widget->Init(std::move(params));
++    auto paint_as_active = widget->LockPaintAsActive();
++    widget->ApplyTheme(theme);
++
++    auto bubble = std::make_unique<TestContentSettingBubbleContents>(
++        std::move(model), web_contents.get(), widget->GetNativeView());
++    auto* host = widget->SetContentsView(
++        std::make_unique<BubbleCardHost>(std::move(bubble)));
++    host->LayoutBubble();
++    if (check_checkbox) {
++      std::vector<views::Checkbox*> boxes;
++      CollectViews(host, &boxes);
++      if (!boxes.empty()) {
++        boxes[0]->SetChecked(true);
++      }
++    }
++    widget->SetSize(host->size());
++    host->DeprecatedLayoutImmediately();
++    CapturedCard card;
++    card.dip_size = host->size();
++    card.bitmap = RenderView2x(host);
++    widget->CloseNow();
++    return card;
++  };
++
++  auto build_all_11 = [&](const PopupThemeSpec& theme) {
++    std::vector<CapturedCard> cards;
++    auto push = [&](std::u16string caption,
++                    std::unique_ptr<FlexibleContentSettingBubbleModel> m,
++                    bool check_box = false) {
++      CapturedCard c = capture_one(theme, std::move(m), check_box);
++      c.caption = std::move(caption);
++      cards.push_back(std::move(c));
++    };
++
++    // 1. Pop-ups blocked (exact dup ×2 + distinct URL)
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(l10n_util::GetStringUTF16(IDS_AUX_POPUPS_BLOCKED_TITLE));
++      m->AddBlockedUrl(
++          GURL("https://boat.dev/dashboard/?desktop=1&session=primary"), 0);
++      m->AddBlockedUrl(
++          GURL("https://boat.dev/dashboard/?desktop=1&session=primary"), 1);
++      m->AddBlockedUrl(GURL("https://boat.dev/oauth/callback?state=9f2a7c4e"),
++                       2);
++      m->SetRadios({u"Always allow pop-ups and redirects from boat.dev",
++                    u"Continue blocking"},
++                   1);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      push(u"1. Pop-ups blocked (exact dup ×2)", std::move(m));
++    }
++    // 2. Pop-ups blocked (6 items, clipped at 5 rows + trailing bottom fade)
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(l10n_util::GetStringUTF16(IDS_AUX_POPUPS_BLOCKED_TITLE));
++      for (int i = 1; i <= 6; ++i) {
++        m->AddBlockedUrl(
++            GURL("https://boat.dev/dashboard/?desktop=1&tab=" +
++                 std::to_string(i)),
++            i);
++      }
++      m->SetRadios({u"Always allow pop-ups and redirects from boat.dev",
++                    u"Continue blocking"},
++                   1);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      push(u"2. Pop-ups blocked (6 items, scroll + fade)", std::move(m));
++    }
++    // 3. Redirect blocked
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(l10n_util::GetStringUTF16(IDS_REDIRECT_BLOCKED_TITLE));
++      m->AddBlockedUrl(GURL("https://partner.example.com/landing/offer"), 0);
++      m->SetRadios(
++          {u"Always allow pop-ups and redirects from news.example.com",
++           u"Continue blocking"},
++          1);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      push(u"3. Redirect blocked", std::move(m));
++    }
++    // 4. Images blocked
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(u"Images blocked");
++      m->SetRadios({u"Always show images on docs.example.org",
++                    u"Continue blocking images"},
++                   1);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      push(u"4. Images blocked", std::move(m));
++    }
++    // 5. Camera & microphone
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(u"Camera and microphone blocked");
++      m->SetMessage(
++          u"This page has been blocked from accessing your camera and "
++          u"microphone.");
++      m->SetRadios(
++          {u"Continue allowing meet.example.com to access your camera and "
++           u"microphone",
++           u"Continue blocking camera and microphone access"},
++          1);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      push(u"5. Camera & microphone", std::move(m));
++    }
++    // 6. Cookies / On-device site data
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(u"On-device site data not allowed");
++      m->SetRadios(
++          {u"Always allow shop.example.com to save data on your device",
++           u"Continue blocking"},
++          1);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      push(u"6. Cookies / On-device site data", std::move(m));
++    }
++    // 7. Automatic downloads
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(
++          u"This site attempted to download multiple files automatically");
++      m->SetRadios(
++          {u"Always allow releases.example.dev to download multiple files",
++           u"Continue blocking automatic downloads of multiple files"},
++          1);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      push(u"7. Automatic downloads", std::move(m));
++    }
++    // 8. Location (Geolocation)
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(u"Location access denied");
++      m->SetRadios({u"Always allow maps.example.com to access your location",
++                    u"Continue blocking your location"},
++                   1);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      push(u"8. Location (Geolocation)", std::move(m));
++    }
++    // 9. Protocol handlers
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(u"Allow mail.example.com to open all email links?");
++      m->SetRadios({u"Allow", u"Block"}, 0);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      push(u"9. Protocol handlers", std::move(m));
++    }
++    // 10. Embedded content (SiteRow + PaneToggle + SettingsRow at rest + ×)
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(u"Embedded content");
++      m->SetSubtitle(u"app.example.com");
++      m->SetMessage(
++          u"Sites can ask for permission to use info they\u2019ve saved about "
++          u"you.");
++      ContentSettingBubbleModel::SiteList sites;
++      sites.emplace(net::SchemefulSite(GURL("https://accounts.provider.com")),
++                    true);
++      sites.emplace(net::SchemefulSite(GURL("https://cdn.widgets.org")), false);
++      m->SetSites(std::move(sites));
++      m->SetManage(u"Manage embedded content",
++                   ContentSettingBubbleModel::ManageTextStyle::kHoverButton);
++      push(u"10. Embedded content (at rest + ×)", std::move(m));
++    }
++    // 11. Ads blocked (Checkbox + 32px ? + Reload)
++    {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(u"Ads blocked");
++      m->SetMessage(
++          u"Aux blocked ads on this site because it tends to show intrusive "
++          u"ads.");
++      m->SetManage(u"Allow ads on this site",
++                   ContentSettingBubbleModel::ManageTextStyle::kCheckbox);
++      m->SetDoneText(u"Reload");
++      m->SetShowLearnMore(true);
++      push(u"11. Ads blocked (Checkbox + 32px ?)", std::move(m),
++           /*check_box=*/true);
++    }
++    return cards;
++  };
++
++  // Standard Dark & Light sheets (all 11 real compiled bubbles).
++  {
++    const uint64_t std_token =
++        aux_theme::PreviewWindowStyle(aux_theme::WindowStyleFor(false, false));
++    WriteSheetPng(
++        out_dir.AppendASCII("compiled-content-bubbles-dark-standard.png"),
++        u"COMPILED CHROMIUM VIEWS — DARK GLASS · STANDARD (12/8/8)",
++        build_all_11(kDarkGlassSpec), kDarkGlassSpec.stage_bg,
++        kDarkGlassSpec.ink, /*cols=*/4);
++    WriteSheetPng(
++        out_dir.AppendASCII("compiled-content-bubbles-light-standard.png"),
++        u"COMPILED CHROMIUM VIEWS — LIGHT GLASS OVER #FFFFFF · STANDARD",
++        build_all_11(kLightGlassSpec), kLightGlassSpec.stage_bg,
++        kLightGlassSpec.ink, /*cols=*/4);
++    aux_theme::ClearWindowStylePreview(std_token);
++  }
++
++  // Capsule (Dark + Light) and Arabic RTL (Dark Standard + Light Capsule) sheet.
++  {
++    std::vector<CapturedCard> capsule_rtl_cards;
++
++    auto make_en_popups = [&]() {
++      auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++          web_contents->GetPrimaryPage());
++      m->SetTitle(l10n_util::GetStringUTF16(IDS_AUX_POPUPS_BLOCKED_TITLE));
++      m->AddBlockedUrl(
++          GURL("https://boat.dev/dashboard/?desktop=1&session=primary"), 0);
++      m->AddBlockedUrl(
++          GURL("https://boat.dev/dashboard/?desktop=1&session=primary"), 1);
++      m->AddBlockedUrl(GURL("https://boat.dev/oauth/callback?state=9f2a7c4e"),
++                       2);
++      m->SetRadios({u"Always allow pop-ups and redirects from boat.dev",
++                    u"Continue blocking"},
++                   1);
++      m->SetManage(u"Manage",
++                   ContentSettingBubbleModel::ManageTextStyle::kButton);
++      return m;
++    };
++
++    {
++      const uint64_t cap_token =
++          aux_theme::PreviewWindowStyle(aux_theme::WindowStyleFor(false, true));
++      CapturedCard dark_cap = capture_one(kDarkGlassSpec, make_en_popups());
++      dark_cap.caption = u"Capsule · Dark (22px pane · 16px pills & rows)";
++      capsule_rtl_cards.push_back(std::move(dark_cap));
++
++      CapturedCard light_cap = capture_one(kLightGlassSpec, make_en_popups());
++      light_cap.caption = u"Capsule · Light over #FFFFFF";
++      capsule_rtl_cards.push_back(std::move(light_cap));
++      aux_theme::ClearWindowStylePreview(cap_token);
++    }
++
++    {
++      base::test::ScopedRestoreICUDefaultLocale restore_rtl("ar");
++      ASSERT_TRUE(base::i18n::IsRTL());
++      auto make_ar_popups = [&]() {
++        auto m = std::make_unique<FlexibleContentSettingBubbleModel>(
++            web_contents->GetPrimaryPage());
++        m->SetTitle(u"تمّ حظر النوافذ المنبثقة");
++        m->AddBlockedUrl(
++            GURL("https://boat.dev/dashboard/?desktop=1&session=primary"), 0);
++        m->AddBlockedUrl(
++            GURL("https://boat.dev/dashboard/?desktop=1&session=primary"), 1);
++        m->AddBlockedUrl(GURL("https://boat.dev/oauth/callback?state=9f2a7c4e"),
++                         2);
++        m->SetRadios({u"السماح دائماً بالنوافذ المنبثقة من boat.dev",
++                      u"متابعة الحظر"},
++                     1);
++        m->SetManage(u"إدارة",
++                     ContentSettingBubbleModel::ManageTextStyle::kButton);
++        m->SetDoneText(u"تم");
++        return m;
++      };
++
++      const uint64_t std_token = aux_theme::PreviewWindowStyle(
++          aux_theme::WindowStyleFor(false, false));
++      CapturedCard dark_rtl = capture_one(kDarkGlassSpec, make_ar_popups());
++      dark_rtl.caption = u"Arabic RTL · Dark · Standard (non-overlapping ×2)";
++      capsule_rtl_cards.push_back(std::move(dark_rtl));
++      aux_theme::ClearWindowStylePreview(std_token);
++
++      const uint64_t cap_token =
++          aux_theme::PreviewWindowStyle(aux_theme::WindowStyleFor(false, true));
++      CapturedCard light_rtl = capture_one(kLightGlassSpec, make_ar_popups());
++      light_rtl.caption = u"Arabic RTL · Light · Capsule (non-overlapping ×2)";
++      capsule_rtl_cards.push_back(std::move(light_rtl));
++      aux_theme::ClearWindowStylePreview(cap_token);
++    }
++
++    WriteSheetPng(
++        out_dir.AppendASCII("compiled-content-bubbles-capsule-rtl.png"),
++        u"COMPILED CHROMIUM VIEWS — CAPSULE & ARABIC RTL (2× SKIA)",
++        capsule_rtl_cards, SkColorSetRGB(0x18, 0x1a, 0x20), SK_ColorWHITE,
++        /*cols=*/2);
++  }
++}
++
+ TEST_F(ContentSettingBubbleContentsTest, PrimaryPageWillBeDeactivated) {
+   // This enables uses of TestWebContents.
+   content::RenderViewHostTestEnabler test_render_host_factories;

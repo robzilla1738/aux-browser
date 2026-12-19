@@ -1,0 +1,44 @@
+diff --git a/chrome/browser/ui/search_engines/default_search_extension_controlled_controller.cc b/chrome/browser/ui/search_engines/default_search_extension_controlled_controller.cc
+index cd760a84e42af6f706704eda5a0ff366d6c7744d..679f97266e759f5a6280c376d39392e5ffae5049 100644
+--- a/chrome/browser/ui/search_engines/default_search_extension_controlled_controller.cc
++++ b/chrome/browser/ui/search_engines/default_search_extension_controlled_controller.cc
+@@ -81,6 +81,24 @@ DefaultSearchExtensionControlledController::From(
+   return browser ? Get(browser->GetUnownedUserDataHost()) : nullptr;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool DefaultSearchExtensionControlledController::CanRebindForAuxProfileSwitch()
++    const {
++  // Set before asynchronous parameter loading, and retained until real dialog
++  // completion. Do not cancel a pending request or manufacture a user decision.
++  return GetDialogCurrentlyShowing().get() != this && !confirmation_callback_ &&
++         aux_result_callback_depth_ == 0 && profile_->IsRegularProfile();
++}
++
++void DefaultSearchExtensionControlledController::RebindForAuxProfileSwitch() {
++  CHECK(CanRebindForAuxProfileSwitch());
++  CHECK(browser_window_interface_->GetProfile()->IsRegularProfile());
++  CHECK(browser_window_interface_->GetTabStripModel()->empty());
++  weak_factory_.InvalidateWeakPtrs();
++  profile_ = *browser_window_interface_->GetProfile();
++}
++#endif
++
+ bool DefaultSearchExtensionControlledController::
+     ShouldRequestConfirmationForExtensionDse(const GURL& url) const {
+   if (GetDialogCurrentlyShowing()) {
+@@ -216,5 +234,14 @@ void DefaultSearchExtensionControlledController::DialogResolved(
+     SetDialogCurrentlyShowing(nullptr);
+   }
+   CHECK(confirmation_callback_);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  auto weak = weak_factory_.GetWeakPtr();
++  ++aux_result_callback_depth_;
++#endif
+   std::move(confirmation_callback_).Run(dialog_result);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (weak) {
++    --weak->aux_result_callback_depth_;
++  }
++#endif
+ }

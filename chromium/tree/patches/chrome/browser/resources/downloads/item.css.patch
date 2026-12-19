@@ -1,0 +1,518 @@
+diff --git a/chrome/browser/resources/downloads/item.css b/chrome/browser/resources/downloads/item.css
+index 71ae0c1a7626d31b23bed90f8e22d4a1b6505869..b1f5138faf5bc773da23ffbbf15ca2aff3a00ae3 100644
+--- a/chrome/browser/resources/downloads/item.css
++++ b/chrome/browser/resources/downloads/item.css
+@@ -12,164 +12,86 @@
+  * #include=cr-hidden-style-lit action-link-lit cr-icons-lit
+  * #css_wrapper_metadata_end */
+ 
++/* Aux: each download is a plain list row in a centered column. No cards,
++ * borders or shadows; a soft rounded tint marks hover and focus. Colors are
++ * neutral tints of on-surface. Danger and warning states keep their colors. */
+ :host {
+-  --controlled-by-active-color: #333;
+-  --controlled-by-active-link-color: var(--google-blue-600);
+-  --controlled-by-inactive-color: #5a5a5a;
++  --item-text: var(--downloads-text, var(--aux-text));
++  --item-text-muted: var(--downloads-text-muted, var(--aux-text-secondary));
++  --item-hover: var(--downloads-hover, var(--aux-hover));
++  --item-error: var(--aux-destructive);
++  --item-warning: var(--aux-warning);
+   display: flex;
+   flex-direction: column;
+   outline: none;
+ }
+ 
+-:host-context([webui-refresh-2026]) {
+-  --controlled-by-active-color: var(--cr-primary-text-color);
+-  --controlled-by-active-link-color: var(--cr-link-color);
+-  --controlled-by-inactive-color: var(--cr-secondary-text-color);
+-
+-  #date {
+-    color: var(--cr-primary-text-color);
+-  }
+-
+-  #action-icon-buttons {
+-    --iron-icon-fill-color: var(--cr-secondary-text-color);
+-  }
+-
+-  #content.is-active {
+-    background-color: var(--color-download-manager-item-background);
+-  }
+-
+-  #fileLink {
+-    color: var(--cr-link-color);
+-  }
+-
+-  #content:not(.is-active) {
+-    background-color: var(--color-download-manager-item-background-inactive);
+-    border: none;
+-    color: var(--color-download-manager-item-inactive);
+-  }
+-
+-  #details {
+-    border: none;
+-  }
+-
+-  #tag {
+-    color: var(--cr-secondary-text-color);
+-  }
+-
+-  .description,
+-  .is-active .description[icon-color=''] {
+-    color: var(--cr-primary-text-color);
+-  }
+-
+-  #file-icon-wrapper cr-icon[icon-color='red'],
+-  .description[description-color='red'] {
+-    color: var(--color-download-manager-item-error);
+-  }
+-
+-  #progress {
+-    --cr-progress-active-color: var(--color-download-manager-progress);
+-    --cr-progress-container-color: var(--md-background-color);
+-  }
+-}
+-
+-@media (prefers-color-scheme: dark) {
+-  :host {
+-    --controlled-by-active-color: inherit;
+-    --controlled-by-active-link-color: var(--cr-link-color);
+-    --controlled-by-inactive-color: inherit;
+-  }
+-}
+-
+ cr-button {
+   font-weight: 500;
+   margin: 0;
+   min-width: auto;
+ }
+ 
+-#date {
+-  font-size: 0.875rem;
+-  font-weight: 400;
+-  letter-spacing: .25px;
+-  margin: 21px auto 6px;
+-  padding-bottom: 4px;
+-  padding-top: 8px;
++#date,
++#content {
++  box-sizing: border-box;
++  margin-inline: auto;
++  max-width: calc(100% - 2 * var(--downloads-card-margin));
+   width: var(--downloads-card-width);
+ }
+ 
++/* Date group label. */
++#date {
++  color: var(--item-text-muted);
++  font-size: 12px;
++  font-weight: 500;
++  line-height: 16px;
++  margin-block: 20px 4px;
++  padding-inline: 12px;
++}
++
+ #date:empty {
+   display: none;
+ }
+ 
+ #content {
+-  border-radius: var(--cr-card-border-radius);
+-  margin: 6px auto;
+-  min-height: 75px;
+-  width: var(--downloads-card-width);
+-  max-width: calc(100% - 2 * var(--downloads-card-margin));
+-}
+-
+-#main-content {
++  border-radius: var(--aux-radius-control);
++  color: var(--item-text);
++  corner-shape: var(--aux-corner-shape);
+   display: flex;
+-  flex: none;
+-}
+-
+-#content.is-active {
+-  background-color: var(--cr-card-background-color);
+-  box-shadow: var(--cr-card-shadow);
++  flex-direction: column;
++  padding: 10px 12px;
++  transition: background-color 120ms ease;
+ }
+ 
+-@media (prefers-color-scheme: light) {
+-  #content:not(.is-active) {
+-    /* GM3 color for "filled cards" */
+-    background-color: rgb(221, 227, 234);
+-  }
++#content:hover,
++:host(:focus-visible) #content,
++#content:has(:focus-visible) {
++  background-color: var(--item-hover);
+ }
+ 
+-@media (prefers-color-scheme: dark) {
+-  #content:not(.is-active) {
+-    /* GM3 color for "filled cards" */
+-    background-color: rgb(51, 53, 55);
+-    border-color: var(--google-grey-800);
+-  }
++#main-content {
++  align-items: flex-start;
++  display: flex;
++  flex: none;
+ }
+ 
+ #details {
+   display: flex;
+   flex: 1;
+   flex-direction: column;
++  justify-content: center;
++  min-height: 36px;
+   min-width: 0;  /* This allows #fileLink to elide correctly. */
+-  padding-bottom: 16px;
+-  padding-inline-end: 16px;
+-  padding-inline-start: var(--downloads-card-margin);
+-  padding-top: 18px;
+-}
+-
+-@media (prefers-color-scheme: dark) {
+-  #details {
+-    border-color: rgba(var(--google-grey-800-rgb), .8);
+-  }
+-}
+-
+-#content:not(.is-active) #name {
+-  text-decoration: line-through;
+-}
+-
+-@media (prefers-color-scheme: dark) {
+-  #content:not(.is-active) :-webkit-any(#name, #tag) {
+-    color: var(--google-grey-500);
+-  }
+-}
+-
+-.item-tray {
+-  flex: none;
+-  width: var(--downloads-card-width);
+ }
+ 
++/* File type icon. */
+ .icon-wrapper {
+-  align-self: start;
++  align-self: flex-start;
+   flex: none;
+   justify-content: center;
+-  margin: 18px 24px;
++  margin-block-start: 2px;
++  margin-inline-end: 12px;
+ }
+ 
+ .icon,
+@@ -182,186 +104,198 @@ cr-button {
+   overflow: hidden;  /* Reduces file icon flicker on initial load. */
+ }
+ 
+-#content:not(.is-active) .icon {
++#content:not(.is-active)
++    .icon:not([icon-color='red'], [icon-color='grey']) {
+   filter: grayscale(100%);
+   opacity: .5;
+ }
+ 
+-#esb-download-row-promo {
+-  background-color: var(--cr-hover-background-color);
+-}
+-
+ #file-icon-wrapper cr-icon[icon-color='light-grey'] {
+-  color: var(--google-grey-400);
+-}
+-
+-#file-icon-wrapper cr-icon[icon-color='red'] {
+-  color: var(--google-red-700);
+-}
+-
+-@media (prefers-color-scheme: dark) {
+-  #file-icon-wrapper cr-icon[icon-color='red'] {
+-    color: var(--google-red-300);
+-  }
+-}
+-
+-#file-icon-wrapper cr-icon[icon-color='grey'] {
+-  color: var(--google-grey-700);
+-}
+-
+-@media (prefers-color-scheme: dark) {
+-  #file-icon-wrapper cr-icon[icon-color='grey'] {
+-    color: var(--google-grey-500);
+-  }
+-}
+-
+-.description[description-color='red'] {
+-  color: var(--google-red-700);
+-}
+-
+-@media (prefers-color-scheme: dark) {
+-  .description[description-color='red'] {
+-    color: var(--google-red-300);
+-  }
++  color: var(--item-text-muted);
+ }
+ 
++#file-icon-wrapper cr-icon[icon-color='grey'],
+ .description[description-color='grey'] {
+-  color: var(--google-grey-700);
++  color: var(--item-warning);
+ }
+ 
+-@media (prefers-color-scheme: dark) {
+-  .description[description-color='grey'] {
+-    color: var(--google-grey-500);
+-  }
++#file-icon-wrapper cr-icon[icon-color='red'],
++.description[description-color='red'] {
++  color: var(--item-error);
+ }
+ 
++/* Primary line: the file name. */
+ #title-area {
++  align-items: baseline;
+   display: flex;
+   flex-direction: row;
++  min-width: 0;
+ }
+ 
+ #name,
+ #fileLink {
++  color: var(--item-text);
++  font-size: 13px;
+   font-weight: 500;
++  line-height: 20px;
+   max-width: 100%;
+   overflow: hidden;
+   text-align: start;
++  text-decoration: none;
+   text-overflow: ellipsis;
+   white-space: nowrap;
+   word-break: break-all;
+ }
+ 
+-@media (prefers-color-scheme: light) {
+-  .is-active :-webkit-any(#fileLink) {
+-    color: var(--google-blue-600);
+-  }
++#fileLink:hover {
++  text-decoration: underline;
++}
+ 
+-  .is-active #name {
+-    color: var(--cr-primary-text-color);
+-  }
++#fileLink:focus-visible {
++  border-radius: 4px;
++  outline: 2px solid var(--cr-focus-outline-color);
++  outline-offset: 1px;
++}
++
++#content:not(.is-active) :is(#name, #fileLink) {
++  color: var(--item-text-muted);
++}
++
++#content:not(.is-active) #name {
++  text-decoration: line-through;
++}
++
++:host-context([dir=rtl]) :is(#name, #fileLink) {
++  direction: ltr;
+ }
+ 
+ #tag {
+-  color: #5a5a5a;
+-  font-weight: 500;
+-  margin-inline-start: 12px;
++  color: var(--item-text-muted);
++  flex: none;
++  font-size: 12px;
++  font-weight: 400;
++  margin-inline-start: 8px;
++  white-space: nowrap;
++}
++
++/* Secondary lines: source, status and warnings. */
++#initiator-origin,
++.description,
++#controlledBy {
++  font-size: 12px;
++  line-height: 16px;
+ }
+ 
+ #initiator-origin {
++  color: var(--item-text-muted);
++  overflow: hidden;
+   text-overflow: ellipsis;
+   white-space: nowrap;
+-  display: flex;
+-  flex-wrap: nowrap;
+-  margin-top: 6px;
+ }
+ 
+-:host-context([dir=rtl]) #name {
+-  direction: ltr;
++.description {
++  color: var(--item-text-muted);
+ }
+ 
+-:host-context([dir=rtl]) #fileLink {
+-  direction: ltr;
++.description:not(:empty) {
++  margin-top: 2px;
++}
++
++#progress {
++  --cr-progress-active-color: var(--aux-brand);
++  --cr-progress-container-color: var(--aux-line-strong);
++  border-radius: 999px;
++  margin-top: 8px;
++  overflow: hidden;
++  width: auto;
+ }
+ 
+-#progress,
+-.description:not(:empty),
+ .controls {
+-  margin-top: 16px;
++  margin-top: 8px;
+ }
+ 
+-@media (prefers-color-scheme: light) {
+-  .is-active .description[description-color=''] {
+-    color: #616161;
+-  }
++.controls:not(:has(> :not([hidden]))) {
++  display: none;
+ }
+ 
+-#progress {
+-  /* TODO(dbeam): border-radius on container and progress bar. */
+-  --cr-progress-active-color: var(--google-blue-600);
+-  --cr-progress-container-color: rgb(223, 222, 223);
+-  width: auto;
++.action-button {
++  --cr-button-background-color: var(--aux-control-bg);
++  --cr-button-border: 1px solid var(--aux-control-line);
++  --cr-button-height: 28px;
++  --cr-button-text-color: var(--item-text);
++  border-radius: var(--aux-radius-control);
++  corner-shape: var(--aux-corner-shape);
++  font-size: 12px;
++  padding: 0 12px;
+ }
+ 
+-@media (prefers-color-scheme: dark) {
+-  #progress {
+-    --cr-progress-active-color: var(--google-blue-300);
+-    --cr-progress-container-color: var(--google-grey-800);
+-  }
++#deepScan {
++  margin-inline-end: 8px;
+ }
+ 
+ #controlledBy,
+ #controlledBy a {
+-  color: var(--controlled-by-inactive-color);
+-}
+-
+-.is-active #controlledBy {
+-  color: var(--controlled-by-active-color);
++  color: var(--item-text-muted);
+ }
+ 
+-.is-active #controlledBy a {
+-  color: var(--controlled-by-active-link-color);
++#controlledBy a {
++  text-decoration: underline;
+ }
+ 
++/* Trailing actions: small neutral icon buttons. On settled rows they appear
++ * on hover or keyboard focus; rows that need attention (dangerous, in
++ * progress, failed) always show them. */
+ .more-options {
+-  display: flex;
+-  flex-direction: column;
+   align-items: center;
+-}
+-
+-#remove-old {
+-  --cr-icon-button-icon-size: 20px;
+-  --cr-icon-button-margin-end: 12px;
+-  --cr-icon-button-margin-start: 12px;
+-  margin-top: 12px;
++  align-self: center;
++  display: flex;
++  flex: none;
++  gap: 4px;
++  margin-inline-start: 8px;
+ }
+ 
+ #action-icon-buttons {
+-  display: flex;
+-  flex-direction: row;
+-  --cr-icon-button-icon-size: 20px;
++  --cr-icon-button-fill-color: var(--item-text-muted);
++  --cr-icon-button-icon-size: 18px;
+   --cr-icon-button-margin-end: 0;
+   --cr-icon-button-margin-start: 0;
+-  gap: 12px;
+-  margin-top: 12px;
+-  margin-inline-start: 12px;
+-  margin-inline-end: 12px;
++  --cr-icon-button-size: 28px;
++  --iron-icon-fill-color: var(--item-text-muted);
++  display: flex;
++  flex-direction: row;
++  gap: 2px;
++  transition: opacity 120ms ease;
++}
++
++#content.is-active:not(.show-progress) #action-icon-buttons {
++  opacity: 0;
++}
++
++#content:hover #action-icon-buttons,
++#content:focus-within #action-icon-buttons,
++:host(:focus-within) #action-icon-buttons {
++  opacity: 1;
++}
++
++@media (hover: none) {
++  #content #action-icon-buttons {
++    opacity: 1;
++  }
+ }
+ 
+ #incognito {
+   -webkit-mask-image: url(images/incognito_marker_old.svg);
+-  background-color: var(--cr-secondary-text-color);
++  background-color: var(--item-text-muted);
+   height: 16px;
+-  margin-block-end: 20px;
+-  margin-block-start: auto;
+   width: 16px;
+ }
+ 
+-#deepScan {
+-  margin-inline-end: 8px;
++:host-context([webui-rounded-icons]) #incognito {
++  -webkit-mask-image: url(images/incognito_marker.svg);
+ }
+ 
+-:host-context([webui-rounded-icons]) {
+-  #incognito {
+-    -webkit-mask-image: url(images/incognito_marker.svg);
+-  }
++#esb-download-row-promo {
++  background-color: var(--item-hover);
++  border-radius: 8px;
++  margin-top: 8px;
+ }

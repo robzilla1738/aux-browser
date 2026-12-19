@@ -1,0 +1,87 @@
+diff --git a/chrome/browser/chrome_content_browser_client.h b/chrome/browser/chrome_content_browser_client.h
+index d5c5ea55f12e613c770ad9d4a1fd3333cf09af13..562c08479e44f77f79d4955494abd7e4a5af16ee 100644
+--- a/chrome/browser/chrome_content_browser_client.h
++++ b/chrome/browser/chrome_content_browser_client.h
+@@ -517,6 +517,23 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+   // TODO(crbug.com/571879162): Remove this temporary allowlist.
+   bool IsUnboundedElementAllowedForSubframesOf(
+       const url::Origin& origin) override;
++  void OnNativeTrustedMouseDownLink(content::RenderFrameHost* original_frame,
++                                    const GURL& actual_href) override;
++  void ReviewNativePopupCreation(
++      content::RenderFrameHost* opener,
++      const GURL& target_url,
++      WindowOpenDisposition disposition,
++      bool effective_user_gesture,
++      bool opener_suppressed,
++      base::OnceCallback<void(bool)> callback) override;
++  void OnNativePopupCreated(
++      content::RenderFrameHost* opener,
++      const content::WeakDocumentPtr& original_opener_document,
++      content::WebContents* created,
++      const GURL& target_url,
++      WindowOpenDisposition disposition,
++      bool user_gesture,
++      bool opener_suppressed) override;
+   bool CanCreateWindow(content::RenderFrameHost* opener,
+                        const GURL& opener_url,
+                        const GURL& opener_top_level_frame_url,
+@@ -752,6 +769,12 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+       int64_t navigation_id,
+       scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner)
+       override;
++  bool AllowUninspectableNetworkTransport(content::BrowserContext* context,
++      content::RenderFrameHost* frame, const std::string& kind) override;
++  void CheckWebSocketConnection(content::RenderFrameHost* frame, content::ChildProcessId process_id, const GURL& url,
++    const url::Origin& original_origin, const net::IsolationInfo& original_isolation,
++      mojo::PendingRemote<network::mojom::TrustedHeaderClient> headers,
++      WebSocketConnectionCheck callback) override;
+   bool WillInterceptWebSocket(content::RenderFrameHost* frame) override;
+   content::ContentBrowserClient::WebSocketOptions GetWebSocketOptions(
+       content::RenderFrameHost* frame) override;
+@@ -793,6 +816,11 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+       network::mojom::NetworkContextParams* network_context_params,
+       cert_verifier::mojom::CertVerifierCreationParams*
+           cert_verifier_creation_params) override;
++  std::shared_ptr<const content::AuxSandboxLaunchBinding>
++  CaptureAuxSandboxLaunchBinding(const base::CommandLine& command) override;
++  bool CanCreateNetworkContext(
++      content::BrowserContext* context,
++      const network::mojom::NetworkContextParams& network_context_params) override;
+   std::vector<base::FilePath> GetNetworkContextsParentDirectory() override;
+   std::optional<base::FilePath> GetNetworkContextsDataDirectory() override;
+   std::optional<base::FilePath> GetNetworkContextsCacheDirectory() override;
+@@ -872,6 +900,13 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+       content::VideoPictureInPictureWindowController* controller) override;
+   base::ScopedClosureRunner MaybeGetScopedPictureInPictureTucker(
+       content::WebContents* web_contents) override;
++  std::optional<url::Origin> GetAdmittedNonNetworkOpaqueOrigin(
++      content::NavigationHandle& navigation) override;
++  bool RequiresCurrentAutoPictureInPictureAuthority() const override;
++  void OnNativeManualDocumentPictureInPicture(
++      content::RenderFrameHost& frame) override;
++  void WillDispatchNativeInput(
++      const content::NativePlatformInputAdmission& admission) override;
+   media::PictureInPictureEventsInfo::AutoPipInfo GetAutoPipInfo(
+       const content::WebContents& web_contents) const override;
+   void RegisterRendererPreferenceWatcher(
+@@ -955,6 +990,8 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+ 
+   bool IsClipboardPasteAllowed(
+       content::RenderFrameHost* render_frame_host) override;
++  bool IsClipboardWriteAllowed(
++      content::RenderFrameHost* render_frame_host) override;
+ 
+   bool IsClipboardAllowedForServiceWorker(const url::Origin& origin) override;
+ 
+@@ -1067,6 +1104,10 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+   std::unique_ptr<content::PrerenderWebContentsDelegate>
+   CreatePrerenderWebContentsDelegate() override;
+ 
++  bool IsAuxNewTabPagePrerenderingAllowed(
++      content::BrowserContext* browser_context,
++      const GURL& url) override;
++
+   void OnWebContentsCreated(content::WebContents* web_contents) override;
+ 
+   bool IsFindInPageDisabledForOrigin(const url::Origin& origin) override;

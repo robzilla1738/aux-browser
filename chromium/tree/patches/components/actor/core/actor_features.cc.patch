@@ -1,0 +1,104 @@
+diff --git a/components/actor/core/actor_features.cc b/components/actor/core/actor_features.cc
+index 80cf8ef52e3ba776a2e345cbffa62829ca58e8bf..5cf5047c3dd9dc05dfa8ad00916ea2eabc45deda 100644
+--- a/components/actor/core/actor_features.cc
++++ b/components/actor/core/actor_features.cc
+@@ -93,8 +93,10 @@ BASE_FEATURE(kGlicNavigateWithoutUserGesture, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kGlicPerformActionsReturnsBeforeStateChange,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
++// Aux: on. The unload prompt path activates the tab, which an agent surface
++// must never do.
+ BASE_FEATURE(kGlicSkipBeforeUnloadDialogAndNavigate,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Killswitch for b/465690937.
+ BASE_FEATURE(kGlicDeferActUntilUninterrupted, base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -126,7 +128,9 @@ const base::FeatureParam<
+ 
+ BASE_FEATURE(kActorBindCreatedTabToTask, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kGlicActorSkipScreenshot, base::FEATURE_DISABLED_BY_DEFAULT);
++// Aux: on. AuxActor observations are page content only; screenshots are a
++// separate, explicit capture.
++BASE_FEATURE(kGlicActorSkipScreenshot, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kActorRestartObservationDelayControllerOnNavigate,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -137,11 +141,14 @@ const base::FeatureParam<base::TimeDelta>
+     kActorLoginObservationStartDelayDuration{&kActorLoginObservationStartDelay,
+                                              "start_delay", base::Seconds(3)};
+ 
++// Aux: off by default so typing isn't penalized by a 1 s unconditional wait
++// before page stability even begins. AuxActor manages its own adaptive settle.
+ BASE_FEATURE(kActorTypeToolObservationStartDelay,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ const base::FeatureParam<base::TimeDelta>
+     kActorTypeToolObservationStartDelayDuration{
+-        &kActorTypeToolObservationStartDelay, "start_delay", base::Seconds(1)};
++        &kActorTypeToolObservationStartDelay, "start_delay",
++        base::Milliseconds(0)};
+ 
+ BASE_FEATURE(kActorSendBrowserSignalForAction,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -212,9 +219,11 @@ const base::FeatureParam<base::TimeDelta> kActorPageStabilityTimeout{
+     &kActorPageStability, "actor-page-stability-timeout", base::Seconds(4)};
+ 
+ // The minimum amount of time to wait for page stability before invoking the
+-// callback.
++// callback. Lowered to 16 ms (one frame) for Aux responsiveness; AuxActor's
++// own event-driven settle waits for DOM quietness after the batch completes.
+ const base::FeatureParam<base::TimeDelta> kActorPageStabilityMinWait{
+-    &kActorPageStability, "actor-page-stability-min-wait", base::Seconds(1)};
++    &kActorPageStability, "actor-page-stability-min-wait",
++    base::Milliseconds(16)};
+ 
+ // Timeout controlling how long the paint stability monitor waits after the
+ // initial contentful paint before considering the UI to have stabilized.
+@@ -241,19 +250,21 @@ const base::FeatureParam<base::TimeDelta> kActorObservationDelayTimeout{
+     base::Seconds(10)};
+ 
+ // The additional delay before completing a tool if LCP is not detected yet upon
+-// loading.
++// loading. Zero in Aux: AuxActor settles on load completion + DOM quietness
++// rather than sleeping 1 s when pages lack an LCP candidate.
+ const base::FeatureParam<base::TimeDelta> kActorObservationDelayLcp{
+-    &kActorObservationDelay, "actor-observation-delay-lcp", base::Seconds(1)};
++    &kActorObservationDelay, "actor-observation-delay-lcp",
++    base::Milliseconds(0)};
+ 
+ // The time for Autofill to parse and classify form fields.
+-// Autofill is expected to return within this timeout (having successfully
+-// parsed the form fields or not).
++// Zero in Aux: avoids up to 1 s per-action stalls waiting on Autofill
++// classification when AuxActor observes directly via APC.
+ // LINT.IfChange(kActorObservationDelayAutofillPredictionsTimeout)
+ const base::FeatureParam<base::TimeDelta>
+     kActorObservationDelayAutofillPredictionsTimeout{
+         &kActorObservationDelay,
+         "actor-observation-delay-autofill-predictions-timeout",
+-        base::Seconds(1)};
++        base::Milliseconds(0)};
+ // LINT.ThenChange(//ios/chrome/browser/intelligence/features/features.mm:kActorPageStabilityAutofillPredictionsTimeout)
+ 
+ // Experiment with different tool execution delays and timeouts for Actor.
+@@ -265,14 +276,15 @@ const base::FeatureParam<base::TimeDelta> kActorPageToolTimeoutParam{
+ BASE_FEATURE(kActorClickDelay, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ const base::FeatureParam<base::TimeDelta> kActorClickDelayParam{
+-    &kActorClickDelay, "actor-click-delay", base::Milliseconds(5)};
++    &kActorClickDelay, "actor-click-delay", base::Milliseconds(2)};
+ 
+ BASE_FEATURE(kActorTypeToolEnterDelay, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // If the TypeTool is invoked with followed_by_enter, the enter key is
+-// dispatched with this delay.
++// dispatched with this delay. Kept brief (25 ms) so controlled inputs process
++// the typed value without burning 600 ms per submit.
+ const base::FeatureParam<base::TimeDelta> kActorTypeToolEnterDelayParam{
+     &kActorTypeToolEnterDelay, "actor-type-tool-enter-delay",
+-    base::Milliseconds(600)};
++    base::Milliseconds(25)};
+ 
+ }  // namespace actor

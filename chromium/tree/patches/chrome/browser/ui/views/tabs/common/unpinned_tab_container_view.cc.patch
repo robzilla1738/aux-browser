@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
+index 058d1d06d1be72185ff3763a9e9bbff522157cdc..9dfa83af46b14a45b2fff5375c08e4357a30d830 100644
+--- a/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
++++ b/chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.cc
+@@ -212,7 +212,15 @@ UnpinnedTabContainerView::UnpinnedTabContainerView(
+                           base::Unretained(this)));
+ }
+ 
+-UnpinnedTabContainerView::~UnpinnedTabContainerView() = default;
++UnpinnedTabContainerView::~UnpinnedTabContainerView() {
++  agent_session_tabs_view_ = nullptr;
++}
++
++void UnpinnedTabContainerView::SetAgentSessionTabsView(views::View* view) {
++  CHECK(!view || view->parent() == this);
++  agent_session_tabs_view_ = view;
++  InvalidateLayout();
++}
+ 
+ base::CallbackListSubscription
+ UnpinnedTabContainerView::RegisterLeadingEdgePaintScheduledCallback(
+@@ -416,7 +424,13 @@ bool UnpinnedTabContainerView::ShouldAnimateOpacityForAddAndRemove(
+ 
+ bool UnpinnedTabContainerView::ShouldSnapToTarget(
+     const views::View& child_view) const {
+-  return views::IsViewClass<SplitTabView>(&child_view);
++  return &child_view == agent_session_tabs_view_ ||
++         views::IsViewClass<SplitTabView>(&child_view);
++}
++
++bool UnpinnedTabContainerView::IsSelfAnimatingChild(
++    const views::View& child_view) const {
++  return &child_view == agent_session_tabs_view_;
+ }
+ 
+ bool UnpinnedTabContainerView::ShouldAnimateLayout() {
+@@ -527,8 +541,15 @@ views::ScrollView* UnpinnedTabContainerView::GetScrollViewForContainer() const {
+   if (!collection_node_) {
+     return nullptr;
+   }
+-  return views::ScrollView::GetScrollViewForContents(
+-      const_cast<UnpinnedTabContainerView*>(this));
++  // External mode nests this container beneath the shared body scroll view.
++  // Find the nearest content ancestor registered with a ScrollView.
++  for (views::View* view = const_cast<UnpinnedTabContainerView*>(this); view;
++       view = view->parent()) {
++    if (auto* scroll_view = views::ScrollView::GetScrollViewForContents(view)) {
++      return scroll_view;
++    }
++  }
++  return nullptr;
+ }
+ 
+ void UnpinnedTabContainerView::SnapViewsToTargetLayout(

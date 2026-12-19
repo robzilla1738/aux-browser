@@ -1,0 +1,53 @@
+diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.h b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.h
+index 97e7fef48cea16c35417f630281a552beeb80ae0..61cd5903ed1052ab6ac1e7305a9d8e4bff0ebced 100644
+--- a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.h
++++ b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.h
+@@ -9,6 +9,8 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "base/timer/timer.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/sessions/session_service_base_observer.h"
+ #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+@@ -69,9 +71,18 @@ class VerticalTabStripStateControllerImpl
+ 
+   const VerticalTabStripState& GetState() const override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  uint64_t BeginAuxProfileSwitch() override;
++  void RebindAuxProfileSwitch(SessionService* target_session_service) override;
++  void EndAuxProfileSwitch(uint64_t generation) override;
++#endif
++
+  private:
+   class ScopedEnableStateLockImpl;
+ 
++  void InitProfilePrefObservers();
++  void ObserveSessionService();
++
+   void NotifyCollapseChanged();
+ 
+   void OnModeChanged();
+@@ -108,7 +119,7 @@ class VerticalTabStripStateControllerImpl
+   void OnLockCreated();
+   void OnLockDestroyed();
+ 
+-  const raw_ptr<PrefService> pref_service_;
++  raw_ptr<PrefService> pref_service_;
+   PrefChangeRegistrar pref_change_registrar_;
+   raw_ptr<actions::ActionItem> root_action_item_;
+   raw_ptr<SessionService> session_service_;
+@@ -131,6 +142,11 @@ class VerticalTabStripStateControllerImpl
+   bool is_expand_on_hover_enabled_ = false;
+   bool is_resizing_ = false;
+ 
++  bool aux_profile_switch_paused_ = false;
++  bool aux_profile_switch_previous_mode_ = false;
++  bool aux_profile_switch_previous_hover_ = false;
++  uint64_t aux_profile_switch_generation_ = 0;
++
+   base::OneShotTimer expand_on_hover_iph_startup_timer_;
+   base::OneShotTimer expand_on_hover_iph_collapse_timer_;
+ };

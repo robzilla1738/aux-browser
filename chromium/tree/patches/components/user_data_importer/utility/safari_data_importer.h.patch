@@ -1,0 +1,47 @@
+diff --git a/components/user_data_importer/utility/safari_data_importer.h b/components/user_data_importer/utility/safari_data_importer.h
+index 815e134fdaa3309b52bb73a4ac90cdf5a746eb89..1b56cdd4f2c822d1de149f9cef044d717690b32e 100644
+--- a/components/user_data_importer/utility/safari_data_importer.h
++++ b/components/user_data_importer/utility/safari_data_importer.h
+@@ -58,6 +58,9 @@ class SafariDataImporter {
+   using PasswordImportResults = password_manager::ImportResults;
+ 
+   // All arguments passed as pointers are expected to outlive this importer.
++  // With include_payment_cards=false, cards are never written to autofill.
++  // With include_passwords=false, presenter may be null and the password
++  // archive entry is never extracted or parsed. Other categories are unchanged.
+   SafariDataImporter(SafariDataImportClient* client,
+                      password_manager::SavedPasswordsPresenter* presenter,
+                      autofill::PaymentsDataManager* payments_data_manager,
+@@ -67,13 +70,18 @@ class SafariDataImporter {
+                      syncer::SyncService* sync_service,
+                      PrefService* pref_service,
+                      std::unique_ptr<BookmarkParser> bookmark_parser,
+-                     std::string app_locale);
++                     std::string app_locale,
++                     bool include_passwords = true,
++                     bool include_payment_cards = true);
+   ~SafariDataImporter();
+ 
+   // Opens the ZIP file provided in `path` and prepares to import the data
+   // (passwords, payment cards, bookmarks, and history) contained inside. Each
+   // data type is optional and may or may not be present.
+-  void PrepareImport(const base::FilePath& path);
++  // Bookmarks include Reading List entries. Unselected data is never parsed.
++  void PrepareImport(const base::FilePath& path,
++                     bool import_bookmarks = true,
++                     bool import_history = true);
+ 
+   // Logs the file size of the uncompressed ZIP file.
+   void LogFileSize(int64_t file_size_bytes);
+@@ -294,6 +302,11 @@ class SafariDataImporter {
+   // Number of URLs imported during the history import process.
+   size_t history_urls_imported_;
+ 
++  // Apply the same selection when parsing and committing imports.
++  bool import_bookmarks_ = true;
++  bool import_history_ = true;
++  const bool include_payment_cards_;
++
+   // Maximum size the history entries vector can reach before calling
+   // "ParseHistoryCallback". Can be modified for testing purposes.
+   size_t history_size_threshold_ = 1000;

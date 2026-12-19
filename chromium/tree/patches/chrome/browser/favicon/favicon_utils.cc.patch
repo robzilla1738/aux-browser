@@ -1,0 +1,38 @@
+diff --git a/chrome/browser/favicon/favicon_utils.cc b/chrome/browser/favicon/favicon_utils.cc
+index 407648984eadba6c656140604b2b455a424c1df0..ebe160f0cdf96086218b6be520548aa9c88b11f1 100644
+--- a/chrome/browser/favicon/favicon_utils.cc
++++ b/chrome/browser/favicon/favicon_utils.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/hash/sha1.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/favicon/favicon_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/search/search.h"
+@@ -35,6 +36,10 @@
+ #include "ui/native_theme/native_theme.h"
+ #include "ui/resources/grit/ui_resources.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ namespace favicon {
+ 
+ namespace {
+@@ -69,6 +74,14 @@ void CreateContentFaviconDriverForWebContents(
+   CHECK(web_contents, base::NotFatalUntil::M161);
+   if (ContentFaviconDriver::FromWebContents(web_contents))
+     return;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost's icons still download and show, but with no FaviconService none
++  // is looked up in or stored to its Space's favicon database.
++  if (aux::ghost::IsGhost(web_contents)) {
++    ContentFaviconDriver::CreateForWebContents(web_contents, nullptr);
++    return;
++  }
++#endif
+ 
+   Profile* original_profile =
+       Profile::FromBrowserContext(web_contents->GetBrowserContext())

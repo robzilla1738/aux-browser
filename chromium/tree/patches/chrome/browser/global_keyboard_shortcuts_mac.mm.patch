@@ -1,0 +1,112 @@
+diff --git a/chrome/browser/global_keyboard_shortcuts_mac.mm b/chrome/browser/global_keyboard_shortcuts_mac.mm
+index 4e41528d09564f6b11c0d691565568c36aa25dc3..d87b70aadfcc6dd23ec704e956646001e82b8aeb 100644
+--- a/chrome/browser/global_keyboard_shortcuts_mac.mm
++++ b/chrome/browser/global_keyboard_shortcuts_mac.mm
+@@ -13,6 +13,7 @@
+ #include "base/no_destructor.h"
+ #include "build/buildflag.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/buildflags.h"
+ #import "chrome/browser/app_controller_mac.h"
+ #include "chrome/browser/ui/cocoa/accelerators_cocoa.h"
+ #include "chrome/browser/ui/tabs/features.h"
+@@ -43,14 +44,18 @@ ui::Accelerator AcceleratorFromShortcut(const KeyboardShortcutData& shortcut) {
+                          modifiers);
+ }
+ 
+-int MenuCommandForKeyEvent(NSEvent* event) {
+-  NSMenuItem* item = [[NSApp mainMenu] cr_menuItemForKeyEquivalentEvent:event];
++NSMenuItem* MenuItemForKeyEvent(NSEvent* event) {
++  return [[NSApp mainMenu] cr_menuItemForKeyEquivalentEvent:event];
++}
+ 
+-  if (!item)
++int CommandForMenuItem(NSMenuItem* item) {
++  if (!item) {
+     return NO_COMMAND;
++  }
+ 
+-  if ([item action] == @selector(commandDispatch:) && [item tag] > 0)
++  if ([item action] == @selector(commandDispatch:) && [item tag] > 0) {
+     return [item tag];
++  }
+ 
+   // "Close window", "Quit", and other commands don't use the `commandDispatch:`
+   // mechanism. Menu items that do not correspond to IDC_ constants need no
+@@ -58,11 +63,13 @@ int MenuCommandForKeyEvent(NSEvent* event) {
+   // |BrowserCommandController::IsReservedCommandOrKey()| anyhow.
+   SEL itemAction = [item action];
+ 
+-  if (itemAction == @selector(performClose:))
++  if (itemAction == @selector(performClose:)) {
+     return IDC_CLOSE_WINDOW;
++  }
+ 
+-  if (itemAction == @selector(terminate:))
++  if (itemAction == @selector(terminate:)) {
+     return IDC_EXIT;
++  }
+ 
+   return NO_COMMAND;
+ }
+@@ -95,8 +102,9 @@ CommandForKeyEventResult NoCommand() {
+   return {NO_COMMAND, /*from_main_menu=*/false};
+ }
+ 
+-CommandForKeyEventResult MainMenuCommand(int cmd) {
+-  return {cmd, /*from_main_menu=*/true};
++CommandForKeyEventResult MainMenuCommand(int cmd,
++                                         bool from_user_key_equivalent = false) {
++  return {cmd, /*from_main_menu=*/true, from_user_key_equivalent};
+ }
+ 
+ CommandForKeyEventResult ShortcutCommand(int cmd) {
+@@ -123,6 +131,13 @@ const std::vector<KeyboardShortcutData>& GetShortcutsNotPresentInMainMenu() {
+       {false, true,  true,  false, kVK_PageDown,          IDC_MOVE_TAB_NEXT},
+       {false, true,  true,  false, kVK_PageUp,            IDC_MOVE_TAB_PREVIOUS},
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // The default Ask Aux and New Chat shortcuts have
++      // no main-menu item, so Cocoa event dispatch needs the non-menu table.
++      {true,  false, true,  false, kVK_ANSI_E,            IDC_AUX_ASK},
++      {true,  true,  false, false, kVK_ANSI_E,            IDC_AUX_OPEN_NEW_CHAT},
++#endif
++
+       // Cmd-0..8 select the nth tab, with cmd-9 being "last tab".
+       {true,  false, false, false, kVK_ANSI_1,            IDC_SELECT_TAB_0},
+       {true,  false, false, false, kVK_ANSI_Keypad1,      IDC_SELECT_TAB_0},
+@@ -145,7 +160,11 @@ const std::vector<KeyboardShortcutData>& GetShortcutsNotPresentInMainMenu() {
+ 
+       {true,  true,  false, false, kVK_ANSI_M,            IDC_SHOW_AVATAR_MENU},
+       {true,  false, false, true,  kVK_ANSI_L,            IDC_SHOW_DOWNLOADS},
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
++      // In Aux, Shift-Command-C copies the URL without tracking parameters and
++      // Inspect is ⌥⌘C alone; neither falls back to Inspect here.
+       {true,  true,  false, false, kVK_ANSI_C,            IDC_DEV_TOOLS_INSPECT},
++#endif
+       {true,  false, false, true,  kVK_ANSI_C,            IDC_DEV_TOOLS_INSPECT},
+       {true,  false, false, true,  kVK_DownArrow,         IDC_FOCUS_NEXT_PANE},
+       {true,  false, false, true,  kVK_UpArrow,           IDC_FOCUS_PREVIOUS_PANE},
+@@ -208,9 +227,19 @@ CommandForKeyEventResult CommandForKeyEvent(NSEvent* event) {
+   if ([event type] != NSEventTypeKeyDown)
+     return NoCommand();
+ 
+-  int cmdNum = MenuCommandForKeyEvent(event);
+-  if (cmdNum != NO_COMMAND)
+-    return MainMenuCommand(cmdNum);
++  NSMenuItem* matched_menu_item = MenuItemForKeyEvent(event);
++  const bool from_user_key_equivalent =
++      matched_menu_item && matched_menu_item.userKeyEquivalent.length > 0;
++  int cmdNum = CommandForMenuItem(matched_menu_item);
++  if (cmdNum != NO_COMMAND) {
++    return MainMenuCommand(cmdNum, from_user_key_equivalent);
++  }
++  if (from_user_key_equivalent) {
++    // Preserve macOS System Settings App Shortcuts assigned to non-command
++    // AppKit menu items (such as Edit or Format actions) so hidden virtual
++    // keycode bindings cannot shadow them.
++    return MainMenuCommand(NO_COMMAND, /*from_user_key_equivalent=*/true);
++  }
+ 
+   // Scan through keycodes and see if it corresponds to one of the non-menu
+   // shortcuts.

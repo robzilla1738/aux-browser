@@ -1,0 +1,259 @@
+diff --git a/chrome/browser/ui/browser_window/internal/browser_window_features.cc b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
+index e17f060cb05d724e9d282f1839b19e31a53930e1..241102ae77b5844e5a65322ed0461a22ae145dd4 100644
+--- a/chrome/browser/ui/browser_window/internal/browser_window_features.cc
++++ b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
+@@ -3,10 +3,21 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/organization/organization_profile_service.h"
++#include "chrome/browser/ui/aux_feature_lifecycle.h"
++#include "chrome/browser/aux/routing/routing_service.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#endif
+ 
+ #include <memory>
+ 
++#include "base/logging.h"
+ #include "base/check_is_test.h"
++#include "base/check_op.h"
++#include "ui/base/base_window.h"
+ #include "base/containers/to_vector.h"
+ #include "base/feature_list.h"
+ #include "base/memory/ptr_util.h"
+@@ -252,6 +263,182 @@
+ BrowserWindowFeatures::BrowserWindowFeatures() = default;
+ BrowserWindowFeatures::~BrowserWindowFeatures() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool BrowserWindowFeatures::CanPrepareAuxPrivateProfileServices(
++    Profile* target) const {
++  if (browser_) {
++    const auto source_pending = GetAuxLocalFeaturePending(browser_->GetProfile());
++    const auto target_pending = GetAuxLocalFeaturePending(target);
++    if (source_pending.pending() || target_pending.pending()) {
++      // Log the same observations that decide refusal, without profile paths,
++      // identifiers, URLs, draft contents, or a second pending-state query.
++      LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.pending"
++                 << " source(native_io=" << source_pending.native_io
++                 << ",organization=" << source_pending.organization
++                 << ",feature_state=" << source_pending.feature_state
++                 << ",files=" << source_pending.files
++                 << ",ui_migration=" << source_pending.ui_migration << ")"
++                 << " target(native_io=" << target_pending.native_io
++                 << ",organization=" << target_pending.organization
++                 << ",feature_state=" << target_pending.feature_state
++                 << ",files=" << target_pending.files
++                 << ",ui_migration=" << target_pending.ui_migration << ")";
++      return false;
++    }
++  }
++  auto* view = browser_ ? BrowserView::GetBrowserViewForBrowser(browser_) : nullptr;
++  if (!(target)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.01";
++    return false;
++  }
++  if (!(target->IsRegularProfile())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.02";
++    return false;
++  }
++  if (!(browser_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.03";
++    return false;
++  }
++  if (!(browser_->GetProfile()->IsRegularProfile())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.04";
++    return false;
++  }
++  if (!(view)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.05";
++    return false;
++  }
++  if (!(!aux_private_profile_services_.active)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.06";
++    return false;
++  }
++  if (!(media_router::CastBrowserController::CanReleaseForAuxProfileSwitch(browser_))) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.07";
++    return false;
++  }
++  if (!((!extension_keybinding_registry_ || view->GetFocusManager()))) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.08";
++    return false;
++  }
++  if (!((!incognito_clear_browsing_data_dialog_coordinator_ ||
++          incognito_clear_browsing_data_dialog_coordinator_
++              ->CanRebindForAuxProfileSwitch()))) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.09";
++    return false;
++  }
++  if (!((!default_search_extension_controlled_controller_ ||
++          default_search_extension_controlled_controller_
++              ->CanRebindForAuxProfileSwitch()))) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.private-services.10";
++    return false;
++  }
++  return true;
++}
++
++void BrowserWindowFeatures::BeginAuxPrivateProfileServices(Profile* target) {
++  CHECK(CanPrepareAuxPrivateProfileServices(target));
++  auto& state = aux_private_profile_services_;
++  state.active = true;
++  state.source = browser_->GetProfile();
++  CancelAuxThemePreviewsForWindow(browser_);
++  state.had_instant = !!instant_controller_;
++  state.had_keybindings = !!extension_keybinding_registry_;
++  state.had_extension_window = !!extension_window_controller_;
++  state.had_cast = !!cast_browser_controller_;
++  // This original destructor resolves mirroring route hosts via the browser's
++  // current profile. Retire it while actual source identity is still current.
++  cast_browser_controller_.reset();
++  // Keep source Instant/window owners through genuine detach notifications.
++  // They still refer to the correct source profile until the empty commit.
++  // Its real destructor unregisters old accelerators and clears ONLY this
++  // registry from the actual source profile's active-window registry.
++  extension_keybinding_registry_.reset();
++}
++
++void BrowserWindowFeatures::RebindAuxPrivateProfileServices() {
++  auto& state = aux_private_profile_services_;
++  CHECK(state.active);
++  CHECK(browser_->GetTabStripModel()->empty());
++  Profile* profile = browser_->GetProfile();
++  CHECK(profile->IsRegularProfile());
++  if (aux_organization_window_controller_)
++    aux_organization_window_controller_->RebindForProfileSwitch();
++  auto* view = BrowserView::GetBrowserViewForBrowser(browser_);
++  CHECK(view);
++  // Keep the source controller through genuine source-tab detach events.
++  // Its original destructor/constructor notify the real extension window list.
++  extension_window_controller_.reset();
++  if (state.had_extension_window) {
++    extension_window_controller_ =
++        std::make_unique<extensions::BrowserExtensionWindowController>(browser_);
++  }
++  if (state.had_keybindings) {
++    CHECK(view->GetFocusManager());
++    extension_keybinding_registry_ =
++        std::make_unique<ExtensionKeybindingRegistryViews>(
++            browser_, extensions::ExtensionKeybindingRegistry::ALL_EXTENSIONS,
++            view->GetFocusManager());
++  }
++  browser_instant_controller_.reset();
++  instant_controller_.reset();
++  if (state.had_instant) {
++    CHECK(search::IsInstantExtendedAPIEnabled());
++    browser_instant_controller_ =
++        GetUserDataFactory().CreateInstance<BrowserInstantController>(
++            *browser_, *browser_);
++    instant_controller_ = std::make_unique<InstantController>(
++        profile, browser_->GetTabStripModel());
++  }
++  if (media_router::MediaRouterEnabled(profile)) {
++    cast_browser_controller_ =
++        GetUserDataFactory().CreateInstance<media_router::CastBrowserController>(
++            *browser_, browser_);
++  }
++  if (incognito_clear_browsing_data_dialog_coordinator_) {
++    incognito_clear_browsing_data_dialog_coordinator_
++        ->RebindForAuxProfileSwitch(*browser_);
++  }
++  if (default_search_extension_controlled_controller_) {
++    default_search_extension_controlled_controller_->RebindForAuxProfileSwitch();
++  }
++}
++
++void BrowserWindowFeatures::FinishAuxPrivateProfileServices() {
++  CHECK(aux_private_profile_services_.active);
++  // Same physical window means no new OS activation notification. Bind the
++  // actual target registry to the genuine current activation state explicitly.
++  if (extension_keybinding_registry_) {
++    extension_keybinding_registry_->OnHostActivationChanged(
++        browser_->GetWindow()->IsActive());
++  }
++  aux_private_profile_services_ = {};
++  InitializeAuxLocalFeatureOwners(browser_->GetProfile());
++  aux::routing::RememberProfile(browser_->GetProfile());
++}
++
++void BrowserWindowFeatures::AbortAuxPrivateProfileServices() {
++  auto& state = aux_private_profile_services_;
++  CHECK(state.active);
++  CHECK_EQ(browser_->GetProfile(), state.source);
++  // Abort is called after the core has restored genuine source collections.
++  // Instant/window/dialog owners never changed; recreate only old accelerators.
++  if (state.had_keybindings) {
++    auto* view = BrowserView::GetBrowserViewForBrowser(browser_);
++    CHECK(view && view->GetFocusManager());
++    extension_keybinding_registry_ =
++        std::make_unique<ExtensionKeybindingRegistryViews>(
++            browser_, extensions::ExtensionKeybindingRegistry::ALL_EXTENSIONS,
++            view->GetFocusManager());
++  }
++  if (state.had_cast) {
++    cast_browser_controller_ =
++        GetUserDataFactory().CreateInstance<media_router::CastBrowserController>(
++            *browser_, browser_);
++  }
++  FinishAuxPrivateProfileServices();
++}
++#endif
++
++
+ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+   // This is used only for the controllers which will be created on demand
+   // later.
+@@ -275,6 +462,10 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+   // UnloadController must be created first / destroyed last to ensure
+   // features are able to register / de-register close callbacks.
+   unload_controller_ = std::make_unique<UnloadController>(browser);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  InitializeAuxLocalFeatureOwners(profile);
++  aux::routing::RememberProfile(profile);
++#endif
+ 
+   if (base::FeatureList::IsEnabled(features::kGlicActorUi) &&
+       features::kGlicActorUiBorderGlow.Get()) {
+@@ -290,6 +481,13 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+       GetUserDataFactory().CreateInstance<BrowserActiveStateManager>(*browser,
+                                                                      *browser);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The controller subscribes to activation during construction.
++  if (browser->GetType() == BrowserWindowInterface::TYPE_NORMAL)
++    aux_organization_window_controller_ =
++        std::make_unique<aux::AuxOrganizationWindowController>(*browser);
++#endif
++
+   {
+     auto* merged_bookmarks_service =
+         BookmarkMergedSurfaceServiceFactory::GetForProfile(profile);
+@@ -826,10 +1024,11 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
+             focus_manager);
+   }
+ 
+-  if (browser_view) {
++  bool can_host_webui_extension_panel = webui_browser_window != nullptr;
++  if (browser_view || can_host_webui_extension_panel) {
+     extension_side_panel_manager_ =
+         std::make_unique<extensions::ExtensionSidePanelManager>(
+-            browser_view->browser(), side_panel_registry_.get());
++            browser, side_panel_registry_.get());
+   }
+ 
+   extension_window_controller_ =
+@@ -1160,6 +1359,10 @@ void BrowserWindowFeatures::InitPostBrowserViewConstruction(
+ }
+ 
+ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (browser_) CancelAuxThemePreviewsForWindow(browser_);
++  if (aux_organization_window_controller_) aux_organization_window_controller_->Shutdown();
++#endif
+   // Tear down in reverse order of construction: embedder first, then
+   // InitPostWindowConstruction, then Init. Within each section, members are
+   // torn down in reverse of the corresponding Init* ordering. Dependency

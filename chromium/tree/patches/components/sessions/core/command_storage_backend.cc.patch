@@ -1,0 +1,151 @@
+diff --git a/components/sessions/core/command_storage_backend.cc b/components/sessions/core/command_storage_backend.cc
+index 9a35140762be1e725e6eb85c9cd04f3de1560e38..27f5d15ed318ace7437439d2aa2fd6d8df589444 100644
+--- a/components/sessions/core/command_storage_backend.cc
++++ b/components/sessions/core/command_storage_backend.cc
+@@ -477,6 +477,78 @@ void CommandStorageBackend::AppendCommands(
+     std::vector<std::unique_ptr<SessionCommand>> commands,
+     bool truncate,
+     base::OnceClosure error_callback) {
++  if (!writer_admission_.Admit()) return;
++  const auto outcome = ToObservedOutcome(AppendCommandsImpl(
++      std::move(commands), truncate, std::move(error_callback)));
++  if (outcome != SessionBackendWriteOutcome::kWritten)
++    writer_admission_.ObserveFailedWrite();
++}
++
++void CommandStorageBackend::AppendCommandsWithCompletion(
++    std::vector<std::unique_ptr<SessionCommand>> commands,
++    bool truncate,
++    base::OnceClosure error_callback,
++    base::OnceCallback<void(SessionBackendWriteOutcome)> completion) {
++  SessionBackendWriteOutcome outcome = SessionBackendWriteOutcome::kAdmissionClosed;
++  if (writer_admission_.Admit()) {
++    outcome = ToObservedOutcome(AppendCommandsImpl(
++        std::move(commands), truncate, std::move(error_callback)));
++    if (outcome != SessionBackendWriteOutcome::kWritten)
++      writer_admission_.ObserveFailedWrite();
++  }
++  callback_task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(std::move(completion), outcome));
++}
++
++SessionBackendWriteOutcome CommandStorageBackend::ToObservedOutcome(
++    WriteStatus status) {
++  SessionBackendWriteOutcome outcome;
++  switch (status) {
++    case WriteStatus::kUnknown:
++      outcome = SessionBackendWriteOutcome::kSkippedNoInitialState;
++      break;
++    case WriteStatus::kSuccess:
++      outcome = SessionBackendWriteOutcome::kWritten;
++      break;
++    case WriteStatus::kFileNotOpened:
++      outcome = SessionBackendWriteOutcome::kFileNotOpened;
++      break;
++    case WriteStatus::kFileWriteError:
++      outcome = SessionBackendWriteOutcome::kFileWriteError;
++      break;
++    case WriteStatus::kSerializationError:
++      outcome = SessionBackendWriteOutcome::kSerializationError;
++      break;
++    case WriteStatus::kEncryptionUnavailable:
++      outcome = SessionBackendWriteOutcome::kEncryptionUnavailable;
++      break;
++  }
++  return outcome;
++}
++
++void CommandStorageBackend::CloseWriterAdmissionAndObserve(
++    base::OnceCallback<void(SessionBackendCloseObservation)> done) {
++  CHECK(owning_task_runner()->RunsTasksInCurrentSequence());
++  writer_admission_.Close();
++  // Do NOT call CloseFile(): it deletes an incomplete session. Preserve bytes.
++  open_file_.reset();
++  SessionBackendCloseObservation result;
++  result.kind = is_encrypted() ? SessionBackendKind::kEncrypted
++                               : SessionBackendKind::kClear;
++  result.admission_closed = writer_admission_.closed();
++  result.owning_sequence_observed = true;
++  result.owned_file_object_released = !open_file_;
++  result.refused_requests = writer_admission_.refused();
++  result.failed_write_returns = writer_admission_.failed_writes();
++  result.accounting_unknown = writer_admission_.unknown();
++  callback_task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(std::move(done), result));
++}
++
++CommandStorageBackend::WriteStatus CommandStorageBackend::AppendCommandsImpl(
++    std::vector<std::unique_ptr<SessionCommand>> commands,
++    bool truncate,
++    base::OnceClosure error_callback) {
+   const base::TimeTicks start_time = base::TimeTicks::Now();
+   InitIfNecessary();
+ 
+@@ -492,7 +564,7 @@ void CommandStorageBackend::AppendCommands(
+   // contains the marker, and would not be considered
+   // valid. This includes first time through.
+   if (!truncate && !open_file_) {
+-    return;
++    return WriteStatus::kUnknown;
+   }
+ 
+   if (truncate) {
+@@ -558,6 +630,7 @@ void CommandStorageBackend::AppendCommands(
+   if (IsError(status) && error_callback) {
+     callback_task_runner_->PostTask(FROM_HERE, std::move(error_callback));
+   }
++  return status;
+ }
+ 
+ // static
+@@ -582,6 +655,11 @@ bool CommandStorageBackend::TimestampFromPath(const base::FilePath& path,
+ 
+ CommandStorageBackend::ReadCommandsResult
+ CommandStorageBackend::ReadLastSessionCommands() {
++  if (!writer_admission_.Admit()) {
++    ReadCommandsResult result;
++    result.status = CommandStorageReadStatus::kUnknown;
++    return result;
++  }
+   const base::TimeTicks start_time = base::TimeTicks::Now();
+   InitIfNecessary();
+ 
+@@ -608,7 +686,30 @@ CommandStorageBackend::ReadLastSessionCommands() {
+   return result;
+ }
+ 
++CommandStorageBackend::ReadCommandsResult
++CommandStorageBackend::ReadLastSessionCommandsPreservingFiles() {
++  if (!writer_admission_.Admit()) {
++    ReadCommandsResult result;
++    result.status = CommandStorageReadStatus::kUnknown;
++    return result;
++  }
++  // FindLastSessionFile is a const directory/header/marker read. Do not call
++  // InitIfNecessary: it deletes all older and invalid session candidates.
++  const auto info = inited_ ? last_session_info_ : FindLastSessionFile();
++  SessionFileReader::ReadResult read_result;
++  if (info) {
++    read_result = SessionFileReader::Read(info->path, encryptor_.get());
++  } else {
++    read_result.status = info.error();
++  }
++  ReadCommandsResult result;
++  result.commands = std::move(read_result.commands);
++  result.status = read_result.status;
++  return result;
++}
++
+ void CommandStorageBackend::DeleteLastSession() {
++  if (!writer_admission_.Admit()) return;
+   InitIfNecessary();
+   if (last_session_info_) {
+     VLOG(1)
+@@ -620,6 +721,7 @@ void CommandStorageBackend::DeleteLastSession() {
+ }
+ 
+ void CommandStorageBackend::MoveCurrentSessionToLastSession() {
++  if (!writer_admission_.Admit()) return;
+   InitIfNecessary();
+   CloseFile();
+   DeleteLastSession();

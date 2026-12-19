@@ -1,0 +1,38 @@
+name: Source review
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 9 * * 1'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install fixed review tools
+        run: |
+          GOBIN="$RUNNER_TEMP/tools" go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          GOBIN="$RUNNER_TEMP/tools" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Check workflows and review the source tree
+        run: |
+          actionlint
+          python3 -B scripts/source.py
+      - name: Prepare a verified source archive
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 -B scripts/source.py --package "$RUNNER_TEMP/candidate"
+      - name: Retain the archive and source inventory for review
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error

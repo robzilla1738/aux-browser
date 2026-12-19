@@ -1,0 +1,191 @@
+# Copyright 2026 The Aux Authors. BSD-style license: see //LICENSE.
+#
+# Browser implementation of third_party/blink/public/devtools_protocol/domains/AuxActor.pdl.
+# The CDP handler itself is compiled into //chrome/browser/ui (see its Aux
+# block), beside the Space window controller it reads.
+
+import("//testing/test.gni")
+
+# Pure contract helpers: refs, APC redaction and read-back, origin scope, result
+# codes, and createSurface's bounded wait for a Space's window. No browser, so
+# they're unit tested on their own.
+source_set("contract") {
+  sources = [
+    "apc_redaction.cc",
+    "apc_redaction.h",
+    "origin_scope.cc",
+    "origin_scope.h",
+    "result_codes.cc",
+    "result_codes.h",
+    "space_window_wait.cc",
+    "space_window_wait.h",
+  ]
+  public_deps = [
+    "//components/actor/public/mojom:mojo_bindings_shared",
+    "//ui/gfx/geometry",
+    "//url",
+  ]
+  deps = [
+    "//base",
+    "//components/optimization_guide/proto:optimization_guide_proto",
+    "//crypto",
+  ]
+}
+
+# Marks agent surfaces and backs the upstream hooks (history, the tab
+# delegate, the download bubble, the content client). Low level, so each of
+# those can depend on it.
+# The actor's confirmations for an agent surface (decision 18). Depends only on
+# the actor's delegate types.
+source_set("confirmations") {
+  sources = [
+    "confirmations.cc",
+    "confirmations.h",
+  ]
+  public_deps = [
+    "//base",
+    "//chrome/browser/actor:types",
+    "//url",
+  ]
+  deps = [ "//chrome/common:actor_webui_mojom" ]
+}
+
+source_set("agent_surface") {
+  sources = [
+    "agent_surface.cc",
+    "agent_surface.h",
+  ]
+  public_deps = [
+    ":contract",
+    "//content/public/browser",
+    "//third_party/blink/public/mojom:mojom_platform",
+  ]
+  deps = [
+    "//base",
+    "//components/tabs:public",
+    "//net",
+  ]
+}
+
+executable("aux_actor_contract_test") {
+  testonly = true
+  sources = [
+    "apc_redaction_unittest.cc",
+    "origin_scope_unittest.cc",
+    "result_codes_unittest.cc",
+    "space_window_wait_unittest.cc",
+  ]
+  deps = [
+    ":contract",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//components/optimization_guide/proto:optimization_guide_proto",
+    "//testing/gtest",
+    "//ui/gfx/geometry",
+    "//url",
+  ]
+}
+
+source_set("browser_tests") {
+  testonly = true
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  sources = [ "aux_actor_browsertest.cc" ]
+  deps = [
+    ":agent_surface",
+    ":contract",
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser",
+    "//chrome/browser/actor",
+    "//chrome/browser/aux:page_identity",
+    "//chrome/browser/browser_actuator:factory",
+    "//chrome/browser/browser_actuator/transport",
+    "//chrome/browser/history",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/test:test_support",
+    "//chrome/test:test_support_ui",
+    "//chrome/test/base:in_process_browser_test",
+    "//chrome/test/base:ui_test_utils",
+    "//components/browser_actuator/public:feature_list",
+    "//components/optimization_guide/proto:optimization_guide_proto",
+    "//content/public/browser",
+    "//content/test:browsertest_support",
+    "//net:test_support",
+    "//skia",
+    "//testing/gtest",
+    "//ui/base/clipboard",
+    "//ui/gfx/codec",
+  ]
+}
+
+# The AuxActor browser tests on their own. //chrome/test:browser_tests runs
+# them too, but it also builds every upstream WebUI test, and some of those
+# don't compile against Aux's UI.
+test("aux_actor_browser_tests") {
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  deps = [
+    ":browser_tests",
+    "//chrome/test:test_support",
+    "//chrome/test:test_support_ui",
+    "//chrome/test/base:browser_tests_runner",
+  ]
+  data_deps = [ "//chrome:packed_resources" ]
+  if (is_mac) {
+    data_deps += [
+      "//chrome",
+      "//chrome:chrome_framework",
+    ]
+  }
+}
+
+# The upstream actor unit tests (with Aux's Optimization Guide expectations)
+# and browser_actuator's factory tests, without the whole unit_tests binary.
+source_set("unit_tests") {
+  testonly = true
+  sources = [
+    "confirmations_engine_unittest.cc",
+    "confirmations_unittest.cc",
+  ]
+  deps = [
+    ":confirmations",
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser/actor",
+    "//chrome/browser/actor:test_support",
+    "//chrome/browser/actor/ui:test_support",
+    "//chrome/common:actor_webui_mojom",
+    "//chrome/test:test_support",
+    "//chrome/test/base:chrome_render_view_host_test_harness",
+    "//components/actor/core:features",
+    "//content/test:test_support",
+    "//testing/gmock",
+    "//testing/gtest",
+    "//url",
+  ]
+}
+
+test("aux_actor_unit_tests") {
+  # Register the test already linked from the Chromium actor unit tests.
+  fuzztests = [ "ActorProtoConversionFuzzTest.CanConvertAnyProto" ]
+  deps = [
+    ":unit_tests",
+    "//chrome/browser/actor:unit_tests",
+    "//chrome/browser/browser_actuator:unit_tests",
+    "//chrome/browser/browser_actuator/transport:unit_tests",
+    "//chrome/browser/content_settings:unit_tests",
+    "//chrome/browser/extensions/api/aux_browser_preferences:unit_tests",
+    "//chrome/browser/themes:aux_theme_editor_unit_tests",
+    "//chrome/browser/ui/content_settings:unit_tests",
+    "//chrome/browser/ui/views:content_setting_bubble_unit_tests",
+    "//chrome/browser/ui/views/frame:aux_space_create_unit_tests",
+    "//chrome/browser/ui/views/tabs/common:unit_tests",
+    "//chrome/test:test_support_unit",
+  ]
+  data_deps = [ "//chrome:packed_resources" ]
+  if (is_mac) {
+    data_deps += [ "//chrome:chrome_framework" ]
+  }
+}

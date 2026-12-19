@@ -1,0 +1,50 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.h b/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.h
+index b8179274d32dc6acf9fdf970c95db575cb603b89..e62e6faf785ed2a38538467c0312bb2e22cb34a7 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.h
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.h
+@@ -115,6 +115,12 @@ class OmniboxPopupPresenterBase
+   void NotifyEscapeKeyPressed() override {}
+   bool has_active_blockers() const { return deactivation_blockers_count_ > 0; }
+ 
++  // Cold-only retirement: once invoked, this owner requires its live lifecycle.
++  bool CanRetireUnusedForAuxProfileSwitch() const;
++  // Classic suggestions have no retained draft/context once the native model
++  // and popup are idle. AIM callers still require never-invoked admission.
++  bool CanRetireIdleClassicForAuxProfileSwitch() const;
++
+   // Show or hide the popup widget with web view.
+   void Show() override;
+   void Hide() override;
+@@ -200,6 +206,15 @@ class OmniboxPopupPresenterBase
+   bool CompletedFirstVisuallyNonEmptyPaint() override;
+   void SetCompletedFirstVisuallyNonEmptyPaintForTesting(bool completed);
+ 
++  // Aux: whether the popup is a list-only pane hung under the address field,
++  // its window exactly the pane (RoundedOmniboxResultsFrame::SetListPane), so
++  // it can be the same blurred surface as every other popup. The frame draws
++  // the pane and the page over it is see-through.
++  virtual bool ShouldUseListPane() const;
++  // Aux: the list pane's screen bounds under the field, height aside
++  // (RoundedOmniboxResultsFrame::ListPaneBounds in the field's window).
++  gfx::Rect ListPaneBounds() const;
++
+   virtual std::string_view GetPopupMetricPrefix() const = 0;
+ 
+   OmniboxPopupPresenterDelegate& delegate() const {
+@@ -514,12 +529,16 @@ class OmniboxPopupPresenterBase
+   // True if `ShowWidget()` execution is currently being deferred until the
+   // WebUI has produced a new frame.
+   bool is_deferred_ = false;
++  bool aux_ever_invoked_ = false;
+ 
+   // Tracks whether the omnibox considers the popup open. Used by `Hide()` to
+   // detect if external window management (e.g. Ash on a user switch) hid the
+   // widget without the presenter's knowledge. In which case, the widget must be
+   // discarded rather than cached so it is not re-shown later.
+   bool is_open_ = false;
++  bool list_revealed_ = false;
++  std::optional<bool> list_visible_;
++  void RevealListIfReady();
+ 
+   // True only for the duration of the deliberate widget teardown performed by
+   // `Hide()` when `ShouldDestroyWidgetOnHide()` holds or the widget was hidden

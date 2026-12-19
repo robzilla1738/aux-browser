@@ -1,0 +1,24 @@
+diff --git a/front_end/ui/legacy/ContextMenu.ts b/front_end/ui/legacy/ContextMenu.ts
+index 41069474d645743c82bac1f31e75c6a72a5cd9d1..6d7610614d31d88374b40ecfc5fa9a0fc242d415 100644
+--- a/front_end/ui/legacy/ContextMenu.ts
++++ b/front_end/ui/legacy/ContextMenu.ts
+@@ -217,6 +217,19 @@ export class Section {
+   readonly contextMenu: ContextMenu|null;
+   readonly items: Item[];
+ 
++  appendAskAux(collect: () => object|Promise<object>, label = 'Ask Aux'): void {
++    const host = (window as unknown as {
++      DevToolsAPI?: {sendMessageToEmbedder(method: string, args: string[], callback: null): void}
++    }).DevToolsAPI;
++    if (!host || location.protocol !== 'devtools:') {
++      return;
++    }
++    this.appendItem(label, async () => {
++      const evidence = await collect();
++      host.sendMessageToEmbedder('askAux', [JSON.stringify(evidence)], null);
++    }, {jslogContext: 'ask-aux'});
++  }
++
+   constructor(contextMenu: ContextMenu|null) {
+     this.contextMenu = contextMenu;
+     this.items = [];

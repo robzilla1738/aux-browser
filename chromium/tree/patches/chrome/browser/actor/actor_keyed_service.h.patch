@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/actor/actor_keyed_service.h b/chrome/browser/actor/actor_keyed_service.h
+index 20f784dd950168b12e242937749b36725e79979f..cb271ded8bb45580680eade319b207c2a27f5d21 100644
+--- a/chrome/browser/actor/actor_keyed_service.h
++++ b/chrome/browser/actor/actor_keyed_service.h
+@@ -129,6 +129,18 @@ class ActorKeyedService : public KeyedService,
+       const TaskSourceInfo& source_info,
+       const EnterprisePolicyChecker* policy_checker,
+       AllowedSchemes allowed_schemes = AllowedSchemes::kRequireHttpsOrHttp);
++  // Like CreateTask, with `delegate` for the task's confirmations and dialogs
++  // (Aux: AuxActor's ConfirmationDelegate) and this service's own UI state.
++  TaskId CreateTaskWithDelegate(
++      const TaskSourceInfo& source_info,
++      const EnterprisePolicyChecker* policy_checker,
++      base::WeakPtr<ActorTaskDelegate> delegate,
++      AllowedSchemes allowed_schemes = AllowedSchemes::kRequireHttpsOrHttp);
++  // The source id of AuxActor's agent tasks (Client::kExperimentalActor).
++  static constexpr char kAuxAgentTaskSource[] = "aux";
++  // Whether `task` is one of AuxActor's agent tasks, which act for the
++  // browser's owner (Aux: execution_engine.cc).
++  static bool IsAuxAgentTask(const ActorTask& task);
+   TaskId CreateTaskWithOptions(
+       const TaskSourceInfo& source_info,
+       const EnterprisePolicyChecker* policy_checker,
+@@ -285,6 +297,12 @@ class ActorKeyedService : public KeyedService,
+   // does not exist.
+   const ActorTask* GetActingActorTaskForWebContents(
+       content::WebContents* web_contents);
++  // The acting task for web_contents that Chromium's limits on an acting actor
++  // apply to (no external apps, no password manager, permission prompts
++  // auto-denied, no FedCM UI). Aux: never an AuxActor task, which acts for the
++  // browser's owner; elsewhere the same as GetActingActorTaskForWebContents.
++  const ActorTask* GetRestrictedActingTaskForWebContents(
++      content::WebContents* web_contents);
+ 
+   using CreateActorTabCallback = base::OnceCallback<void(tabs::TabInterface*)>;
+   void CreateActorTab(TaskId task_id,

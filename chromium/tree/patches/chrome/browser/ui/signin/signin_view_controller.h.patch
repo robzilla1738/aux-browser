@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/ui/signin/signin_view_controller.h b/chrome/browser/ui/signin/signin_view_controller.h
+index 5ee88108b955dad278e192593b9c38df09a16660..fb08facd8f27bdbf7cd4528d435c65134e110d78 100644
+--- a/chrome/browser/ui/signin/signin_view_controller.h
++++ b/chrome/browser/ui/signin/signin_view_controller.h
+@@ -13,6 +13,7 @@
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/observer_list.h"
+ #include "build/build_config.h"
+@@ -100,6 +101,14 @@ class SigninViewController {
+                        Profile* profile,
+                        TabStripModel* tab_strip_model);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Cold readiness must pass before any actual window/profile effects.
++  bool CanPrepareForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  // Actual Browser/model identity has changed; no tab is inserted yet.
++  void RebindForAuxProfileSwitch(Profile& target);
++#endif
++
+   SigninViewController(const SigninViewController&) = delete;
+   SigninViewController& operator=(const SigninViewController&) = delete;
+ 
+@@ -317,7 +326,8 @@ class SigninViewController {
+   // BrowserWindowInterface owning this controller.
+   const raw_ref<BrowserWindowInterface> browser_;
+ 
+-  const raw_ref<Profile> profile_;
++  // Mutated only by the internal Aux empty-model profile transaction.
++  raw_ref<Profile> profile_;
+   const raw_ref<TabStripModel> tab_strip_model_;
+ 
+   // Currently displayed modal dialog, or nullptr if none is displayed.

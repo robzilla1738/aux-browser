@@ -1,0 +1,116 @@
+/* A list's selection mode (Selection.tsx): the checkboxes, a chosen row, a row closing up, and the bar. */
+
+/* A checkbox is always in its row and takes no room until the mode is on: its 16 and the row's gap after it are taken
+   back by its margin, which opens with the mode, so a title slides over instead of jumping. A row says how much is
+   before and after the box, and its own gap. Named with the checkbox's class, so its margins hold whichever sheet loads
+   last. */
+.kit-checkbox.kit-selection-check {
+  margin-inline: 0 calc(-16px - var(--aux-selection-gap, 0px));
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    margin var(--aux-duration) var(--aux-ease),
+    opacity var(--aux-duration) var(--aux-ease),
+    visibility var(--aux-duration);
+}
+
+[data-selecting] .kit-checkbox.kit-selection-check {
+  margin-inline: var(--aux-selection-before, 0px) var(--aux-selection-after, 0px);
+  opacity: 1;
+  visibility: visible;
+}
+
+/* The header's Select button stays lit while the mode is on. */
+.kit-selection-toggle[aria-pressed='true'] {
+  background-color: var(--aux-secondary);
+  color: var(--aux-text);
+}
+
+/* A row an action removed closes up before the list is read again. */
+[data-leaving] {
+  overflow: hidden;
+  pointer-events: none;
+  interpolate-size: allow-keywords;
+  animation: kit-selection-leave 180ms var(--aux-ease) forwards;
+}
+
+@keyframes kit-selection-leave {
+  to {
+    height: 0;
+    min-height: 0;
+    padding-block: 0;
+    opacity: 0;
+  }
+}
+
+/* The bar floats 16 above the window's foot while the list runs on under it, and rests under the last row at its end.
+   Its strip is as wide as the list, so the bar is centred on the list and knows when the list is narrow. */
+.kit-selection {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
+  container-type: inline-size;
+  pointer-events: none;
+}
+
+/* A pane (tokens.css), its corner the buttons' own plus the 5 around them. */
+.kit-selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 5px;
+  border-radius: calc(calc(var(--aux-radius-lg) + 5px) * var(--aux-corner-extent));
+  pointer-events: auto;
+  animation: kit-selection-rise var(--aux-duration) var(--aux-ease-settle);
+}
+
+@keyframes kit-selection-rise {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+/* The count is set as the small buttons beside it are. */
+.kit-selection-bar__count {
+  padding-inline: 9px 8px;
+  font-size: 12.8px;
+  font-weight: var(--aux-weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Select all and Cancel are words where there is room and icons where there is not; an action is both, then its icon. */
+.kit-selection-bar__quiet svg {
+  display: none;
+}
+
+@container (width < 480px) {
+  .kit-selection-bar .kit-button {
+    width: 28px;
+    padding: 0;
+  }
+
+  .kit-selection-bar .kit-button span {
+    display: none;
+  }
+
+  .kit-selection-bar__quiet svg {
+    display: block;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kit-checkbox.kit-selection-check {
+    transition: none;
+  }
+
+  [data-leaving],
+  .kit-selection-bar {
+    animation: none;
+  }
+}

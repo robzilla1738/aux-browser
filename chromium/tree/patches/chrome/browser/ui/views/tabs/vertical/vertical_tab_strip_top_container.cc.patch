@@ -1,0 +1,241 @@
+diff --git a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc
+index a0f701fc3b0adf0d22ee7ca9408bf633b33495c2..c4185cad0564d6a684c64b2270279c9b38eed3ae 100644
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.h"
+ 
+ #include "base/time/time.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_commands.h"
+@@ -50,13 +51,20 @@ VerticalTabStripTopContainer::VerticalTabStripTopContainer(
+               kVerticalTabStripTopContainerElementId);
+   SetLayoutManager(std::make_unique<views::DelegatingLayoutManager>(this));
+ 
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
+   collapse_button_ = AddChildButtonFor(kActionToggleCollapseVertical);
+   collapse_button_->set_context_menu_controller(this);
+   collapse_button_->SetProperty(views::kElementIdentifierKey,
+                                 kVerticalTabStripCollapseButtonElementId);
++#endif
+ 
+   combo_button_ = AddChildView(std::make_unique<TabStripComboButton>(
+-      browser_, TabStripComboButton::Context::kVerticalTabStrip));
++      browser_, TabStripComboButton::Context::kVerticalTabStrip
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      ,
++      TabStripComboButton::Buttons::kNone
++#endif
++      ));
+   combo_button_->SetPaintToLayer();
+   combo_button_->layer()->SetFillsBoundsOpaquely(false);
+   combo_button_->SetOrientation(
+@@ -113,21 +121,26 @@ void VerticalTabStripTopContainer::MaybeShowTabGroupsMovedIPH() {
+ 
+ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+     const views::SizeBounds& size_bounds) const {
++  // A retained preview has no caption area of its own: the live window owns
++  // it, so its buttons start at the top of the strip in every layout.
++  const int toolbar_height = aux_profile_retained_ ? 0 : toolbar_height_;
++  const int caption_button_width =
++      aux_profile_retained_ ? 0 : caption_button_width_;
+   views::ProposedLayout layout;
+-  gfx::Size host_size =
+-      gfx::Size(size_bounds.width().is_bounded() ? size_bounds.width().value()
+-                                                 : parent()->width(),
+-                toolbar_height_);
++  const int host_width = size_bounds.width().is_bounded()
++                             ? size_bounds.width().value()
++                             : parent()->width();
+ 
+   // If we're trying to get the minimum size, it will ask for layout for size
+   // bounds {0, 0}, but overflow is based on available size.
+   const int available_width =
+-      host_size.width() > 0
+-          ? host_size.width()
+-          : parent()->GetAvailableSize(this).width().value_or(0);
++      host_width > 0 ? host_width
++                     : parent()->GetAvailableSize(this).width().value_or(0);
+ 
+-  const bool is_collapsed =
+-      state_controller_ && state_controller_->IsCollapsed();
++  // A profile preview presents the strip compact or expanded regardless of the
++  // persisted collapse state; the transition and hover state still apply.
++  const bool is_collapsed = aux_profile_compact_.value_or(
++      state_controller_ && state_controller_->IsCollapsed());
+   const bool is_collapsing =
+       state_controller_ && state_controller_->GetCollapseState() ==
+                                tabs::VerticalTabStripCollapseState::kCollapsing;
+@@ -137,13 +150,17 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+       (is_collapsed || is_collapsing) && is_expand_on_hover &&
+       organizer_panel::IsOrganizerPanelFeatureEnabled();
+   const int combo_button_width = GetComboButtonPreferredSize().width();
++  const bool stacked_layout =
++      !keep_horizontal_layout &&
++      (combo_button_width >= available_width ||
++       available_width < tabs::kVerticalTabStripCollapseSnapWidth ||
++       is_collapsed);
++
++  gfx::Size host_size = gfx::Size(host_width, toolbar_height);
+ 
+   // Once the available width is below the collapse snap width, we update the
+   // orientation in order to have smooth transition during animation.
+-  if (!keep_horizontal_layout &&
+-      (combo_button_width >= available_width ||
+-       available_width < tabs::kVerticalTabStripCollapseSnapWidth ||
+-       is_collapsed)) {
++  if (stacked_layout) {
+     combo_button_orientation_ = views::LayoutOrientation::kVertical;
+     int current_y = 0;
+ 
+@@ -155,17 +172,17 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+       // Because the collapsed state is set at the end of the transition, we
+       // need to ensure that the top container's button do not appear behind the
+       // caption buttons when they are leading.
+-      if (caption_button_width_ > 0) {
+-        current_y = std::max(current_y, toolbar_height_);
++      if (caption_button_width > 0) {
++        current_y = std::max(current_y, toolbar_height);
+       }
+ 
+       int x = is_collapsed
+                   ? 0
+                   : std::max(0, (host_size.width() - pref_size.width()) / 2);
+-      gfx::Rect bounds(x, current_y, pref_size.width(), pref_size.height());
+-      layout.child_layouts.emplace_back(collapse_button_.get(),
+-                                        /*visible=*/true, bounds);
+-      host_size.SetToMax(gfx::Size(bounds.right(), 0));
++      layout.child_layouts.emplace_back(
++          collapse_button_.get(), /*visible=*/true,
++          gfx::Rect(gfx::Point(x, current_y), pref_size));
++      host_size.SetToMax(gfx::Size(x + pref_size.width(), 0));
+ 
+       current_y += pref_size.height();
+     }
+@@ -208,9 +225,14 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+             GetLayoutConstant(
+                 LayoutConstant::kVerticalTabStripCollapsedVerticalPadding);
+       } else {
+-        layout.child_layouts.emplace_back(combo_button_.get(),
+-                                          /*visible=*/true);
+-        if (caption_button_width_ != 0) {
++        const bool combo_visible =
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++            combo_button_->HasButtons();
++#else
++            true;
++#endif
++        layout.child_layouts.emplace_back(combo_button_.get(), combo_visible);
++        if (caption_button_width != 0) {
+           current_y += GetLayoutConstant(
+               LayoutConstant::kVerticalTabStripCollapsedVerticalPadding);
+         }
+@@ -242,7 +264,7 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+          (keep_horizontal_layout &&
+           available_width < tabs::kVerticalTabStripCollapseSnapWidth))
+             ? 0
+-            : caption_button_width_;
++            : caption_button_width;
+ 
+     int y_baseline = host_size.height() / 2;
+     // If there is not enough space for all of the buttons to be on the same
+@@ -251,7 +273,7 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+     if (wrapped_due_to_overflow) {
+       host_size.Enlarge(0,
+                         GetLayoutConstant(LayoutConstant::kBookmarkBarHeight));
+-      y_baseline = toolbar_height_ +
++      y_baseline = toolbar_height +
+                    (GetLayoutConstant(LayoutConstant::kBookmarkBarHeight) -
+                     GetLayoutConstant(
+                         LayoutConstant::kBookmarkBarButtonImageLabelPadding)) /
+@@ -261,13 +283,12 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+     int current_y = 0;
+     if (collapse_button_) {
+       const gfx::Size pref_size = collapse_button_->GetPreferredSize();
+-      gfx::Rect bounds(left_alignment,
+-                       std::max(0, y_baseline - pref_size.height() / 2),
+-                       pref_size.width(), pref_size.height());
+-      layout.child_layouts.emplace_back(collapse_button_.get(),
+-                                        /*visible=*/true, bounds);
++      const int y = std::max(0, y_baseline - pref_size.height() / 2);
++      layout.child_layouts.emplace_back(
++          collapse_button_.get(), /*visible=*/true,
++          gfx::Rect(gfx::Point(left_alignment, y), pref_size));
+       current_y =
+-          bounds.bottom() +
++          y + pref_size.height() +
+           GetLayoutConstant(
+               LayoutConstant::kVerticalTabStripCollapsedVerticalPadding);
+     }
+@@ -284,7 +305,7 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+             : host_size.width();
+ 
+     bool wrap_during_animation = !keep_horizontal_layout &&
+-                                 caption_button_width_ != 0 &&
++                                 caption_button_width != 0 &&
+                                  available_width < GetPreferredWidth();
+ 
+     const bool hide_combo_button =
+@@ -292,7 +313,12 @@ views::ProposedLayout VerticalTabStripTopContainer::CalculateProposedLayout(
+         (is_collapsing || (is_collapsed && available_width <= collapsed_width));
+ 
+     if (combo_button_) {
+-      const bool visible = !hide_combo_button;
++      const bool visible =
++          !hide_combo_button
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++          && combo_button_->HasButtons()
++#endif
++          ;
+       gfx::Rect bounds;
+       if (visible) {
+         const gfx::Size pref_size =
+@@ -420,6 +446,46 @@ void VerticalTabStripTopContainer::ExecuteCommand(int command_id,
+   }
+ }
+ 
++void VerticalTabStripTopContainer::SetAuxProfilePreviewPresentation(
++    bool compact,
++    bool retained) {
++  if (aux_profile_compact_ == compact && aux_profile_retained_ == retained) {
++    return;
++  }
++  aux_profile_compact_ = compact;
++  aux_profile_retained_ = retained;
++  InvalidateLayout();
++}
++
++void VerticalTabStripTopContainer::SetAuxNavigationRow(bool enabled) {
++  if (aux_navigation_row_ == enabled) {
++    return;
++  }
++  aux_navigation_row_ = enabled;
++  InvalidateLayout();
++}
++
++bool VerticalTabStripTopContainer::CanShareAuxNavigationRow() const {
++  // The row is shared only while the buttons sit on one line beside the
++  // caption buttons, as the last layout placed them.
++  return aux_navigation_row_ && !aux_profile_retained_ &&
++         combo_button_orientation_ == views::LayoutOrientation::kHorizontal &&
++         !is_exiting_expand_on_hover_ && !WillWrapDueToOverflow(width());
++}
++
++int VerticalTabStripTopContainer::GetAuxNavigationRowLeadingWidth() const {
++  if (!CanShareAuxNavigationRow()) {
++    return 0;
++  }
++  int leading_width = caption_button_width_;
++  if (collapse_button_) {
++    leading_width +=
++        collapse_button_->GetPreferredSize().width() +
++        GetLayoutConstant(LayoutConstant::kVerticalTabStripTopButtonPadding);
++  }
++  return leading_width;
++}
++
+ void VerticalTabStripTopContainer::SetToolbarHeightForLayout(
+     int toolbar_height) {
+   if (toolbar_height_ == toolbar_height) {

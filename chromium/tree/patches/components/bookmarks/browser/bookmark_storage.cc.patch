@@ -1,0 +1,71 @@
+diff --git a/components/bookmarks/browser/bookmark_storage.cc b/components/bookmarks/browser/bookmark_storage.cc
+index 1290d5b7b36d99212f7c719382b077ce68a76a44..e7083af637293d3382fd854d75774e9a74cded0f 100644
+--- a/components/bookmarks/browser/bookmark_storage.cc
++++ b/components/bookmarks/browser/bookmark_storage.cc
+@@ -20,6 +20,7 @@
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/task/bind_post_task.h"
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
+ #include "base/uuid.h"
+@@ -204,6 +205,34 @@ BookmarkStorage::BookmarkStorage(
+ 
+ BookmarkStorage::~BookmarkStorage() {
+   SaveNowIfScheduled();
++  for (auto& callback : sync_flush_pending_) std::move(callback).Run(false);
++}
++
++void BookmarkStorage::FlushForSync(base::OnceCallback<void(bool)> callback) {
++  sync_flush_pending_.push_back(std::move(callback));
++  if (!sync_flush_active_) BeginSyncFlush();
++}
++
++void BookmarkStorage::BeginSyncFlush() {
++  sync_flush_active_ = true;
++  auto callbacks = std::exchange(sync_flush_pending_, {});
++  auto completion = base::SplitOnceCallback(base::BindPostTaskToCurrentDefault(base::BindOnce(
++      [](base::WeakPtr<BookmarkStorage> storage,
++         std::vector<base::OnceCallback<void(bool)>> callbacks, bool success) {
++        if (storage) storage->SyncFlushFinished(std::move(callbacks), success);
++        else for (auto& callback : callbacks) std::move(callback).Run(false);
++      }, weak_factory_.GetWeakPtr(), std::move(callbacks))));
++  sync_flush_serialization_failure_ = std::move(completion.second);
++  writer_.RegisterOnNextWriteCallbacks(base::OnceClosure(), std::move(completion.first));
++  ScheduleSave();
++  writer_.DoScheduledWrite();
++}
++
++void BookmarkStorage::SyncFlushFinished(
++    std::vector<base::OnceCallback<void(bool)>> callbacks, bool success) {
++  sync_flush_active_ = false;
++  for (auto& callback : callbacks) std::move(callback).Run(success);
++  if (!sync_flush_active_ && !sync_flush_pending_.empty()) BeginSyncFlush();
+ }
+ 
+ void BookmarkStorage::ScheduleSave() {
+@@ -228,7 +257,7 @@ void BookmarkStorage::ScheduleSave() {
+ base::ImportantFileWriter::BackgroundDataProducerCallback
+ BookmarkStorage::GetSerializedDataProducerForBackgroundSequence() {
+   base::DictValue value = EncodeModelToDict(model_, permanent_node_selection_);
+-  return base::BindOnce(
++  auto producer = base::BindOnce(
+       [](base::DictValue value,
+          scoped_refptr<const os_crypt_async::Encryptor> encryptor,
+          StorageFileEncryptionType primary_file_encryption_type,
+@@ -308,6 +337,14 @@ BookmarkStorage::GetSerializedDataProducerForBackgroundSequence() {
+       },
+       std::move(value), encryptor_, primary_file_encryption_type_,
+       GetSecondaryFilePath());
++  if (!sync_flush_serialization_failure_) return producer;
++  return base::BindOnce(
++      [](base::ImportantFileWriter::BackgroundDataProducerCallback producer,
++         base::OnceCallback<void(bool)> failed) {
++        auto data = std::move(producer).Run();
++        if (!data) std::move(failed).Run(false);
++        return data;
++      }, std::move(producer), std::move(sync_flush_serialization_failure_));
+ }
+ 
+ bool BookmarkStorage::HasScheduledSaveForTesting() const {

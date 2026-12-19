@@ -1,0 +1,57 @@
+diff --git a/chrome/browser/ui/focus/browser_focus_controller_views.cc b/chrome/browser/ui/focus/browser_focus_controller_views.cc
+index 58f407956795b1e88342b3696d48e90a55e79a8c..6fa05ffb0c8eaf0a34de6d38d35bd0f7d8c63c40 100644
+--- a/chrome/browser/ui/focus/browser_focus_controller_views.cc
++++ b/chrome/browser/ui/focus/browser_focus_controller_views.cc
+@@ -32,6 +32,11 @@
+ #include "ui/views/view_utils.h"
+ #include "ui/views/widget/widget.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_capture_card.h"
++#include "chrome/browser/ui/views/frame/aux_extension_added_bubble.h"
++#endif
++
+ BrowserFocusControllerViews::BrowserFocusControllerViews(
+     ui::BaseWindow* base_window,
+     ui::UnownedUserDataHost& host,
+@@ -45,6 +50,20 @@ BrowserFocusControllerViews::BrowserFocusControllerViews(
+ 
+ BrowserFocusControllerViews::~BrowserFocusControllerViews() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void BrowserFocusControllerViews::RebindForAuxProfileSwitch(
++    BrowserWindowInterface& browser) {
++  CHECK_EQ(BrowserFocusController::From(&browser), this);
++  CHECK(profile_->IsRegularProfile());
++  CHECK(browser.GetProfile()->IsRegularProfile());
++  // No profile services are cached here. Preserve the actual window, element
++  // context and toolbar provider; future accessibility gestures resolve the
++  // authoritative target's real education service and engagement tracker.
++  profile_ = *browser.GetProfile();
++}
++#endif
++
++
+ void BrowserFocusControllerViews::FocusWebContentsPane() {
+   auto* multi_contents_view = views::AsViewClass<MultiContentsView>(
+       GetViewForId(kMultiContentsViewElementId));
+@@ -124,6 +143,19 @@ bool BrowserFocusControllerViews::
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Aux's "extension added" confirmation and capture's card show without
++  // taking focus and hang from the sidebar's foot, the address field's site
++  // button or the page's corner, none an anchor above: this is the
++  // keyboard's way to the confirmation's Manage button and the card's Copy.
++  if (!bubble) {
++    if (views::View* page = GetViewForId(kMultiContentsViewElementId)) {
++      bubble = aux::GetExtensionAddedBubble(page->GetWidget());
++      if (!bubble) bubble = aux::GetAuxCaptureCard(page->GetWidget());
++    }
++  }
++#endif
++
+   if (bubble) {
+     CHECK(!user_education::HelpBubbleView::IsHelpBubble(bubble));
+     views::View* focusable = bubble->GetInitiallyFocusedView();

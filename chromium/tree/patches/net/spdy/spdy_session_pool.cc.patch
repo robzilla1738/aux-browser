@@ -1,0 +1,133 @@
+diff --git a/net/spdy/spdy_session_pool.cc b/net/spdy/spdy_session_pool.cc
+index d08c6d48b11e7676807b3af2a129a477823e9ad4..049f4674b7d90a81ee06a4a7048ed08fd0f3a77a 100644
+--- a/net/spdy/spdy_session_pool.cc
++++ b/net/spdy/spdy_session_pool.cc
+@@ -293,11 +293,21 @@ SpdySessionPool::FindMatchingIpSessionForServiceEndpoint(
+ 
+   base::WeakPtr<SpdySession> session =
+       FindMatchingIpSession(key, service_endpoint.ipv6_endpoints, dns_aliases);
+-  if (session) {
+-    return session;
++  if (!session) {
++    session = FindMatchingIpSession(key, service_endpoint.ipv4_endpoints,
++                                    dns_aliases);
+   }
+-  return FindMatchingIpSession(key, service_endpoint.ipv4_endpoints,
+-                               dns_aliases);
++  IPEndPoint peer;
++  if (session && key.proxy_chain().is_direct() &&
++      session->GetPeerAddress(&peer) == OK) {
++    const auto receipt = CaptureDnsCanonicalNameReceipt(
++        key.host_port_pair().host(), peer.address(),
++        service_endpoint.metadata.dns_canonical_names);
++    if (receipt) {
++      dns_canonical_names_by_session_key_.insert_or_assign(key, *receipt);
++    }
++  }
++  return session;
+ }
+ 
+ bool SpdySessionPool::HasAvailableSession(const SpdySessionKey& key,
+@@ -610,6 +620,23 @@ const base::flat_set<std::string>& SpdySessionPool::GetDnsAliasesForSessionKey(
+   return it->second;
+ }
+ 
++std::optional<DnsCanonicalNameReceipt>
++SpdySessionPool::GetDnsCanonicalNameReceiptForSessionKey(
++    const SpdySessionKey& key) const {
++  const auto receipt = dns_canonical_names_by_session_key_.find(key);
++  const auto session = available_sessions_.find(key);
++  IPEndPoint peer;
++  if (!key.proxy_chain().is_direct() ||
++      receipt == dns_canonical_names_by_session_key_.end() ||
++      session == available_sessions_.end() || !session->second ||
++      session->second->GetPeerAddress(&peer) != OK ||
++      !DnsCanonicalReceiptMatches(receipt->second, key.host_port_pair().host(),
++                                  peer.address())) {
++    return std::nullopt;
++  }
++  return receipt->second;
++}
++
+ void SpdySessionPool::RemoveRequestForSpdySession(SpdySessionRequest* request) {
+   DCHECK_EQ(this, request->spdy_session_pool());
+ 
+@@ -653,6 +680,14 @@ void SpdySessionPool::MapKeyToAvailableSession(
+   CHECK(result.second);
+ 
+   dns_aliases_by_session_key_[key] = std::move(dns_aliases);
++  IPEndPoint peer;
++  const auto receipt = session->GetDnsCanonicalNameReceipt();
++  if (key.proxy_chain().is_direct() && receipt &&
++      session->GetPeerAddress(&peer) == OK &&
++      DnsCanonicalReceiptMatches(*receipt, key.host_port_pair().host(),
++                                 peer.address())) {
++    dns_canonical_names_by_session_key_.insert_or_assign(key, *receipt);
++  }
+ }
+ 
+ SpdySessionPool::AvailableSessionMap::iterator
+@@ -665,6 +700,7 @@ void SpdySessionPool::UnmapKey(const SpdySessionKey& key) {
+   CHECK(it != available_sessions_.end());
+   available_sessions_.erase(it);
+   dns_aliases_by_session_key_.erase(key);
++  dns_canonical_names_by_session_key_.erase(key);
+ }
+ 
+ void SpdySessionPool::RemoveAliases(const SpdySessionKey& key) {
+@@ -1127,9 +1163,15 @@ bool SpdySessionPool::TryPoolToExistingIpSession(
+         // Remap main session key.
+         base::flat_set<std::string> main_session_old_dns_aliases =
+             GetDnsAliasesForSessionKey(old_key);
++        const auto main_receipt =
++            GetDnsCanonicalNameReceiptForSessionKey(old_key);
+         UnmapKey(old_key);
+         MapKeyToAvailableSession(new_key, available_session,
+                                  std::move(main_session_old_dns_aliases));
++        if (main_receipt) {
++          dns_canonical_names_by_session_key_.insert_or_assign(new_key,
++                                                               *main_receipt);
++        }
+ 
+         // Remap alias. From this point on |alias_it| is invalid, so no more
+         // iterations of the loop should be allowed.
+@@ -1147,6 +1189,8 @@ bool SpdySessionPool::TryPoolToExistingIpSession(
+ 
+           base::flat_set<std::string> pooled_alias_old_dns_aliases =
+               GetDnsAliasesForSessionKey(*it);
++          const auto pooled_receipt =
++              GetDnsCanonicalNameReceiptForSessionKey(*it);
+           UnmapKey(*it);
+           SpdySessionKey new_pool_alias_key = SpdySessionKey(
+               it->host_port_pair(), it->privacy_mode(), it->proxy_chain(),
+@@ -1162,6 +1206,10 @@ bool SpdySessionPool::TryPoolToExistingIpSession(
+               available_sessions_.end()) {
+             MapKeyToAvailableSession(new_pool_alias_key, available_session,
+                                      std::move(pooled_alias_old_dns_aliases));
++            if (pooled_receipt) {
++              dns_canonical_names_by_session_key_.insert_or_assign(
++                  new_pool_alias_key, *pooled_receipt);
++            }
+             available_session->AddPooledAlias(new_pool_alias_key);
+           } else {
+             // If the new pool alias key is already used by another session, we
+@@ -1186,6 +1234,19 @@ bool SpdySessionPool::TryPoolToExistingIpSession(
+         available_session->AddPooledAlias(key);
+       }
+ 
++      IPEndPoint selected_peer;
++      if (key.proxy_chain().is_direct() &&
++          available_session->GetPeerAddress(&selected_peer) == OK) {
++        const auto receipt = CaptureDnsCanonicalNameReceipt(
++            key.host_port_pair().host(), selected_peer.address(),
++            metadata.dns_canonical_names);
++        if (receipt) {
++          dns_canonical_names_by_session_key_.insert_or_assign(key, *receipt);
++        } else {
++          dns_canonical_names_by_session_key_.erase(key);
++        }
++      }
++
+       // Post task to inform pending requests for session for |key| that a
+       // matching session is now available.
+       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(

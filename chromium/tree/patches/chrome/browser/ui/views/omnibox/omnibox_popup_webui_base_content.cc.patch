@@ -1,0 +1,110 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.cc
+index be7438357de0e03fdb7ce99becf1c91b22e1fa1a..98053a8c0dfdf399c2d8f0fd8771a68b7ff96754 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.cc
+@@ -47,6 +47,7 @@
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
++#include "third_party/skia/include/core/SkColor.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/common/input/web_mouse_event.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -213,6 +214,15 @@ bool OmniboxPopupWebUIBaseContent::CanReleaseContentsWrapper() {
+   return webui_controller && webui_controller->CanMoveToAnotherWindow();
+ }
+ 
++bool OmniboxPopupWebUIBaseContent::CanRetireIdleForAuxProfileSwitch() const {
++  auto* contents = contents_wrapper_ ? contents_wrapper_->web_contents() : nullptr;
++  auto* permission_manager = contents
++      ? permissions::PermissionRequestManager::FromWebContents(contents) : nullptr;
++  return !context_menu_ && !file_chooser_deactivation_blocker_ &&
++         !aux_file_chooser_pending_ && !aux_media_requested_ &&
++         (!permission_manager || !permission_manager->IsRequestInProgress());
++}
++
+ void OmniboxPopupWebUIBaseContent::AddedToWidget() {
+   views::WebView::AddedToWidget();
+   // In shadow mode this view spans the shadow margin as well, so rounding it
+@@ -225,9 +235,7 @@ void OmniboxPopupWebUIBaseContent::AddedToWidget() {
+ 
+ gfx::RoundedCornersF OmniboxPopupWebUIBaseContent::GetRoundedCornerRadii()
+     const {
+-  const float corner_radius =
+-      views::LayoutProvider::Get()->GetCornerRadiusMetric(
+-          ChromeShapeContextTokens::kOmniboxExpandedRadius);
++  const float corner_radius = RoundedOmniboxResultsFrame::GetCornerRadius();
+   return gfx::RoundedCornersF(top_rounded_corners_ ? corner_radius : 0,
+                               top_rounded_corners_ ? corner_radius : 0,
+                               corner_radius, corner_radius);
+@@ -251,12 +259,21 @@ void OmniboxPopupWebUIBaseContent::OnLocationBarBoundsChanged() {
+   is_window_resizing_ = (location_bar_width != last_location_bar_width_);
+   last_location_bar_width_ = location_bar_width;
+ 
++  // Aux: a list pane is as wide as RoundedOmniboxResultsFrame::ListPaneBounds
++  // makes it (omnibox_popup_presenter_base.cc SynchronizePopupBounds), so the
++  // page lays out at that width too.
++  auto* popup_presenter =
++      static_cast<OmniboxPopupPresenterBase*>(sizer_.get());
++  const bool is_list_pane = popup_presenter->ShouldUseListPane();
+   int width =
+-      location_bar_width +
+-      (is_full_webui_omnibox()
+-           ? FullWebUIOmniboxFrame::GetLocationBarAlignmentInsets().width()
+-           : RoundedOmniboxResultsFrame::GetLocationBarAlignmentInsets()
+-                 .width());
++      is_list_pane
++          ? popup_presenter->ListPaneBounds().width()
++          : location_bar_width +
++                (is_full_webui_omnibox()
++                     ? FullWebUIOmniboxFrame::GetLocationBarAlignmentInsets()
++                           .width()
++                     : RoundedOmniboxResultsFrame::GetLocationBarAlignmentInsets()
++                           .width());
+ 
+   width = std::max(width, sizer_->GetPopupMinimumSize().width());
+   if (config_.draw_shadow_in_webui) {
+@@ -535,6 +552,7 @@ void OmniboxPopupWebUIBaseContent::RequestMediaAccessPermission(
+     content::WebContents* web_contents,
+     const content::MediaStreamRequest& request,
+     content::MediaResponseCallback callback) {
++  aux_media_requested_ = true;
+   // Handle the media access requests for voice search by routing them through
+   // `MediaCaptureDevicesDispatcher`.
+   MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
+@@ -588,6 +606,19 @@ void OmniboxPopupWebUIBaseContent::AdoptContents() {
+ void OmniboxPopupWebUIBaseContent::BindContentsToWindow() {
+   contents_wrapper_->SetHost(weak_factory_.GetWeakPtr());
+   SetWebContents(contents_wrapper_->web_contents());
++  if (auto* popup_presenter =
++          static_cast<OmniboxPopupPresenterBase*>(sizer_.get());
++      popup_presenter && popup_presenter->ShouldUseListPane()) {
++    // Aux: the frame under this view draws the pane, a veil over the system's
++    // blurred material. The page is see-through between its rows, down to its
++    // base color, so that shows.
++    contents_wrapper_->web_contents()->SetPageBaseBackgroundColor(
++        SK_ColorTRANSPARENT);
++    if (auto* rwhv =
++            contents_wrapper_->web_contents()->GetRenderWidgetHostView()) {
++      rwhv->SetBackgroundColor(SK_ColorTRANSPARENT);
++    }
++  }
+   if (config_.evict_on_hide) {
+     if (auto* rwhv =
+             contents_wrapper_->web_contents()->GetRenderWidgetHostView()) {
+@@ -792,6 +823,7 @@ void OmniboxPopupWebUIBaseContent::RunFileChooser(
+     scoped_refptr<content::FileSelectListener> listener,
+     const blink::mojom::FileChooserParams& params) {
+   file_chooser_open_ = true;
++  aux_file_chooser_pending_ = true;
+   // Prevent focus-loss events from closing the popup when the file dialog
+   // opens.
+   if (content_delegate_) {
+@@ -812,6 +844,7 @@ void OmniboxPopupWebUIBaseContent::RunFileChooser(
+ 
+ void OmniboxPopupWebUIBaseContent::OnFileChooserClosed() {
+   file_chooser_open_ = false;
++  aux_file_chooser_pending_ = false;
+   if (content_delegate_) {
+     content_delegate_->OnFileSelectionClosed();
+   }

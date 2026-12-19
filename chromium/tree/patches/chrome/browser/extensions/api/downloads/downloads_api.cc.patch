@@ -1,0 +1,32 @@
+diff --git a/chrome/browser/extensions/api/downloads/downloads_api.cc b/chrome/browser/extensions/api/downloads/downloads_api.cc
+index 98c6033f2a4da7cece1643fdbdc52ebd61b81e0f..2fc475ee3816462ea92f62811cc11e826a4c0624 100644
+--- a/chrome/browser/extensions/api/downloads/downloads_api.cc
++++ b/chrome/browser/extensions/api/downloads/downloads_api.cc
+@@ -37,6 +37,7 @@
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/download/download_core_service.h"
+ #include "chrome/browser/download/download_core_service_factory.h"
+ #include "chrome/browser/download/download_danger_prompt.h"
+@@ -63,6 +64,9 @@
+ #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
+ #include "content/public/browser/browser_thread.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
+@@ -512,6 +516,9 @@ void InitSortTypeMap(SortTypeMap* sorter_types_ptr) {
+ 
+ bool ShouldExport(const DownloadItem& download_item) {
+   return !download_item.IsTemporary() &&
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++         !aux::ghost::IsGhost(&download_item) &&
++#endif
+          download_item.GetDownloadSource() !=
+              download::DownloadSource::INTERNAL_API;
+ }

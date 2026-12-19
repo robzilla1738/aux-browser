@@ -1,0 +1,72 @@
+diff --git a/ui/webui/resources/cr_components/searchbox/searchbox_match.ts b/ui/webui/resources/cr_components/searchbox/searchbox_match.ts
+index c6f19f09e5022ee9664e4eeaf47cf4b6a4019b07..2c2c1850b519933d20fb1c302ae1b07869753e6f 100644
+--- a/ui/webui/resources/cr_components/searchbox/searchbox_match.ts
++++ b/ui/webui/resources/cr_components/searchbox/searchbox_match.ts
+@@ -103,6 +103,15 @@ export class SearchboxMatchElement extends CrLitElement {
+         reflect: true,
+       },
+ 
++      /**
++       * Whether the match searches a site Tab chose, or is the row Tab just
++       * chose it on (Aux fills it with the Space's accent).
++       */
++      inKeyword: {
++        type: Boolean,
++        reflect: true,
++      },
++
+       /**
+        * Whether the match is an entity suggestion (with or without an image).
+        */
+@@ -180,6 +189,9 @@ export class SearchboxMatchElement extends CrLitElement {
+ 
+       removeButtonTitle_: {type: String},
+ 
++      /** The Tab key's name, on the key cap of a row that searches a site. */
++      tabKeyLabel_: {type: String},
++
+       /** Used to separate the primary text from the secondary text. */
+       separatorText_: {type: String},
+ 
+@@ -193,6 +205,7 @@ export class SearchboxMatchElement extends CrLitElement {
+   accessor showSecondaryTextOnlyOnSelection: boolean = false;
+   accessor hasImage: boolean = false;
+   accessor hasKeywordChip: boolean = false;
++  accessor inKeyword: boolean = false;
+   accessor isEntitySuggestion: boolean = false;
+   accessor match: AutocompleteMatch = createAutocompleteMatch();
+   accessor secondaryTextPlacement: string = 'in-front-of-primary-text';
+@@ -219,6 +232,8 @@ export class SearchboxMatchElement extends CrLitElement {
+   protected accessor removeButtonAriaLabel_: string = '';
+   protected accessor removeButtonTitle_: string =
+       loadTimeData.getString('removeSuggestion');
++  protected accessor tabKeyLabel_: string =
++      loadTimeData.getString('searchboxTabKey');
+   protected accessor separatorText_: string = '';
+   protected accessor tailSuggestPrefix_: string = '';
+ 
+@@ -250,6 +265,11 @@ export class SearchboxMatchElement extends CrLitElement {
+       this.selection = kDefaultSelection;
+     }
+ 
++    if (changedProperties.has('match') || changedProperties.has('selection') ||
++        changedProperties.has('matchIndex')) {
++      this.inKeyword = this.computeInKeyword_();
++    }
++
+     const changedPrivateProperties =
+         changedProperties as Map<PropertyKey, unknown>;
+ 
+@@ -430,6 +450,12 @@ export class SearchboxMatchElement extends CrLitElement {
+     return this.match?.keywordModel?.type === KeywordType.kChip;
+   }
+ 
++  private computeInKeyword_(): boolean {
++    return this.match?.keywordModel?.type === KeywordType.kInKeyword ||
++        (this.selection.line === this.matchIndex &&
++         this.selection.state === SelectionLineState.kKeywordMode);
++  }
++
+   private computeHasImage_(): boolean {
+     return this.match && !!this.match.suggestTemplate.image?.url;
+   }

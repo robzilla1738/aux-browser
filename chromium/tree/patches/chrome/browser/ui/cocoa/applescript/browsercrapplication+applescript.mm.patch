@@ -1,0 +1,94 @@
+diff --git a/chrome/browser/ui/cocoa/applescript/browsercrapplication+applescript.mm b/chrome/browser/ui/cocoa/applescript/browsercrapplication+applescript.mm
+index ced016e04219470e69afaa1e1b00f3afeebfccd7..82b0395ebc0dbec23acffb41986b54da1cee13fa 100644
+--- a/chrome/browser/ui/cocoa/applescript/browsercrapplication+applescript.mm
++++ b/chrome/browser/ui/cocoa/applescript/browsercrapplication+applescript.mm
+@@ -10,11 +10,13 @@
+ #include "base/notimplemented.h"
+ #import "chrome/browser/app_controller_mac.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #import "chrome/browser/ui/cocoa/applescript/bookmark_folder_applescript.h"
++#import "chrome/browser/ui/cocoa/applescript/bookmark_model_applescript.h"
+ #import "chrome/browser/ui/cocoa/applescript/browsercrapplication+applescript.h"
+ #import "chrome/browser/ui/cocoa/applescript/constants_applescript.h"
+ #import "chrome/browser/ui/cocoa/applescript/error_applescript.h"
+@@ -24,6 +26,7 @@
+ 
+ using bookmarks::BookmarkModel;
+ 
++
+ @implementation BrowserCrApplication (AppleScriptAdditions)
+ 
+ - (NSArray*)appleScriptWindows {
+@@ -73,6 +76,12 @@ using bookmarks::BookmarkModel;
+ }
+ 
+ - (void)removeFromAppleScriptWindowsAtIndex:(int)index {
++  // A window may already have gone by the time a scripted close reaches its
++  // object specifier.
++  if (index < 0 ||
++      static_cast<NSUInteger>(index) >= self.appleScriptWindows.count) {
++    return;
++  }
+   [self.appleScriptWindows[index] handlesCloseScriptCommand:nil];
+ }
+ 
+@@ -81,16 +90,8 @@ using bookmarks::BookmarkModel;
+ }
+ 
+ - (BookmarkFolderAppleScript*)otherBookmarks {
+-  Profile* lastProfile = AppController.sharedController.lastProfile;
+-  if (!lastProfile) {
+-    AppleScript::SetError(AppleScript::Error::kGetProfile);
+-    return nil;
+-  }
+-
+-  BookmarkModel* model =
+-      BookmarkModelFactory::GetForBrowserContext(lastProfile);
+-  if (!model->loaded()) {
+-    AppleScript::SetError(AppleScript::Error::kBookmarkModelLoad);
++  BookmarkModel* model = GetLoadedBookmarkModelForAppleScript();
++  if (!model) {
+     return nil;
+   }
+ 
+@@ -102,19 +103,11 @@ using bookmarks::BookmarkModel;
+ }
+ 
+ - (BookmarkFolderAppleScript*)bookmarksBar {
+-  Profile* lastProfile = AppController.sharedController.lastProfile;
+-  if (!lastProfile) {
+-    AppleScript::SetError(AppleScript::Error::kGetProfile);
++  BookmarkModel* model = GetLoadedBookmarkModelForAppleScript();
++  if (!model) {
+     return nil;
+   }
+ 
+-  BookmarkModel* model =
+-      BookmarkModelFactory::GetForBrowserContext(lastProfile);
+-  if (!model->loaded()) {
+-    AppleScript::SetError(AppleScript::Error::kBookmarkModelLoad);
+-    return nullptr;
+-  }
+-
+   BookmarkFolderAppleScript* bookmarksBar = [[BookmarkFolderAppleScript alloc]
+       initWithBookmarkNode:model->bookmark_bar_node()];
+   [bookmarksBar setContainer:self
+@@ -123,7 +116,12 @@ using bookmarks::BookmarkModel;
+ }
+ 
+ - (NSArray<BookmarkFolderAppleScript*>*)bookmarkFolders {
+-  return @[ self.otherBookmarks, self.bookmarksBar ];
++  BookmarkFolderAppleScript* other_bookmarks = self.otherBookmarks;
++  if (!other_bookmarks) {
++    return nil;
++  }
++  BookmarkFolderAppleScript* bookmarks_bar = self.bookmarksBar;
++  return bookmarks_bar ? @[ other_bookmarks, bookmarks_bar ] : nil;
+ }
+ 
+ - (void)insertInBookmarksFolders:(BookmarkFolderAppleScript*)aBookmarkFolder {

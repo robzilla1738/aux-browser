@@ -1,0 +1,142 @@
+diff --git a/chrome/browser/ui/toasts/toast_controller.cc b/chrome/browser/ui/toasts/toast_controller.cc
+index 77b520e599e7aac412305de3a27885ae7215fa5b..143109e8682b981b0ee2ad0a4fb8fa51b153f95d 100644
+--- a/chrome/browser/ui/toasts/toast_controller.cc
++++ b/chrome/browser/ui/toasts/toast_controller.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/functional/callback_helpers.h"
+ #include "chrome/browser/ui/toasts/toast_controller.h"
+ 
+ #include <memory>
+@@ -122,6 +123,19 @@ bool ToastController::IsShowingToast() const {
+   return GetCurrentToastId().has_value();
+ }
+ 
++void ToastController::LeaveAuxMutation() {
++  CHECK(toast_mutation_depth_ > 0);
++  --toast_mutation_depth_;
++}
++
++bool ToastController::HasPendingToastWork() const {
++  return toast_mutation_depth_ != 0 || next_toast_params_.has_value() ||
++         currently_showing_toast_id_.has_value() ||
++         !!currently_showing_toast_close_callback_ || toast_view_ ||
++         toast_widget_ || toast_observer_.IsObserving() ||
++         toast_close_timer_.IsRunning();
++}
++
+ bool ToastController::CanShowToast(ToastId toast_id) const {
+   if (static_cast<toasts::ToastAlertLevel>(
+           g_browser_process->local_state()->GetInteger(
+@@ -139,6 +153,9 @@ std::optional<ToastId> ToastController::GetCurrentToastId() const {
+ }
+ 
+ bool ToastController::MaybeShowToast(ToastParams params) {
++  ++toast_mutation_depth_;
++  base::ScopedClosureRunner mutation_scope(base::BindOnce(
++      &ToastController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
+   if (!CanShowToast(params.toast_id)) {
+     RecordToastFailedToShow(params.toast_id);
+     return false;
+@@ -184,6 +201,9 @@ void ToastController::OnWidgetActivationChanged(views::Widget* widget,
+ #endif
+ 
+ void ToastController::OnWidgetDestroyed(views::Widget* widget) {
++  ++toast_mutation_depth_;
++  base::ScopedClosureRunner mutation_scope(base::BindOnce(
++      &ToastController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
+   currently_showing_toast_close_callback_.RunAndReset();
+ 
+   // Inform subscribers that Widget was destroyed. Pass in toast_id_ before it
+@@ -229,17 +249,26 @@ void ToastController::OnActiveTabChanged(
+     BrowserWindowInterface* browser_interface) {
+   tabs::TabInterface* const tab_interface =
+       browser_interface->GetActiveTabInterface();
++  omnibox_helper_observer_.Reset();
++  Observe(nullptr);
++  if (!tab_interface) {
++    // Real collection transfer can temporarily leave no active tab. Retire
++    // only the old renderer observation; retain the actual toast/queue state.
++    return;
++  }
+   content::WebContents* const web_contents = tab_interface->GetContents();
+   OmniboxTabHelper* const tab_helper =
+       OmniboxTabHelper::FromWebContents(web_contents);
+   CHECK(tab_helper);
+-  omnibox_helper_observer_.Reset();
+   omnibox_helper_observer_.Observe(tab_helper);
+   Observe(web_contents);
+   ClearTabScopedToasts(/*is_navigation=*/false);
+ }
+ 
+ void ToastController::QueueToast(ToastParams params) {
++  ++toast_mutation_depth_;
++  base::ScopedClosureRunner mutation_scope(base::BindOnce(
++      &ToastController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
+   next_toast_params_ = std::move(params);
+ }
+ 
+@@ -274,6 +303,11 @@ void ToastController::UpdateToastWidgetVisibility(bool show_toast_widget) {
+ }
+ 
+ bool ToastController::ShouldRenderToastOverWebContents() {
++  // Use the active pane's top edge in every tab layout. The toast follows
++  // the contents anchor through sidebar resizes and split changes.
++  if (currently_showing_toast_id_ == ToastId::kAuxOpenedInBackground)
++    return true;
++
+   bool render_in_contents = BrowserWindowFullscreenController::From(
+                                 base::to_address(browser_window_interface_))
+                                 ->ShouldHideUIForFullscreen();
+@@ -292,6 +326,9 @@ void ToastController::WebContentsDestroyed() {
+ }
+ 
+ void ToastController::ShowToast(ToastParams params) {
++  ++toast_mutation_depth_;
++  base::ScopedClosureRunner mutation_scope(base::BindOnce(
++      &ToastController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
+   // TODO(crbug.com/367755347): Remove check when test is fixed.
+   CHECK(!toast_registry_->IsEmpty());
+   const ToastSpecification* current_toast_spec =
+@@ -320,6 +357,9 @@ void ToastController::ShowToast(ToastParams params) {
+ }
+ 
+ void ToastController::CloseToast(toasts::ToastCloseReason reason) {
++  ++toast_mutation_depth_;
++  base::ScopedClosureRunner mutation_scope(base::BindOnce(
++      &ToastController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
+   // Stop the auto-dismiss timer to prevent it from firing while the toast view
+   // is closing or animating out.
+   toast_close_timer_.Stop();
+@@ -330,6 +370,9 @@ void ToastController::CloseToast(toasts::ToastCloseReason reason) {
+ 
+ void ToastController::CreateToast(ToastParams params,
+                                   const ToastSpecification* spec) {
++  ++toast_mutation_depth_;
++  base::ScopedClosureRunner mutation_scope(base::BindOnce(
++      &ToastController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
+   // TODO(crbug.com/364730656): Replace this logic when improving
+   // ToastController testability.
+   views::View* anchor_view = GetAnchorView(spec->is_global_scope());
+@@ -462,7 +505,8 @@ views::View* ToastController::GetAnchorView(bool global_scope) {
+                                    ->IsFullscreenForBrowser();
+     BrowserElementsViews* browser_elements_views =
+         BrowserElementsViews::From(browser_window_interface_);
+-    if (global_scope || browser_full_screen) {
++    if (global_scope || (browser_full_screen &&
++                         currently_showing_toast_id_ != ToastId::kAuxOpenedInBackground)) {
+       return browser_elements_views->GetView(kTopContainerElementId);
+     } else {
+       MultiContentsView* multi_contents_view = AsViewClass<MultiContentsView>(
+@@ -491,6 +535,9 @@ void ToastController::UpdateToastWidgetFocusTraversableParent(
+ }
+ 
+ void ToastController::ClearTabScopedToasts(bool is_navigation) {
++  ++toast_mutation_depth_;
++  base::ScopedClosureRunner mutation_scope(base::BindOnce(
++      &ToastController::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
+   if (next_toast_params_.has_value()) {
+     const ToastId toast_id = next_toast_params_.value().toast_id;
+     const ToastSpecification* const specification =

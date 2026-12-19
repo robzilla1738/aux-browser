@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/permissions/chrome_permissions_client.cc b/chrome/browser/permissions/chrome_permissions_client.cc
+index fee3e45e9e6d7dc1aef4a98f5174fbf16d7dfba6..227a7fa93f78e9d5074d8685738a3836f127e621 100644
+--- a/chrome/browser/permissions/chrome_permissions_client.cc
++++ b/chrome/browser/permissions/chrome_permissions_client.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+ #include "chrome/browser/bluetooth/bluetooth_chooser_context_factory.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/content_settings/cookie_settings_factory.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/engagement/important_sites_util.h"
+@@ -86,6 +87,9 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/user_browser_context.h"
+ #include "content/public/browser/web_contents.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #include "content/public/common/url_constants.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+@@ -569,6 +573,13 @@ void ChromePermissionsClient::OnPromptResolved(
+ 
+   Profile* profile = Profile::FromBrowserContext(
+       content::GetUserBrowserContext(*web_contents));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost's prompt decisions write nothing to the Space's permission
++  // history, revocation exemptions, safe-browsing reports or survey prefs.
++  if (aux::ghost::IsGhost(web_contents)) {
++    return;
++  }
++#endif
+   PermissionActionsHistoryFactory::GetForProfile(profile)->RecordAction(
+       action, request_type, prompt_disposition);
+ 
+@@ -1161,7 +1172,8 @@ bool ChromePermissionsClient::IsActorOperatingOnWebContents(
+     return false;
+   }
+ 
+-  return actor_service->GetActingActorTaskForWebContents(web_contents) !=
++  // Aux: an AuxActor task's permission prompts are asked as in any tab.
++  return actor_service->GetRestrictedActingTaskForWebContents(web_contents) !=
+          nullptr;
+ }
+ 

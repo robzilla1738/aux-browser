@@ -1,0 +1,161 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_aim_popup_webui_content.cc b/chrome/browser/ui/views/omnibox/omnibox_aim_popup_webui_content.cc
+index cf9b7b897c225cb7cf95a5ba3f23075ecd8c209f..2fd8d1e5498e083e22f04e118eef8bed77a771b3 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_aim_popup_webui_content.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_aim_popup_webui_content.cc
+@@ -8,6 +8,7 @@
+ #include <string_view>
+ #include <utility>
+ 
++#include "base/logging.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/contextual_search/searchbox_context_data.h"
+@@ -67,23 +68,46 @@ OmniboxAimPopupWebUIContent::OmniboxAimPopupWebUIContent(
+ 
+ OmniboxAimPopupWebUIContent::~OmniboxAimPopupWebUIContent() = default;
+ 
++bool OmniboxAimPopupWebUIContent::CanRetireUnusedForAuxProfileSwitch() const {
++  if (aux_ever_invoked_) {
++    const auto* ui = contents_wrapper()->GetWebUIController();
++    if (!aux_renderer_reset_complete_ || !ui || !ui->CanRetireAimForAuxProfileSwitch()) {
++      LOG(WARNING) << "Aux profile transition rejected: aim-used.not-settled";
++      return false;
++    }
++  }
++  if (active_web_contents_) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.content-source-tab";
++    return false;
++  }
++  if (weak_factory_.HasWeakPtrs()) {
++    LOG(WARNING) << "Aux profile transition rejected: aim-cold.content-clear-callback";
++    return false;
++  }
++  return true;
++}
++
+ void OmniboxAimPopupWebUIContent::Clear() {
+   // `SendShow()` must not send a show for a hidden popup.
+   set_is_shown(false);
++  ++aux_lifecycle_generation_;
++  aux_renderer_reset_complete_ = false;
+   auto* handler = popup_aim_handler();
+   if (handler) {
+     clear_in_flight_ = true;
+     // Pass the original web contents captured during ShowUI to handle
+     // underlying changes to referenced web contents due to async events.
+     handler->ClearPopup(
+-        base::BindOnce(&OmniboxAimPopupWebUIContent::OnClearCallback,
+-                       weak_factory_.GetWeakPtr(), active_web_contents_));
++        base::BindOnce(&OmniboxAimPopupWebUIContent::OnAuxClearReply,
++                       weak_factory_.GetWeakPtr(), aux_lifecycle_generation_,
++                       active_web_contents_));
+   } else {
+     Detach();
+   }
+ }
+ 
+ void OmniboxAimPopupWebUIContent::OnContextMenuClosed() {
++  aux_ever_invoked_ = true;
+   if (auto* handler = popup_aim_handler()) {
+     handler->OnContextMenuClosed();
+   }
+@@ -94,11 +118,28 @@ bool OmniboxAimPopupWebUIContent::CanReleaseContentsWrapper() {
+          OmniboxPopupWebUIBaseContent::CanReleaseContentsWrapper();
+ }
+ 
++void OmniboxAimPopupWebUIContent::OnAuxClearReply(
++    unsigned int generation, base::WeakPtr<content::WebContents> original,
++    const std::string& input,
++    bool query_submitted) {
++  if (generation != aux_lifecycle_generation_) {
++    // A newer popup owns the current input. Preserve an old background-tab
++    // draft without detaching or overwriting the reopened current popup.
++    if (original && original.get() != location_bar()->GetWebContents() &&
++        !input.empty()) {
++      SaveInputToBackgroundTab(original.get(), input);
++    }
++    return;
++  }
++  OnClearCallback(original, input, query_submitted);
++}
++
+ void OmniboxAimPopupWebUIContent::OnClearCallback(
+     base::WeakPtr<content::WebContents> original_web_contents,
+     const std::string& input,
+     bool query_submitted) {
+   clear_in_flight_ = false;
++  aux_ever_invoked_ = true;
+   // Now that the WebUI has painted, it is safe to detach and cleanup.
+   Detach();
+ 
+@@ -116,6 +157,25 @@ void OmniboxAimPopupWebUIContent::OnClearCallback(
+   } else if (original_web_contents && !input.empty()) {
+     SaveInputToBackgroundTab(original_web_contents.get(), input);
+   }
++  if (auto* handler = popup_aim_handler()) {
++    handler->GetAuxRetirementState(base::BindOnce(
++        &OmniboxAimPopupWebUIContent::OnAuxRetirementState,
++        weak_factory_.GetWeakPtr(), aux_lifecycle_generation_));
++  }
++}
++
++void OmniboxAimPopupWebUIContent::OnAuxRetirementState(
++    unsigned int generation, bool renderer_reset_complete) {
++  if (generation != aux_lifecycle_generation_ || IsShown() ||
++      !renderer_reset_complete) {
++    return;
++  }
++  // Original draft restoration and renderer reset have completed on the
++  // source tab. This capture belongs to the clear callback, not to native
++  // query/upload/navigation owners, which retain their own source lifetime.
++  // Do not cache their transient busy state here: admission rechecks them.
++  active_web_contents_.reset();
++  aux_renderer_reset_complete_ = true;
+ }
+ 
+ void OmniboxAimPopupWebUIContent::SaveInputToBackgroundTab(
+@@ -127,6 +187,7 @@ void OmniboxAimPopupWebUIContent::SaveInputToBackgroundTab(
+ 
+ void OmniboxAimPopupWebUIContent::ApplyInputAndCleanup(const std::string& input,
+                                                        bool query_submitted) {
++  aux_ever_invoked_ = true;
+   const bool is_full_webui = is_full_webui_omnibox();
+   if (is_full_webui) {
+     controller()->edit_model()->Revert();
+@@ -162,6 +223,7 @@ void OmniboxAimPopupWebUIContent::ApplyInputAndCleanup(const std::string& input,
+ }
+ 
+ void OmniboxAimPopupWebUIContent::FocusInput() {
++  aux_ever_invoked_ = true;
+   if (auto* handler = popup_aim_handler()) {
+     handler->FocusInput();
+   }
+@@ -206,6 +268,10 @@ void OmniboxAimPopupWebUIContent::CloseUI() {
+     return;
+   }
+ 
++  // The tab-selection listener also calls CloseUI when the first tab becomes
++  // active. That idle notification owns no draft or context and must not mark
++  // a never-opened popup as used. Real close transitions remain sticky.
++  aux_ever_invoked_ = true;
+   set_is_shown(false);
+ 
+   if (is_full_webui_omnibox()) {
+@@ -238,6 +304,7 @@ void OmniboxAimPopupWebUIContent::CloseUI() {
+ bool OmniboxAimPopupWebUIContent::HandleContextMenu(
+     content::RenderFrameHost& render_frame_host,
+     const content::ContextMenuParams& params) {
++  aux_ever_invoked_ = true;
+   // Suppress the context menu unless it's on an editable element (e.g. a
+   // text field). This allows users to use spellcheck and other text-editing
+   // features in text fields, but hides the menu otherwise.
+@@ -245,6 +312,9 @@ bool OmniboxAimPopupWebUIContent::HandleContextMenu(
+ }
+ 
+ void OmniboxAimPopupWebUIContent::ShowUI() {
++  ++aux_lifecycle_generation_;
++  aux_renderer_reset_complete_ = false;
++  aux_ever_invoked_ = true;
+   OmniboxPopupWebUIBaseContent::ShowUI();
+ 
+   // Start each session with a clean slate. `OnClearCallback()` normally clears

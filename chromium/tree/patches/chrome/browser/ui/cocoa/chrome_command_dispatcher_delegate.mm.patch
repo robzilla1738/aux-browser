@@ -1,0 +1,77 @@
+diff --git a/chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.mm b/chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.mm
+index d60c0876abe85e1b05d350b942cf10560ec68891..ed3a67dbe8bc5b96f3f0bd51e84fb288cd6bcdb6 100644
+--- a/chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.mm
++++ b/chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.mm
+@@ -8,6 +8,10 @@
+ #include "base/check.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/global_keyboard_shortcuts_mac.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#import "chrome/browser/ui/aux_window_keyboard_shortcuts.h"
++#endif
+ #include "components/input/native_web_keyboard_event.h"
+ #include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
+ #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
+@@ -76,6 +80,21 @@
+     }
+   }
+ 
++  CommandForKeyEventResult result = CommandForKeyEvent(event);
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The shortcut settings live in the browser; this window may be a web app's
++  // in its shim, so ask the bridge host (aux_window_keyboard_shortcuts.h).
++  if (auto* aux_bridge =
++          remote_cocoa::NativeWidgetNSWindowBridge::GetFromNSWindow(window)) {
++    if (const auto aux_result = aux::PrePerformShortcutKeyEquivalent(
++            event, window, result.chrome_command, aux_bridge->host(),
++            result.from_user_key_equivalent)) {
++      return *aux_result;
++    }
++  }
++#endif
++
+   if ([self eventHandledByViewsFocusManager:event
+                                    priority:ui::AcceleratorManager::
+                                                 kHighPriority]) {
+@@ -95,7 +114,6 @@
+   //
+   // By not passing the event to AppKit, we do lose out on the brief
+   // highlighting of the NSMenu.
+-  CommandForKeyEventResult result = CommandForKeyEvent(event);
+   // Ignore new tab/window events if |event| is a key repeat to prevent
+   // users from accidentally opening too many empty tabs or windows.
+   if (event.isARepeat && (result.chrome_command == IDC_NEW_TAB ||
+@@ -144,14 +162,29 @@
+ - (ui::PerformKeyEquivalentResult)postPerformKeyEquivalent:(NSEvent*)event
+                                                     window:(NSWindow*)window
+                                               isRedispatch:(BOOL)isRedispatch {
++  CommandForKeyEventResult result = CommandForKeyEvent(event);
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (auto* aux_bridge =
++          remote_cocoa::NativeWidgetNSWindowBridge::GetFromNSWindow(window)) {
++    if (const auto aux_result = aux::PostPerformShortcutKeyEquivalent(
++            event, isRedispatch, result.chrome_command, aux_bridge->host(),
++            result.from_user_key_equivalent)) {
++      return *aux_result;
++    }
++  }
++#endif
++
++  if (result.from_user_key_equivalent && result.from_main_menu) {
++    return ui::PerformKeyEquivalentResult::kPassToMainMenu;
++  }
++
+   if ([self eventHandledByViewsFocusManager:event
+                                    priority:ui::AcceleratorManager::
+                                                 kNormalPriority]) {
+     return ui::PerformKeyEquivalentResult::kHandled;
+   }
+ 
+-  CommandForKeyEventResult result = CommandForKeyEvent(event);
+-
+   if (!result.found() && isRedispatch) {
+     result.chrome_command = DelayedWebContentsCommandForKeyEvent(event);
+     result.from_main_menu = false;

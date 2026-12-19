@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.h b/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.h
+index 441f4257be8bf3a266d1fa55e30d39fb4acc4689..56d81d7c4348cee32dd36350cd9d1a1cec9a9f2e 100644
+--- a/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.h
++++ b/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.h
+@@ -9,6 +9,8 @@
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/memory/weak_ptr.h"
+ #include "chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_button.h"
+ #include "chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_everything_menu.h"
+@@ -55,6 +57,13 @@ class SavedTabGroupBar : public views::AccessiblePaneView,
+   SavedTabGroupBar& operator=(const SavedTabGroupBar&) = delete;
+   ~SavedTabGroupBar() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Preserve this parent-owned View while exchanging its profile service and
++  // real group buttons. Leave prepared/hidden when the target feature is off.
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch();
++#endif
++
+   views::View* everything_menu_button() { return everything_menu_button_; }
+ 
+   // views::View
+@@ -230,6 +239,9 @@ class SavedTabGroupBar : public views::AccessiblePaneView,
+   // The service used to manage and query SavedTabGroups.
+   raw_ptr<TabGroupSyncService> tab_group_service_ = nullptr;
+ 
++  bool aux_profile_switch_prepared_ = false;
++  bool aux_profile_switch_previous_enabled_ = true;
++
+   raw_ptr<BrowserWindowInterface> browser_ = nullptr;
+ 
+   // During a drag and drop session, `drag_data_` owns the state for the drag.

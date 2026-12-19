@@ -1,0 +1,172 @@
+diff --git a/chrome/browser/extensions/api/debugger/debugger_apitest.cc b/chrome/browser/extensions/api/debugger/debugger_apitest.cc
+index 16479fa2824951100dc9702340e60ef7bbce49a9..d564c283558d29475c42b11e570deed7d6a158ed 100644
+--- a/chrome/browser/extensions/api/debugger/debugger_apitest.cc
++++ b/chrome/browser/extensions/api/debugger/debugger_apitest.cc
+@@ -1349,6 +1349,167 @@ IN_PROC_BROWSER_TEST_F(DebuggerExtensionApiTest, AttachToEmptyUrls) {
+   ASSERT_TRUE(RunExtensionTest("debugger_attach_to_empty_urls")) << message_;
+ }
+ 
++// Verify that another extension's web-accessible subframe (such as a password
++// manager's inline autofill iframe) neither detaches an active debugger session
++// on the enclosing page nor blocks attaching to that page, while direct attach,
++// Target.setAutoAttach, and Target.attachToTarget to the other extension's
++// frame remain strictly denied.
++IN_PROC_BROWSER_TEST_F(DebuggerExtensionApiTest,
++                       OtherExtensionSubframeExcludedWithoutDetachingTab) {
++  ASSERT_TRUE(embedded_test_server()->Start());
++
++  TestExtensionDir debugger_ext_dir;
++  debugger_ext_dir.WriteManifest(
++      R"({
++         "name": "debugger_ext",
++         "version": "0.1",
++         "manifest_version": 3,
++         "permissions": ["debugger"]
++       })");
++  const Extension* debugger_ext =
++      LoadExtension(debugger_ext_dir.UnpackedPath());
++  ASSERT_TRUE(debugger_ext);
++
++  TestExtensionDir other_ext_dir;
++  other_ext_dir.WriteManifest(
++      R"({
++         "name": "other_ext",
++         "version": "0.1",
++         "manifest_version": 3,
++         "web_accessible_resources": [{
++           "resources": ["inline.html"],
++           "matches": ["<all_urls>"]
++         }]
++       })");
++  other_ext_dir.WriteFile(FILE_PATH_LITERAL("inline.html"),
++                          "<!doctype html><div id='secret'>inline</div>");
++  const Extension* other_ext = LoadExtension(other_ext_dir.UnpackedPath());
++  ASSERT_TRUE(other_ext);
++
++  const GURL page_url = embedded_test_server()->GetURL("/simple.html");
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), page_url));
++  content::WebContents* web_contents = GetActiveWebContents();
++  const int tab_id = sessions::SessionTabHelper::IdForTab(web_contents).id();
++
++  // Attach to the ordinary page and enable Target.setAutoAttach before the
++  // other extension's subframe is injected.
++  {
++    auto attach_fn = base::MakeRefCounted<DebuggerAttachFunction>();
++    attach_fn->set_extension(debugger_ext);
++    ASSERT_TRUE(api_test_utils::RunFunction(
++        attach_fn.get(),
++        base::StringPrintf(R"([{"tabId": %d}, "1.3"])", tab_id), profile()));
++  }
++  {
++    auto auto_attach = base::MakeRefCounted<DebuggerSendCommandFunction>();
++    auto_attach->set_extension(debugger_ext);
++    ASSERT_TRUE(api_test_utils::RunFunction(
++        auto_attach.get(),
++        base::StringPrintf(
++            R"([{"tabId": %d}, "Target.setAutoAttach", )"
++            R"({"autoAttach": true, "waitForDebuggerOnStart": false, )"
++            R"("flatten": true}])",
++            tab_id),
++        profile()));
++  }
++
++  // Inject the other extension's iframe into the page (mirrors 1Password's
++  // inline autofill menu).
++  const GURL other_frame_url = other_ext->GetResourceURL("inline.html");
++  ASSERT_EQ(true, content::EvalJs(
++                      web_contents,
++                      content::JsReplace(
++                          "new Promise(resolve => {"
++                          "  const f = document.createElement('iframe');"
++                          "  f.onload = () => resolve(true);"
++                          "  f.src = $1;"
++                          "  document.body.appendChild(f);"
++                          "});",
++                          other_frame_url)));
++
++  // The debugger session on the enclosing page must remain attached and usable.
++  {
++    auto eval_fn = base::MakeRefCounted<DebuggerSendCommandFunction>();
++    eval_fn->set_extension(debugger_ext);
++    EXPECT_TRUE(api_test_utils::RunFunction(
++        eval_fn.get(),
++        base::StringPrintf(
++            R"([{"tabId": %d}, "Runtime.evaluate", {"expression": "1 + 1"}])",
++            tab_id),
++        profile()));
++  }
++
++  scoped_refptr<content::DevToolsAgentHost> other_ext_host;
++  for (const auto& host : content::DevToolsAgentHost::GetOrCreateAll()) {
++    if (host->GetURL().SchemeIs(extensions::kExtensionScheme) &&
++        host->GetURL().GetHost() == other_ext->id()) {
++      other_ext_host = host;
++      break;
++    }
++  }
++  ASSERT_TRUE(other_ext_host);
++  EXPECT_FALSE(other_ext_host->IsAttached());
++
++  // Direct attach and Target.attachToTarget to the other extension's frame must
++  // still be rejected.
++  {
++    auto direct_attach = base::MakeRefCounted<DebuggerAttachFunction>();
++    direct_attach->set_extension(debugger_ext);
++    EXPECT_FALSE(api_test_utils::RunFunction(
++        direct_attach.get(),
++        base::StringPrintf(R"([{"targetId": "%s"}, "1.3"])",
++                           other_ext_host->GetId().c_str()),
++        profile()));
++    EXPECT_EQ(manifest_errors::kCannotAccessExtensionUrl,
++              direct_attach->GetError());
++    EXPECT_FALSE(other_ext_host->IsAttached());
++  }
++  {
++    auto attach_to_target = base::MakeRefCounted<DebuggerSendCommandFunction>();
++    attach_to_target->set_extension(debugger_ext);
++    std::string error = api_test_utils::RunFunctionAndReturnError(
++        attach_to_target.get(),
++        base::StringPrintf(
++            R"([{"tabId": %d}, "Target.attachToTarget", {"targetId": "%s"}])",
++            tab_id, other_ext_host->GetId().c_str()),
++        profile());
++    EXPECT_THAT(error, testing::HasSubstr("Not allowed"));
++    EXPECT_FALSE(other_ext_host->IsAttached());
++  }
++
++  // Detaching and re-attaching while the other extension's iframe is already
++  // present in the page must succeed.
++  {
++    auto detach_fn = base::MakeRefCounted<DebuggerDetachFunction>();
++    detach_fn->set_extension(debugger_ext);
++    EXPECT_TRUE(api_test_utils::RunFunction(
++        detach_fn.get(), base::StringPrintf(R"([{"tabId": %d}])", tab_id),
++        profile()));
++  }
++  {
++    auto reattach_fn = base::MakeRefCounted<DebuggerAttachFunction>();
++    reattach_fn->set_extension(debugger_ext);
++    EXPECT_TRUE(api_test_utils::RunFunction(
++        reattach_fn.get(),
++        base::StringPrintf(R"([{"tabId": %d}, "1.3"])", tab_id), profile()));
++  }
++
++  // Navigating the main frame itself to the other extension's URL must still
++  // force-detach the debugger session.
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), other_frame_url));
++  {
++    auto eval_after_top_nav =
++        base::MakeRefCounted<DebuggerSendCommandFunction>();
++    eval_after_top_nav->set_extension(debugger_ext);
++    EXPECT_FALSE(api_test_utils::RunFunction(
++        eval_after_top_nav.get(),
++        base::StringPrintf(
++            R"([{"tabId": %d}, "Runtime.evaluate", {"expression": "1"}])",
++            tab_id),
++        profile()));
++  }
++}
++
+ #if BUILDFLAG(ENABLE_PDF)
+ class DebuggerExtensionApiPdfTest : public base::test::WithFeatureOverride,
+                                     public DebuggerExtensionApiTest {

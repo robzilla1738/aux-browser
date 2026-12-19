@@ -1,0 +1,101 @@
+diff --git a/chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_bubble_coordinator.cc b/chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_bubble_coordinator.cc
+index a0bef297a1e0aa0de3767fecf9889eb1785583a8..eb5d97dc6e20d36a6b066300fecaedef0d580d6a 100644
+--- a/chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_bubble_coordinator.cc
++++ b/chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_bubble_coordinator.cc
+@@ -2,9 +2,15 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/functional/callback_helpers.h"
++#include "base/functional/bind.h"
+ #include "chrome/browser/ui/views/location_bar/cookie_controls/cookie_controls_bubble_coordinator.h"
+ 
++#include <algorithm>
++
+ #include "base/callback_list.h"
++#include "base/check.h"
++#include "ui/views/widget/widget.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+@@ -37,11 +43,55 @@ CookieControlsBubbleCoordinator::CookieControlsBubbleCoordinator(
+ 
+ CookieControlsBubbleCoordinator::~CookieControlsBubbleCoordinator() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void CookieControlsBubbleCoordinator::LeaveAuxMutation() {
++  CHECK(aux_callback_depth_ > 0);
++  --aux_callback_depth_;
++}
++
++bool CookieControlsBubbleCoordinator::CanRebindForAuxProfileSwitch() const {
++  return !aux_profile_switch_prepared_ && !aux_callback_depth_ &&
++         !bubble_view_ && !view_controller_ &&
++         std::ranges::none_of(aux_live_widgets_,
++                              [](const auto& widget) { return !!widget; });
++}
++
++void CookieControlsBubbleCoordinator::PrepareForAuxProfileSwitch() {
++  CHECK(CanRebindForAuxProfileSwitch());
++  aux_profile_switch_prepared_ = true;
++  // BrowserActions can now retire its actual action tree. Retain this stable
++  // coordinator and its callback list; no close/reload callback is synthesized.
++  action_item_ = nullptr;
++}
++
++void CookieControlsBubbleCoordinator::RebindForAuxProfileSwitch(
++    actions::ActionItem* root_action_item) {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(!aux_callback_depth_);
++  CHECK(!bubble_view_);
++  CHECK(!view_controller_);
++  CHECK(std::ranges::none_of(aux_live_widgets_,
++                            [](const auto& widget) { return !!widget; }));
++  CHECK(root_action_item);
++  action_item_ = GetActionItem(root_action_item);
++  aux_live_widgets_.clear();
++  aux_profile_switch_prepared_ = false;
++}
++#endif
++
+ void CookieControlsBubbleCoordinator::ShowBubble(
+     ToolbarButtonProvider* toolbar_button_provider,
+     content::WebContents* web_contents,
+     content_settings::CookieControlsController* controller) {
+   CHECK(toolbar_button_provider);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &CookieControlsBubbleCoordinator::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   if (bubble_view_ != nullptr) {
+     return;
+   }
+@@ -66,6 +116,12 @@ void CookieControlsBubbleCoordinator::ShowBubble(
+ 
+   views::Widget* const widget =
+       views::BubbleDialogDelegateView::CreateBubble(std::move(bubble_view));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // WindowClosingCallback may clear bubble_view_ before actual destruction.
++  // Keep the real widget weak lifetime as the cold boundary.
++  std::erase_if(aux_live_widgets_, [](const auto& widget) { return !widget; });
++  aux_live_widgets_.push_back(widget->GetWeakPtr());
++#endif
+   controller->Update(web_contents);
+   widget->Show();
+ 
+@@ -99,6 +155,11 @@ CookieControlsBubbleCoordinator::RegisterBubbleClosingCallback(
+ 
+ void CookieControlsBubbleCoordinator::OnViewIsDeleting(
+     views::View* observed_view) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &CookieControlsBubbleCoordinator::LeaveAuxMutation, aux_mutation_weak_factory_.GetWeakPtr()));
++#endif
+   bubble_view_ = nullptr;
+   view_controller_ = nullptr;
+   bubble_closing_callbacks_.Notify();

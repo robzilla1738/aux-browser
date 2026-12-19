@@ -1,0 +1,142 @@
+diff --git a/chrome/browser/extensions/api/messaging/native_process_launcher.cc b/chrome/browser/extensions/api/messaging/native_process_launcher.cc
+index e67315a5aa12d512c16e68c010c409c5411f515f..2e13721d62f5e0f24f52aa63f22cd9fd8ad27e31 100644
+--- a/chrome/browser/extensions/api/messaging/native_process_launcher.cc
++++ b/chrome/browser/extensions/api/messaging/native_process_launcher.cc
+@@ -15,6 +15,9 @@
+ #include "chrome/browser/extensions/api/messaging/launch_context.h"
+ #include "net/base/file_stream.h"
+ #include "url/gurl.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/extensions/api/messaging/aux_native_messaging_lifetime.h"
++#endif
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include "chrome/browser/profiles/profile.h"
+@@ -37,7 +40,11 @@ class NativeProcessLauncherImpl : public NativeProcessLauncher {
+                             intptr_t window_handle,
+                             const base::FilePath& profile_directory,
+                             const std::string& connect_id,
+-                            const std::string& error_arg);
++                            const std::string& error_arg
++#if BUILDFLAG(IS_MAC)
++                            , std::shared_ptr<const AuxNativeMessagingProfileOwner> profile_owner
++#endif
++                            );
+ 
+   NativeProcessLauncherImpl(const NativeProcessLauncherImpl&) = delete;
+   NativeProcessLauncherImpl& operator=(const NativeProcessLauncherImpl&) =
+@@ -47,6 +54,9 @@ class NativeProcessLauncherImpl : public NativeProcessLauncher {
+               const std::string& native_host_name,
+               LaunchedCallback callback) const override;
+ 
++#if BUILDFLAG(IS_MAC)
++  std::shared_ptr<AuxNativeMessagingLifetime> TakeAuxChildLifetime() const override;
++#endif
+  private:
+   void OnComplete(LaunchedCallback callback,
+                   LaunchResult result,
+@@ -66,6 +76,10 @@ class NativeProcessLauncherImpl : public NativeProcessLauncher {
+ 
+   // An in-progress launch.
+   mutable std::unique_ptr<LaunchContext> context_;
++#if BUILDFLAG(IS_MAC)
++  const std::shared_ptr<const AuxNativeMessagingProfileOwner> aux_profile_owner_;
++  mutable std::shared_ptr<AuxNativeMessagingLifetime> aux_child_lifetime_;
++#endif
+ };
+ 
+ NativeProcessLauncherImpl::NativeProcessLauncherImpl(
+@@ -75,7 +89,11 @@ NativeProcessLauncherImpl::NativeProcessLauncherImpl(
+     intptr_t window_handle,
+     const base::FilePath& profile_directory,
+     const std::string& connect_id,
+-    const std::string& error_arg)
++    const std::string& error_arg
++#if BUILDFLAG(IS_MAC)
++    , std::shared_ptr<const AuxNativeMessagingProfileOwner> profile_owner
++#endif
++    )
+     : allow_user_level_hosts_(allow_user_level_hosts),
+       require_native_initiated_connections_(
+           require_native_initiated_connections),
+@@ -84,7 +102,18 @@ NativeProcessLauncherImpl::NativeProcessLauncherImpl(
+       window_handle_(window_handle),
+       profile_directory_(profile_directory),
+       connect_id_(connect_id),
+-      error_arg_(error_arg) {}
++      error_arg_(error_arg)
++#if BUILDFLAG(IS_MAC)
++      , aux_profile_owner_(std::move(profile_owner))
++#endif
++      {}
++
++#if BUILDFLAG(IS_MAC)
++std::shared_ptr<AuxNativeMessagingLifetime>
++NativeProcessLauncherImpl::TakeAuxChildLifetime() const {
++  return std::move(aux_child_lifetime_);
++}
++#endif
+ 
+ void NativeProcessLauncherImpl::Launch(const GURL& origin,
+                                        const std::string& native_host_name,
+@@ -96,11 +125,21 @@ void NativeProcessLauncherImpl::Launch(const GURL& origin,
+       profile_directory_, connect_id_, error_arg_, origin, native_host_name,
+       base::ThreadPool::CreateTaskRunner(
+           {base::TaskPriority::USER_VISIBLE,
+-           base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN, base::MayBlock()}),
++           
++#if BUILDFLAG(IS_MAC)
++           base::TaskShutdownBehavior::BLOCK_SHUTDOWN,
++#else
++           base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN,
++#endif
++           base::MayBlock()}),
+       // `Unretained` is safe here, as `LaunchContext` guarantees that it will
+       // never run this callback after the context is destroyed.
+       base::BindOnce(&NativeProcessLauncherImpl::OnComplete,
+-                     base::Unretained(this), std::move(callback)));
++                     base::Unretained(this), std::move(callback))
++#if BUILDFLAG(IS_MAC)
++      , aux_profile_owner_
++#endif
++      );
+ }
+ 
+ void NativeProcessLauncherImpl::OnComplete(
+@@ -110,6 +149,9 @@ void NativeProcessLauncherImpl::OnComplete(
+     base::PlatformFile read_file,
+     std::unique_ptr<net::FileStream> read_stream,
+     std::unique_ptr<net::FileStream> write_stream) const {
++#if BUILDFLAG(IS_MAC)
++  aux_child_lifetime_ = context_->TakeAuxChildLifetime();
++#endif
+   context_.reset();
+ 
+   std::move(callback).Run(result, std::move(process), read_file,
+@@ -118,6 +160,13 @@ void NativeProcessLauncherImpl::OnComplete(
+ 
+ }  // namespace
+ 
++#if BUILDFLAG(IS_MAC)
++std::shared_ptr<AuxNativeMessagingLifetime>
++NativeProcessLauncher::TakeAuxChildLifetime() const {
++  return nullptr;
++}
++#endif
++
+ // static
+ std::unique_ptr<NativeProcessLauncher> NativeProcessLauncher::CreateDefault(
+     bool allow_user_level_hosts,
+@@ -146,7 +195,11 @@ std::unique_ptr<NativeProcessLauncher> NativeProcessLauncher::CreateDefault(
+   return std::make_unique<NativeProcessLauncherImpl>(
+       allow_user_level_hosts, require_native_initiated_connections,
+       native_hosts_executables_launch_directly, window_handle,
+-      profile_directory, connect_id, error_arg);
++      profile_directory, connect_id, error_arg
++#if BUILDFLAG(IS_MAC)
++      , AuxNativeMessagingProfileOwner::Capture(profile)
++#endif
++      );
+ }
+ 
+ }  // namespace extensions

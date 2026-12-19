@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/ui/browser_select_file_dialog_controller.h b/chrome/browser/ui/browser_select_file_dialog_controller.h
+index 5122cc34a21f64786fb8ef17a8d25838684a8e01..a4d72675565c7bb819f02069587d4413b245b10f 100644
+--- a/chrome/browser/ui/browser_select_file_dialog_controller.h
++++ b/chrome/browser/ui/browser_select_file_dialog_controller.h
+@@ -9,6 +9,7 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ #include "ui/gfx/native_ui_types.h"
+@@ -48,6 +49,13 @@ class BrowserSelectFileDialogController
+       const BrowserSelectFileDialogController&) = delete;
+   ~BrowserSelectFileDialogController() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Cold preflight refuses an active genuine platform chooser. No selection
++  // is completed, cancelled or replayed by profile migration.
++  bool CanRebindForAuxProfileSwitch() const;
++  void RebindForAuxProfileSwitch(BrowserWindowInterface& browser);
++#endif
++
+   // Opens a file selection dialog for the browser's currently active tab.
+   void OpenFile();
+ 
+@@ -67,7 +75,8 @@ class BrowserSelectFileDialogController
+   // maintains its own lifetime, but we hold a reference to manage interaction.
+   scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
+ 
+-  const raw_ref<Profile> profile_;
++  // Changed only at the actual Aux same-window empty-model boundary.
++  raw_ref<Profile> profile_;
+   const raw_ref<TabStripModel> tab_strip_model_;
+   const raw_ref<ui::BaseWindow> base_window_;
+   const raw_ref<content::PageNavigator> page_navigator_;

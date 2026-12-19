@@ -1,0 +1,61 @@
+diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
+index ca04d96bd8681ffb68f8fb0ac1f505c6916622bb..b66244e8ef68dbd3b100b2c90d846ef975fc4a11 100644
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -156,6 +156,7 @@
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/fenced_frame/fenced_frame_utils.h"
+ #include "third_party/blink/public/common/global_privacy_control/global_privacy_control_util.h"
++#include "third_party/blink/public/common/input/native_mouse_link_capture.h"
+ #include "third_party/blink/public/common/input/web_keyboard_event.h"
+ #include "third_party/blink/public/common/loader/loader_constants.h"
+ #include "third_party/blink/public/common/loader/record_load_histograms.h"
+@@ -3114,6 +3115,11 @@ void RenderFrameImpl::CommitNavigationWithParams(
+   original_storage_key_ = navigation_params->storage_key;
+ 
+   base::WeakPtr<RenderFrameImpl> weak_self = weak_factory_.GetWeakPtr();
++  for (auto& observer : observers_)
++    observer.WillCommitNewDocument(navigation_params->document_token,
++                                  navigation_params->devtools_navigation_token,
++                                  GURL(navigation_params->url));
++  if (!weak_self) return;
+   frame_->CommitNavigation(std::move(navigation_params),
+                            std::move(document_state));
+   // The commit can result in this frame being removed.
+@@ -4319,6 +4325,15 @@ void RenderFrameImpl::RunScriptsAtDocumentIdle() {
+   // ContentClient might have deleted |this| by now!
+ }
+ 
++void RenderFrameImpl::DidReceiveTrustedMouseDownLink(
++    const blink::WebURL& href) {
++  if (!frame_) {
++    return;
++  }
++  blink::NativeMouseLinkCapture::Record(frame_->GetDocument().Token(),
++                                        href.GetString().Utf8());
++}
++
+ void RenderFrameImpl::DidHandleOnloadEvents() {
+   for (auto& observer : observers_) {
+     observer.DidHandleOnloadEvents();
+@@ -6506,7 +6521,8 @@ void RenderFrameImpl::BeginNavigationInternal(
+           /*started_by_ad=*/
+           (info->initiator_frame_is_ad || info->is_ad_script_in_stack),
+           info->is_container_initiated, info->has_rel_opener,
+-          info->script_tool_invocation_id, info->script_injector_host.Utf8());
++          info->script_tool_invocation_id, info->script_injector_host.Utf8(),
++          info->url_request.AuxInputContinuation());
+ 
+   bool current_frame_has_download_sandbox_flag = !frame_->IsAllowedToDownload();
+   bool has_download_sandbox_flag =
+@@ -7085,6 +7101,10 @@ WebView* RenderFrameImpl::CreateNewWindow(
+     const blink::WebURL& base_url) {
+   consumed_user_gesture = false;
+   mojom::CreateNewWindowParamsPtr params = mojom::CreateNewWindowParams::New();
++  if (auto link = blink::NativeMouseLinkCapture::CurrentObservation()) {
++    params->native_mouse_down_link = blink::mojom::NativeMouseDownLink::New(
++        link->nonce, link->document, link->href);
++  }
+ 
+   // The user activation check is done at the browser process through
+   // |frame_host->CreateNewWindow()| call below.  But the extensions case

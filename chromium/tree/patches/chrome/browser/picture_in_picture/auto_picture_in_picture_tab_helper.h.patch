@@ -1,0 +1,71 @@
+diff --git a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
+index cc3e5c3e2662a0387d590ee88788193f759236b8..728181cc41f91cb19f573e052564aa0809668dde 100644
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
+@@ -5,7 +5,9 @@
+ #ifndef CHROME_BROWSER_PICTURE_IN_PICTURE_AUTO_PICTURE_IN_PICTURE_TAB_HELPER_H_
+ #define CHROME_BROWSER_PICTURE_IN_PICTURE_AUTO_PICTURE_IN_PICTURE_TAB_HELPER_H_
+ 
++#include <string>
+ #include "base/gtest_prod_util.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+@@ -43,6 +45,7 @@ class AutoPipSettingHelper;
+ class AutoPipSettingOverlayView;
+ class HostContentSettingsMap;
+ class MediaEngagementService;
++class Profile;
+ 
+ // The AutoPictureInPictureTabHelper is a TabHelper attached to each WebContents
+ // that facilitates automatically opening and closing picture-in-picture windows
+@@ -150,6 +153,10 @@ class AutoPictureInPictureTabHelper
+   // clears the preconditions until the next time they're met.
+   bool AreAutoPictureInPicturePreconditionsMet() const;
+ 
++  // Retire pending automatic classification at an admitted native manual
++  // Document PiP intent. Caller must be the original current primary frame.
++  void OnNativeManualDocumentPictureInPicture(content::RenderFrameHost& frame);
++
+   void set_auto_blocker_for_testing(
+       permissions::PermissionDecisionAutoBlockerBase* auto_blocker);
+ 
+@@ -226,6 +233,18 @@ class AutoPictureInPictureTabHelper
+   }
+ 
+  private:
++  FRIEND_TEST_ALL_PREFIXES(AuxAutoPictureInPictureEligibilityBrowserTest,
++                          ExactSiteOptInIsRequired);
++  FRIEND_TEST_ALL_PREFIXES(AuxAutoPictureInPictureEligibilityBrowserTest,
++                          VisibleSplitPaneIsNotAHiddenCandidate);
++  FRIEND_TEST_ALL_PREFIXES(AuxAutoPictureInPictureEligibilityBrowserTest,
++                          CurrentActiveOwnerCannotAutoEnter);
++  FRIEND_TEST_ALL_PREFIXES(AuxAutoPictureInPictureEligibilityBrowserTest,
++                          RuntimeOwnedPageCannotAutoEnter);
++  FRIEND_TEST_ALL_PREFIXES(AuxAutoPictureInPictureEligibilityBrowserTest,
++                          NativeProtectedDocumentRefusesEntry);
++  FRIEND_TEST_ALL_PREFIXES(AuxAutoPictureInPictureEligibilityBrowserTest,
++                          NativeSecurityScopeRefusesEntry);
+   FRIEND_TEST_ALL_PREFIXES(AutoPictureInPictureTabHelperBrowserTest,
+                            CannotAutopipViaHttp);
+   FRIEND_TEST_ALL_PREFIXES(AutoPictureInPictureTabHelperBrowserTest,
+@@ -234,6 +253,10 @@ class AutoPictureInPictureTabHelper
+                            DoesNotDocumentAutopip_VideoInRemoteIFrame);
+ 
+   void MaybeEnterAutoPictureInPicture();
++  static bool RevalidateAutoPictureInPicture(
++      base::WeakPtr<AutoPictureInPictureTabHelper> helper,
++      content::WeakDocumentPtr document, Profile* profile,
++      std::string page_id, int window_id);
+ 
+   // If needed, schedules the asynchronous task to get the URL safety. When
+   // async tasks complete there may be a call to
+@@ -509,6 +532,7 @@ class AutoPictureInPictureTabHelper
+   // is invalidated during calls to `StopAndResetAsyncTasks`.
+   base::WeakPtrFactory<AutoPictureInPictureTabHelper> async_tasks_weak_factory_{
+       this};
++  base::WeakPtrFactory<AutoPictureInPictureTabHelper> dispatch_weak_factory_{this};
+ 
+   base::WeakPtrFactory<AutoPictureInPictureTabHelper> weak_factory_{this};
+ };

@@ -1,0 +1,93 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base_unittest.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base_unittest.cc
+index 50be90f7a02580d2c1ee4b81047b616653daeb00..8bc19b94eacba7305acfddf52be51e76a63cb57b 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base_unittest.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base_unittest.cc
+@@ -11,6 +11,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/run_loop.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/test/icu_test_util.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "base/test/test_timeouts.h"
+@@ -908,3 +909,80 @@ TEST_F(OmniboxPopupPresenterBaseTest,
+ 
+   EXPECT_EQ(presenter->create_count(), 0);
+ }
++
++// The list pane stays on the screen the field is on, not only inside the
++// window: a window partly off screen or across two displays keeps the whole
++// pane in view.
++TEST(RoundedOmniboxResultsFrameListPaneTest, StaysInsideWindowAndWorkArea) {
++  using Frame = RoundedOmniboxResultsFrame;
++  const int margin = Frame::kListPaneMargin;
++  const gfx::Rect screen(0, 25, 1440, 875);
++
++  // A sidebar field in a window on screen: the pane grows rightward from the
++  // field to the minimum width.
++  gfx::Rect pane = Frame::ListPaneBounds(gfx::Rect(110, 60, 240, 36),
++                                         gfx::Rect(100, 25, 1200, 800), screen);
++  EXPECT_EQ(gfx::Rect(110, 60 + 36 + Frame::kListPaneGap,
++                      Frame::kListPaneMinWidth, 0),
++            pane);
++
++  // The window runs off the screen's right edge with the field near it: the
++  // pane grows leftward and ends inside the screen, not the window.
++  pane = Frame::ListPaneBounds(gfx::Rect(1100, 60, 240, 36),
++                               gfx::Rect(600, 25, 1200, 800), screen);
++  EXPECT_LE(pane.right(), screen.right() - margin);
++  EXPECT_GE(pane.x(), screen.x() + margin);
++  EXPECT_EQ(Frame::kListPaneMinWidth, pane.width());
++
++  // The window runs off the screen's left edge with part of the field: the
++  // pane starts at the field's visible part.
++  pane = Frame::ListPaneBounds(gfx::Rect(-80, 60, 240, 36),
++                               gfx::Rect(-100, 25, 1200, 800), screen);
++  EXPECT_GE(pane.x(), screen.x());
++  EXPECT_LE(pane.right(), screen.right() - margin);
++
++  // A window across two displays: the pane stays on the field's display.
++  const gfx::Rect left_display(0, 25, 1000, 875);
++  pane = Frame::ListPaneBounds(gfx::Rect(800, 60, 180, 36),
++                               gfx::Rect(700, 25, 1200, 800), left_display);
++  EXPECT_LE(pane.right(), left_display.right() - margin);
++  EXPECT_GE(pane.width(), 180);
++}
++
++TEST(RoundedOmniboxResultsFrameListPaneTest, FollowsMultilineSidebarField) {
++  using Frame = RoundedOmniboxResultsFrame;
++  const gfx::Rect screen(0, 25, 1440, 875);
++  const gfx::Rect window(100, 25, 1200, 800);
++  for (int height : {36, 51, 117}) {
++    for (int x : {110, 1010}) {
++      const gfx::Rect field(x, 60, 270, height);
++      const gfx::Rect pane = Frame::ListPaneBounds(field, window, screen);
++      EXPECT_EQ(field.bottom() + Frame::kListPaneGap, pane.y());
++      EXPECT_EQ(Frame::kListPaneMinWidth, pane.width());
++    }
++  }
++}
++
++TEST(RoundedOmniboxResultsFrameListPaneTest, AlignsToLeadingEdgeInRTL) {
++  using Frame = RoundedOmniboxResultsFrame;
++  const int margin = Frame::kListPaneMargin;
++  const gfx::Rect screen(0, 25, 1440, 875);
++  const gfx::Rect window(100, 25, 1200, 800);
++
++  base::test::ScopedRestoreICUDefaultLocale restore_locale("ar");
++
++  // In RTL the sidebar field sits near the window's right edge; the list pane
++  // aligns to its leading (right) edge and grows leftward.
++  const gfx::Rect sidebar_field(1050, 60, 240, 36);
++  gfx::Rect pane = Frame::ListPaneBounds(sidebar_field, window, screen);
++  EXPECT_EQ(pane.right(), sidebar_field.right());
++  EXPECT_EQ(pane.width(), Frame::kListPaneMinWidth);
++
++  // A field near the left edge falls back rightward instead of clipping off the
++  // left side of the window.
++  const gfx::Rect left_field(110, 60, 240, 36);
++  pane = Frame::ListPaneBounds(left_field, window, screen);
++  EXPECT_EQ(pane.x(), left_field.x());
++  EXPECT_LE(pane.right(), window.right() - margin);
++  EXPECT_EQ(pane.width(), Frame::kListPaneMinWidth);
++}

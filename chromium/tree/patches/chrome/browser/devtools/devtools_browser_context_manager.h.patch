@@ -1,0 +1,31 @@
+diff --git a/chrome/browser/devtools/devtools_browser_context_manager.h b/chrome/browser/devtools/devtools_browser_context_manager.h
+index 1898b7eec71c0810afc4a75074aa3178f19067b4..8a050574634a5048bb9abbc3977165145e74ecce 100644
+--- a/chrome/browser/devtools/devtools_browser_context_manager.h
++++ b/chrome/browser/devtools/devtools_browser_context_manager.h
+@@ -36,6 +36,14 @@ class DevToolsBrowserContextManager : public BrowserCollectionObserver,
+       content::BrowserContext* context,
+       content::DevToolsManagerDelegate::DisposeCallback callback);
+ 
++  void DisposeAuxBrowserContextAndObserve(
++      content::BrowserContext* context,
++      content::DevToolsManagerDelegate::DisposeCallback callback);
++  // Called by the original Profile after exact OTR destruction, never from a
++  // lower-layer dependency on DevTools.
++  void OnAuxContextObjectDestroyed(const std::string& context_id,
++                                   bool storage_memory_only);
++
+  private:
+   friend class base::NoDestructor<DevToolsBrowserContextManager>;
+   DevToolsBrowserContextManager();
+@@ -59,6 +67,11 @@ class DevToolsBrowserContextManager : public BrowserCollectionObserver,
+   base::flat_map<std::string, content::DevToolsManagerDelegate::DisposeCallback>
+       pending_context_disposals_;
+ 
++  // Independent of Profile/window/handler lifetimes. Missing destruction keeps
++  // the observation pending; standard disposal success never removes it.
++  base::flat_map<std::string, content::DevToolsManagerDelegate::DisposeCallback>
++      aux_context_object_observers_;
++
+   base::WeakPtrFactory<DevToolsBrowserContextManager> weak_factory_{this};
+ };
+ 

@@ -1,0 +1,555 @@
+/* The host draws a single material sheet behind the field and results. Its
+   52px field and the panel's measured height match aux_tab_search_bubble.cc.
+   The selection stays one inset inside the sheet's continuous corners. */
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Production may load the shared body background after this sheet. The native
+   capsule and results material must remain visible through the entire page. */
+body[data-aux-surface='command-bar'] {
+  background: transparent;
+}
+
+.bar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  color: var(--aux-pane-ink);
+  --aux-muted-text: var(--aux-pane-ink-2);
+}
+
+.bar__capsule {
+  cursor: text;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 52px;
+  /* The magnifier's centre on the curve's, 26 in; the Ghost toggle 14 from the end, a 24 pill. */
+  padding-inline: 16px 14px;
+}
+
+.bar__capsule:has(+ .bar__panel:not([hidden])) {
+  box-shadow: inset 0 calc(-1 * var(--aux-hairline)) color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.bar__lead {
+  flex: none;
+  color: var(--aux-muted-text);
+}
+
+/* A scope's own icon stands where the magnifier was, in the field's ink, as Spotlight's category does. */
+.bar__lead[data-scoped='true'] {
+  color: var(--aux-pane-ink);
+}
+
+/* Asking Aux, the Aux mark stands in the magnifier's place, in the field's ink. */
+.bar__lead--aux {
+  color: var(--aux-pane-ink);
+}
+
+/* The Tab hint names the other mode. */
+.bar__tab-hint {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* A shortcut is bare glyphs, as a menu draws it; its names are read, not drawn. */
+.bar__keys {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.bar__keys kbd {
+  font: inherit;
+  font-family: system-ui;
+  letter-spacing: 0.04em;
+}
+
+.bar__spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.bar__entry {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.bar__field {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 18px;
+  letter-spacing: -0.015em;
+}
+
+.bar__field::placeholder {
+  color: var(--aux-muted-text);
+}
+
+/* Drawn over the field with its own metrics: what was typed, clear, then the rest of the site's address, muted. */
+.bar__completion {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  font-size: 18px;
+  letter-spacing: -0.015em;
+  white-space: pre;
+  color: var(--aux-muted-text);
+  pointer-events: none;
+}
+
+.bar__typed {
+  color: transparent;
+}
+
+/* The Ghost toggle, a 24 pill with a keycap's corner: at rest its glyph alone in the muted ink; on, the pane's row wash
+   with the glyph and its name in the field's ink, the one quiet sign that what opens goes to a clean room. */
+.bar__ghost {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 24px;
+  height: 24px;
+  padding-inline: 4px;
+  border: 0;
+  border-radius: calc(var(--aux-field-key-corner) * var(--aux-corner-extent));
+  background: none;
+  color: var(--aux-muted-text);
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+  transition:
+    color var(--aux-duration) var(--aux-ease),
+    background-color var(--aux-duration) var(--aux-ease);
+}
+
+.bar__ghost:hover,
+.bar__ghost[aria-pressed='true'] {
+  background: var(--aux-pane-row);
+  color: var(--aux-pane-ink);
+}
+
+.bar__ghost[aria-pressed='true'] {
+  padding-inline: 6px 8px;
+}
+
+.bar__ghost:focus-visible {
+  outline: 2px solid var(--aux-ring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar__ghost {
+    transition: none;
+  }
+}
+
+.bar__panel {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 52px);
+  overflow: hidden;
+}
+
+.bar__panel[hidden] {
+  display: none;
+}
+
+/* The list fades out at its end only while more rows are below it: the fade runs with the scroll and is gone at the
+   bottom, and a list that does not scroll has none. */
+@property --aux-bar-fade {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes bar-fade {
+  from {
+    --aux-bar-fade: var(--aux-scroll-fade);
+  }
+  to {
+    --aux-bar-fade: 0px;
+  }
+}
+
+.bar__results {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--aux-field-inset) var(--aux-field-inset) 0;
+  scroll-padding-block: var(--aux-field-inset) var(--aux-scroll-fade);
+  mask-image: linear-gradient(to bottom, black calc(100% - var(--aux-bar-fade)), transparent);
+  /* Longhands: the minifier folds a shorthand and its timeline into one shorthand that Chrome rejects. */
+  animation-name: bar-fade;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+  animation-timeline: scroll(self);
+}
+
+.bar__section + .bar__section {
+  margin-top: 6px;
+}
+
+/* The selection: one wash under the rows that glides to the selected one (TabSearch.tsx), so moving through the list
+   reads as one thing travelling, not rows switching on and off. */
+.bar__highlight {
+  position: absolute;
+  inset: 0 var(--aux-field-inset) auto;
+  border-radius: calc(calc(var(--aux-field-corner) - var(--aux-field-inset)) * var(--aux-corner-extent));
+  background: var(--aux-pane-row-pressed);
+  pointer-events: none;
+}
+
+.bar__highlight[data-glide='true'] {
+  transition:
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    height 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar__highlight[data-glide='true'] {
+    transition: none;
+  }
+}
+
+.bar__heading {
+  margin: 0;
+  padding: 6px 10px 4px;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+  font-weight: var(--aux-weight-semibold);
+}
+
+.bar__rows {
+  display: grid;
+  /* minmax(0, …): a long title truncates instead of widening the list. */
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bar__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  /* Spotlight's rhythm: a row has room above and below its line, so the list reads as rows, not a block of text. */
+  height: 40px;
+  padding-inline: 10px 12px;
+  /* 6 in from the corner: a tab's 10 (a 20 pill in Capsule). */
+  border-radius: calc(calc(var(--aux-field-corner) - var(--aux-field-inset)) * var(--aux-corner-extent));
+  font-size: 14px;
+  cursor: default;
+  user-select: none;
+}
+
+@media (prefers-contrast: more) {
+  .bar__highlight {
+    box-shadow: inset 0 0 0 1px var(--aux-pane-ink);
+  }
+}
+
+@media (forced-colors: active) {
+  .bar__highlight {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+
+/* A row's icon, bare, its centre 26 in; the selected row's comes up to the field's ink. */
+.bar__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-inline: -4px;
+  color: var(--aux-muted-text);
+  pointer-events: none;
+  transition: color var(--aux-duration) var(--aux-ease);
+}
+
+.bar__row[data-selected='true'] .bar__icon {
+  color: var(--aux-pane-ink);
+}
+
+.bar__favicon {
+  width: 18px;
+  height: 18px;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+}
+
+.bar__glyph {
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: center / contain no-repeat;
+}
+
+.bar__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: currentColor;
+}
+
+.bar__title,
+.bar__subtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bar__title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.bar__subtitle {
+  /* Keeps its own width up to 45% of the row; the title gives way first. */
+  flex: none;
+  max-width: 45%;
+  /* The gap is 12; the subtitle sits 8 from the title. */
+  margin-inline-start: -4px;
+  color: var(--aux-muted-text);
+  font-size: 13px;
+}
+
+.bar__time,
+.bar__hints {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--aux-muted-text);
+  font-size: 13px;
+}
+
+.bar__time + .bar__hints {
+  margin-inline-start: 0;
+}
+
+.bar__hints {
+  opacity: 0;
+  transition: opacity var(--aux-duration) var(--aux-ease);
+}
+
+.bar__row[data-selected='true'] .bar__hints,
+.bar__row[data-kind='aux-scope'] .bar__hints,
+.bar__row[data-kind='aux-chat-action'] .bar__hints {
+  opacity: 1;
+}
+
+.bar__row[data-kind='aux-scope'] .bar__keys {
+  justify-content: center;
+  min-width: 34px;
+  padding: 2px 5px;
+  border-radius: calc(5px * var(--aux-corner-extent));
+  background: var(--aux-pane-row);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A chat menu item that removes something says so in its colour; its page still asks before it does. */
+.bar__row[data-destructive] .bar__title,
+.bar__row[data-destructive] .bar__icon {
+  color: var(--aux-destructive);
+}
+
+/* A message found in a chat: the chat's title over the passage that matched, the words found lit in it. */
+.bar__row[data-kind='aux-message'] {
+  height: 56px;
+}
+
+.bar__lines {
+  display: grid;
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* A found message's lines take the row: the title with its time on the first, the passage the whole width under it. */
+.bar__row[data-kind='aux-message'] .bar__lines {
+  flex: 1 1 auto;
+}
+
+.bar__head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+
+.bar__passage {
+  overflow: hidden;
+  color: var(--aux-muted-text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The words found, lit as the chat's own find lights them (chat.css `aux-find`), so the word found here is the word
+   lit there; full ink on the wash, held lighter in the dark so the ink keeps AA on it. */
+.bar__passage mark {
+  border-radius: calc(3px * var(--aux-corner-extent));
+  background: light-dark(color-mix(in oklab, oklch(82.8% 0.189 84.429) 55%, transparent), color-mix(in oklab, oklch(82.8% 0.189 84.429) 34%, transparent));
+  color: var(--aux-pane-ink);
+  box-decoration-break: clone;
+}
+
+@media (forced-colors: active) {
+  .bar__passage mark {
+    background: Mark;
+    color: MarkText;
+  }
+}
+
+/* "In messages" while it looks: rows the shape of the ones coming, breathing gently until they come. */
+.bar__ghost-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 56px;
+  padding-inline: 10px 14px;
+}
+
+.bar__ghost-icon,
+.bar__ghost-line {
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: var(--aux-pane-row);
+}
+
+.bar__ghost-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-inline: 1px;
+}
+
+.bar__ghost-row .bar__lines {
+  flex: 1;
+  gap: 8px;
+}
+
+.bar__ghost-line {
+  height: 10px;
+}
+
+.bar__ghost-line[data-width='long'] {
+  width: 42%;
+}
+
+.bar__ghost-line[data-width='short'] {
+  width: 30%;
+}
+
+.bar__ghost-line[data-width='passage'] {
+  width: 72%;
+}
+
+.bar__looking {
+  animation: bar-looking 1.4s var(--aux-ease) infinite alternate;
+}
+
+@keyframes bar-looking {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar__looking {
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar__hints {
+    transition: none;
+  }
+}
+
+.bar__notice {
+  margin: 0;
+  padding: var(--aux-space-6);
+  color: var(--aux-muted-text);
+  line-height: 22px;
+  text-align: center;
+}
+
+.bar__footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--aux-space-3);
+  height: 42px;
+  margin-top: var(--aux-field-inset);
+  padding: 9px 18px 9px 14px;
+  color: var(--aux-muted-text);
+  font-size: 12px;
+  font-weight: var(--aux-weight-medium);
+}
+
+.bar__feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  /* Its icon in the pill's end, centred on the corner's centre and the rows' icons, 26 in. */
+  padding-block: 0;
+  padding-inline: 4px 10px;
+  border: 0;
+  border-radius: calc(var(--aux-field-key-corner) * var(--aux-corner-extent));
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+  transition: color var(--aux-duration) var(--aux-ease);
+}
+
+.bar__feedback:hover {
+  color: var(--aux-pane-ink);
+}
+
+.bar__feedback:focus-visible {
+  outline: 2px solid var(--aux-ring);
+}
+
+.bar__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

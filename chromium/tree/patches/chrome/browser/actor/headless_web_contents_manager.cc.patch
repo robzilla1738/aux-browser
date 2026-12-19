@@ -1,0 +1,30 @@
+diff --git a/chrome/browser/actor/headless_web_contents_manager.cc b/chrome/browser/actor/headless_web_contents_manager.cc
+index ebbe4fc79200c4555db0bc3ab9cbeba910e1b5c1..ed91dcd4e6780bf445e2ec07b84aff7ce741c3d1 100644
+--- a/chrome/browser/actor/headless_web_contents_manager.cc
++++ b/chrome/browser/actor/headless_web_contents_manager.cc
+@@ -25,14 +25,24 @@ HeadlessWebContentsManager::~HeadlessWebContentsManager() {
+   }
+ }
+ 
+-content::WebContents* HeadlessWebContentsManager::Create() {
++content::WebContents* HeadlessWebContentsManager::Create(
++    bool initially_hidden) {
+   content::WebContents::CreateParams params(browser_context_);
++  params.initially_hidden = initially_hidden;
+   std::unique_ptr<content::WebContents> contents =
+       content::WebContents::Create(params);
+   contents->SetDelegate(this);
+   return contents_.emplace_back(std::move(contents)).get();
+ }
+ 
++content::WebContents* HeadlessWebContentsManager::Adopt(
++    std::unique_ptr<content::WebContents> contents) {
++  CHECK(contents);
++  CHECK_EQ(contents->GetBrowserContext(), browser_context_.get());
++  contents->SetDelegate(this);
++  return contents_.emplace_back(std::move(contents)).get();
++}
++
+ void HeadlessWebContentsManager::Destroy(content::WebContents* contents) {
+   auto it = std::ranges::find(contents_, contents,
+                               &std::unique_ptr<content::WebContents>::get);

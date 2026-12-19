@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/navigation_predictor/navigation_predictor.cc b/chrome/browser/navigation_predictor/navigation_predictor.cc
+index e74b22d0ad9ba16925045c7f23a9619c9ec257fe..53d7c48ae37cc4f1d1d1fb972f9069474719c6e4 100644
+--- a/chrome/browser/navigation_predictor/navigation_predictor.cc
++++ b/chrome/browser/navigation_predictor/navigation_predictor.cc
+@@ -16,6 +16,7 @@
+ #include "base/metrics/field_trial_params.h"
+ #include "base/rand_util.h"
+ #include "base/system/sys_info.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service.h"
+ #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -32,6 +33,10 @@
+ #include "url/gurl.h"
+ #include "url/url_canon.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ namespace {
+ 
+ // The maximum number of clicks to track in a single navigation.
+@@ -188,6 +193,12 @@ void NavigationPredictor::Create(
+   if (web_contents->GetBrowserContext()->IsOffTheRecord()) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost's links teach its Space's navigation predictor nothing.
++  if (aux::ghost::IsGhost(render_frame_host)) {
++    return;
++  }
++#endif
+ 
+   // The object is bound to the lifetime of the |render_frame_host| and the mojo
+   // connection. See DocumentService for details.

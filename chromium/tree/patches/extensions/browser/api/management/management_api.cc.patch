@@ -1,0 +1,56 @@
+diff --git a/extensions/browser/api/management/management_api.cc b/extensions/browser/api/management/management_api.cc
+index 07e7e01fb5a20fd402183023023acbf9ab2d3a38..7fc62074ba83454aebf39226e2d454dc385d7121 100644
+--- a/extensions/browser/api/management/management_api.cc
++++ b/extensions/browser/api/management/management_api.cc
+@@ -31,6 +31,7 @@
+ #include "content/public/common/url_constants.h"
+ #include "extensions/browser/api/extensions_api_client.h"
+ #include "extensions/browser/api/management/management_api_constants.h"
++#include "extensions/browser/api/management/management_api_delegate.h"
+ #include "extensions/browser/blocklist_extension_prefs.h"
+ #include "extensions/browser/disable_reason.h"
+ #include "extensions/browser/event_router.h"
+@@ -79,6 +80,13 @@ namespace extensions {
+ 
+ namespace management = api::management;
+ 
++bool ManagementAPIDelegate::LaunchExtensionFunctionDelegate(
++    const Extension* extension, content::WebContents* sender,
++    content::BrowserContext* context, std::string* error) const {
++  *error = "chrome.management.launchExtension is not supported on this platform.";
++  return false;
++}
++
+ namespace {
+ 
+ constexpr char kChromeUIExtensionsHost[] = "extensions";
+@@ -390,6 +398,29 @@ ManagementGetPermissionWarningsByManifestFunction::Run() {
+           CreateWarningsList(extension.get()))));
+ }
+ 
++ExtensionFunction::ResponseAction ManagementLaunchExtensionFunction::Run() {
++  if (!extension() || extension()->location() != mojom::ManifestLocation::kComponent ||
++      !extension()->permissions_data()->HasAPIPermission(
++          mojom::APIPermissionID::kAuxLaunchExtension)) {
++    return RespondNow(Error("Permission denied: missing private entitlements"));
++  }
++  const auto params = management::LaunchExtension::Params::Create(args());
++  EXTENSION_FUNCTION_VALIDATE(params);
++  if (!browser_context()) return RespondNow(Error("Profile is no longer available"));
++  const Extension* target = ExtensionRegistry::Get(browser_context())
++      ->enabled_extensions().GetByID(params->id);
++  if (!target) return RespondNow(Error(keys::kNoExtensionError, params->id));
++  const auto* delegate = ManagementAPI::GetFactoryInstance()
++      ->Get(browser_context())->GetDelegate();
++  std::string error;
++  if (!delegate || !delegate->LaunchExtensionFunctionDelegate(
++          target, GetSenderWebContents(), browser_context(), &error)) {
++    return RespondNow(Error(error.empty() ?
++        "chrome.management.launchExtension is not supported on this platform." : error));
++  }
++  return RespondNow(NoArguments());
++}
++
+ ExtensionFunction::ResponseAction ManagementLaunchAppFunction::Run() {
+   if (IsRunningOnAndroid()) {
+     return RespondNow(Error(keys::kLaunchAppNotSupported));

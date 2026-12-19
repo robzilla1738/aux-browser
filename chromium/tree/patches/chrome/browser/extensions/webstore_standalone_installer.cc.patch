@@ -1,0 +1,52 @@
+diff --git a/chrome/browser/extensions/webstore_standalone_installer.cc b/chrome/browser/extensions/webstore_standalone_installer.cc
+index 9f81446f00309d93a698409035d03fdcc5d694bd..e8e465a62a227877ba8524485125ec063ec1b4ba 100644
+--- a/chrome/browser/extensions/webstore_standalone_installer.cc
++++ b/chrome/browser/extensions/webstore_standalone_installer.cc
+@@ -55,6 +55,8 @@ void WebstoreStandaloneInstaller::BeginInstall() {
+   // Add a ref to keep this alive for WebstoreDataFetcher.
+   // All code paths from here eventually lead to either CompleteInstall or
+   // AbortInstall, which both call CleanUp to release this ref.
++  CHECK(!begun_);
++  begun_ = true;
+   AddRef();
+ 
+   if (!crx_file::id_util::IdIsValid(id_)) {
+@@ -94,7 +96,19 @@ void WebstoreStandaloneInstaller::RunCallback(bool success,
+   std::move(callback_).Run(success, error, result);
+ }
+ 
++bool WebstoreStandaloneInstaller::CancelPendingInstall() {
++  if (!begun_ || completed_ || install_dispatched_) return false;
++  // Invalidate helper/dialog callbacks before destroying their producers.
++  // Unlike AbortInstall, deliver a final, provably-unsent completion receipt.
++  weak_ptr_factory_.InvalidateWeakPtrs();
++  install_ui_.reset();
++  webstore_data_fetcher_.reset();
++  CompleteInstall(webstore_install::ABORTED, std::string());
++  return true;
++}
++
+ void WebstoreStandaloneInstaller::AbortInstall() {
++  completed_ = true;
+   callback_.Reset();
+   // Abort any in-progress fetches.
+   if (webstore_data_fetcher_) {
+@@ -128,6 +142,7 @@ bool WebstoreStandaloneInstaller::EnsureUniqueInstall(
+ void WebstoreStandaloneInstaller::CompleteInstall(
+     webstore_install::Result result,
+     const std::string& error) {
++  completed_ = true;
+   scoped_active_install_.reset();
+   if (!callback_.is_null())
+     RunCallback(result == webstore_install::SUCCESS, error, result);
+@@ -198,6 +213,10 @@ void WebstoreStandaloneInstaller::OnInstallPromptDone(
+   CHECK(payload.result == ExtensionInstallPrompt::Result::ACCEPTED,
+         base::NotFatalUntil::M161);
+ 
++  // This UI-sequence boundary accepts the effect after CheckRequestorAlive.
++  // Once accepted, retain the actual installer completion rather than claiming
++  // that metadata/prompt cancellation can retract destination writes.
++  install_dispatched_ = true;
+   std::unique_ptr<InstallApproval> approval = CreateApproval();
+ 
+   ExtensionRegistry* extension_registry = ExtensionRegistry::Get(profile_);

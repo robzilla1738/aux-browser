@@ -1,0 +1,109 @@
+diff --git a/chrome/browser/ui/chrome_pages.cc b/chrome/browser/ui/chrome_pages.cc
+index ce0f03d8c6a17f5deff92cddf07d20784a37f9fd..1949b1710b1794b58b45865b5c66747656d1b27a 100644
+--- a/chrome/browser/ui/chrome_pages.cc
++++ b/chrome/browser/ui/chrome_pages.cc
+@@ -20,6 +20,10 @@
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_chat_navigation.h"
++#endif
+ #include "chrome/browser/apps/app_service/app_service_proxy.h"
+ #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+@@ -199,6 +203,13 @@ void ShowHelpImpl(BrowserWindowInterface* browser,
+                    << static_cast<std::underlying_type<HelpSource>::type>(
+                           source);
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux help lives on Aux's site, not Chrome's support pages.
++  if (source == HelpSource::kKeyboard || source == HelpSource::kMenu ||
++      source == HelpSource::kWebUI) {
++    url = GURL("https://withaux.com/docs");
++  }
++#endif
+   if (browser) {
+     ShowSingletonTab(browser, url);
+   } else {
+@@ -462,6 +473,13 @@ bool IsTrustedPopupWindowWithScheme(const BrowserWindowInterface* browser,
+ }
+ 
+ void ShowSettings(BrowserWindowInterface* browser) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (browser && browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      !browser->GetProfile()->IsOffTheRecord()) {
++    aux::OpenAccountRoute(*browser, "/settings/general");
++    return;
++  }
++#endif
+   ShowSettingsSubPage(browser, std::string());
+ }
+ 
+@@ -508,6 +526,17 @@ void ShowContentSettingsExceptions(BrowserWindowInterface* browser,
+       browser, GenerateContentSettingsExceptionsSubPage(content_settings_type));
+ }
+ 
++void ShowAuxNotificationSettings(BrowserWindowInterface* browser) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (browser && browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      !browser->GetProfile()->IsOffTheRecord()) {
++    aux::OpenAccountRoute(*browser, "/settings/notifications");
++    return;
++  }
++#endif
++  ShowContentSettingsExceptions(browser, ContentSettingsType::NOTIFICATIONS);
++}
++
+ void ShowContentSettingsExceptionsForProfile(
+     Profile* profile,
+     ContentSettingsType content_settings_type) {
+@@ -548,6 +577,11 @@ void ShowClearBrowsingDataDialog(BrowserWindowInterface* browser) {
+ }
+ 
+ void ShowPasswordManager(BrowserWindowInterface* bwi) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux uses the user's chosen password-manager extension.
++  ShowExtensions(bwi);
++  return;
++#else
+   base::RecordAction(UserMetricsAction("Options_ShowPasswordManager"));
+   // This code is necessary to fix a bug (crbug.com/40269361) during Password
+   // Manager Shortcut tutorial flow.
+@@ -563,12 +597,19 @@ void ShowPasswordManager(BrowserWindowInterface* bwi) {
+   }
+   ShowSingletonTabIgnorePathOverwriteNTP(bwi,
+                                          GURL(kChromeUIPasswordManagerURL));
++#endif
+ }
+ 
+ void ShowPasswordManagerSettings(BrowserWindowInterface* bwi) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux uses the user's chosen password-manager extension.
++  ShowExtensions(bwi);
++  return;
++#else
+   base::RecordAction(UserMetricsAction("Options_ShowPasswordManagerSettings"));
+   ShowSingletonTabIgnorePathOverwriteNTP(
+       bwi, GURL(kChromeUIPasswordManagerSettingsURL));
++#endif
+ }
+ 
+ void ShowPasswordDetailsPage(BrowserWindowInterface* browser,
+@@ -613,6 +654,15 @@ void ShowSafeBrowsingEnhancedProtectionWithIph(
+ 
+ void ShowImportDialog(BrowserWindowInterface* browser) {
+   base::RecordAction(UserMetricsAction("Import_ShowDlg"));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Aux's importer: Arc Spaces and pins, Chromium-family browsers, Firefox
++  // and Safari, without cards (those stay in your own manager).
++  if (browser && browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      !browser->GetProfile()->IsOffTheRecord()) {
++    aux::OpenAgentRoute(*browser, "/onboarding/import-browser");
++    return;
++  }
++#endif
+   ShowSettingsSubPage(browser, kImportDataSubPage);
+ }
+ 

@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/views/tabs/common/dragged_tabs_container.h b/chrome/browser/ui/views/tabs/common/dragged_tabs_container.h
+index 8a216b662357ff888ef682bd3562e8fe7777e293..0b5bac81d6ebe1dbbfd95e1f141e3538d8560253 100644
+--- a/chrome/browser/ui/views/tabs/common/dragged_tabs_container.h
++++ b/chrome/browser/ui/views/tabs/common/dragged_tabs_container.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_TABS_COMMON_DRAGGED_TABS_CONTAINER_H_
+ #define CHROME_BROWSER_UI_VIEWS_TABS_COMMON_DRAGGED_TABS_CONTAINER_H_
+ 
++#include "components/tabs/public/tab_interface.h"
+ #include "base/callback_list.h"
+ #include "base/containers/flat_map.h"
+ #include "base/memory/raw_ref.h"
+@@ -66,7 +67,7 @@ class DraggedTabsContainer : public TabDragTarget,
+   void OnTabDragExited(const gfx::Point& point_in_screen) final;
+   void OnTabDragEnded() final;
+   bool CanDropTab() final;
+-  void HandleTabDrop(TabDragTarget::DragController& controller) final {}
++  void HandleTabDrop(TabDragTarget::DragController& controller) final;
+   base::CallbackListSubscription RegisterWillDestroyCallback(
+       base::OnceClosure callback) final;
+ 
+@@ -180,6 +181,13 @@ class DraggedTabsContainer : public TabDragTarget,
+   // the drag.
+   void ResetDragState();
+ 
++  // Drop on a row's middle to split two tabs. The outer quarters reorder them.
++  bool IsAuxMergeSupported() const;
++  bool HandleAuxBandedDrag(const gfx::Rect& dragged_tab_bounds);
++  void SetAuxMergeTarget(views::View* view,
++                         tabs::TabHandle target,
++                         tabs::TabHandle source);
++
+   // Updates the transformations applied to dragging views, according to
+   // the last drag point.
+   void UpdateDraggingViewTransforms(const gfx::Point& point_in_container);
+@@ -259,6 +267,10 @@ class DraggedTabsContainer : public TabDragTarget,
+   // whose offset is relative within `dragging_views_bounds_`.
+   base::flat_map<raw_ptr<views::View>, DraggedViewVisualData> dragging_views_;
+ 
++  raw_ptr<views::View> aux_merge_view_ = nullptr;
++  tabs::TabHandle aux_merge_target_;
++  tabs::TabHandle aux_merge_source_;
++
+   // Dragged views must animate into contiguous/stacked order. This keeps track
+   // of the starting position, used for animation.
+   base::flat_map<raw_ptr<views::View>, gfx::Vector2d>

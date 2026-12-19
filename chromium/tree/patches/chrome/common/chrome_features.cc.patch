@@ -1,0 +1,108 @@
+diff --git a/chrome/common/chrome_features.cc b/chrome/common/chrome_features.cc
+index cae451ce504ce80fa895773478bbb26752f7b790..fa0d302153146050dcc096f178481ed21e0af58a 100644
+--- a/chrome/common/chrome_features.cc
++++ b/chrome/common/chrome_features.cc
+@@ -254,9 +254,13 @@ BASE_FEATURE(kForcedAppRelaunchOnPlaceholderUpdate,
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+ // Controls whether the actor component of Glic is enabled.
++// Aux: on, for the AuxActor CDP bridge (chrome/browser/aux/actor). Glic and
++// its actor UI stay off. The renderer checks this flag too, so it must be a
++// default, not a browser-only switch.
+ BASE_FEATURE(kGlicActor, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kGlicActorApcComparison, base::FEATURE_ENABLED_BY_DEFAULT);
++// Aux: off. Avoids 10% sampled recursive APC protobuf equality for Glic UMA.
++BASE_FEATURE(kGlicActorApcComparison, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ const base::FeatureParam<double> kGlicActorApcComparisonSamplingRate{
+     &kGlicActorApcComparison, "sampling-rate", 0.1};
+@@ -304,8 +308,11 @@ const base::FeatureParam<std::string>
+         "https://gemini.google.com/app"};
+ 
+ // Controls whether the Actor UI components are enabled.
+-BASE_FEATURE(kGlicActorUi, base::FEATURE_ENABLED_BY_DEFAULT);
+-BASE_FEATURE(kGlicConfirmTabClose, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kGlicActorUi, base::FEATURE_DISABLED_BY_DEFAULT);
++// Aux: off. It is Glic's actor UI: closing or retyping an agent tab would ask
++// "Leave site and end task?" and select the tab. In Aux the user closes an
++// agent tab like any other, and the bridge reports the surface closed.
++BASE_FEATURE(kGlicConfirmTabClose, base::FEATURE_DISABLED_BY_DEFAULT);
+ // Controls whether we ignore users preference of reduced motion enabled and
+ // still show the tab indicator spinner. No-op if kGlicActorUiTabIndicator is
+ // disabled.
+@@ -347,9 +354,9 @@ BASE_FEATURE(kGlicHandoffButtonHideWhenOmniboxPopupOpened,
+ BASE_FEATURE(kGlicHandoffButtonHideWhenModalUIShown,
+              base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+-// If enabled, the magic cursor is shown during actuation for mouse movements
+-// and clicks.
+-BASE_FEATURE(kGlicActorUiMagicCursor, base::FEATURE_ENABLED_BY_DEFAULT);
++// Aux: off when kGlicActorUi is off — avoids DomNodeGeometry::InitFromApc
++// allocation and split Validate+Execute overhead for a cursor never shown.
++BASE_FEATURE(kGlicActorUiMagicCursor, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ // Default: 1.5 pixels per millisecond
+ const base::FeatureParam<double> kGlicActorUiMagicCursorSpeed{
+@@ -367,11 +374,10 @@ const base::FeatureParam<int> kGlicActorUiMagicCursorMaxDuration{
+ // progress text.
+ BASE_FEATURE(kGlicActorUiMagicCursorChip, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-// If enabled, tool execution is split into separate Validate and Execute steps.
+-// The Validate step initializes the tool in the renderer and returns the
+-// target's coordinate point early, before the actual execution occurs.
++// Aux: off by default (Glic Actor UI is disabled). Avoids an extra
++// InitializeTool Mojo RTT and duplicate Blink hit-testing on every action.
+ BASE_FEATURE(kGlicActorSplitValidateAndExecute,
+-             base::FEATURE_ENABLED_BY_DEFAULT);
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ const char kGlicActorUiTaskIconName[] = "glic-actor-ui-task-icon";
+ const char kGlicActorUiOverlayName[] = "glic-actor-ui-overlay";
+@@ -415,13 +421,15 @@ BASE_FEATURE(kGlicActorObservationDelayExcludeAdFrameLoading,
+ // Controls whether typing happens incrementally.
+ BASE_FEATURE(kGlicActorIncrementalTyping, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++// Aux: sub-frame 1 ms key cadence keeps incremental typing's focus-swap
++// recovery while eliminating the 50 ms/char robotic typing stall.
+ const base::FeatureParam<base::TimeDelta> kGlicActorKeyDownDuration{
+     &kGlicActorIncrementalTyping,
+-    "glic-actor-incremental-typing-key-down-duration", base::Milliseconds(25)};
++    "glic-actor-incremental-typing-key-down-duration", base::Milliseconds(1)};
+ 
+ const base::FeatureParam<base::TimeDelta> kGlicActorKeyUpDuration{
+     &kGlicActorIncrementalTyping,
+-    "glic-actor-incremental-typing-key-up-duration", base::Milliseconds(25)};
++    "glic-actor-incremental-typing-key-up-duration", base::Milliseconds(1)};
+ 
+ // For long text (as defined by the threshold below), this multiplier will be
+ // applied to the delays above to change typing speed.
+@@ -483,7 +491,9 @@ BASE_FEATURE(kGlicActorPermissionsBypass, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kGlicActorRejectInteractionDisallowedTargets,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-BASE_FEATURE(kGlicActorToctouValidation, base::FEATURE_DISABLED_BY_DEFAULT);
++// Aux: on, so an AuxActor action is refused when its target moved after the
++// observation it was planned from.
++BASE_FEATURE(kGlicActorToctouValidation, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Allows normal DOM-ID clicks on targets with no non-empty client rects by
+ // using an unoccluded visible descendant as the interaction point.
+@@ -514,7 +524,7 @@ BASE_FEATURE(kGlicActorMoveBeforeClick, base::FEATURE_ENABLED_BY_DEFAULT);
+ // Delay between move event and click event.
+ const base::FeatureParam<base::TimeDelta> kGlicActorMoveBeforeClickDelay{
+     &kGlicActorMoveBeforeClick, "glic-actor-move-before-click-delay",
+-    base::Milliseconds(5)};
++    base::Milliseconds(1)};
+ 
+ // Controls country and locale filtering for Glic.
+ // See chrome/browser/glic/public/glic_enabling.cc for more details.
+@@ -541,7 +551,7 @@ BASE_FEATURE(kGlicMessageFirstFre, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kGlic,
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
+     BUILDFLAG(IS_ANDROID)
+-             base::FEATURE_ENABLED_BY_DEFAULT
++             base::FEATURE_DISABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+ #endif

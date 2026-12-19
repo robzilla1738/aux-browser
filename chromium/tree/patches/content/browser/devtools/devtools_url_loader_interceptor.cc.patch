@@ -1,0 +1,151 @@
+diff --git a/content/browser/devtools/devtools_url_loader_interceptor.cc b/content/browser/devtools/devtools_url_loader_interceptor.cc
+index baaf473771c32e7214f3cac61cd19fdf91fcd368..1104c26a9e25db1e1056852878d8e23cc136162c 100644
+--- a/content/browser/devtools/devtools_url_loader_interceptor.cc
++++ b/content/browser/devtools/devtools_url_loader_interceptor.cc
+@@ -36,6 +36,7 @@
+ #include "content/public/common/child_process_id_util.h"
+ #include "content/public/common/content_client.h"
+ #include "mojo/public/cpp/bindings/message.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "mojo/public/cpp/bindings/receiver_set.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+@@ -391,10 +392,15 @@ class NoOpHeaderClient final : public network::mojom::TrustedHeaderClient {
+   NoOpHeaderClient& operator=(const NoOpHeaderClient&) = delete;
+   ~NoOpHeaderClient() override = default;
+ 
++  void OnConnected(const GURL& request_url,
++                   network::mojom::TrustedConnectionInfoPtr connection,
++                   OnConnectedCallback callback) override {
++    std::move(callback).Run(net::OK, std::nullopt);
++  }
+   void OnBeforeSendHeaders(const GURL& request_url,
+                            const net::HttpRequestHeaders& headers,
+                            OnBeforeSendHeadersCallback callback) override {
+-    std::move(callback).Run(net::OK, std::nullopt, std::nullopt);
++    std::move(callback).Run(net::OK, std::nullopt, std::nullopt, std::nullopt);
+   }
+ 
+   void OnHeadersReceived(const std::string& headers,
+@@ -529,6 +535,9 @@ class InterceptionJob : public network::mojom::URLLoaderClient,
+   void OnComplete(const network::URLLoaderCompletionStatus& status) override;
+ 
+   // network::mojom::TrustedHeaderClient methods
++  void OnConnected(const GURL& request_url,
++                   network::mojom::TrustedConnectionInfoPtr connection,
++                   OnConnectedCallback callback) override;
+   void OnBeforeSendHeaders(const GURL& request_url,
+                            const net::HttpRequestHeaders& headers,
+                            OnBeforeSendHeadersCallback callback) override;
+@@ -543,7 +552,8 @@ class InterceptionJob : public network::mojom::URLLoaderClient,
+       OnBeforeSendHeadersCallback original_callback,
+       int result_from_target,
+       const std::optional<net::HttpRequestHeaders>& headers_from_target,
+-      std::optional<base::DictValue> extended_net_log_events);
++      std::optional<base::DictValue> extended_net_log_events,
++      const std::optional<GURL>& native_policy_redirect);
+ 
+   void StartLoadingResponseBody(mojo::ScopedDataPipeConsumerHandle body);
+ 
+@@ -681,6 +691,9 @@ DevToolsURLLoaderInterceptor::InterceptionStages
+ DevToolsURLLoaderInterceptor::GetInterceptionStages(
+     const GURL& url,
+     blink::mojom::ResourceType resource_type) const {
++  if (url_access_callback_ && !url_access_callback_.Run(url)) {
++    return {};
++  }
+   DevToolsURLLoaderInterceptor::InterceptionStages stages;
+   std::string unused;
+   std::string url_str = protocol::NetworkHandler::ExtractFragment(url, &unused);
+@@ -1045,9 +1058,11 @@ void DevToolsURLLoaderInterceptor::HandleAuthRequest(
+ 
+ DevToolsURLLoaderInterceptor::DevToolsURLLoaderInterceptor(
+     RequestInterceptedCallback callback,
+-    CheckCookieAccessCallback cookie_access_callback)
++    CheckCookieAccessCallback cookie_access_callback,
++    CheckUrlAccessCallback url_access_callback)
+     : request_intercepted_callback_(std::move(callback)),
+       cookie_access_callback_(std::move(cookie_access_callback)),
++      url_access_callback_(std::move(url_access_callback)),
+       weak_factory_(this) {}
+ 
+ DevToolsURLLoaderInterceptor::~DevToolsURLLoaderInterceptor() {
+@@ -2227,6 +2242,24 @@ void InterceptionJob::OnTargetHeaderClientDisconnect() {
+   header_client_.reset();
+ }
+ 
++void InterceptionJob::OnConnected(
++    const GURL& request_url,
++    network::mojom::TrustedConnectionInfoPtr connection,
++    OnConnectedCallback callback) {
++  if (url_chain_.empty() || url_chain_.back() != request_url) {
++    std::move(callback).Run(net::ERR_ABORTED, std::nullopt);
++    return;
++  }
++  if (header_client_) {
++    header_client_->OnConnected(
++        request_url, std::move(connection),
++        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++            std::move(callback), net::ERR_FAILED, std::nullopt));
++  } else {
++    std::move(callback).Run(net::OK, std::nullopt);
++  }
++}
++
+ void InterceptionJob::OnBeforeSendHeaders(
+     const GURL& request_url,
+     const net::HttpRequestHeaders& headers,
+@@ -2245,7 +2278,7 @@ void InterceptionJob::OnBeforeSendHeaders(
+ 
+   if (!headers_override_ ||
+       !headers_override_->overridden_cookie().has_value()) {
+-    std::move(callback).Run(net::OK, headers, std::nullopt);
++    std::move(callback).Run(net::OK, headers, std::nullopt, std::nullopt);
+     return;
+   }
+ 
+@@ -2259,7 +2292,7 @@ void InterceptionJob::OnBeforeSendHeaders(
+   net::HttpRequestHeaders final_headers = headers;
+   final_headers.SetHeader(net::HttpRequestHeaders::kCookie,
+                           headers_override_->overridden_cookie().value());
+-  std::move(callback).Run(net::OK, final_headers, std::nullopt);
++  std::move(callback).Run(net::OK, final_headers, std::nullopt, std::nullopt);
+ }
+ 
+ void InterceptionJob::OnHeadersReceived(
+@@ -2285,19 +2318,22 @@ void InterceptionJob::OnTargetHeaderClientBeforeSendHeadersComplete(
+     OnBeforeSendHeadersCallback original_callback,
+     int result_from_target,
+     const std::optional<net::HttpRequestHeaders>& headers_from_target,
+-    std::optional<base::DictValue> extended_net_log_events) {
++    std::optional<base::DictValue> extended_net_log_events,
++    const std::optional<GURL>& native_policy_redirect) {
+   // If the downstream client (e.g., an extension) blocked or cancelled the
+   // request, we must respect that decision and forward the result immediately.
+   if (result_from_target != net::OK) {
+     std::move(original_callback)
+-        .Run(result_from_target, headers_from_target, std::nullopt);
++        .Run(result_from_target, headers_from_target, std::nullopt,
++             native_policy_redirect);
+     return;
+   }
+ 
+   if (!headers_override_ ||
+       !headers_override_->overridden_cookie().has_value()) {
+     std::move(original_callback)
+-        .Run(result_from_target, headers_from_target, std::nullopt);
++        .Run(result_from_target, headers_from_target, std::nullopt,
++             native_policy_redirect);
+     return;
+   }
+ 
+@@ -2313,7 +2349,8 @@ void InterceptionJob::OnTargetHeaderClientBeforeSendHeadersComplete(
+   final_headers.SetHeader(net::HttpRequestHeaders::kCookie,
+                           headers_override_->overridden_cookie().value());
+   std::move(original_callback)
+-      .Run(result_from_target, final_headers, std::nullopt);
++      .Run(result_from_target, final_headers, std::nullopt,
++           native_policy_redirect);
+ }
+ 
+ void InterceptionJob::OnAuthRequest(

@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/history/history_tab_helper.cc b/chrome/browser/history/history_tab_helper.cc
+index 90b18a1b274105dec4fb0252106192ccd946d161..2db7ffa9cff1178eb512b2da59cd54fc1fcf9710 100644
+--- a/chrome/browser/history/history_tab_helper.cc
++++ b/chrome/browser/history/history_tab_helper.cc
+@@ -11,6 +11,8 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/actor/actor_keyed_service.h"
+ #include "chrome/browser/actor/actor_task.h"
++#include "chrome/browser/aux/actor/agent_surface.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/complex_tasks/task_tab_helper.h"
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/preloading/prefetch/no_state_prefetch/no_state_prefetch_manager_factory.h"
+@@ -37,6 +39,10 @@
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
+ #include "ui/base/page_transition_types.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/jni_string.h"
+ #include "chrome/browser/android/background_tab_manager.h"
+@@ -653,6 +659,18 @@ history::HistoryService* HistoryTabHelper::GetHistoryService() {
+   if (profile->IsOffTheRecord()) {
+     return nullptr;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An agent surface records no history (computer use decision 11); the chat's
++  // audit log is the record. Every history write goes through here.
++  if (aux::actor::IsAgentSurface(web_contents())) {
++    return nullptr;
++  }
++  // A Ghost records nothing in its Space's history, visited links or top
++  // sites, which all come from it.
++  if (aux::ghost::IsGhost(web_contents())) {
++    return nullptr;
++  }
++#endif
+ 
+   return HistoryServiceFactory::GetForProfile(
+       profile, ServiceAccessType::IMPLICIT_ACCESS);

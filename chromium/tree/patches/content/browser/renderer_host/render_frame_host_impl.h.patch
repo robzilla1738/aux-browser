@@ -1,0 +1,78 @@
+diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
+index c8d9ccc3ffcb0e4311a6dac2f84f78be355cd156..831b751444397f93b47aba4415422f0e4e31fe04 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.h
++++ b/content/browser/renderer_host/render_frame_host_impl.h
+@@ -1298,6 +1298,7 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   // corresponds to tab close and not a navigation, |is_reload| should be
+   // false.
+   void DispatchBeforeUnload(BeforeUnloadType type, bool is_reload);
++  bool DispatchBeforeUnloadForEmbeddingClose(base::UnguessableToken invocation);
+ 
+   // Simulate beforeunload completion callback on behalf of renderer if it's
+   // unrenresponsive.
+@@ -2362,6 +2363,8 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   base::SafeRef<RenderFrameHostImpl> GetSafeRef() const;
+ 
+   // blink::mojom::LocalFrameHost
++  void DidCompleteAuxInputNavigation(const base::UnguessableToken& token,
++      const blink::DocumentToken& source_document, bool navigation_requested) override;
+   void EnterFullscreen(blink::mojom::FullscreenOptionsPtr options,
+                        EnterFullscreenCallback callback) override;
+   void ExitFullscreen() override;
+@@ -3075,6 +3078,10 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   void ClosePage(
+       ClosePageSource source,
+       base::RepeatingClosure completion_callback = base::DoNothing());
++  void ClosePageWithEmbeddingInvocation(
++      ClosePageSource source, base::RepeatingClosure completion_callback,
++      base::UnguessableToken invocation,
++      content::WeakDocumentPtr original_document);
+ 
+   // When true, indicates that the unload handlers have already executed (e.g.,
+   // after receiving a ClosePage ACK) or that they should be ignored. This is
+@@ -3514,6 +3521,14 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   // mojom::FrameHost:
+   void CreateNewWindow(mojom::CreateNewWindowParamsPtr params,
+                        CreateNewWindowCallback callback) override;
++  void CreateNewWindowAfterNativePopupReview(
++      WeakDocumentPtr original_document,
++      mojom::CreateNewWindowParamsPtr params,
++      scoped_refptr<SessionStorageNamespaceHandleImpl> cloned_namespace,
++      CreateNewWindowCallback callback,
++      bool original_effective_activation,
++      bool original_no_javascript_access,
++      bool approved);
+   void GetKeepAliveHandleFactory(
+       mojo::PendingReceiver<blink::mojom::KeepAliveHandleFactory> receiver)
+       override;
+@@ -4328,6 +4343,10 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   void ClosePageIgnoringUnloadEvents(
+       ClosePageSource source,
+       base::RepeatingClosure completion_callback = base::DoNothing());
++  void ClosePageIgnoringUnloadEventsWithEmbeddingInvocation(
++      ClosePageSource source, base::RepeatingClosure completion_callback,
++      base::UnguessableToken invocation,
++      content::WeakDocumentPtr original_document);
+ 
+   // Called when this frame's page has started closing via ClosePage(), and the
+   // timer for running unload events has expired. The `source` parameter
+@@ -4339,6 +4358,10 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   void ClosePageTimeout(
+       ClosePageSource source,
+       base::RepeatingClosure completion_callback = base::DoNothing());
++  void ClosePageTimeoutWithEmbeddingInvocation(
++      ClosePageSource source, base::RepeatingClosure completion_callback,
++      base::UnguessableToken invocation,
++      content::WeakDocumentPtr original_document);
+ 
+   // Indicates whether this frame has third-party storage
+   // partitioning enabled. This depends on the deprecation trial (which can
+@@ -4695,6 +4718,8 @@ class CONTENT_EXPORT RenderFrameHostImpl
+   // TODO(clamy): Remove this boolean and add one more state to the state
+   // machine.
+   bool is_waiting_for_beforeunload_completion_ = false;
++  base::UnguessableToken before_unload_embedding_close_invocation_;
++  content::WeakDocumentPtr before_unload_embedding_close_document_;
+ 
+   // Valid only when |is_waiting_for_beforeunload_completion_| is true. This
+   // indicates whether a subsequent request to launch a modal dialog should be

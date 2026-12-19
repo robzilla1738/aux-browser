@@ -1,0 +1,38 @@
+diff --git a/chrome/browser/ui/views/toolbar/reload_button.h b/chrome/browser/ui/views/toolbar/reload_button.h
+index 2d28551b8bc75ced327988b79aa67976a25c6850..ac7982f125d08396c1349cc8844515bd8bd60a69 100644
+--- a/chrome/browser/ui/views/toolbar/reload_button.h
++++ b/chrome/browser/ui/views/toolbar/reload_button.h
+@@ -10,6 +10,8 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/views/chrome_views_export.h"
+ #include "chrome/browser/ui/views/toolbar/reload_control.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_button.h"
+@@ -48,6 +50,13 @@ class ReloadButton : public ToolbarButton, public ReloadControl {
+   ReloadButton& operator=(const ReloadButton&) = delete;
+   ~ReloadButton() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool CanRebindForAuxProfileSwitch() const;
++  // The owner verifies committed Browser identity before calling this with
++  // its actual regular target profile. Keeps the button/menu/callbacks alive.
++  void RebindForAuxProfileSwitch(Profile* target_profile);
++#endif
++
+   Mode GetVisibleMode() const { return visible_mode_; }
+ 
+   bool GetDoubleClickTimerIsRunning() const;
+@@ -111,8 +120,8 @@ class ReloadButton : public ToolbarButton, public ReloadControl {
+   // Timer to delay switching between reload and stop states.
+   base::OneShotTimer mode_switch_timer_;
+ 
+-  // Null when the button has no profile, i.e. it is not in a browser window.
+-  const std::unique_ptr<WaapUIMetricsRecorder> metrics_recorder_;
++  // Null outside a browser window; replaced when Aux switches profiles.
++  std::unique_ptr<WaapUIMetricsRecorder> metrics_recorder_;
+ 
+   // This may be NULL when testing.
+   raw_ptr<CommandUpdater, DanglingUntriaged> command_updater_;

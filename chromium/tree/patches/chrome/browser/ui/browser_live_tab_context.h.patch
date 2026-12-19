@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/ui/browser_live_tab_context.h b/chrome/browser/ui/browser_live_tab_context.h
+index 135eff521820e6fb8213cb44e89adcc29c518ab5..88ea1cc31a40ef65278daf281aff65f433b97507 100644
+--- a/chrome/browser/ui/browser_live_tab_context.h
++++ b/chrome/browser/ui/browser_live_tab_context.h
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "base/memory/raw_ref.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "components/sessions/core/live_tab_context.h"
+ #include "components/sessions/core/session_id.h"
+@@ -113,6 +114,9 @@ class BrowserLiveTabContext : public sessions::LiveTabContext {
+       sessions::LiveTab* trailing_tab,
+       split_tabs::SplitTabId split_id,
+       const split_tabs::SplitTabVisualData& visual_data) override;
++  void ReconstructSplit(const std::vector<sessions::LiveTab*>& tabs,
++                        split_tabs::SplitTabId id,
++                        const split_tabs::SplitTabVisualData& visual_data) override;
+   void CloseTab() override;
+ 
+   // see Browser::Create
+@@ -134,6 +138,11 @@ class BrowserLiveTabContext : public sessions::LiveTabContext {
+   // Returns the LiveTabContext of the Browser with |desired_id| if
+   // such a Browser exists.
+   static sessions::LiveTabContext* FindContextWithID(SessionID desired_id);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  void RebindForAuxProfileSwitch();
++  static sessions::LiveTabContext* FindContextWithIDForAuxProfile(
++      SessionID desired_id, Profile* expected_profile);
++#endif
+ 
+   // Returns the LiveTabContext of the Browser containing the group with ID
+   // |group| if such a Browser exists within the given |profile|.
+@@ -146,7 +155,7 @@ class BrowserLiveTabContext : public sessions::LiveTabContext {
+ 
+   const raw_ref<BrowserWindowInterface> browser_;
+   const raw_ref<TabStripModel> tab_strip_model_;
+-  const raw_ref<Profile> profile_;
++  raw_ref<Profile> profile_;
+   const raw_ref<ui::BaseWindow> base_window_;
+   const sessions::SessionWindow::WindowType window_type_;
+   const std::string app_name_;

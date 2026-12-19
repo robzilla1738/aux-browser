@@ -1,0 +1,100 @@
+diff --git a/third_party/blink/renderer/core/exported/web_document.cc b/third_party/blink/renderer/core/exported/web_document.cc
+index 088e68a775711ef52b4b6e58f0366f8a327f6bfc..370b2a5c49326ec0c033d8c4df20bd25c98e8175 100644
+--- a/third_party/blink/renderer/core/exported/web_document.cc
++++ b/third_party/blink/renderer/core/exported/web_document.cc
+@@ -45,6 +45,7 @@
+ #include "third_party/blink/public/web/web_form_control_element.h"
+ #include "third_party/blink/public/web/web_form_element.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
++#include "third_party/blink/renderer/core/css/aux_cosmetic_filter.h"
+ #include "third_party/blink/renderer/core/css/css_selector_watch.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
+@@ -301,11 +302,87 @@ WebStyleSheetKey WebDocument::InsertStyleSheet(
+   return injection_key;
+ }
+ 
++WebStyleSheetKey WebDocument::InsertSharedStyleSheet(
++    uint64_t cache_key,
++    const WebString& source_code,
++    const WebStyleSheetKey* key,
++    WebCssOrigin origin,
++    BackForwardCacheAware back_forward_cache_aware) {
++  Document* document = Unwrap<Document>();
++  DCHECK(document);
++  if (back_forward_cache_aware == BackForwardCacheAware::kPossiblyDisallow) {
++    document->GetFrame()->GetFrameScheduler()->RegisterStickyFeature(
++        SchedulingPolicy::Feature::kInjectedStyleSheet,
++        {SchedulingPolicy::DisableBackForwardCache()});
++  }
++  StyleSheetContents* parsed_sheet =
++      GetOrParseSharedUserStyleSheet(cache_key, source_code, *document);
++  const WebStyleSheetKey& injection_key =
++      key && !key->IsNull() ? *key : GenerateStyleSheetKey();
++  DCHECK(!injection_key.IsEmpty());
++  document->GetStyleEngine().InjectSheet(injection_key, parsed_sheet, origin);
++  return injection_key;
++}
++
+ void WebDocument::RemoveInsertedStyleSheet(const WebStyleSheetKey& key,
+                                            WebCssOrigin origin) {
+   Unwrap<Document>()->GetStyleEngine().RemoveInjectedSheet(key, origin);
+ }
+ 
++// static
++bool WebDocument::HasCachedAuxCosmeticIndex(uint64_t generic_id) {
++  return blink::HasCachedAuxCosmeticIndex(generic_id);
++}
++
++// static
++uint64_t WebDocument::MostRecentAuxCosmeticIndexId() {
++  return blink::MostRecentAuxCosmeticIndexId();
++}
++
++// static
++void WebDocument::CacheAuxCosmeticIndex(
++    uint64_t generic_id,
++    uint32_t total_count,
++    const WebString& unindexed_css,
++    const std::vector<WebAuxCosmeticIndexedRule>& indexed_rules,
++    const std::vector<WebAuxCosmeticUnindexedRule>& unindexed_rules) {
++  Vector<AuxCosmeticIndexedRuleInput> indexed;
++  indexed.reserve(static_cast<wtf_size_t>(indexed_rules.size()));
++  for (const auto& rule : indexed_rules) {
++    indexed.push_back(AuxCosmeticIndexedRuleInput{
++        rule.index, rule.is_id, String(rule.token), String(rule.selector)});
++  }
++  Vector<AuxCosmeticUnindexedRuleInput> unindexed;
++  unindexed.reserve(static_cast<wtf_size_t>(unindexed_rules.size()));
++  for (const auto& rule : unindexed_rules) {
++    unindexed.push_back(
++        AuxCosmeticUnindexedRuleInput{rule.index, String(rule.selector)});
++  }
++  PutCachedAuxCosmeticIndex(generic_id, total_count, String(unindexed_css),
++                            indexed, unindexed);
++}
++
++bool WebDocument::SetAuxCosmeticFilter(
++    uint64_t generic_id,
++    uint32_t max_generic_count,
++    const std::vector<WebString>& generic_exceptions) {
++  Document* document = Unwrap<Document>();
++  DCHECK(document);
++  Vector<String> exceptions;
++  exceptions.reserve(static_cast<wtf_size_t>(generic_exceptions.size()));
++  for (const WebString& sel : generic_exceptions) {
++    exceptions.push_back(String(sel));
++  }
++  return document->GetStyleEngine().SetAuxCosmeticFilter(
++      generic_id, max_generic_count, exceptions);
++}
++
++void WebDocument::ClearAuxCosmeticFilter() {
++  if (Document* document = Unwrap<Document>()) {
++    document->GetStyleEngine().ClearAuxCosmeticFilter();
++  }
++}
++
+ void WebDocument::WatchCSSSelectors(
+     const std::vector<WebString>& web_selectors) {
+   Document* document = Unwrap<Document>();

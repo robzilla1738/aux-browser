@@ -1,0 +1,19 @@
+diff --git a/build.zig b/build.zig
+--- a/build.zig
++++ b/build.zig
+@@ -56,5 +56,14 @@
+         &deps,
+     );
+-
++
++    // Aux only builds the VT WebAssembly library. Registering desktop targets
++    // would fetch the app's optional graphics, theme and font dependencies.
++    if (config.emit_lib_vt and config.target.result.cpu.arch.isWasm()) {
++        const vt = try buildpkg.GhosttyLibVt.initWasm(b, &mod);
++        vt.install(b.getInstallStep());
++        // The static target enables PIC on the module shared with WebAssembly.
++        _ = try buildpkg.GhosttyLibVt.initStatic(b, &mod);
++        return;
++    }
+     // All our steps which we'll hook up later. The steps are shown
+     // up here just so that they are more self-documenting.

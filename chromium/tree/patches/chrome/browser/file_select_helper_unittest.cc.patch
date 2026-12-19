@@ -1,0 +1,62 @@
+diff --git a/chrome/browser/file_select_helper_unittest.cc b/chrome/browser/file_select_helper_unittest.cc
+index f2fe72b8fd908a66946b7fef6af631a9a9a6bcfb..4233f40d5b2c950ea0708bbb2239b988c78f4bde 100644
+--- a/chrome/browser/file_select_helper_unittest.cc
++++ b/chrome/browser/file_select_helper_unittest.cc
+@@ -788,6 +788,57 @@ TEST_F(FileSelectHelperTest, RunFileChooser_HeightOnlyViolation) {
+   web_contents->SetDelegate(nullptr);
+ }
+ 
++TEST_F(FileSelectHelperTest, RunFileChooser_EmbeddedOwnerMustStillExist) {
++  content::BrowserTaskEnvironment task_environment;
++  TestingProfile profile;
++  content::TestWebContentsFactory web_contents_factory;
++  auto* owner = web_contents_factory.CreateWebContents(&profile);
++  auto* guest = web_contents_factory.CreateWebContents(&profile);
++  guest->WasShown();
++  base::HistogramTester histograms;
++  std::vector<blink::mojom::FileChooserFileInfoPtr> files;
++  auto listener = base::MakeRefCounted<TestFileSelectListener>(&files);
++  FileChooserParams params;
++  params.mode = FileChooserParams::Mode::kOpen;
++  auto weak_owner = owner->GetWeakPtr();
++  FileSelectHelper::RunFileChooser(
++      guest->GetPrimaryMainFrame(), listener, params,
++      base::BindLambdaForTesting([weak_owner] { return weak_owner.get(); }));
++  web_contents_factory.DestroyWebContents(owner);
++  ASSERT_TRUE(base::test::RunUntil([&] { return listener->canceled(); }));
++  EXPECT_TRUE(files.empty());
++  histograms.ExpectTotalCount("Content.FileChooser.SuppressedByWindowSize", 0);
++}
++
++TEST_F(FileSelectHelperTest, RunFileChooser_EmbeddedPaneUsesBrowserWindowSize) {
++  content::BrowserTaskEnvironment task_environment;
++  TestingProfile profile;
++  content::TestWebContentsFactory web_contents_factory;
++  auto* owner = web_contents_factory.CreateWebContents(&profile);
++  auto* guest = web_contents_factory.CreateWebContents(&profile);
++  guest->WasShown();
++  guest->Resize(gfx::Rect(0, 0, 320, 600));
++  // Workspace guests report the owning browser window bounds through the delegate.
++  TestWindowBoundsDelegate bounds(gfx::Rect(0, 0, 800, 600));
++  guest->SetDelegate(&bounds);
++  base::HistogramTester histograms;
++  std::vector<blink::mojom::FileChooserFileInfoPtr> files;
++  auto listener = base::MakeRefCounted<TestFileSelectListener>(&files);
++  FileChooserParams params;
++  params.mode = FileChooserParams::Mode::kOpen;
++  auto weak_owner = owner->GetWeakPtr();
++  FileSelectHelper::RunFileChooser(
++      guest->GetPrimaryMainFrame(), listener, params,
++      base::BindLambdaForTesting([weak_owner] { return weak_owner.get(); }));
++  // Test WebContents do not have a native browser window. The selector must
++  // cancel at that boundary, after passing the actual window-size check.
++  ASSERT_TRUE(base::test::RunUntil([&] { return listener->canceled(); }));
++  histograms.ExpectUniqueSample("Content.FileChooser.SuppressedByWindowSize",
++                                false, 1);
++  EXPECT_TRUE(files.empty());
++  guest->SetDelegate(nullptr);
++}
++
+ TEST_F(FileSelectHelperTest,
+        EnumerateDirectory_WindowResizedSmallerLogsCancelledByWindowResize) {
+   content::BrowserTaskEnvironment task_environment;

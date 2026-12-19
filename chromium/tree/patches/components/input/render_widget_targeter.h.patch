@@ -1,0 +1,73 @@
+diff --git a/components/input/render_widget_targeter.h b/components/input/render_widget_targeter.h
+index 011bf17d491395c180b38d01b437d6267baea9f5..0d214b7f16b3251538094ce67a541b7470a81ada 100644
+--- a/components/input/render_widget_targeter.h
++++ b/components/input/render_widget_targeter.h
+@@ -9,6 +9,7 @@
+ 
+ #include <optional>
+ #include <queue>
++#include <utility>
+ 
+ #include "base/component_export.h"
+ #include "base/memory/raw_ptr.h"
+@@ -48,6 +49,9 @@ struct COMPONENT_EXPORT(INPUT) RenderWidgetTargetResult {
+ 
+ class RenderWidgetTargeter {
+  public:
++  // Runs once for the final dispatch target, after hit testing and capture.
++  using BeforeDispatchCallback =
++      base::OnceCallback<void(RenderWidgetHostViewInput*)>;
+   using RenderWidgetHostAtPointCallback =
+       base::OnceCallback<void(base::WeakPtr<RenderWidgetHostViewInput>,
+                               std::optional<gfx::PointF>)>;
+@@ -70,7 +74,8 @@ class RenderWidgetTargeter {
+         RenderWidgetHostViewInput* target,
+         blink::WebInputEvent* event,
+         const ui::LatencyInfo& latency,
+-        const std::optional<gfx::PointF>& target_location) = 0;
++        const std::optional<gfx::PointF>& target_location,
++        BeforeDispatchCallback before_dispatch) = 0;
+ 
+     virtual void SetEventsBeingFlushed(bool events_being_flushed) = 0;
+ 
+@@ -108,7 +113,8 @@ class RenderWidgetTargeter {
+   // it through the delegate. |event| is in the coord-space of |root_view|.
+   void FindTargetAndDispatch(RenderWidgetHostViewInput* root_view,
+                              const blink::WebInputEvent& event,
+-                             const ui::LatencyInfo& latency);
++                             const ui::LatencyInfo& latency,
++                             BeforeDispatchCallback before_dispatch = {});
+ 
+   // Finds the appropriate target inside |root_view| for |point|, and passes the
+   // target along with the transformed coordinates of the point with respect to
+@@ -141,7 +147,8 @@ class RenderWidgetTargeter {
+    public:
+     TargetingRequest(base::WeakPtr<RenderWidgetHostViewInput>,
+                      const blink::WebInputEvent&,
+-                     const ui::LatencyInfo&);
++                     const ui::LatencyInfo&,
++                     BeforeDispatchCallback);
+     TargetingRequest(base::WeakPtr<RenderWidgetHostViewInput>,
+                      const gfx::PointF&,
+                      RenderWidgetHostAtPointCallback);
+@@ -156,7 +163,11 @@ class RenderWidgetTargeter {
+     void RunCallback(RenderWidgetHostViewInput* target,
+                      std::optional<gfx::PointF> point);
+ 
+-    bool MergeEventIfPossible(const blink::WebInputEvent& event);
++    bool MergeEventIfPossible(const blink::WebInputEvent& event,
++                              BeforeDispatchCallback& before_dispatch);
++    BeforeDispatchCallback TakeBeforeDispatch() {
++      return std::move(before_dispatch);
++    }
+     bool IsWebInputEventRequest() const;
+     blink::WebInputEvent* GetEvent();
+     RenderWidgetHostViewInput* GetRootView() const;
+@@ -167,6 +178,7 @@ class RenderWidgetTargeter {
+     base::WeakPtr<RenderWidgetHostViewInput> root_view;
+ 
+     RenderWidgetHostAtPointCallback callback;
++    BeforeDispatchCallback before_dispatch;
+ 
+     // |location| is in the coordinate space of |root_view| which is
+     // either set directly when event is null or calculated from the event.

@@ -1,0 +1,32 @@
+diff --git a/content/browser/devtools/devtools_instrumentation.h b/content/browser/devtools/devtools_instrumentation.h
+index 2d540b7ada3e045364ebb3218d059c12bba3a786..0902e7d16e27c86e84f92d8c87af111cb1254ccb 100644
+--- a/content/browser/devtools/devtools_instrumentation.h
++++ b/content/browser/devtools/devtools_instrumentation.h
+@@ -481,14 +481,24 @@ void WillStartDragging(FrameTreeNode* main_frame_tree_node,
+ void DragEnded(FrameTreeNode& node);
+ 
+ // Asks any interested agents to handle the given certificate error. Returns
+-// |true| if the error was handled, |false| otherwise.
+-using CertErrorCallback =
+-    base::RepeatingCallback<void(CertificateRequestResultType)>;
++// |true| if the error was handled, |false| otherwise. An agent answers with its
++// decision, or with none to hand the error back to the person: the embedder's
++// own path (Chromium's interstitial) runs as if no agent had taken it.
++using CertErrorCallback = base::RepeatingCallback<void(
++    std::optional<CertificateRequestResultType>)>;
+ bool HandleCertificateError(WebContents* web_contents,
+                             int cert_error,
+                             const GURL& request_url,
+                             CertErrorCallback callback);
+ 
++// Once an Aux session first holds `web_contents`: takes every certificate
++// error of that tab still waiting on any debugger (the tab's sessions,
++// browser-wide ones) out of it now, so no answer after this decides one. The
++// returned closure hands them back to the person (the embedder's own path);
++// run it outside protocol dispatch.
++[[nodiscard]] base::OnceClosure HandBackCertificateErrors(
++    WebContents* web_contents);
++
+ void ReportCookieIssue(
+     RenderFrameHostImpl* render_frame_host_impl,
+     const network::mojom::CookieOrLineWithAccessResultPtr& excluded_cookie,

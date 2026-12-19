@@ -1,0 +1,39 @@
+diff --git a/chrome/browser/themes/theme_service.cc b/chrome/browser/themes/theme_service.cc
+index 8f563d16be76f7339b7f5694379b6b676e93e331..abe83235b4c86adc706fbc20c8ac36f66f24146c 100644
+--- a/chrome/browser/themes/theme_service.cc
++++ b/chrome/browser/themes/theme_service.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "chrome/browser/themes/theme_service.h"
+ 
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/themes/aux_theme_editor.h"
++#endif
++
+ #include <stddef.h>
+ 
+ #include <algorithm>
+@@ -323,7 +328,12 @@ void ThemeService::RegisterProfilePrefs(
+   registry->RegisterIntegerPref(themes::kPolicyThemeColor, SK_ColorTRANSPARENT);
+   registry->RegisterIntegerPref(
+       prefs::kBrowserColorScheme,
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // Aux starts dark; Appearance › Theme switches to Light or Auto.
++      std::to_underlying(ThemeService::BrowserColorScheme::kDark));
++#else
+       std::to_underlying(ThemeService::BrowserColorScheme::kSystem));
++#endif
+   registry->RegisterIntegerPref(prefs::kUserColor, SK_ColorTRANSPARENT);
+   registry->RegisterIntegerPref(
+       prefs::kBrowserColorVariant,
+@@ -886,6 +896,9 @@ ui::ColorProviderKey ThemeService::GetColorProviderKey(
+     key.custom_theme = GetThemeSupplier();
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  key = aux_theme::DecorateColorProviderKey(profile, std::move(key));
++#endif
+   return key;
+ }
+ 

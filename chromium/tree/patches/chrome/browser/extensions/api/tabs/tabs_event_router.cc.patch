@@ -1,0 +1,220 @@
+diff --git a/chrome/browser/extensions/api/tabs/tabs_event_router.cc b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+index f575867fe3918c3f0ad6fbea48846b758807685f..dc9d0cd5d490a01b8759d90fd8b06fda29f040d0 100644
+--- a/chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -11,6 +11,7 @@
+ 
+ #include "base/memory/scoped_refptr.h"
+ #include "base/values.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_api.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_constants.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -29,6 +30,10 @@
+ #include "extensions/common/event_args.h"
+ #include "third_party/blink/public/common/page/page_zoom.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+@@ -46,6 +51,24 @@ constexpr char kPinnedKey[] = "pinned";
+ constexpr char kTabIdKey[] = "tabId";
+ constexpr char kToIndexKey[] = "toIndex";
+ 
++// Whether `contents` is a Ghost, whose events go only to the extensions that
++// may see it.
++bool IsGhost(content::WebContents* contents) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return aux::ghost::IsGhost(contents);
++#else
++  return false;
++#endif
++}
++
++bool IsGhostSplitPane(content::WebContents* contents) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return aux::ghost::IsGhostSplitPane(contents);
++#else
++  return false;
++#endif
++}
++
+ // Callback for the event dispatch system. Computes which tab properties have
+ // changed. Builds an argument list with an entry for the changed properties and
+ // another entry with all properties. The properties may be "scrubbed" of
+@@ -322,6 +345,8 @@ void TabsEventRouter::DispatchTabUpdatedEvent(
+       // in WillDispatchTabUpdatedEvent().
+       nullptr, profile);
+   event->user_gesture = EventRouter::UserGestureState::kNotEnabled;
++  event->is_ghost = IsGhost(contents);
++  event->is_ghost_split_pane = IsGhostSplitPane(contents);
+   event->will_dispatch_callback =
+       base::BindRepeating(&WillDispatchTabUpdatedEvent, contents,
+                           std::move(changed_property_names));
+@@ -336,6 +361,8 @@ void TabsEventRouter::DispatchTabCreatedEvent(content::WebContents* contents,
+                                        api::tabs::OnCreated::kEventName,
+                                        nullptr, profile);
+   event->user_gesture = EventRouter::UserGestureState::kNotEnabled;
++  event->is_ghost = IsGhost(contents);
++  event->is_ghost_split_pane = IsGhostSplitPane(contents);
+   event->will_dispatch_callback =
+       base::BindRepeating(&WillDispatchTabCreatedEvent, contents, active);
+   EventRouter::Get(profile)->BroadcastEvent(std::move(event));
+@@ -359,7 +386,8 @@ void TabsEventRouter::DispatchTabRemovedEvent(
+       Profile::FromBrowserContext(web_contents.GetBrowserContext());
+   DispatchEvent(profile, events::TABS_ON_REMOVED,
+                 api::tabs::OnRemoved::kEventName, std::move(args),
+-                EventRouter::UserGestureState::kUnknown);
++                EventRouter::UserGestureState::kUnknown,
++                IsGhost(&web_contents), IsGhostSplitPane(&web_contents));
+ 
+   UnregisterForTabNotifications(web_contents, /*expect_registered=*/true);
+ }
+@@ -385,15 +413,17 @@ void TabsEventRouter::DispatchTabDetachedEvent(
+       Profile::FromBrowserContext(web_contents.GetBrowserContext());
+   DispatchEvent(profile, events::TABS_ON_DETACHED,
+                 api::tabs::OnDetached::kEventName, std::move(args),
+-                EventRouter::UserGestureState::kUnknown);
++                EventRouter::UserGestureState::kUnknown,
++                IsGhost(&web_contents), IsGhostSplitPane(&web_contents));
+ }
+ 
+-void TabsEventRouter::DispatchEvent(
+-    Profile* profile,
+-    events::HistogramValue histogram_value,
+-    const std::string& event_name,
+-    scoped_refptr<const EventArgs> args,
+-    EventRouter::UserGestureState user_gesture) {
++void TabsEventRouter::DispatchEvent(Profile* profile,
++                                    events::HistogramValue histogram_value,
++                                    const std::string& event_name,
++                                    scoped_refptr<const EventArgs> args,
++                                    EventRouter::UserGestureState user_gesture,
++                                    bool is_ghost,
++                                    bool is_ghost_split_pane) {
+   EventRouter* event_router = EventRouter::Get(profile);
+   if (!profile_->IsSameOrParent(profile) || !event_router) {
+     return;
+@@ -402,6 +432,8 @@ void TabsEventRouter::DispatchEvent(
+   auto event = std::make_unique<Event>(histogram_value, event_name,
+                                        std::move(args), profile);
+   event->user_gesture = user_gesture;
++  event->is_ghost = is_ghost;
++  event->is_ghost_split_pane = is_ghost_split_pane;
+   event_router->BroadcastEvent(std::move(event));
+ }
+ 
+@@ -452,7 +484,7 @@ void TabsEventRouter::OnTabAdded(TabListInterface& tab_list,
+         Profile::FromBrowserContext(contents->GetBrowserContext());
+     DispatchEvent(profile, events::TABS_ON_ATTACHED,
+                   api::tabs::OnAttached::kEventName, std::move(args),
+-                  EventRouter::UserGestureState::kUnknown);
++                  EventRouter::UserGestureState::kUnknown, IsGhost(contents));
+ 
+     // If the tab was part of a group, we also treat this as a groupId update.
+     // It's a shame this isn't handled as part of the group change callback --
+@@ -497,20 +529,26 @@ void TabsEventRouter::OnActiveTabChanged(TabListInterface& tab_list,
+   Profile* profile =
+       Profile::FromBrowserContext(tab_contents->GetBrowserContext());
+ 
++  const bool is_ghost = IsGhost(tab_contents);
++  const bool is_ghost_split = IsGhostSplitPane(tab_contents);
+   DispatchEvent(profile, events::TABS_ON_SELECTION_CHANGED,
+                 api::tabs::OnSelectionChanged::kEventName, args,
+-                EventRouter::UserGestureState::kUnknown);
++                EventRouter::UserGestureState::kUnknown, is_ghost,
++                is_ghost_split);
+   DispatchEvent(profile, events::TABS_ON_ACTIVE_CHANGED,
+                 api::tabs::OnActiveChanged::kEventName, std::move(args),
+-                EventRouter::UserGestureState::kUnknown);
++                EventRouter::UserGestureState::kUnknown, is_ghost,
++                is_ghost_split);
+ 
+   // The onActivated event takes one argument: {windowId, tabId}.
+   auto on_activated_args = base::MakeRefCounted<EventArgs>();
+   object_args.Set(kTabIdKey, tab_id);
+   on_activated_args->data.Append(std::move(object_args));
+-  DispatchEvent(
+-      profile, events::TABS_ON_ACTIVATED, api::tabs::OnActivated::kEventName,
+-      std::move(on_activated_args), EventRouter::UserGestureState::kUnknown);
++  DispatchEvent(profile, events::TABS_ON_ACTIVATED,
++                api::tabs::OnActivated::kEventName,
++                std::move(on_activated_args),
++                EventRouter::UserGestureState::kUnknown, is_ghost,
++                is_ghost_split);
+ }
+ 
+ void TabsEventRouter::OnTabRemoved(TabListInterface& tab_list,
+@@ -565,7 +603,8 @@ void TabsEventRouter::OnTabMoved(TabListInterface& tab_list,
+   Profile* profile =
+       Profile::FromBrowserContext(web_contents->GetBrowserContext());
+   DispatchEvent(profile, events::TABS_ON_MOVED, api::tabs::OnMoved::kEventName,
+-                std::move(args), EventRouter::UserGestureState::kUnknown);
++                std::move(args), EventRouter::UserGestureState::kUnknown,
++                IsGhost(web_contents), IsGhostSplitPane(web_contents));
+ }
+ 
+ void TabsEventRouter::OnHighlightedTabsChanged(
+@@ -575,6 +614,10 @@ void TabsEventRouter::OnHighlightedTabsChanged(
+   highlight_info.tab_ids.reserve(highlighted_tabs.size());
+   highlight_info.window_id = -1;
+   Profile* profile = nullptr;
++  // A highlight that takes in a Ghost goes only to the extensions that may see
++  // it.
++  bool is_ghost = false;
++  bool all_ghosts_are_split = true;
+ 
+   if (highlighted_tabs.empty()) {
+     // The highlighted tabs could be empty, such as during window shutdown when
+@@ -596,18 +639,25 @@ void TabsEventRouter::OnHighlightedTabsChanged(
+ 
+     int tab_id = ExtensionTabUtil::GetTabId(web_contents);
+     highlight_info.tab_ids.push_back(tab_id);
++    if (IsGhost(web_contents)) {
++      is_ghost = true;
++      all_ghosts_are_split &= IsGhostSplitPane(web_contents);
++    }
+   }
+   CHECK(profile);
+ 
+   auto args = base::MakeRefCounted<EventArgs>(
+       api::tabs::OnHighlighted::Create(highlight_info));
++  const bool is_ghost_split = is_ghost && all_ghosts_are_split;
+   // The onHighlighted event replaced onHighlightChanged.
+   DispatchEvent(profile, events::TABS_ON_HIGHLIGHT_CHANGED,
+                 api::tabs::OnHighlightChanged::kEventName, args,
+-                EventRouter::UserGestureState::kUnknown);
++                EventRouter::UserGestureState::kUnknown, is_ghost,
++                is_ghost_split);
+   DispatchEvent(profile, events::TABS_ON_HIGHLIGHTED,
+                 api::tabs::OnHighlighted::kEventName, std::move(args),
+-                EventRouter::UserGestureState::kUnknown);
++                EventRouter::UserGestureState::kUnknown, is_ghost,
++                is_ghost_split);
+ }
+ 
+ void TabsEventRouter::OnWebContentsReplaced(
+@@ -625,7 +675,8 @@ void TabsEventRouter::OnWebContentsReplaced(
+ 
+   DispatchEvent(Profile::FromBrowserContext(new_contents->GetBrowserContext()),
+                 events::TABS_ON_REPLACED, api::tabs::OnReplaced::kEventName,
+-                std::move(args), EventRouter::UserGestureState::kUnknown);
++                std::move(args), EventRouter::UserGestureState::kUnknown,
++                IsGhost(old_contents) || IsGhost(new_contents));
+ 
+   UnregisterForTabNotifications(*old_contents,
+                                 /*expect_registered=*/true);
+@@ -671,7 +722,8 @@ void TabsEventRouter::OnZoomChanged(
+       api::tabs::OnZoomChange::Create(zoom_change_info));
+   DispatchEvent(profile, events::TABS_ON_ZOOM_CHANGE,
+                 api::tabs::OnZoomChange::kEventName, std::move(event_args),
+-                EventRouter::UserGestureState::kUnknown);
++                EventRouter::UserGestureState::kUnknown,
++                IsGhost(data.web_contents));
+ }
+ 
+ void TabsEventRouter::OnFaviconUpdated(

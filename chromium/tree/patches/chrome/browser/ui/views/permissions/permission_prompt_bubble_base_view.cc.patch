@@ -1,0 +1,98 @@
+diff --git a/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc b/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc
+index eb6dc01caf2d5bcb4cc904d5c9c256633e98a5ae..89982557644fd8691d4405f162d927df6957c211 100644
+--- a/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc
++++ b/chrome/browser/ui/views/permissions/permission_prompt_bubble_base_view.cc
+@@ -10,10 +10,14 @@
+ #include <string_view>
+ 
+ #include "base/notreached.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/location_bar/location_bar_override_data.h"
+ #include "chrome/browser/ui/views/chrome_widget_sublevel.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
++#endif
+ #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+ #include "chrome/browser/ui/views/sub_apps_permission_explanation.h"
+ #include "components/content_settings/core/common/content_settings_types.h"
+@@ -27,6 +31,7 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/mojom/dialog_button.mojom.h"
+ #include "ui/base/ui_base_types.h"
++#include "ui/color/color_id.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+@@ -49,6 +54,20 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(PermissionPromptBubbleBaseView,
+                                       kAllowOnceButtonElementId);
+ 
+ namespace {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++// Same emphasis for every choice. Color IDs follow a Space theme change
++// while the request is still open, including high contrast.
++void StylePermissionChoice(views::MdTextButton* button) {
++  button->SetCornerRadius(aux::PopupControlRadius());
++  button->SetCustomPadding(gfx::Insets::VH(6, 12));
++  button->SetMinSize(gfx::Size(0, aux::kPopupControlHeight));
++  button->SetLabelStyle(views::style::STYLE_BODY_3_MEDIUM);
++  button->SetEnabledTextColors(ui::kColorMenuItemForeground);
++  button->SetBgColorOverride(ui::kColorMenuItemBackgroundHighlighted);
++  button->SetStrokeColorOverride(ui::kColorMenuSeparator);
++}
++#endif
++
+ std::string_view GetPermissionActionString(
+     PermissionPromptBubbleBaseView::PermissionDialogButton button) {
+   switch (button) {
+@@ -78,6 +97,9 @@ PermissionPromptBubbleBaseView::PermissionPromptBubbleBaseView(
+       views::BoxLayout::Orientation::kVertical, gfx::Insets(),
+       DISTANCE_BUTTON_VERTICAL));
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  SetBackgroundColor(ui::kColorToastBackgroundProminent);
++#endif
+   set_close_on_deactivate(false);
+   set_fixed_width(views::LayoutProvider::Get()->GetDistanceMetric(
+       views::DISTANCE_BUBBLE_PREFERRED_WIDTH));
+@@ -112,9 +134,13 @@ void PermissionPromptBubbleBaseView::CreatePermissionButtons(
+     SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+ 
+     auto buttons_container = std::make_unique<views::View>();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    constexpr int kChoiceSpacing = 6;
++#else
++    constexpr int kChoiceSpacing = DISTANCE_BUTTON_VERTICAL;
++#endif
+     buttons_container->SetLayoutManager(std::make_unique<views::BoxLayout>(
+-        views::BoxLayout::Orientation::kVertical, gfx::Insets(),
+-        DISTANCE_BUTTON_VERTICAL));
++        views::BoxLayout::Orientation::kVertical, gfx::Insets(), kChoiceSpacing));
+ 
+     auto allow_once_button =
+         views::Builder<views::MdTextButton>()
+@@ -153,6 +179,12 @@ void PermissionPromptBubbleBaseView::CreatePermissionButtons(
+     allow_always_button->SetStyle(ui::ButtonStyle::kTonal);
+     block_button->SetStyle(ui::ButtonStyle::kTonal);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    StylePermissionChoice(allow_always_button.get());
++    StylePermissionChoice(allow_once_button.get());
++    StylePermissionChoice(block_button.get());
++#endif
++
+     buttons_container->AddChildView(std::move(allow_always_button));
+     buttons_container->AddChildView(std::move(allow_once_button));
+     buttons_container->AddChildView(std::move(block_button));
+@@ -210,6 +242,10 @@ void PermissionPromptBubbleBaseView::CreateWidget() {
+   views::Widget* widget = views::BubbleDialogDelegateView::CreateBubble(this);
+ 
+   if (!is_one_time_permission_) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    StylePermissionChoice(GetCancelButton());
++    StylePermissionChoice(GetOkButton());
++#endif
+     GetCancelButton()->SetProperty(views::kElementIdentifierKey,
+                                    kBlockButtonElementId);
+     GetOkButton()->SetProperty(views::kElementIdentifierKey,

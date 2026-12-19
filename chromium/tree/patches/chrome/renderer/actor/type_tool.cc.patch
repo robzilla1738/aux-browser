@@ -1,0 +1,90 @@
+diff --git a/chrome/renderer/actor/type_tool.cc b/chrome/renderer/actor/type_tool.cc
+index 0775d1ad72628b8139c96b74b4929c9e0ec806aa..bb51a97d2ab02517ee2b1d1d8be95fb6ac52b7d8 100644
+--- a/chrome/renderer/actor/type_tool.cc
++++ b/chrome/renderer/actor/type_tool.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/renderer/actor/type_tool.h"
+ 
++#include <cmath>
+ #include <optional>
+ #include <string>
+ 
+@@ -12,11 +13,13 @@
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/i18n/char_iterator.h"
++#include "base/location.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/notimplemented.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/to_string.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "chrome/common/actor.mojom-shared.h"
+ #include "chrome/common/actor/action_result.h"
+@@ -25,6 +28,7 @@
+ #include "chrome/renderer/actor/click_tool.h"
+ #include "chrome/renderer/actor/key_dispatcher.h"
+ #include "chrome/renderer/actor/tool_utils.h"
++#include "components/actor/core/actor_features.h"
+ #include "components/actor/core/actor_logging.h"
+ #include "components/actor/core/journal_details_builder.h"
+ #include "components/actor/public/mojom/actor_types.mojom.h"
+@@ -216,9 +220,20 @@ constexpr auto kAltGrMap = base::MakeFixedFlatMap<char16_t, char16_t>({
+ });
+ 
+ bool PrepareTargetForMode(WebLocalFrame& frame, mojom::TypeAction::Mode mode) {
+-  // TODO(crbug.com/409570203): Use DELETE_EXISTING regardless of `mode` but
+-  // we'll have to implement the different insertion modes.
+-  frame.ExecuteCommand(WebString("SelectAll"));
++  // Aux: append and prepend keep the field's text and put the caret at its
++  // end or start; only kDeleteExisting replaces it. (Upstream selected all for
++  // every mode, so append and prepend replaced the text.)
++  switch (mode) {
++    case mojom::TypeAction::Mode::kAppend:
++      frame.ExecuteCommand(WebString("MoveToEndOfDocument"));
++      break;
++    case mojom::TypeAction::Mode::kPrepend:
++      frame.ExecuteCommand(WebString("MoveToBeginningOfDocument"));
++      break;
++    default:
++      frame.ExecuteCommand(WebString("SelectAll"));
++      break;
++  }
+   return true;
+ }
+ 
+@@ -618,6 +633,31 @@ void TypeTool::OnFocusingClickComplete(ToolFinishedCallback callback,
+     if (!weak_this) {
+       return;
+     }
++    if (action_->follow_by_enter) {
++      const base::TimeDelta delay = kActorTypeToolEnterDelayParam.Get();
++      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE,
++          base::BindOnce(
++              [](base::WeakPtr<TypeTool> self, ToolFinishedCallback done) {
++                if (!self) {
++                  return;
++                }
++                mojom::ActionResultPtr enter_result =
++                    self->SimulateKeyPress(self->GetEnterKeyParams());
++                if (!self) {
++                  return;
++                }
++                if (!IsOk(*enter_result)) {
++                  enter_result->requires_page_stabilization = true;
++                  std::move(done).Run(std::move(enter_result));
++                  return;
++                }
++                std::move(done).Run(MakeOkResult());
++              },
++              weak_ptr_factory_.GetWeakPtr(), std::move(callback)),
++          delay);
++      return;
++    }
+     std::move(callback).Run(MakeOkResult());
+   } else {
+     std::move(callback).Run(MakeResult(

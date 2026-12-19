@@ -1,0 +1,267 @@
+name: Aux
+options:
+  bundleIdPrefix: com.withaux.dev
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    MARKETING_VERSION: 1.0.23
+    CURRENT_PROJECT_VERSION: 70
+    SWIFT_VERSION: 6.0
+    SWIFT_STRICT_CONCURRENCY: complete
+    AUX_NAMESPACE: com.withaux.dev
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: true
+packages:
+  AuxKit:
+    path: Packages/AuxKit
+targets:
+  Aux:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Aux
+      - path: App/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(AUX_NAMESPACE).ios
+        # The app and the Worker must use the same trust roots.
+        AUX_REPO: $(SRCROOT)/../..
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: App/Aux/Resources/Aux.entitlements
+    preBuildScripts:
+      - name: Verify required artwork
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/tools/check-app-inputs.sh
+          - $(SRCROOT)/App/Aux/Design/ProviderGlyphPaths.swift
+          - $(SRCROOT)/App/Aux/Design/ProviderGlyphSupplement.swift
+        script: |
+          /bin/bash "$SRCROOT/tools/check-app-inputs.sh"
+      - name: Check post-quantum service roots
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/tools/check-service-roots.sh
+          - $(AUX_REPO)/packages/service-channel/roots.ts
+          - $(SRCROOT)/Packages/AuxKit/Sources/AuxRemote/RemoteServiceChannel.swift
+        script: |
+          # A Release build (TestFlight, App Store) carries Aux's own service roots, with production pinned.
+          [ "$CONFIGURATION" = Release ] || exit 0
+          /bin/bash "$SRCROOT/tools/check-service-roots.sh" --release "$AUX_REPO"
+    entitlements:
+      path: App/Aux/Resources/Aux.entitlements
+      properties:
+        aps-environment: development
+        com.apple.security.application-groups: [group.$(AUX_NAMESPACE).ios]
+        com.apple.developer.usernotifications.time-sensitive: true
+        com.apple.developer.web-browser: true
+    info:
+      path: App/Aux/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Aux
+        AuxNamespace: $(AUX_NAMESPACE)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.productivity
+        CFBundleURLTypes:
+          - CFBundleURLName: $(AUX_NAMESPACE).ios.link
+            CFBundleURLSchemes: [auxlink, aux, auxremote]
+            CFBundleTypeRole: Editor
+          - CFBundleURLName: $(AUX_NAMESPACE).ios.browser
+            CFBundleURLSchemes: [http, https]
+            CFBundleTypeRole: Viewer
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIUserInterfaceStyle: Automatic
+        NSLocalNetworkUsageDescription: Aux connects to a Mac you pair on your private network to keep chats and files between your devices.
+        NSBonjourServices: [_aux-link._tcp]
+        NSSupportsLiveActivities: true
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            preview.localhost:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+        NSCameraUsageDescription: Take photos to attach to a chat, let websites you allow use the camera, and scan pairing codes.
+        NSMicrophoneUsageDescription: Speak a search or a message to your agent, and let websites you allow use the microphone.
+        NSLocationWhenInUseUsageDescription: Websites you allow can use your location, for things like maps and nearby results.
+        NSPhotoLibraryAddUsageDescription: Save images from websites to your photo library.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSSpeechRecognitionUsageDescription: Turn what you say into a search or a message to your agent.
+        UIBackgroundModes: [fetch, remote-notification]
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(AUX_NAMESPACE).ios.routines
+          - $(AUX_NAMESPACE).ios.task.*
+        UIAppFonts:
+          - Geist-Regular.ttf
+          - Geist-Medium.ttf
+          - Geist-SemiBold.ttf
+          - Geist-Bold.ttf
+          - GeistMono-Regular.ttf
+          - GeistMono-Medium.ttf
+        CADisableMinimumFrameDurationOnPhone: true
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    dependencies:
+      - package: AuxKit
+        product: AuxCore
+      - package: AuxKit
+        product: AuxLink
+      - package: AuxKit
+        product: AuxAI
+      - package: AuxKit
+        product: AuxRemote
+      - target: AuxShare
+        embed: true
+      - target: AuxControls
+        embed: true
+  AuxShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extensions/AuxShare
+      - path: App/Shared/SharedContentLoader.swift
+      - path: App/Aux/Design/Palette.swift
+      - path: App/Aux/Design/Typography.swift
+      - path: App/Aux/Design/ArchMark.swift
+      - path: App/Aux/Design/Motion.swift
+      - path: App/Aux/Design/SpaceBackdrop.swift
+      - path: App/Aux/Design/Shaders.metal
+      - path: App/Aux/Design/Haptics.swift
+      - path: App/Aux/Resources/Fonts
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(AUX_NAMESPACE).ios.share
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Extensions/AuxShare/AuxShare.entitlements
+    entitlements:
+      path: Extensions/AuxShare/AuxShare.entitlements
+      properties:
+        com.apple.security.application-groups: [group.$(AUX_NAMESPACE).ios]
+    info:
+      path: Extensions/AuxShare/Info.plist
+      properties:
+        CFBundleDisplayName: Aux
+        AuxNamespace: $(AUX_NAMESPACE)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIAppFonts:
+          - Geist-Regular.ttf
+          - Geist-Medium.ttf
+          - Geist-SemiBold.ttf
+          - Geist-Bold.ttf
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionJavaScriptPreprocessingFile: SharePage
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    dependencies:
+      - package: AuxKit
+        product: AuxCore
+  AuxControls:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extensions/AuxControls
+      - path: App/Shared
+      - path: App/Aux/Design/ArchMark.swift
+      - path: App/Aux/Design/Palette.swift
+      - path: App/Aux/Design/ProviderMark.swift
+      - path: App/Aux/Design/ProviderGlyphPaths.swift
+      - path: App/Aux/Design/ProviderGlyphSupplement.swift
+      - path: App/Aux/Design/ProviderTile.swift
+      - path: App/Aux/Resources/Fonts
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(AUX_NAMESPACE).ios.controls
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Extensions/AuxControls/AuxControls.entitlements
+    entitlements:
+      path: Extensions/AuxControls/AuxControls.entitlements
+      properties:
+        com.apple.security.application-groups: [group.$(AUX_NAMESPACE).ios]
+    info:
+      path: Extensions/AuxControls/Info.plist
+      properties:
+        CFBundleDisplayName: Aux
+        AuxNamespace: $(AUX_NAMESPACE)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIAppFonts:
+          - Geist-Medium.ttf
+          - Geist-SemiBold.ttf
+          - GeistMono-Medium.ttf
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    dependencies:
+      - package: AuxKit
+        product: AuxCore
+      - package: AuxKit
+        product: AuxRemote
+  AuxTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/AuxTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(AUX_NAMESPACE).ios.tests
+    dependencies:
+      - target: Aux
+  AuxUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests/AuxUITests
+      - path: Tests/AuxTests/Support/FixtureServer.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(AUX_NAMESPACE).ios.uitests
+        TEST_TARGET_NAME: Aux
+    dependencies:
+      - target: Aux
+schemes:
+  Aux:
+    build:
+      targets:
+        Aux: all
+        AuxShare: all
+        AuxControls: all
+    test:
+      targets:
+        - AuxTests
+  # UI tests drive the app on a simulator, so they run on their own rather than with every unit test run.
+  AuxUITests:
+    build:
+      targets:
+        Aux: all
+        AuxUITests: [test]
+    test:
+      targets:
+        - AuxUITests

@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.cc b/chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.cc
+index 0b061d11d0666859409deb39eb4be2fa5337dcf5..5c63ad1e47afde4d3250d43e7fce0a6f39aa168e 100644
+--- a/chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.cc
++++ b/chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
+ 
++#include "components/contextual_search/contextual_search_context_controller.h"
++#include "components/contextual_search/contextual_search_session_handle.h"
++
+ #include <atomic>
+ #include <optional>
+ #include <string_view>
+@@ -624,6 +627,28 @@ OmniboxPopupUI::GetOrCreateContextualSessionHandle() {
+   return shared_session_handle_.get();
+ }
+ 
++bool OmniboxPopupUI::CanRetireAimForAuxProfileSwitch() const {
++  if (!composebox_handler_ ||
++      !composebox_handler_->CanRetireForAuxProfileSwitch()) {
++    return false;
++  }
++  // Selection tokens can be cleared while native uploads still exist.
++  // Refuse retained records conservatively, including completed cached files;
++  // do not cancel uploads or treat renderer reset as controller settlement.
++  if (shared_session_handle_) {
++    auto* context_controller = shared_session_handle_->GetController();
++    if (context_controller && !context_controller->GetFileInfoList().empty()) {
++      return false;
++    }
++  }
++  // Read existing ownership only: never create a session during admission.
++  return !shared_session_handle_ ||
++         (shared_session_handle_->GetUploadedContextTokens().empty() &&
++          shared_session_handle_->GetSubmittedContextTokens().empty() &&
++          shared_session_handle_->GetTabContextState().restored.empty() &&
++          shared_session_handle_->previous_turns().empty());
++}
++
+ void OmniboxPopupUI::ClearContextualSessionHandle() {
+   shared_session_handle_.reset();
+ }

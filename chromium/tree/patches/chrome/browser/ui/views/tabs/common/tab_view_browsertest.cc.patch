@@ -1,0 +1,31 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_view_browsertest.cc b/chrome/browser/ui/views/tabs/common/tab_view_browsertest.cc
+index 1d965326acec9e4d0895e1ecc936201b9022c174..9bff175b25639053167880fcf067e54fb9a33cbd 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_view_browsertest.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view_browsertest.cc
+@@ -646,6 +646,26 @@ IN_PROC_BROWSER_TEST_P(TabViewTest, RenderInactiveWhenClosing) {
+   EXPECT_TRUE(tab_view->IsHoverAnimationActive());
+ }
+ 
++// A closing tab stays in the view hierarchy until its container lays out
++// again. A theme change in that window (e.g. macOS switching Light/Dark) must
++// not re-tint it: it no longer has a tab to read.
++IN_PROC_BROWSER_TEST_P(TabViewTest, ThemeChangeSkipsClosingTab) {
++  AppendTab();
++  ASSERT_EQ(2, tab_strip_model()->count());
++  TabCollectionNode* tab_node = unpinned_collection_node()->children()[1].get();
++  TabView* tab_view = views::AsViewClass<TabView>(tab_node->view());
++
++  // Nothing runs between the close and the theme change, so the container
++  // has not laid out and the closing view is still in the widget.
++  tab_strip_model()->CloseWebContentsAt(1, TabCloseTypes::CLOSE_USER_GESTURE);
++  ASSERT_TRUE(tab_view->IsClosing());
++  views::Widget* widget = tab_view->GetWidget();
++  ASSERT_TRUE(widget);
++
++  widget->ThemeChanged();
++  EXPECT_TRUE(tab_view->IsClosing());
++}
++
+ IN_PROC_BROWSER_TEST_P(TabViewTest, PinnedTabsHideCloseButton) {
+   AppendPinnedTab();
+ 

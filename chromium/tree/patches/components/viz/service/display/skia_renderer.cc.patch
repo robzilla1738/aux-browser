@@ -1,0 +1,111 @@
+diff --git a/components/viz/service/display/skia_renderer.cc b/components/viz/service/display/skia_renderer.cc
+index 3eb7c878a8abd181f5b18b34bc3bf682aac648db..af04a8be2cf85c450b6cfa37c9e35ef0bda73a3b 100644
+--- a/components/viz/service/display/skia_renderer.cc
++++ b/components/viz/service/display/skia_renderer.cc
+@@ -76,9 +76,11 @@
+ #include "third_party/skia/include/core/SkColorSpace.h"
+ #include "third_party/skia/include/core/SkMatrix.h"
+ #include "third_party/skia/include/core/SkPath.h"
++#include "third_party/skia/include/core/SkPictureRecorder.h"
+ #include "third_party/skia/include/core/SkPixelRef.h"
+ #include "third_party/skia/include/core/SkShader.h"
+ #include "third_party/skia/include/core/SkString.h"
++#include "third_party/skia/include/effects/SkBlenders.h"
+ #include "third_party/skia/include/effects/SkColorMatrix.h"
+ #include "third_party/skia/include/effects/SkGradient.h"
+ #include "third_party/skia/include/effects/SkImageFilters.h"
+@@ -1826,6 +1828,26 @@ void SkiaRenderer::PrepareGradient(
+   current_canvas_->clipShader(std::move(gradient));
+ }
+ 
++// Aux. A backdrop filter draws its filtered copy over what it filtered. On an
++// opaque surface the copy is opaque too and nothing shows; on a surface that is
++// see-through (the root of a window or page with a clear background), the copy
++// is as thin as what it blurred, so the sharp original stays readable under
++// it, leaving text legible behind menus and a second image of the page
++// behind a modal dialog.
++// For transparent backdrops, the filtered
++// copy has to take the original's place.
++bool SkiaRenderer::BackdropReplacesContent(const DrawRPDQParams& rpdq_params,
++                                           const DrawQuadParams& params) const {
++  const AggregatedRenderPass* pass = current_frame()->current_render_pass;
++  return rpdq_params.backdrop_filter && pass &&
++         pass->has_transparent_background &&
++         (pass == current_frame()->root_render_pass ||
++          pass->is_from_surface_root_pass) &&
++         // Only the plain case; anything else keeps the stock path.
++         !rpdq_params.color_filter && !rpdq_params.image_filter &&
++         !params.draw_region && rpdq_params.backdrop_filter_quality == 1.f;
++}
++
+ void SkiaRenderer::PrepareCanvasForRPDQ(const DrawRPDQParams& rpdq_params,
+                                         DrawQuadParams* params) {
+   // Clip before the saveLayer() so that Skia only filters the backdrop that is
+@@ -1836,6 +1858,7 @@ void SkiaRenderer::PrepareCanvasForRPDQ(const DrawRPDQParams& rpdq_params,
+   SkPaint layer_paint = params->paint(nullptr /* color_filter */);
+   // The layer always consumes the opacity, but its blend mode depends on if
+   // it was initialized with backdrop content or not.
++  const float layer_opacity = params->opacity;
+   params->opacity = 1.f;
+   if (rpdq_params.backdrop_filter) {
+     layer_paint.setBlendMode(SkBlendMode::kSrcOver);
+@@ -1849,6 +1872,39 @@ void SkiaRenderer::PrepareCanvasForRPDQ(const DrawRPDQParams& rpdq_params,
+     layer_paint.setImageFilter(rpdq_params.image_filter);
+   }
+ 
++  sk_sp<SkImageFilter> backdrop_filter = rpdq_params.backdrop_filter;
++  const bool replaces_backdrop = BackdropReplacesContent(rpdq_params, *params);
++  if (replaces_backdrop) {
++    // The layer starts as the whole of what is under it: filtered where the
++    // backdrop belongs (its bounds, within the quad), untouched everywhere
++    // else. It then takes the place of that part of the surface, at the quad's
++    // opacity, so nothing of the unfiltered original is left under the filter.
++    const bool aa = params->aa_flags != SkCanvas::kNone_QuadAAFlags;
++    if (rpdq_params.backdrop_filter_bounds ||
++        !rpdq_params.rpdq_visible_rect.contains(rpdq_params.filter_bounds)) {
++      SkPictureRecorder recorder;
++      SkCanvas* inside = recorder.beginRecording(rpdq_params.filter_bounds);
++      inside->clipRect(rpdq_params.rpdq_visible_rect, aa);
++      if (rpdq_params.backdrop_filter_bounds) {
++        inside->clipPath(*rpdq_params.backdrop_filter_bounds, aa);
++      }
++      inside->drawColor(SK_ColorBLACK);
++      sk_sp<SkImageFilter> where = SkImageFilters::Picture(
++          recorder.finishRecordingAsPicture(), rpdq_params.filter_bounds);
++      backdrop_filter = SkImageFilters::Blend(
++          SkBlendMode::kPlus,
++          SkImageFilters::Blend(SkBlendMode::kDstOut, nullptr, where),
++          SkImageFilters::Blend(SkBlendMode::kDstIn, backdrop_filter, where));
++    }
++    if (layer_opacity >= 1.f) {
++      layer_paint.setBlendMode(SkBlendMode::kSrc);
++    } else {
++      layer_paint.setAlphaf(1.f);
++      layer_paint.setBlender(SkBlenders::Arithmetic(
++          0.f, layer_opacity, 1.f - layer_opacity, 0.f, false));
++    }
++  }
++
+   // Here |bounds| represents the extent of content to be drawn into the saved
+   // layer, so it's either |params->visible_rect| or the bypass geometry's
+   // |clip_rect|
+@@ -1857,13 +1913,16 @@ void SkiaRenderer::PrepareCanvasForRPDQ(const DrawRPDQParams& rpdq_params,
+                              ? rpdq_params.bypass_geometry->clip_rect
+                              : params->visible_rect);
+   current_canvas_->saveLayer(SkCanvasPriv::ScaledBackdropLayer(
+-      &bounds, &layer_paint, rpdq_params.backdrop_filter.get(),
++      &bounds, &layer_paint, backdrop_filter.get(),
+       rpdq_params.backdrop_filter_quality, 0));
+ 
+   // If we have backdrop filtered content (and not transparent black like with
+   // regular render passes), we have to clear out the parts of the layer that
+-  // shouldn't show the backdrop.
+-  rpdq_params.ClearOutsideBackdropBounds(current_canvas_, params);
++  // shouldn't show the backdrop. A layer that replaces what is under it holds
++  // the unfiltered surface there instead.
++  if (!replaces_backdrop) {
++    rpdq_params.ClearOutsideBackdropBounds(current_canvas_, params);
++  }
+ }
+ 
+ void SkiaRenderer::PreparePaintOrCanvasForRPDQ(

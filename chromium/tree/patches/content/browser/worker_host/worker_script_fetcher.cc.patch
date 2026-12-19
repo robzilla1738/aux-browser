@@ -1,0 +1,62 @@
+diff --git a/content/browser/worker_host/worker_script_fetcher.cc b/content/browser/worker_host/worker_script_fetcher.cc
+index 6df3a0fcea214d0859172e3e6cc702d37fdc6a67..86653691a3c794bb48f303a79f2801e05d8afbbb 100644
+--- a/content/browser/worker_host/worker_script_fetcher.cc
++++ b/content/browser/worker_host/worker_script_fetcher.cc
+@@ -764,11 +764,19 @@ void WorkerScriptFetcher::Start(
+       base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
+           script_loader_factory_.get());
+ 
+-  url_loader_ = blink::ThrottlingURLLoader::CreateLoaderAndStart(
+-      std::move(shared_url_loader_factory), std::move(throttles), request_id_,
+-      network::mojom::kURLLoadOptionNone, resource_request_.get(), this,
+-      kWorkerScriptLoadTrafficAnnotation,
+-      base::SingleThreadTaskRunner::GetCurrentDefault());
++  url_loader_ = blink::ThrottlingURLLoader::CreateLoader(
++      std::move(throttles), this, kWorkerScriptLoadTrafficAnnotation,
++      /*client_receiver_delegate=*/nullptr);
++  // A throttle can cancel the request synchronously inside Start(), which
++  // calls OnComplete() before Start() returns. OnComplete() defers the result
++  // while `starting_` is set, so this fetcher outlives Start() and the caller
++  // of CreateAndStart() never sees its callback run re-entrantly.
++  starting_ = true;
++  url_loader_->Start(std::move(shared_url_loader_factory), request_id_,
++                     network::mojom::kURLLoadOptionNone, resource_request_.get(),
++                     base::SingleThreadTaskRunner::GetCurrentDefault(),
++                     /*cors_exempt_header_list=*/std::nullopt);
++  starting_ = false;
+ }
+ 
+ void WorkerScriptFetcher::OnReceiveEarlyHints(
+@@ -782,6 +790,8 @@ void WorkerScriptFetcher::OnReceiveResponse(
+     std::optional<mojo_base::BigBuffer> cached_metadata) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+   CHECK(!cached_metadata, base::NotFatalUntil::M160);
++  // Responses arrive over mojo, never inside Start().
++  CHECK(!starting_);
+   if (!body) {
+     return;
+   }
+@@ -846,8 +856,22 @@ void WorkerScriptFetcher::OnComplete(
+   // `WorkerScriptFetcher`.
+   CHECK_NE(status.error_code, net::OK);
+ 
++  if (starting_) {
++    // A throttle canceled the request inside Start(). Report it from its own
++    // task: the caller of CreateAndStart() is still on the stack and may
++    // destroy what the callback tears down (e.g. the SharedWorkerHost).
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&WorkerScriptFetcher::OnComplete,
++                                  weak_factory_.GetWeakPtr(), status));
++    return;
++  }
++
+   std::move(callback_).Run(/*main_script_load_params=*/nullptr, &status);
+-  script_loader_factory_->GetScriptLoader()->OnFetcherCallbackCalled();
++  // A throttle that cancels at start completes the fetch before the factory
++  // creates a script loader.
++  if (auto script_loader = script_loader_factory_->GetScriptLoader()) {
++    script_loader->OnFetcherCallbackCalled();
++  }
+   delete this;
+ }
+ 

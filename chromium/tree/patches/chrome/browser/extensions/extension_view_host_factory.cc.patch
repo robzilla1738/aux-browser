@@ -1,0 +1,58 @@
+diff --git a/chrome/browser/extensions/extension_view_host_factory.cc b/chrome/browser/extensions/extension_view_host_factory.cc
+index 378e992577050068ec1e50bf2085f16d18421338..78c16726bd82423f3400e07a91e5d929e1be122c 100644
+--- a/chrome/browser/extensions/extension_view_host_factory.cc
++++ b/chrome/browser/extensions/extension_view_host_factory.cc
+@@ -199,10 +199,11 @@ std::unique_ptr<ExtensionViewHost> CreateViewHostForExtension(
+     const GURL& url,
+     Profile* profile,
+     mojom::ViewType view_type,
+-    std::unique_ptr<ExtensionViewHost::Delegate> delegate) {
++    std::unique_ptr<ExtensionViewHost::Delegate> delegate,
++    const content::SessionStorageNamespaceHandleMap& session_storage = {}) {
+   CHECK(profile, base::NotFatalUntil::M161);
+   return std::make_unique<ExtensionViewHost>(extension, profile, url, view_type,
+-                                             std::move(delegate));
++                                             std::move(delegate), session_storage);
+ }
+ 
+ // Creates a view host for an extension in an incognito window. This must only
+@@ -242,16 +243,18 @@ std::unique_ptr<ExtensionViewHost> CreateExtensionViewHost(
+     const GURL& url,
+     Profile* profile,
+     extensions::mojom::ViewType view_type,
+-    std::unique_ptr<ExtensionViewHost::Delegate> delegate) {
++    std::unique_ptr<ExtensionViewHost::Delegate> delegate,
++    const content::SessionStorageNamespaceHandleMap& session_storage = {}) {
+   CHECK(profile);
+ 
+   if (profile->IsOffTheRecord()) {
++    CHECK(session_storage.empty());
+     return CreateViewHostForIncognito(&extension, url, profile, view_type,
+                                       std::move(delegate));
+   }
+ 
+   return CreateViewHostForExtension(&extension, url, profile, view_type,
+-                                    std::move(delegate));
++                                    std::move(delegate), session_storage);
+ }
+ 
+ }  // namespace
+@@ -280,7 +283,8 @@ ExtensionViewHostFactory::CreateSidePanelHost(
+     const Extension& extension,
+     const GURL& url,
+     BrowserWindowInterface* browser,
+-    tabs::TabInterface* tab_interface) {
++    tabs::TabInterface* tab_interface,
++    const content::SessionStorageNamespaceHandleMap& session_storage) {
+   CHECK(browser == nullptr ^ tab_interface == nullptr,
+         base::NotFatalUntil::M161);
+ 
+@@ -301,7 +305,7 @@ ExtensionViewHostFactory::CreateSidePanelHost(
+ 
+   return CreateExtensionViewHost(extension, url, profile,
+                                  mojom::ViewType::kExtensionSidePanel,
+-                                 std::move(delegate));
++                                 std::move(delegate), session_storage);
+ }
+ 
+ }  // namespace extensions

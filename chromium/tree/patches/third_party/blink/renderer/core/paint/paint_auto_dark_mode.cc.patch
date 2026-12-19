@@ -1,0 +1,64 @@
+diff --git a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc
+index b2808a39d166ceff2a65c8d73a7dca2b4ad1df7a..40a12d8951c7365323f17a86ec88ee31e5dac4e9 100644
+--- a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc
++++ b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc
+@@ -17,13 +17,45 @@ namespace {
+ constexpr int kMaxImageLength = 64;
+ // Images with either dimension less than this value are considered separators.
+ constexpr int kMaxImageSeparatorLength = 8;
++// Horizontal header logos / wordmarks (e.g. 180x36 brand marks). Bitmap
++// candidates still run through DarkModeImageClassifier's pixel histogram so
++// colorful banners and photos stay untouched while dark monochrome logos invert.
++constexpr int kMaxWordmarkWidth = 320;
++constexpr int kMaxWordmarkHeight = 48;
++constexpr float kMinWordmarkAspectRatio = 2.2f;
++// Square/emblem hero brand marks (e.g. 96x96–144x144 monochrome SVG or PNG
++// logos). Bitmap candidates still pass through DarkModeImageClassifier so
++// colorful thumbnails and photos stay untouched.
++constexpr int kMinBitmapEmblemLogoLength = 80;
++constexpr int kMaxEmblemLogoLength = 160;
++constexpr float kMaxEmblemAspectRatio = 1.4f;
++
++bool IsHorizontalWordmarkLogo(float width, float height) {
++  return height > 0.f && height <= kMaxWordmarkHeight &&
++         width > kMaxImageLength && width <= kMaxWordmarkWidth &&
++         width >= height * kMinWordmarkAspectRatio;
++}
++
++bool IsSquareEmblemLogo(float width, float height, float min_side) {
++  if (width < min_side || height < min_side ||
++      width > kMaxEmblemLogoLength || height > kMaxEmblemLogoLength) {
++    return false;
++  }
++  const float larger = std::max(width, height);
++  const float smaller = std::min(width, height);
++  return smaller > 0.f && larger <= smaller * kMaxEmblemAspectRatio;
++}
+ 
+ // We need to do image classification first before calling
+ // DarkModeFilter::GenerateImageFilter.
+ DarkModeFilter::ImageType GetImageType(const gfx::Rect& dest_rect,
+                                        const gfx::Rect& src_rect) {
+-  if (dest_rect.width() <= kMaxImageLength &&
+-      dest_rect.height() <= kMaxImageLength) {
++  const float width = static_cast<float>(dest_rect.width());
++  const float height = static_cast<float>(dest_rect.height());
++  if ((dest_rect.width() <= kMaxImageLength &&
++       dest_rect.height() <= kMaxImageLength) ||
++      IsHorizontalWordmarkLogo(width, height) ||
++      IsSquareEmblemLogo(width, height, kMinBitmapEmblemLogoLength)) {
+     return DarkModeFilter::ImageType::kIcon;
+   }
+ 
+@@ -86,7 +118,10 @@ DarkModeFilter::ImageType ImageClassifierHelper::GetSVGDocumentType(
+       layout_zoom > 0.f ? size.width() / layout_zoom : size.width();
+   const float unzoomed_height =
+       layout_zoom > 0.f ? size.height() / layout_zoom : size.height();
+-  if (unzoomed_width <= kMaxImageLength && unzoomed_height <= kMaxImageLength) {
++  if ((unzoomed_width <= kMaxImageLength &&
++       unzoomed_height <= kMaxImageLength) ||
++      IsHorizontalWordmarkLogo(unzoomed_width, unzoomed_height) ||
++      IsSquareEmblemLogo(unzoomed_width, unzoomed_height, kMaxImageLength)) {
+     return DarkModeFilter::ImageType::kIcon;
+   }
+ 

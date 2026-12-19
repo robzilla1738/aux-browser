@@ -1,0 +1,17 @@
+diff --git a/extensions/browser/extension_registrar.cc b/extensions/browser/extension_registrar.cc
+index 49fa880c1f2df48acb273c12596de36244591f86..6a14ed1a5ce6c5f6738df9e47145eda774f7811e 100644
+--- a/extensions/browser/extension_registrar.cc
++++ b/extensions/browser/extension_registrar.cc
+@@ -1397,6 +1397,12 @@ void ExtensionRegistrar::OnStartedTrackingServiceWorkerInstance(
+ }
+ 
+ bool ExtensionRegistrar::CanAddExtension(const Extension* extension) const {
++  // Never admit a non-component extension claiming Aux's reserved component
++  // Agent extension ID (defense-in-depth alongside per-API component checks).
++  if (extension->id() == util::kAuxAgentExtensionId &&
++      !Manifest::IsComponentLocation(extension->location())) {
++    return false;
++  }
+   // TODO(jstritar): We may be able to get rid of this branch by overriding the
+   // default extension state to DISABLED when the --disable-extensions flag
+   // is set (http://crbug.com/29067).

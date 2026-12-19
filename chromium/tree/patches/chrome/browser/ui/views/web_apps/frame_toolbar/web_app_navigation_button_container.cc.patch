@@ -1,0 +1,199 @@
+diff --git a/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_navigation_button_container.cc b/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_navigation_button_container.cc
+index 14631e8108bad3fd1acf899999e755e0124a2c73..f3c0bc0d535e01b1cc1a9f7346a2146798d9c403 100644
+--- a/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_navigation_button_container.cc
++++ b/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_navigation_button_container.cc
+@@ -18,13 +18,23 @@
+ #include "chrome/browser/ui/views/toolbar/reload_button.h"
+ #include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_utils.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
++#include "skia/ext/image_operations.h"
+ #include "ui/base/hit_test.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/window_open_disposition_utils.h"
++#include "ui/compositor/layer.h"
++#include "ui/gfx/animation/animation.h"
++#include "ui/gfx/animation/tween.h"
+ #include "ui/gfx/color_palette.h"
++#include "ui/gfx/image/image_skia.h"
++#include "ui/gfx/image/image_skia_operations.h"
+ #include "ui/gfx/vector_icon_types.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/layout/animating_layout_manager.h"
+ #include "ui/views/layout/box_layout.h"
++#include "ui/views/layout/flex_layout.h"
+ #include "ui/views/window/hit_test_utils.h"
+ 
+ namespace {
+@@ -37,12 +47,45 @@ constexpr int kWebAppFrameLeftMargin = 2;
+ constexpr int kWebAppFrameLeftMargin = 7;
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// The app's icon beside its title, at the size of the title's text. The
++// container's own trailing margin is the room between them.
++constexpr int kAppIconSize = 16;
++// Back and forward coming and going: the site panel's reflow.
++constexpr base::TimeDelta kNavigationGlide = base::Milliseconds(160);
++#endif
++
+ }  // namespace
+ 
+ WebAppNavigationButtonContainer::WebAppNavigationButtonContainer(
+     BrowserView* browser_view,
+     ToolbarButtonProvider* toolbar_button_provider)
+     : browser_(browser_view->browser()) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux: back and forward come and go as the page can go somewhere. Each
++  // widens out from under the icon beside it and fades in, so the icon and
++  // title glide over rather than jump; the width animates through to the
++  // title bar's layout (BrowserViewAppLayoutImpl places the title after this).
++  auto& animating = *SetLayoutManager(
++      std::make_unique<views::AnimatingLayoutManager>());
++  animating.SetBoundsAnimationMode(
++               views::AnimatingLayoutManager::BoundsAnimationMode::
++                   kAnimateMainAxis)
++      .SetOrientation(views::LayoutOrientation::kHorizontal)
++      .SetDefaultFadeMode(views::AnimatingLayoutManager::FadeInOutMode::
++                              kFadeAndSlideFromTrailingEdge)
++      .SetAnimationDuration(kNavigationGlide)
++      .SetTweenType(gfx::Tween::FAST_OUT_SLOW_IN);
++  animating
++      .SetTargetLayoutManager(std::make_unique<views::FlexLayout>())
++      ->SetOrientation(views::LayoutOrientation::kHorizontal)
++      .SetMainAxisAlignment(views::LayoutAlignment::kEnd)
++      .SetCrossAxisAlignment(views::LayoutAlignment::kCenter)
++      .SetInteriorMargin(gfx::Insets::VH(0, kWebAppFrameLeftMargin))
++      .SetCollapseMargins(true)
++      .SetDefault(views::kMarginsKey,
++                  gfx::Insets::VH(0, kPaddingBetweenNavigationButtons));
++#else
+   views::BoxLayout& layout =
+       *SetLayoutManager(std::make_unique<views::BoxLayout>(
+           views::BoxLayout::Orientation::kHorizontal,
+@@ -52,6 +95,7 @@ WebAppNavigationButtonContainer::WebAppNavigationButtonContainer(
+   layout.set_main_axis_alignment(views::BoxLayout::MainAxisAlignment::kEnd);
+   layout.set_cross_axis_alignment(
+       views::BoxLayout::CrossAxisAlignment::kCenter);
++#endif
+ 
+   back_button_ = AddChildView(std::make_unique<BackForwardButton>(
+       BackForwardButton::Direction::kBack,
+@@ -69,7 +113,36 @@ WebAppNavigationButtonContainer::WebAppNavigationButtonContainer(
+   chrome::AddCommandObserver(browser_, IDC_BACK, this);
+ 
+   const auto* app_controller = web_app::AppBrowserController::From(browser_);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux: back and forward show only while they can go somewhere, so a window
++  // that hasn't left its first page shows none. Reload stays an app's own
++  // choice (display: minimal-ui).
++  forward_button_ = AddChildView(std::make_unique<BackForwardButton>(
++      BackForwardButton::Direction::kForward,
++      base::BindRepeating(
++          [](BrowserWindowInterface* browser, const ui::Event& event) {
++            chrome::ExecuteCommandWithDisposition(
++                browser, IDC_FORWARD,
++                ui::DispositionFromEventFlags(event.flags()));
++          },
++          browser_),
++      browser_));
++  forward_button_->set_tag(IDC_FORWARD);
++  ConfigureWebAppToolbarButton(forward_button_, toolbar_button_provider);
++  views::SetHitTestComponent(forward_button_, static_cast<int>(HTCLIENT));
++  chrome::AddCommandObserver(browser_, IDC_FORWARD, this);
++  for (BackForwardButton* button : {back_button_.get(), forward_button_.get()}) {
++    // A layer of its own, for the fade.
++    button->SetPaintToLayer();
++    button->layer()->SetFillsBoundsOpaquely(false);
++  }
++  back_button_->SetVisible(chrome::IsCommandEnabled(browser_, IDC_BACK));
++  forward_button_->SetVisible(chrome::IsCommandEnabled(browser_, IDC_FORWARD));
++  if (app_controller->HasMinimalUiButtons() &&
++      app_controller->HasReloadButton()) {
++#else
+   if (app_controller->HasReloadButton()) {
++#endif
+     reload_button_ = AddChildView(std::make_unique<ReloadButton>(
+         browser_->GetProfile(),
+         chrome::BrowserCommandController::From(browser_),
+@@ -79,10 +152,20 @@ WebAppNavigationButtonContainer::WebAppNavigationButtonContainer(
+     views::SetHitTestComponent(reload_button_, static_cast<int>(HTCLIENT));
+     chrome::AddCommandObserver(browser_, IDC_RELOAD, this);
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  app_icon_ = AddChildView(std::make_unique<views::ImageView>());
++  app_icon_->SetImageSize(gfx::Size(kAppIconSize, kAppIconSize));
++  // The title beside it names the app; the icon adds nothing to read.
++  app_icon_->GetViewAccessibility().SetIsIgnored(true);
++  app_icon_->SetCanProcessEventsWithinSubtree(false);
++#endif
+ }
+ 
+ WebAppNavigationButtonContainer::~WebAppNavigationButtonContainer() {
+   chrome::RemoveCommandObserver(browser_, IDC_BACK, this);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  chrome::RemoveCommandObserver(browser_, IDC_FORWARD, this);
++#endif
+   if (reload_button_) {
+     chrome::RemoveCommandObserver(browser_, IDC_RELOAD, this);
+   }
+@@ -96,13 +179,58 @@ ReloadButton* WebAppNavigationButtonContainer::reload_button() {
+   return reload_button_;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void WebAppNavigationButtonContainer::ShowNavigationButton(
++    BackForwardButton& button,
++    bool shown) {
++  if (button.GetVisible() == shown) {
++    return;
++  }
++  button.SetVisible(shown);
++  // Reduce Motion, or no animation at all: it is simply there or gone.
++  if (gfx::Animation::PrefersReducedMotion() ||
++      !gfx::Animation::ShouldRenderRichAnimation()) {
++    static_cast<views::AnimatingLayoutManager*>(GetLayoutManager())
++        ->ResetLayout();
++  }
++}
++
++void WebAppNavigationButtonContainer::SetAppIcon(const ui::ImageModel& icon) {
++  gfx::ImageSkia image = icon.IsEmpty() || !GetColorProvider()
++                             ? gfx::ImageSkia()
++                             : icon.Rasterize(GetColorProvider());
++  if (const SkBitmap* bitmap = image.isNull() ? nullptr : image.bitmap();
++      bitmap && bitmap->width() > kAppIconSize) {
++    // The app's stored icon is read at twice this size or more: drawn as is,
++    // it is sharp on a Retina screen, and scaled down well on any other.
++    image = gfx::ImageSkiaOperations::CreateResizedImage(
++        gfx::ImageSkia::CreateFromBitmap(
++            *bitmap, static_cast<float>(bitmap->width()) / kAppIconSize),
++        skia::ImageOperations::RESIZE_BEST,
++        gfx::Size(kAppIconSize, kAppIconSize));
++  }
++  // Always in place, even before the icon has loaded, so the title beside it
++  // never moves for it.
++  app_icon_->SetImage(ui::ImageModel::FromImageSkia(image));
++}
++#endif
++
+ void WebAppNavigationButtonContainer::EnabledStateChangedForCommand(
+     int id,
+     bool enabled) {
+   switch (id) {
+     case IDC_BACK:
+       back_button_->SetEnabled(enabled);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      ShowNavigationButton(*back_button_, enabled);
++#endif
++      break;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    case IDC_FORWARD:
++      forward_button_->SetEnabled(enabled);
++      ShowNavigationButton(*forward_button_, enabled);
+       break;
++#endif
+     case IDC_RELOAD:
+       CHECK(reload_button_, base::NotFatalUntil::M162);
+       reload_button_->SetEnabled(enabled);

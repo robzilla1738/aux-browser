@@ -1,0 +1,21 @@
+diff --git a/net/socket/transport_connect_job.cc b/net/socket/transport_connect_job.cc
+index 3c85eb296c9c1c579b70f79453d71715f822de93..f3b50c86d1fab6c19e66968ffd21bf4c318d73d9 100644
+--- a/net/socket/transport_connect_job.cc
++++ b/net/socket/transport_connect_job.cc
+@@ -472,7 +472,15 @@ int TransportConnectJob::HandleSubJobComplete(int result,
+                                               TransportConnectSubJob* job) {
+   DCHECK_NE(result, ERR_IO_PENDING);
+   if (result == OK) {
+-    SetSocket(job->PassSocket(), dns_aliases_);
++    auto socket = job->PassSocket();
++    IPEndPoint peer;
++    if (socket->GetPeerAddress(&peer) == OK) {
++      socket->SetDnsCanonicalNameReceipt(CaptureDnsCanonicalNameReceipt(
++          ToLegacyDestinationEndpoint(params_->destination()).host(),
++          peer.address(),
++          GetEndpointResultForCurrentSubJobs().metadata.dns_canonical_names));
++    }
++    SetSocket(std::move(socket), dns_aliases_);
+     return result;
+   }
+ 

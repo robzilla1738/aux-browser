@@ -1,0 +1,45 @@
+diff --git a/chrome/browser/history/history_service_factory.h b/chrome/browser/history/history_service_factory.h
+index fd1f18f964278ac11c915a19e34a7e2e0113de12..13d078c91ab57b886f229fd71c3141ca2f482093 100644
+--- a/chrome/browser/history/history_service_factory.h
++++ b/chrome/browser/history/history_service_factory.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_HISTORY_HISTORY_SERVICE_FACTORY_H_
+ #define CHROME_BROWSER_HISTORY_HISTORY_SERVICE_FACTORY_H_
+ 
++#include "base/callback_list.h"
++#include "base/functional/callback.h"
+ #include "base/no_destructor.h"
+ #include "chrome/browser/profiles/profile_keyed_service_factory.h"
+ #include "components/keyed_service/core/service_access_type.h"
+@@ -39,9 +41,21 @@ class HistoryServiceFactory : public ProfileKeyedServiceFactory {
+   // Returns the default factory, useful in tests where it's null by default.
+   static TestingFactory GetDefaultFactory();
+ 
++  using ServiceCreatedCallback =
++      base::RepeatingCallback<void(Profile*, history::HistoryService*)>;
++
++  // Notifies subscribers when a HistoryService instance is created for a
++  // regular profile so observers can attach lazily without forcing eager
++  // HistoryService creation at profile startup.
++  base::CallbackListSubscription RegisterServiceCreatedCallback(
++      ServiceCreatedCallback callback);
++
+  private:
+   friend base::NoDestructor<HistoryServiceFactory>;
+ 
++  static std::unique_ptr<KeyedService> BuildHistoryService(
++      content::BrowserContext* context);
++
+   HistoryServiceFactory();
+   ~HistoryServiceFactory() override;
+ 
+@@ -49,6 +63,9 @@ class HistoryServiceFactory : public ProfileKeyedServiceFactory {
+   std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
+       content::BrowserContext* context) const override;
+   bool ServiceIsNULLWhileTesting() const override;
++
++  base::RepeatingCallbackList<void(Profile*, history::HistoryService*)>
++      service_created_callbacks_;
+ };
+ 
+ #endif  // CHROME_BROWSER_HISTORY_HISTORY_SERVICE_FACTORY_H_

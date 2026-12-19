@@ -1,0 +1,41 @@
+diff --git a/components/guest_view/browser/slim_web_view/slim_web_view_url_loader_factory_interceptor.cc b/components/guest_view/browser/slim_web_view/slim_web_view_url_loader_factory_interceptor.cc
+index 41a647d1ecf05ebd144624a96c5494c3038d79ae..7bd50e32db3619b0a1572f3d67e6858ef6b26fdc 100644
+--- a/components/guest_view/browser/slim_web_view/slim_web_view_url_loader_factory_interceptor.cc
++++ b/components/guest_view/browser/slim_web_view/slim_web_view_url_loader_factory_interceptor.cc
+@@ -10,6 +10,7 @@
+ #include "components/guest_view/browser/slim_web_view/request_utils.h"
+ #include "components/guest_view/browser/slim_web_view/slim_web_view_guest.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "net/base/net_errors.h"
+ #include "services/network/public/cpp/resource_request.h"
+@@ -36,6 +37,18 @@ class SlimWebViewHeaderClient : public network::mojom::TrustedHeaderClient {
+   ~SlimWebViewHeaderClient() override = default;
+ 
+   // network::mojom::TrustedHeaderClient:
++  void OnConnected(const GURL& url,
++                   network::mojom::TrustedConnectionInfoPtr connection,
++                   OnConnectedCallback callback) override {
++    if (target_client_) {
++      target_client_->OnConnected(
++          url, std::move(connection),
++          mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++              std::move(callback), net::ERR_FAILED, std::nullopt));
++    } else {
++      std::move(callback).Run(net::OK, std::nullopt);
++    }
++  }
+   void OnBeforeSendHeaders(const GURL& request_url,
+                            const net::HttpRequestHeaders& headers,
+                            OnBeforeSendHeadersCallback callback) override {
+@@ -52,7 +65,8 @@ class SlimWebViewHeaderClient : public network::mojom::TrustedHeaderClient {
+       target_client_->OnBeforeSendHeaders(request_url, modified_headers,
+                                           std::move(callback));
+     } else {
+-      std::move(callback).Run(net::OK, modified_headers, std::nullopt);
++      std::move(callback).Run(net::OK, modified_headers, std::nullopt,
++                              std::nullopt);
+     }
+   }
+ 

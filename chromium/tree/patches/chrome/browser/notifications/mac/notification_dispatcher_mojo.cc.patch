@@ -1,0 +1,65 @@
+diff --git a/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc b/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
+index 585338731ac427a8e77c1b3ab2daa0945f6a55bc..3d9c7fad51b4d58a8bbfe3813db80455a4b41c4f 100644
+--- a/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
++++ b/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
+@@ -71,6 +71,50 @@ NotificationDispatcherMojo::NotificationDispatcherMojo(
+ 
+ NotificationDispatcherMojo::~NotificationDispatcherMojo() = default;
+ 
++void NotificationDispatcherMojo::GetPermissionStatus(
++    base::OnceCallback<void(mac_notifications::mojom::PermissionStatus)>
++        callback) {
++  ++pending_permission_calls_;
++  no_notifications_checker_.Cancel();
++  GetOrCreateService()->GetPermissionStatus(
++      WrapCallbackWithAsyncDefaultInvokeIfNotRun(
++          base::BindOnce(&NotificationDispatcherMojo::OnPermissionStatus,
++                         weak_factory_.GetWeakPtr(), std::move(callback)),
++          mac_notifications::mojom::PermissionStatus::kNotDetermined));
++}
++
++void NotificationDispatcherMojo::RequestPermission(
++    base::OnceCallback<void(mac_notifications::mojom::RequestPermissionResult)>
++        callback) {
++  ++pending_permission_calls_;
++  no_notifications_checker_.Cancel();
++  GetOrCreateService()->RequestPermission(
++      WrapCallbackWithAsyncDefaultInvokeIfNotRun(
++          base::BindOnce(&NotificationDispatcherMojo::OnPermissionRequested,
++                         weak_factory_.GetWeakPtr(), std::move(callback)),
++          mac_notifications::mojom::RequestPermissionResult::kRequestFailed));
++}
++
++void NotificationDispatcherMojo::OnPermissionStatus(
++    base::OnceCallback<void(mac_notifications::mojom::PermissionStatus)>
++        callback,
++    mac_notifications::mojom::PermissionStatus status) {
++  --pending_permission_calls_;
++  OnServiceResponded();
++  CheckIfServiceCanBeTerminated();
++  std::move(callback).Run(status);
++}
++
++void NotificationDispatcherMojo::OnPermissionRequested(
++    base::OnceCallback<void(mac_notifications::mojom::RequestPermissionResult)>
++        callback,
++    mac_notifications::mojom::RequestPermissionResult result) {
++  --pending_permission_calls_;
++  OnServiceResponded();
++  CheckIfServiceCanBeTerminated();
++  std::move(callback).Run(result);
++}
++
+ void NotificationDispatcherMojo::DisplayNotification(
+     NotificationHandler::Type notification_type,
+     Profile* profile,
+@@ -197,6 +241,9 @@ void NotificationDispatcherMojo::UserInitiatedShutdown() {
+ }
+ 
+ void NotificationDispatcherMojo::CheckIfServiceCanBeTerminated() {
++  if (pending_permission_calls_ > 0) {
++    return;
++  }
+   no_notifications_checker_.Reset(base::BindOnce(
+       &NotificationDispatcherMojo::OnServiceDisconnectedGracefully,
+       base::Unretained(this), ShutdownType::kChromeInitiated));

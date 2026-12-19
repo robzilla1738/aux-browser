@@ -1,0 +1,140 @@
+diff --git a/components/remote_cocoa/app_shim/views_nswindow_delegate.mm b/components/remote_cocoa/app_shim/views_nswindow_delegate.mm
+index 629b0f3f6f0b46b66464b4aa546dc5f2941682bb..a440c62c770edc8b383b1cad0b0f8b0a9c3315f3 100644
+--- a/components/remote_cocoa/app_shim/views_nswindow_delegate.mm
++++ b/components/remote_cocoa/app_shim/views_nswindow_delegate.mm
+@@ -24,6 +24,39 @@
+ - (NSWindowLiveResizeEdges)liveResizeEdges;
+ @end
+ 
++namespace {
++
++// Where one axis of an async live resize is anchored. AppKit keeps the edge
++// opposite the dragged one where it is, or, while Option is held (both edges
++// of the axis active), the center. Every step is placed from the frame the
++// anchor was taken from, never from the previous step, so rounding can't carry
++// over and add up across a drag.
++struct LiveResizeAxisAnchor {
++  CGFloat origin = 0;
++  CGFloat length = 0;
++  bool centered = false;
++  bool min_edge_moves = false;  // The left or bottom edge is being dragged.
++
++  static LiveResizeAxisAnchor From(bool min_edge,
++                                   bool max_edge,
++                                   CGFloat origin,
++                                   CGFloat length) {
++    return {origin, length, min_edge && max_edge, min_edge && !max_edge};
++  }
++
++  CGFloat OriginFor(CGFloat new_length) const {
++    if (centered) {
++      // Half the change on each side, in whole points: at most 0.5 pt from
++      // the anchored center at any step.
++      return origin - std::round((new_length - length) / 2);
++    }
++    // The opposite edge stays exactly where it was.
++    return min_edge_moves ? origin + length - new_length : origin;
++  }
++};
++
++}  // namespace
++
+ @implementation ViewsNSWindowDelegate {
+  @private
+   raw_ptr<remote_cocoa::NativeWidgetNSWindowBridge, DanglingUntriaged>
+@@ -51,6 +84,12 @@
+   // Holds the local event monitor used to detect when the user releases
+   // the mouse to finish dragging the window.
+   id __strong _mouseUpMonitor;
++
++  // Only valid during an async live resize: the edges AppKit last reported
++  // (None until the next step anchors) and each axis's anchor for them.
++  NSWindowLiveResizeEdges _liveResizeEdges;
++  LiveResizeAxisAnchor _horizontalAnchor;
++  LiveResizeAxisAnchor _verticalAnchor;
+ }
+ 
+ - (instancetype)initWithBridgedNativeWidget:
+@@ -197,52 +236,56 @@
+     // that case, simply accept the proposed size so as not to break resizing
+     // (see https://crbug.com/583338534).
+     if (edge == NSWindowLiveResizeEdgesNone) {
++      // AppKit applies this size itself, now; a live-resize frame still
++      // waiting on the compositor would land after it and undo it.
++      _parent->DiscardLiveResizeFrames();
+       return size;
+     }
+ 
+-    NSRect newWindowFrame = windowFrame;
+-    newWindowFrame.size = size;
+-
+-    const CGFloat width_delta =
+-        newWindowFrame.size.width - windowFrame.size.width;
+-    const CGFloat height_delta =
+-        newWindowFrame.size.height - windowFrame.size.height;
+     // Holding down the Option key while resizing a window causes the window to
+     // resize symmetrically around its center instead of anchoring the opposite
+-    // edge or corner. In that case, the window's height and width values will
+-    // change at double the rate of the origin shift along the active axes
+-    // (e.g., a 100px change in width causes a 50px shift to the x origin).
+-    const bool is_resizing_from_horizontal_center =
+-        (edge & NSWindowLiveResizeEdgesHorizontal) ==
+-        NSWindowLiveResizeEdgesHorizontal;
+-    const bool is_resizing_from_vertical_center =
+-        (edge & NSWindowLiveResizeEdgesVertical) ==
+-        NSWindowLiveResizeEdgesVertical;
+-    const CGFloat horizontal_divisor =
+-        is_resizing_from_horizontal_center ? 2.0 : 1.0;
+-    const CGFloat vertical_divisor =
+-        is_resizing_from_vertical_center ? 2.0 : 1.0;
+-
+-    if (edge & NSWindowLiveResizeEdgesLeft) {
+-      newWindowFrame.origin.x -= std::round(width_delta / horizontal_divisor);
+-    }
+-    if (edge & NSWindowLiveResizeEdgesBottom) {
+-      newWindowFrame.origin.y -= std::round(height_delta / vertical_divisor);
++    // edge or corner; AppKit then reports both edges of each active axis.
++    // Anchor when the drag starts and again whenever the edges change (Option
++    // pressed or released mid-drag), to the window as it stands, as AppKit
++    // does. "As it stands" is the last frame asked of the compositor: the
++    // NSWindow's own frame can be a step behind it.
++    if (edge != _liveResizeEdges) {
++      const NSRect anchorFrame = _parent->LiveResizeTargetFrame();
++      _liveResizeEdges = edge;
++      _horizontalAnchor = LiveResizeAxisAnchor::From(
++          (edge & NSWindowLiveResizeEdgesLeft) != 0,
++          (edge & NSWindowLiveResizeEdgesRight) != 0, anchorFrame.origin.x,
++          anchorFrame.size.width);
++      _verticalAnchor = LiveResizeAxisAnchor::From(
++          (edge & NSWindowLiveResizeEdgesBottom) != 0,
++          (edge & NSWindowLiveResizeEdgesTop) != 0, anchorFrame.origin.y,
++          anchorFrame.size.height);
+     }
+ 
++    const NSRect newWindowFrame =
++        NSMakeRect(_horizontalAnchor.OriginFor(size.width),
++                   _verticalAnchor.OriginFor(size.height), size.width,
++                   size.height);
+     _parent->OnLiveResizeToFrame(newWindowFrame);
+     return windowFrame.size;
+   }
++  [self resetLiveResizeAnchor];
+   return size;
+ }
+ 
++- (void)resetLiveResizeAnchor {
++  _liveResizeEdges = NSWindowLiveResizeEdgesNone;
++}
++
+ - (void)windowWillStartLiveResize:(NSNotification*)notification {
++  [self resetLiveResizeAnchor];
+   _parent->OnWindowWillStartLiveResize();
+ }
+ 
+ - (void)windowDidEndLiveResize:(NSNotification*)notification {
+   _parent->OnWindowDidEndLiveResize();
+   _resizingHorizontally.reset();
++  [self resetLiveResizeAnchor];
+ }
+ 
+ - (void)windowDidResize:(NSNotification*)notification {

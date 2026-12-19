@@ -1,0 +1,175 @@
+diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
+index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b9387438e53 100644
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
+@@ -7,6 +7,7 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ 
++#include <cstdint>
+ #include <memory>
+ #include <optional>
+ #include <vector>
+@@ -14,6 +15,7 @@
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
+ #include "components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h"
+ #include "components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.h"
+ #include "components/remote_cocoa/app_shim/immersive_mode_transparent_titlebar_controller_cocoa.h"
+@@ -36,6 +38,7 @@
+ #include "ui/display/display_observer.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
++#include "ui/gfx/geometry/vector2d.h"
+ 
+ @class BridgedContentView;
+ @class ModalShowAnimationWithLayer;
+@@ -68,6 +71,33 @@ using remote_cocoa::CocoaMouseCaptureDelegate;
+ REMOTE_COCOA_APP_SHIM_EXPORT extern NSString* const
+     kOpaqueFrameBackgroundViewIdentifier;
+ 
++// Frosted (Appearance › Transparency): how far a frosted window blurs what is
++// behind it, in points. The person's amount is the windowBackgroundBlur
++// preference, between 0 and the maximum.
++inline constexpr int kDefaultFrostedBlurRadius = 20;
++inline constexpr int kMaxFrostedBlurRadius = 80;
++// True while Aux's windows are frosted (and transparency is not reduced or
++// turned off): a menu or bubble then takes the same glass and blur.
++REMOTE_COCOA_APP_SHIM_EXPORT bool FrostedWindowEffect();
++// Use the system's menu material while the browser window
++// shows through in Transparent or Frosted mode.
++// The change is scoped to menus, which use a separate
++// window from the browser.
++REMOTE_COCOA_APP_SHIM_EXPORT bool GlassWindowEffect();
++// True while a popup (a menu, a bubble, a dropdown, a hover card) is a soft
++// pane of the system's blurred material instead of a solid block. A popup is
++// a window of its own, so this holds whatever the browser window's own
++// transparency setting is, including Tinted. Use solid popups only
++// when required by the system accessibility options Reduce
++// Transparency and Increase Contrast give solid popups.
++REMOTE_COCOA_APP_SHIM_EXPORT bool PopupGlassEffect();
++// In-memory material preview (e.g., while the theme picker is open) that
++// updates live browser windows without persisting to CFPreferences. Pass
++// std::nullopt to clear the preview and read from CFPreferences again.
++REMOTE_COCOA_APP_SHIM_EXPORT void SetWindowMaterialPreview(
++    std::optional<bool> vibrancy_enabled,
++    std::optional<bool> frosted);
++
+ // A bridge to an NSWindow managed by an instance of NativeWidgetMac or
+ // DesktopNativeWidgetMac. Serves as a helper class to bridge requests from the
+ // NativeWidgetMac to the Cocoa window. Behaves a bit like an aura::Window.
+@@ -87,6 +117,7 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+   static NativeWidgetNSWindowBridge* GetFromId(
+       uint64_t bridged_native_widget_id);
+   static NativeWidgetNSWindowBridge* GetFromNSWindow(NSWindow* window);
++  static void RefreshAllWindowEffectPreferences();
+ 
+   // Create an NSWindow for the specified parameters.
+   static NativeWidgetMacNSWindow* CreateNSWindow(
+@@ -320,6 +351,14 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+                           bool is_resizable,
+                           bool is_maximizable) override;
+   void SetOpacity(float opacity) override;
++  // Shows and closes the window as a macOS popover does: a short fade while it
++  // travels `travel` points (views' coordinates, y down) into place, and back
++  // out on close. Reduce Motion keeps the fade alone.
++  void SetPopoverMotion(const gfx::Vector2d& travel);
++
++  // Keep the foreground at its real size while the panel grows around its
++  // trigger. Remember the screen-space pivot for interrupted dismissals.
++  void RevealPanel(gfx::Point origin, double duration, double scale);
+   void SetWindowLevel(int32_t level) override;
+   void SetActivationIndependence(bool independence) override;
+   void SetAspectRatio(const gfx::SizeF& aspect_ratio,
+@@ -402,6 +441,16 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+   // frame.
+   void OnLiveResizeToFrame(NSRect new_window_frame);
+ 
++  // The frame the window is on its way to: the last live-resize frame asked
++  // for (queued, else waiting on the compositor), else the NSWindow's own
++  // frame. The NSWindowDelegate anchors live-resize steps to it.
++  NSRect LiveResizeTargetFrame() const;
++
++  // Drops any live-resize frames not yet applied, because the window's frame
++  // is being set some other way, and tells the NSWindowDelegate to anchor its
++  // next live-resize step afresh.
++  void DiscardLiveResizeFrames();
++
+   // Update `host_` and its compositor with a new NSWindow frame size.
+   // can be done in response to the -[NSWindow frame] attribute changing, or
+   // in anticipation of a live-resize, in which case
+@@ -413,6 +462,38 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+  private:
+   friend class views::test::BridgedNativeWidgetTestApi;
+ 
++  void StartWindowEffectPreferencesObserver();
++  void UpdateWindowEffectPreferences();
++  // Puts a new material view under the content for the window's state.
++  void ReplaceWindowBackgroundEffectView();
++  // Brings the material and the window's opacity to its state: the person's
++  // choice, and whether the window is in full screen, where macOS gives it a
++  // space of its own with nothing behind it. There the material is hidden and
++  // the window opaque, as with Tinted; Views paints the Space's surface at
++  // full strength from the start of entering until it is told leaving has
++  // finished, which it is only after the material shows again
++  // (views::InFullscreenSpace). `rebuild` replaces the material view even if
++  // its kind is unchanged (Frosted, or a Liquid Glass variant cleared).
++  void UpdateWindowMaterial(bool rebuild = false);
++  // Whether the material shows: not with Tinted or Reduce Transparency, and
++  // not in full screen.
++  bool WindowMaterialShows() const;
++  // Rounds the content view, and a popup's material under it, to the corner
++  // the window was created with, held to half the window's shorter side. Core
++  // Animation does not hold it there itself as Skia does: a layer given a
++  // radius past half its height draws pointed ends, which is how a pill-shaped
++  // bubble (radius "as large as it goes") came out as a lemon. Run again on
++  // every resize, since a popup is created before it has its size.
++  void ApplyContentCornerRadius();
++  // Sets how far the window server blurs what is behind this window: the
++  // person's amount for a frosted window or its popup, none otherwise.
++  void ApplyWindowBackgroundBlur();
++  // Fades the window in from where its popover motion starts.
++  void AnimatePopoverIn();
++  // Moves a popover's window to `frame` over `duration`, its travel tracked.
++  void AnimatePopoverFrame(NSRect frame, base::TimeDelta duration);
++  void PopoverFrameSettled(uint64_t generation);
++
+   // Attach child windows, if the window is visible (see comment inline).
+   void OrderChildren();
+ 
+@@ -499,6 +580,33 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+   bool is_tooltip_ = false;
+   bool window_initialized_ = false;
+   bool is_tracked_by_occlusion_checker_ = false;
++  id __strong accessibility_display_observer_;
++  bool window_effect_preferences_observed_ = false;
++  bool window_vibrancy_disabled_ = false;
++  bool window_frosted_ = false;
++  // The window is in full screen; follows AppKit's transitions once each has
++  // finished (FullscreenControllerTransitionComplete).
++  bool window_material_fullscreen_ = false;
++  // A menu or bubble of a frosted window: it blurs what is behind it too.
++  bool popup_blurs_background_ = false;
++  // The corner radius asked for when the content view was created, if any, and
++  // whether the system's popup material lies under the content.
++  std::optional<int> content_corner_radius_;
++  bool has_popup_effect_ = false;
++  // A popover's opening travel (SetPopoverMotion), and whether its opening
++  // waits for the first compositor frame, which keeps the window invisible.
++  std::optional<gfx::Point> panel_origin_;
++  std::optional<gfx::Vector2d> popover_travel_;
++  bool popover_opens_on_frame_ = false;
++  // A popover's frame travelling in (AnimatePopoverFrame), until AppKit says
++  // the travel ended: a frame asked for meanwhile takes over the rest of the
++  // travel (SetBounds), or the travel would put the old frame back. Each
++  // travel's number, so only the latest one's end counts; and when the
++  // opening was meant to end.
++  bool popover_frame_animating_ = false;
++  uint64_t popover_frame_generation_ = 0;
++  base::TimeTicks popover_opening_until_;
++  std::optional<int> window_glass_variant_;
+   id __strong local_event_monitor_;
+ 
+   raw_ptr<NativeWidgetNSWindowBridge> parent_ =

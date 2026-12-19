@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- The app icon's Liquid Glass edge, drawn over the tile by scripts/make-app-icons.py (rim.png):
+     the glass's thickness as a soft inner light, a tight prismatic edge that splits into its colors
+     (strongest where the light catches, top right and bottom left), and a specular line along the top.
+     ?k= scales the dispersion, ?ink=dark|light picks the thickness light for a dark or light body. -->
+<style>html,body{margin:0;background:transparent}</style>
+<canvas id=c width=1024 height=1024></canvas>
+<script>
+const c = document.getElementById('c').getContext('2d');
+const q = new URLSearchParams(location.search), k = +(q.get('k') || 1), darkBody = q.get('ink') === 'light';
+const R = 228;
+const edge = (inset, radius = R - inset) => { c.beginPath(); c.roundRect(inset, inset, 1024 - 2 * inset, 1024 - 2 * inset, radius); };
+// How strongly each point of the edge disperses: full at the lit corners, a quiet floor elsewhere.
+const lit = (rgb, floor) => {
+  const g = c.createConicGradient(-Math.PI / 4, 512, 512);
+  const a = x => `rgba(${rgb},${x})`;
+  [[0, 1], [.09, .55], [.2, floor], [.3, floor], [.41, .55], [.5, 1], [.59, .55], [.7, floor], [.8, floor], [.91, .55], [1, 1]]
+    .forEach(([o, x]) => g.addColorStop(o, a(Math.min(1, x * k))));
+  return g;
+};
+// 1. Thickness: light gathers just inside the edge.
+c.filter = 'blur(16px)'; c.lineWidth = 34; c.strokeStyle = darkBody ? 'rgba(255,255,255,.16)' : 'rgba(255,255,255,.7)'; edge(26); c.stroke();
+// 2. Dispersion: the edge splits into red, green and blue a few pixels apart.
+c.globalCompositeOperation = darkBody ? 'lighter' : 'source-over';
+// Side by side, outer to inner, as a prism lays them out.
+c.filter = 'blur(1.6px)'; c.lineWidth = 5.5;
+[['255,40,90', 6], ['255,170,40', 11], ['120,240,120', 16], ['30,210,255', 21], ['110,80,255', 26]].forEach(([rgb, inset]) => {
+  c.globalAlpha = darkBody ? .9 : .85; c.strokeStyle = lit(rgb, .2); edge(inset); c.stroke();
+});
+// A wider, softer bloom of the same split where the light catches.
+c.filter = 'blur(12px)'; c.lineWidth = 26; c.globalAlpha = .5;
+[['255,60,170', 16], ['60,200,255', 30]].forEach(([rgb, inset]) => { c.strokeStyle = lit(rgb, 0); edge(inset); c.stroke(); });
+// 3. Specular: a hairline of light along the top edge.
+c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; c.filter = 'blur(1px)'; c.lineWidth = 3;
+const sheen = c.createLinearGradient(0, 0, 0, 1024);
+sheen.addColorStop(0, 'rgba(255,255,255,.95)'); sheen.addColorStop(.35, 'rgba(255,255,255,.15)'); sheen.addColorStop(1, 'rgba(255,255,255,0)');
+c.strokeStyle = sheen; edge(4); c.stroke();
+</script>

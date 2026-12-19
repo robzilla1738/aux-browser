@@ -1,0 +1,79 @@
+diff --git a/ui/views/controls/menu/menu_item_view.cc b/ui/views/controls/menu/menu_item_view.cc
+index 2d366c27bd6b218f802632f0460f386dc7d6c71f..01d3732c180e8c8f5be80433aec6ff4914b11710 100644
+--- a/ui/views/controls/menu/menu_item_view.cc
++++ b/ui/views/controls/menu/menu_item_view.cc
+@@ -34,6 +34,7 @@
+ #include "ui/color/color_provider.h"
+ #include "ui/events/base_event_utils.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/gfx/aux_continuous_corners.h"
+ #include "ui/gfx/animation/animation.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/color_utils.h"
+@@ -1416,7 +1417,8 @@ void MenuItemView::PaintBackground(gfx::Canvas* canvas,
+          SkIntToScalar(background_info.bottom_radius)},
+     };
+     background_rrect.setRectRadii(gfx::RectToSkRect(bounds), radii);
+-    canvas->sk_canvas()->drawRRect(background_rrect, flags);
++    canvas->sk_canvas()->drawPath(
++        gfx::ContinuousRoundRectPath(gfx::RRectF(background_rrect)), flags);
+   }
+   const auto& config = MenuConfig::instance();
+   if (type_ == Type::kHighlighted || is_alerted_ ||
+@@ -1465,6 +1467,17 @@ void MenuItemView::PaintBackground(gfx::Canvas* canvas,
+       clip_to_background =
+           (menu_item_background_->top_padding > 0 && top_r > 0) ||
+           (menu_item_background_->bottom_padding > 0 && bot_r > 0);
++    } else if (config.item_highlight_inset && type_ != Type::kHighlighted) {
++      // A selected or alerted item's fill: inset from the menu's sides with a
++      // corner nested in the menu's, as a selected item's is below. A footnote
++      // keeps its full width and the menu's bottom corners, being the menu's
++      // foot rather than a row on it.
++      highlight_bounds.Inset(gfx::InsetsF::VH(0, config.item_highlight_inset));
++      const SkScalar r =
++          SkIntToScalar(config.ItemCornerRadiusForMenu(GetMenuController()));
++      for (SkVector& radius : radii) {
++        radius = {r, r};
++      }
+     } else {
+       radii[2].set(bottom_rounded_corners_.lower_right(),
+                    bottom_rounded_corners_.lower_right());
+@@ -1476,17 +1489,26 @@ void MenuItemView::PaintBackground(gfx::Canvas* canvas,
+       // Draw a plain rect clipped to the background, so the highlight follows
+       // the background's curve.
+       gfx::ScopedCanvas scoped_canvas(canvas);
+-      canvas->sk_canvas()->clipRRect(background_rrect, /*do_anti_alias=*/true);
++      canvas->sk_canvas()->clipPath(
++          gfx::ContinuousRoundRectPath(gfx::RRectF(background_rrect)),
++          /*do_anti_alias=*/true);
+       canvas->sk_canvas()->drawRect(gfx::RectFToSkRect(highlight_bounds),
+                                     flags);
+     } else {
+       SkRRect rounded_rect;
+       rounded_rect.setRectRadii(gfx::RectFToSkRect(highlight_bounds), radii);
+-      canvas->sk_canvas()->drawRRect(rounded_rect, flags);
++      canvas->sk_canvas()->drawPath(
++          gfx::ContinuousRoundRectPath(gfx::RRectF(rounded_rect)), flags);
+     }
+   } else if (paint_as_selected) {
+     gfx::Rect item_bounds = GetLocalBounds();
+     item_bounds.Inset(GetHighlightInsets());
++    if (!menu_item_background_.has_value()) {
++      // The fill stays as far from the menu's sides as the first and last
++      // items' fills are from its top and bottom, so its corner can nest in
++      // the menu's (MenuConfig::ItemCornerRadiusForMenu).
++      item_bounds.Inset(gfx::Insets::VH(0, config.item_highlight_inset));
++    }
+     if (type_ == Type::kActionableSubMenu) {
+       if (submenu_area_of_actionable_submenu_selected_) {
+         item_bounds = GetSubmenuAreaOfActionableSubmenu();
+@@ -1498,7 +1520,8 @@ void MenuItemView::PaintBackground(gfx::Canvas* canvas,
+     AdjustBoundsForRTLUI(&item_bounds);
+ 
+     ui::NativeTheme::MenuItemExtraParams menu_item_extra_params;
+-    menu_item_extra_params.corner_radius = config.item_corner_radius;
++    menu_item_extra_params.corner_radius =
++        config.ItemCornerRadiusForMenu(GetMenuController());
+     GetNativeTheme()->Paint(
+         canvas->sk_canvas(), GetColorProvider(),
+         ui::NativeTheme::kMenuItemBackground, ui::NativeTheme::kHovered,

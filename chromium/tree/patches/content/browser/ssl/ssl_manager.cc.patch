@@ -1,0 +1,43 @@
+diff --git a/content/browser/ssl/ssl_manager.cc b/content/browser/ssl/ssl_manager.cc
+index 3591a516479a7b47e095c55ff0d3716fe70c5dcd..240e236a8ac9beb813c398eed0a8f030695e47e2 100644
+--- a/content/browser/ssl/ssl_manager.cc
++++ b/content/browser/ssl/ssl_manager.cc
+@@ -354,15 +354,36 @@ void SSLManager::OnCertErrorInternal(std::unique_ptr<SSLErrorHandler> handler) {
+   bool is_primary_main_frame_request = handler->is_primary_main_frame_request();
+   bool fatal = handler->fatal();
+ 
++  const SSLErrorHandler* error = handler.get();
+   base::RepeatingCallback<void(bool, content::CertificateRequestResultType)>
+       callback = base::BindRepeating(
+           &OnAllowCertificate, base::Owned(handler.release()),
+           controller_->frame_tree().GetMainFrame()->GetStoragePartition(),
+           ssl_host_state_delegate_);
+ 
++  // A debugger decides, or hands the error back to the person (no decision):
++  // then the embedder's own path runs, as below.
++  auto from_devtools = base::BindRepeating(
++      [](base::RepeatingCallback<void(bool, CertificateRequestResultType)>
++             decide,
++         base::WeakPtr<WebContents> contents, const SSLErrorHandler* error,
++         std::optional<CertificateRequestResultType> decision) {
++        if (decision) {
++          decide.Run(false, *decision);
++          return;
++        }
++        if (!contents) {
++          decide.Run(false, CERTIFICATE_REQUEST_RESULT_TYPE_CANCEL);
++          return;
++        }
++        GetContentClient()->browser()->AllowCertificateError(
++            contents.get(), error->cert_error(), error->ssl_info(),
++            error->request_url(), error->is_primary_main_frame_request(),
++            error->fatal(), base::BindOnce(decide, true));
++      },
++      callback, web_contents->GetWeakPtr(), base::Unretained(error));
+   if (devtools_instrumentation::HandleCertificateError(
+-          web_contents, cert_error, request_url,
+-          base::BindRepeating(callback, false))) {
++          web_contents, cert_error, request_url, std::move(from_devtools))) {
+     return;
+   }
+ 

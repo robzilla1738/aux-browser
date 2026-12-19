@@ -1,0 +1,88 @@
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index a9e732228000e5e08649263f1c4474506bce7aa7..46d99dddfbb3ff0f115889dc44b7433f402a4839 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -6,6 +6,7 @@
+ // channel. There will be one RenderProcessHost per renderer process.
+ 
+ #include "content/browser/renderer_host/render_process_host_impl.h"
++#include "content/browser/renderer_host/aux_renderer_navigation_admission.h"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -101,6 +102,7 @@
+ #include "content/browser/code_cache/generated_code_cache_context.h"
+ #include "content/browser/compositor/surface_utils.h"
+ #include "content/browser/cpu_performance/cpu_performance.h"
++#include "content/browser/devtools/render_frame_devtools_agent_host.h"
+ #include "content/browser/field_trial_recorder.h"
+ #include "content/browser/field_trial_synchronizer.h"
+ #include "content/browser/file_system/file_system_manager_impl.h"
+@@ -148,7 +150,6 @@
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/child_process_host.h"
+-#include "content/public/browser/devtools_agent_host.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/gpu_client.h"
+ #include "content/public/browser/isolated_context_util.h"
+@@ -593,13 +594,12 @@ bool IsBelowReuseResourceThresholds(RenderProcessHost* host,
+       [&main_frame_count, &total_frame_count,
+        &devtools_attached](RenderFrameHost* render_frame_host) {
+         ++total_frame_count;
+-        if (static_cast<RenderFrameHostImpl*>(render_frame_host)
+-                ->IsOutermostMainFrame()) {
++        auto* rfh_impl = static_cast<RenderFrameHostImpl*>(render_frame_host);
++        if (rfh_impl->IsOutermostMainFrame()) {
+           ++main_frame_count;
+         }
+ 
+-        if (DevToolsAgentHost::GetForId(
+-                render_frame_host->GetDevToolsFrameToken().ToString())) {
++        if (RenderFrameDevToolsAgentHost::IsDebuggerAttachedToFrame(rfh_impl)) {
+           devtools_attached = true;
+         }
+       });
+@@ -1880,6 +1880,7 @@ void RenderProcessHostImpl::SetForGuestsOnlyForTesting() {
+ }
+ 
+ RenderProcessHostImpl::~RenderProcessHostImpl() {
++  aux_migration::ObserveRendererHostDestruction(this);
+   TRACE_EVENT("shutdown", "~RenderProcessHostImpl",
+               ChromeTrackEvent::kRenderProcessHost, *this);
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M152);
+@@ -1930,6 +1931,10 @@ bool RenderProcessHostImpl::IsMock() const {
+ }
+ 
+ bool RenderProcessHostImpl::Init() {
++  aux_migration::ScopedRendererInitAdmission aux_admission;
++  if (!aux_admission.admitted())
++    return false;
++
+   // calling Init() more than once does nothing, this makes it more convenient
+   // for the view host which may not be sure in some cases
+   if (IsInitializedAndNotDead())
+@@ -2003,6 +2008,7 @@ bool RenderProcessHostImpl::Init() {
+   if (renderer_path.empty())
+     return false;
+ 
++  aux_migration::ObserveRendererLaunchStarted(this, run_renderer_in_process());
+   is_initialized_ = true;
+   is_dead_ = false;
+   sent_render_process_ready_ = false;
+@@ -6216,6 +6222,7 @@ void RenderProcessHostImpl::SendProcessStateToRenderer() {
+ }
+ 
+ void RenderProcessHostImpl::OnProcessLaunched() {
++  aux_migration::ScopedRendererLaunchCallback aux_callback(this);
+   // No point doing anything, since this object will be destructed soon.  We
+   // especially don't want to send the OnRenderProcessHostCreated notification,
+   // since some clients might expect a RenderProcessHostDestroyed() afterwards
+@@ -6365,6 +6372,7 @@ void RenderProcessHostImpl::OnProcessLaunched() {
+ }
+ 
+ void RenderProcessHostImpl::OnProcessLaunchFailed(int error_code) {
++  aux_migration::ScopedRendererLaunchCallback aux_callback(this);
+   // If this object will be destructed soon, then observers have already been
+   // sent a RenderProcessHostDestroyed notification, and we must observe our
+   // contract that says that will be the last call.

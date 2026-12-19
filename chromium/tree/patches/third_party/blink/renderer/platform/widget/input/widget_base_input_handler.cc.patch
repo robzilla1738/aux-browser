@@ -1,0 +1,44 @@
+diff --git a/third_party/blink/renderer/platform/widget/input/widget_base_input_handler.cc b/third_party/blink/renderer/platform/widget/input/widget_base_input_handler.cc
+index 51f8997c20b3fb99e930f50b86a8e465ba07efdf..e077980e3799a137f0b2c5e8d6e2d39e7dd4e72c 100644
+--- a/third_party/blink/renderer/platform/widget/input/widget_base_input_handler.cc
++++ b/third_party/blink/renderer/platform/widget/input/widget_base_input_handler.cc
+@@ -20,6 +20,7 @@
+ #include "cc/trees/layer_tree_host.h"
+ #include "services/tracing/public/cpp/perfetto/macros.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/input/native_mouse_link_capture.h"
+ #include "third_party/blink/public/common/input/web_gesture_device.h"
+ #include "third_party/blink/public/common/input/web_gesture_event.h"
+ #include "third_party/blink/public/common/input/web_input_event_attribution.h"
+@@ -243,6 +244,11 @@ void WidgetBaseInputHandler::HandleInputEvent(
+   base::WeakPtr<WidgetBaseInputHandler> weak_self =
+       weak_ptr_factory_.GetWeakPtr();
+   HandlingState handling_state(weak_self, IsTouchStartOrMove(input_event));
++  NativeMouseLinkCapture link_capture(
++      input_event.GetType() == WebInputEvent::Type::kMouseDown
++          ? static_cast<const WebMouseEvent&>(input_event)
++                .native_mouse_down_nonce
++          : base::UnguessableToken());
+ 
+ #if BUILDFLAG(IS_ANDROID)
+   ImeEventGuard guard(widget_->GetWeakPtr());
+@@ -297,7 +303,8 @@ void WidgetBaseInputHandler::HandleInputEvent(
+       if (callback) {
+         std::move(callback).Run(GetAckResult(processed), swap_latency_info,
+                                 std::move(handling_state.event_overscroll()),
+-                                std::move(handling_state.touch_action()));
++                                std::move(handling_state.touch_action()),
++                                link_capture.Take());
+       }
+       return true;
+     }
+@@ -447,7 +454,8 @@ void WidgetBaseInputHandler::HandleInputEvent(
+   if (callback) {
+     std::move(callback).Run(GetAckResult(processed), swap_latency_info,
+                             std::move(handling_state.event_overscroll()),
+-                            std::move(handling_state.touch_action()));
++                            std::move(handling_state.touch_action()),
++                            link_capture.Take());
+   } else {
+     DCHECK(!handling_state.event_overscroll())
+         << "Unexpected overscroll for un-acked event";

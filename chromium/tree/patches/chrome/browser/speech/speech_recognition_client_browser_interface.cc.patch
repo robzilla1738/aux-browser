@@ -1,0 +1,44 @@
+diff --git a/chrome/browser/speech/speech_recognition_client_browser_interface.cc b/chrome/browser/speech/speech_recognition_client_browser_interface.cc
+index 6dfb4bbbcecc44abd928c5cd827f0c4cd9c3dc30..2aa4a3430b5201bf5235728ab5e19a90dadc8bdc 100644
+--- a/chrome/browser/speech/speech_recognition_client_browser_interface.cc
++++ b/chrome/browser/speech/speech_recognition_client_browser_interface.cc
+@@ -23,6 +23,7 @@
+ #include "components/soda/constants.h"
+ #include "components/soda/soda_installer.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "components/soda/soda_util.h"
+ #include "media/base/media_switches.h"
+ 
+ #if !BUILDFLAG(IS_CHROMEOS)
+@@ -180,6 +181,11 @@ void SpeechRecognitionClientBrowserInterface::MaybeTriggerModelInstall() {
+     return;
+   }
+ 
++  // The platform recognizer has nothing to download.
++  if (speech::UsesPlatformLiveCaption()) {
++    return;
++  }
++
+   const std::string language_name =
+       prefs::GetLiveCaptionLanguageCode(profile_prefs_);
+ 
+@@ -228,6 +234,19 @@ void SpeechRecognitionClientBrowserInterface::
+     return;
+   }
+ 
++  // The platform recognizer is always installed: captions are available
++  // whenever they are turned on.
++  if (speech::UsesPlatformLiveCaption()) {
++    const bool platform_enabled =
++        profile_prefs_->GetBoolean(prefs::kLiveCaptionEnabled) ||
++        (captions::IsHeadlessCaptionFeatureSupported() &&
++         profile_prefs_->GetBoolean(prefs::kHeadlessCaptionEnabled));
++    for (auto& observer : live_caption_availability_observers_) {
++      observer->SpeechRecognitionAvailabilityChanged(platform_enabled);
++    }
++    return;
++  }
++
+ #if !BUILDFLAG(IS_CHROMEOS)
+   if (base::FeatureList::IsEnabled(
+           media::kLiveCaptionSpeechRecognitionSmallExpertModel)) {

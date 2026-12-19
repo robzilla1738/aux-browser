@@ -1,0 +1,22 @@
+diff --git a/chrome/browser/ui/omnibox/omnibox_context_menu_controller.cc b/chrome/browser/ui/omnibox/omnibox_context_menu_controller.cc
+index 943acfdf200a2f032e75ff73703eb847745d3d99..d7598a5072bca973d08fa8963cc9d76bf0f68ec5 100644
+--- a/chrome/browser/ui/omnibox/omnibox_context_menu_controller.cc
++++ b/chrome/browser/ui/omnibox/omnibox_context_menu_controller.cc
+@@ -1976,6 +1976,17 @@ void OmniboxContextMenuController::ExecuteCommand(int id, int event_flags) {
+ 
+ bool OmniboxContextMenuController::IsCommandIdEnabled(int command_id) const {
+   command_id = ResolveCommandId(command_id);
++  const auto input = input_type_for_command_id_.find(command_id);
++  const bool is_file_command =
++      command_id == IDC_OMNIBOX_CONTEXT_ADD_IMAGE ||
++      command_id == IDC_OMNIBOX_CONTEXT_ADD_FILE ||
++      (input != input_type_for_command_id_.end() &&
++       (input->second == omnibox::InputType::INPUT_TYPE_LENS_IMAGE ||
++        input->second == omnibox::InputType::INPUT_TYPE_LENS_FILE));
++  if (is_file_command &&
++      (!file_selector_ || !file_selector_->CanOpenFileUploadDialog())) {
++    return false;
++  }
+   // `IDC_OMNIBOX_CONTEXT_SHARED_TABS_SUBMENU` is a structural submenu item
+   // that behaves as a placeholder rather than an actionable clickable command.
+   // It must be handled early to bypass the standard actionable command

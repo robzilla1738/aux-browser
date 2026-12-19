@@ -1,0 +1,65 @@
+diff --git a/extensions/browser/extension_util.cc b/extensions/browser/extension_util.cc
+index dcaa2314a51367940a725fcdb20d42c86e771977..01c288d328e5d30534086775dd60c878fba90dfb 100644
+--- a/extensions/browser/extension_util.cc
++++ b/extensions/browser/extension_util.cc
+@@ -14,6 +14,7 @@
+ #include "components/crx_file/id_util.h"
+ #include "components/download/public/common/download_item.h"
+ #include "components/user_prefs/user_prefs.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/child_process_security_policy.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -434,6 +435,52 @@ bool IsExtensionVisibleToContext(const Extension& extension,
+          IsIncognitoEnabled(extension.id(), browser_context);
+ }
+ 
++bool IsTrustedAuxAgentExtension(const Extension* extension) {
++  return extension && extension->id() == kAuxAgentExtensionId &&
++         Manifest::IsComponentLocation(extension->location());
++}
++
++bool IsTrustedAuxAgentExtension(const ExtensionId& extension_id,
++                                content::BrowserContext* browser_context) {
++  if (extension_id != kAuxAgentExtensionId || !browser_context) {
++    return false;
++  }
++  const auto* registry = ExtensionRegistry::Get(browser_context);
++  return registry &&
++         IsTrustedAuxAgentExtension(
++             registry->enabled_extensions().GetByID(extension_id));
++}
++
++bool IsGhostHiddenFromExtension(const ExtensionId& extension_id,
++                                content::BrowserContext* browser_context) {
++  if (extension_id == kAuxAgentExtensionId ||
++      !IsIncognitoEnabled(extension_id, browser_context)) {
++    return true;
++  }
++  // A Ghost runs inside its Space's regular BrowserContext, so a split-mode
++  // extension has no OTR background/worker for it and would mix Ghost traffic
++  // into its regular Space state. Spanning extensions handle incognito tabs
++  // explicitly.
++  const auto* registry = ExtensionRegistry::Get(browser_context);
++  const Extension* extension =
++      registry ? registry->enabled_extensions().GetByID(extension_id) : nullptr;
++  return extension && IncognitoInfo::IsSplitMode(extension);
++}
++
++bool IsExtensionVisibleToProcess(const Extension& extension,
++                                 content::RenderProcessHost& process) {
++  content::BrowserContext* browser_context = process.GetBrowserContext();
++  if (!aux::ghost::IsGhost(&process)) {
++    return IsExtensionVisibleToContext(extension, browser_context);
++  }
++  // A Ghost's renderer gets what an Incognito one would, less Aux's agent
++  // and split-mode extensions (which expect a separate OTR BrowserContext).
++  return !extension.is_theme() && extension.id() != kAuxAgentExtensionId &&
++         !IncognitoInfo::IsSplitMode(&extension) &&
++         (!CanBeIncognitoEnabled(&extension) ||
++          IsIncognitoEnabled(extension.id(), browser_context));
++}
++
+ void InitializeFileSchemeAccessForExtension(
+     content::ChildProcessId render_process_id,
+     const ExtensionId& extension_id,

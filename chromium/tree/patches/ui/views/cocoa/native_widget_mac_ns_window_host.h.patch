@@ -1,0 +1,61 @@
+diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.h b/ui/views/cocoa/native_widget_mac_ns_window_host.h
+index e84b7fb5f94033c96863a22812dc5e82a9f53783..c5bcc73e9cde9e0bc21036370dfed16034a6bb3a 100644
+--- a/ui/views/cocoa/native_widget_mac_ns_window_host.h
++++ b/ui/views/cocoa/native_widget_mac_ns_window_host.h
+@@ -198,6 +198,14 @@ class VIEWS_EXPORT NativeWidgetMacNSWindowHost
+   // The ultimate fullscreen state that is being targeted (irrespective of any
+   // active transitions).
+   bool target_fullscreen_state() const { return target_fullscreen_state_; }
++  // Aux: whether the window is in its full-screen space as the window bridge
++  // has reported it: from the start of a transition into full screen until it
++  // reports a transition out of it complete. Unlike the target state, a
++  // request (SetFullscreen) doesn't change it before the bridge acts on it, so
++  // with the bridge in another process it can't run ahead of the window.
++  bool in_fullscreen_space() const {
++    return in_fullscreen_transition_ || reported_fullscreen_state_;
++  }
+ 
+   // Set the root view (set during initialization and un-set during teardown).
+   void SetRootView(views::View* root_view);
+@@ -454,6 +462,16 @@ class VIEWS_EXPORT NativeWidgetMacNSWindowHost
+   bool HandleAccelerator(const ui::Accelerator& accelerator,
+                          bool require_priority_handler,
+                          bool* was_handled) override;
++  bool GetAuxMenuKeyEquivalent(
++      int32_t command,
++      remote_cocoa::mojom::AuxMenuKeyEquivalentPtr built_in,
++      remote_cocoa::mojom::AuxMenuKeyEquivalentPtr* out_key_equivalent)
++      override;
++  bool ResolveAuxKeyboardShortcut(
++      const ui::Accelerator& accelerator,
++      int32_t built_in_command,
++      remote_cocoa::mojom::AuxKeyboardShortcutResolutionPtr* out_resolution)
++      override;
+ 
+   // remote_cocoa::mojom::NativeWidgetNSWindowHost, synchronous callbacks:
+   void GetSheetOffsetY(GetSheetOffsetYCallback callback) override;
+@@ -502,6 +520,14 @@ class VIEWS_EXPORT NativeWidgetMacNSWindowHost
+   void HandleAccelerator(const ui::Accelerator& accelerator,
+                          bool require_priority_handler,
+                          HandleAcceleratorCallback callback) override;
++  void GetAuxMenuKeyEquivalent(
++      int32_t command,
++      remote_cocoa::mojom::AuxMenuKeyEquivalentPtr built_in,
++      GetAuxMenuKeyEquivalentCallback callback) override;
++  void ResolveAuxKeyboardShortcut(
++      const ui::Accelerator& accelerator,
++      int32_t built_in_command,
++      ResolveAuxKeyboardShortcutCallback callback) override;
+ 
+   // DialogObserver:
+   void OnDialogChanged() override;
+@@ -603,6 +629,9 @@ class VIEWS_EXPORT NativeWidgetMacNSWindowHost
+   bool is_on_active_space_ = false;
+   bool target_fullscreen_state_ = false;
+   bool in_fullscreen_transition_ = false;
++  // Aux: the full-screen state the bridge reported at the end of its last
++  // transition (see in_fullscreen_space()).
++  bool reported_fullscreen_state_ = false;
+   bool is_miniaturized_ = false;
+   bool is_window_key_ = false;
+   bool is_mouse_capture_active_ = false;

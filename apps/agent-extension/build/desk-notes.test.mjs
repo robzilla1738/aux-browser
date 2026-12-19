@@ -1,0 +1,97 @@
+// Workers and note editors share IndexedDB. Exercise the real transactions in a clean browser profile.
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
+import path from 'node:path';
+import {test} from 'node:test';
+import {findChrome, launchChrome} from './headless-chrome.mjs';
+
+const chrome = findChrome();
+test('notes created in chat appear in the library while edits stay scoped to their chat and Desk', {skip: !chrome, timeout: 60_000}, async t => {
+  const {build} = await import('vite');
+  const entry = path.join(import.meta.dirname, '../src/desk/storage.ts');
+  const bundle = await build({configFile: false, logLevel: 'silent', build: {write: false, lib: {entry, formats: ['iife'], name: 'desk'}}});
+  const server = createServer((_, response) => response.end('<!doctype html>'));
+  t.after(() => server.close());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const browser = await launchChrome(chrome, [], 'aux-desk-notes-');
+  t.after(() => browser.close());
+  const {targetId} = await browser.send('Target.createTarget', {url: 'about:blank'});
+  const {sessionId} = await browser.send('Target.attachToTarget', {targetId, flatten: true});
+  const send = (method, params) => browser.send(method, params, sessionId);
+  const evaluate = async expression => {
+    const {result, exceptionDetails} = await send('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  };
+  await send('Page.enable');
+  const loaded = new Promise(resolve => browser.on(event => {
+    if (event.sessionId === sessionId && event.method === 'Page.loadEventFired') resolve();
+  }));
+  await send('Page.navigate', {url: `http://127.0.0.1:${server.address().port}/`});
+  await loaded;
+  await evaluate(bundle[0].output[0].code);
+  const note = (input, account = 1) => evaluate(`desk.deskNote(${account}, ${JSON.stringify({spaceId: 'personal', homeSpaceId: 'personal', session: 'chat', ...input})}, new AbortController().signal)`);
+  const create = {action: 'create', folder: 'Parks', title: 'Zion', text: '## First day\n- [ ] Hike'};
+  const [zion, bryce] = await Promise.all([note(create), note({...create, title: 'Bryce', folder: ' parks '})]);
+  const list = await note({action: 'list'});
+  assert.deepEqual(list.folders, ['Parks']);
+  assert.deepEqual(list.notes.map(row => row.id), [zion.id, bryce.id]);
+  assert.deepEqual((await evaluate('desk.loadLibrary(1)')).folders[0].notes, [zion.id, bryce.id]);
+  assert.deepEqual((await note({action: 'list', session: 'other'})).notes, []);
+  assert.deepEqual(await note({action: 'list'}, 2), {notes: [], folders: []});
+  await assert.rejects(note({action: 'read', id: zion.id, session: 'other'}), /available to this chat/);
+  await assert.rejects(note({action: 'move', id: zion.id, folder: 'Other'}, 2), /available to this chat/);
+
+  const id = zion.id;
+  const work = {spaceId: 'work', action: 'list'};
+  await assert.rejects(note({...work, spaceId: undefined}), /identify this Space/);
+  assert.deepEqual(await note(work), {notes: [], folders: []});
+  const workNote = await note({...create, spaceId: 'work', title: 'Contract', folder: 'Office'});
+  assert.deepEqual((await note(work)).notes.map(row => row.id), [workNote.id]);
+  assert.deepEqual((await note(work)).folders, ['Office']);
+  assert.deepEqual((await note({action: 'list'})).folders, ['Parks']);
+  await assert.rejects(note({...work, action: 'read', id}), /available to this chat/);
+  await assert.rejects(note({action: 'append', id: workNote.id, text: 'Late'}), /available to this chat/);
+  const image = {src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', alt: 'Trail map'};
+  await assert.rejects(note({...create, folder: 'Failed', image: {...image, src: 'https://example.invalid/map'}}), /Invalid note image/);
+  await note({action: 'append', id, image});
+  assert.equal(await evaluate(`desk.loadNote(desk.noteKey(1, "${id}")).then(note => note.body.at(-1).attrs.src)`), image.src);
+  const replace = {action: 'replace', id, find: 'Hike', text: 'Ride'};
+  await assert.rejects(note({...replace, revision: zion.revision}), /changed/);
+  const read = await note({action: 'read', id});
+  assert.equal(read.text, create.text + '\n[Image: Trail map]');
+  await note({...replace, revision: read.revision});
+  assert.match((await note({action: 'read', id})).text, /Ride/);
+  assert.equal((await note({action: 'move', id, folder: 'Trips'})).folder, 'Trips');
+  const library = await evaluate('desk.loadLibrary(1)');
+  assert.deepEqual(library.folders.map(folder => folder.notes), [[bryce.id], [id]]);
+
+  const copy = await evaluate(`desk.changeNote(1, "${id}", 'duplicate')`);
+  const readCopy = () => evaluate(`desk.loadNote(desk.noteKey(1, "${copy}"))`);
+  assert.equal((await readCopy()).body.at(-1).attrs.src, image.src);
+  const folderNotes = async () => (await evaluate('desk.loadLibrary(1)')).folders[1].notes;
+  assert.deepEqual(await folderNotes(), [id, copy]);
+  await evaluate(`desk.changeNote(1, "${copy}", {title: 'Itinerary'})`);
+  assert.equal((await readCopy()).title, 'Itinerary');
+  assert.equal((await readCopy()).revision, 2);
+  await evaluate(`desk.deleteNote(1, "${copy}")`);
+  assert.deepEqual(await folderNotes(), [id]);
+  await assert.rejects(readCopy(), /deleted/);
+  await assert.rejects(evaluate(`desk.changeNote(1, "${copy}", {title: 'Late'})`), /deleted/);
+
+  const context = crypto.randomUUID();
+  await evaluate(`desk.setContext(1, "${context}", ["${id}"], "desk-chat")`);
+  const attached = {session: 'desk-chat', context};
+  await assert.rejects(note({...attached, ...work}), /no longer attached/);
+  const created = await note({...attached, ...create, title: 'Arches'});
+  assert.deepEqual((await note({...attached, action: 'list'})).notes.map(row => row.id), [id, created.id]);
+  await assert.rejects(note({action: 'list', context}), /no longer attached/);
+  await evaluate(`desk.setContext(1, "${context}", [], "desk-chat")`);
+  assert.deepEqual((await note({...attached, action: 'list'})).notes.map(row => row.id), [created.id]);
+  await evaluate(`desk.deleteNote(1, "${id}")`);
+  assert.deepEqual((await note({action: 'list'})).notes.map(row => row.id), [bryce.id]);
+  await assert.rejects(note({action: 'append', id, text: 'Late'}), /deleted/);
+  await assert.rejects(note({action: 'move', id, folder: 'Back'}), /deleted/);
+});

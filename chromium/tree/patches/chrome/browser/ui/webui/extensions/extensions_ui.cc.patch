@@ -1,0 +1,34 @@
+diff --git a/chrome/browser/ui/webui/extensions/extensions_ui.cc b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+index 94c66bc85e205ca14e282acaf66fb54745f6d9f9..6973fc7c61da2585b9c1bef95b88e277e465ef4b 100644
+--- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+@@ -22,6 +22,9 @@
+ #include "chrome/browser/extensions/permissions_url_constants.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/ui_features.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/webui/extensions/aux_extension_import.h"
++#endif
+ #include "chrome/browser/ui/webui/extensions/sidebar_promos.h"
+ #include "chrome/browser/ui/webui/favicon_source.h"
+ #include "chrome/browser/ui/webui/managed_ui_handler.h"
+@@ -614,10 +617,19 @@ ExtensionsUI::ExtensionsUI(content::WebUI* web_ui)
+       "mv2DeprecationPanelDisabledSubtitle",
+       IDS_EXTENSIONS_MV2_DEPRECATION_PANEL_DISABLED_SUBTITLE);
+   web_ui->AddMessageHandler(std::move(plural_string_handler));
++
+ }
+ 
+ ExtensionsUI::~ExtensionsUI() = default;
+ 
++#if BUILDFLAG(IS_MAC)
++WEB_UI_CONTROLLER_TYPE_IMPL(ExtensionsUI)
++void ExtensionsUI::BindInterface(
++    mojo::PendingReceiver<mojom::LocalExtensionImporter> receiver) {
++  importer_ = CreateAuxExtensionImportHandler(web_ui(), std::move(receiver));
++}
++#endif
++
+ // static
+ scoped_refptr<base::RefCountedMemory> ExtensionsUI::GetFaviconResourceBytes(
+     ui::ResourceScaleFactor scale_factor) {

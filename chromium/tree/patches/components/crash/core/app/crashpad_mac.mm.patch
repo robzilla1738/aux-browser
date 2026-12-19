@@ -1,0 +1,27 @@
+diff --git a/components/crash/core/app/crashpad_mac.mm b/components/crash/core/app/crashpad_mac.mm
+index 011458218a5b3b6036690c77b3741643c5bc69db..336567266a25a48c97f1941d47b73f3e68bc885a 100644
+--- a/components/crash/core/app/crashpad_mac.mm
++++ b/components/crash/core/app/crashpad_mac.mm
+@@ -87,6 +87,22 @@ std::map<std::string, std::string> GetProcessSimpleAnnotations() {
+               objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
+       process_annotations["ver"] = base::SysNSStringToUTF8(version);
+ 
++      // Sentry reads these upload fields as the event's release and dist
++      // (docs.sentry.io/platforms/native/guides/crashpad). Name the Aux build
++      // from the app bundle, not the framework's Chromium version.
++      const std::string app_version = base::SysNSStringToUTF8(
++          base::apple::ObjCCast<NSString>([outer_bundle
++              objectForInfoDictionaryKey:@"CFBundleShortVersionString"]));
++      const std::string app_build = base::SysNSStringToUTF8(
++          base::apple::ObjCCast<NSString>([outer_bundle
++              objectForInfoDictionaryKey:base::apple::CFToNSPtrCast(
++                                             kCFBundleVersionKey)]));
++      if (!app_version.empty() && !app_build.empty()) {
++        process_annotations["sentry[release]"] =
++            "dev.aux.browser@" + app_version + "+" + app_build;
++        process_annotations["sentry[dist]"] = app_build;
++      }
++
+       process_annotations["plat"] = std::string("OS X");
+     }  // @autoreleasepool
+     for (auto& [key, value] :

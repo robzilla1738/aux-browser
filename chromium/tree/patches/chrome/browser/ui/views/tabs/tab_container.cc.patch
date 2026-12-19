@@ -1,0 +1,286 @@
+diff --git a/chrome/browser/ui/views/tabs/tab_container.cc b/chrome/browser/ui/views/tabs/tab_container.cc
+index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06eb6e9825 100644
+--- a/chrome/browser/ui/views/tabs/tab_container.cc
++++ b/chrome/browser/ui/views/tabs/tab_container.cc
+@@ -9,6 +9,10 @@
+ 
+ #include "base/check.h"
+ #include "base/i18n/rtl.h"
++#include "cc/paint/paint_flags.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
++#include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/views/frame/browser_root_view.h"
+@@ -31,6 +35,12 @@
+ #include "components/tab_groups/tab_group_id.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/mojom/menu_source_type.mojom.h"
++#include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
++#include "ui/compositor/layer.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/display/screen.h"
+ #include "ui/gfx/image/image_skia.h"
+ #include "ui/gfx/image/image_skia_operations.h"
+@@ -144,9 +154,120 @@ TabContainer::~TabContainer() {
+   // but before moving the mouse.
+   RemoveMessageLoopObserver();
+ 
++  aux_rooms_.clear();
+   RemoveAllChildViews();
+ }
+ 
++views::View* TabContainer::AddAuxRoomView(std::unique_ptr<views::View> view) {
++  // PaintChildren paints only tabs and group views; anything else in here
++  // paints through a layer of its own.
++  view->SetPaintToLayer();
++  view->layer()->SetFillsBoundsOpaquely(false);
++  return AddChildView(std::move(view));
++}
++
++void TabContainer::RemoveAuxRoomView(views::View* view) {
++  std::erase_if(aux_rooms_,
++                [view](const AuxRoom& room) { return room.view == view; });
++  bounds_animator_.StopAnimatingView(view);
++  RemoveChildViewT(view);
++}
++
++void TabContainer::SetAuxRooms(std::vector<AuxRoom> rooms, bool animate) {
++  aux_rooms_ = std::move(rooms);
++  if (IsDragSessionActive()) {
++    InvalidateLayout();
++  } else if (animate && GetWidget() && GetWidget()->IsVisible()) {
++    // As a tab group collapses or expands: everything slides to its place, and
++    // tabs coming back show at once while those going hide once they're gone.
++    AnimateToIdealBounds();
++    SetTabSlotVisibility();
++  } else {
++    CompleteAnimationAndLayout();
++  }
++  PreferredSizeChanged();
++}
++
++namespace {
++// The width of a slot that a room's own width doesn't cover: the separator
++// and its margins, the space between two tabs' bodies.
++int AuxSlotSpacing() {
++  const TabStyle* const style = TabStyle::Get();
++  return 2 * style->GetBottomExtensionWidth() - style->GetTabOverlap();
++}
++}  // namespace
++
++gfx::Rect TabContainer::AuxRoomBounds(size_t index) const {
++  const std::vector<int>& xs = layout_helper_->aux_room_x();
++  if (index >= xs.size() || index >= aux_rooms_.size()) {
++    return gfx::Rect();
++  }
++  // A room's body sits where a tab's would: past the slot's leading
++  // extension, at the pinned tiles' height (the tray, OnPaint).
++  const int top = GetLayoutConstant(LayoutConstant::kTabStripPadding);
++  return gfx::Rect(xs[index] + TabStyle::Get()->GetBottomExtensionWidth(), top,
++                   aux_rooms_[index].width,
++                   GetLayoutConstant(LayoutConstant::kTabHeight) - top -
++                       GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap));
++}
++
++void TabContainer::PaintAuxFolderLines(gfx::Canvas* canvas) {
++  // Chrome's tab group underline (TabGroupUnderline): a rounded line under the
++  // group's header and its tabs, just above the toolbar, here in the strip's
++  // own ink. It stops either side of the selected tab, which joins the page
++  // card below it: a line across that join would cut it.
++  const int bottom = GetLayoutConstant(LayoutConstant::kTabStripHeight) -
++                     GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
++  const int thickness = TabGroupUnderline::kStrokeThickness;
++  const int ext = TabStyle::Get()->GetBottomExtensionWidth();
++  cc::PaintFlags flags;
++  flags.setAntiAlias(true);
++  flags.setColor(SkColorSetA(
++      aux_theme::TintedInk(GetColorProvider()->GetColor(ui::kColorFrameActive)),
++      0x59));
++  const auto draw = [&](int left, int right) {
++    if (right - left <= thickness) {
++      return;
++    }
++    canvas->DrawRoundRect(
++        gfx::RectF(GetMirroredXWithWidthInView(left, right - left),
++                   bottom - thickness, right - left, thickness),
++        thickness / 2.0f, flags);
++  };
++  for (size_t i = 0; i < aux_rooms_.size(); ++i) {
++    const AuxRoom& room = aux_rooms_[i];
++    if (!room.folder || !room.view) {
++      continue;
++    }
++    int left = room.view->bounds().x();
++    int right = room.view->bounds().right();
++    std::optional<gfx::Rect> active;
++    bool shows_tab = false;
++    for (int t = 0; t < GetTabCount(); ++t) {
++      const Tab* const tab = GetTabAtModelIndex(t);
++      if (tab->aux_folder() != room.folder || !tab->GetVisible() ||
++          tab->closing() || tab->parent() != this) {
++        continue;
++      }
++      shows_tab = true;
++      right = std::max(right, tab->bounds().right() - ext);
++      if (tab->IsActive()) {
++        active = tab->bounds();
++      }
++    }
++    // A folder whose tabs are closed or hidden shows its chip alone, as a
++    // collapsed group shows its header.
++    if (!shows_tab) {
++      continue;
++    }
++    if (active) {
++      draw(left, active->x());
++      left = active->right();
++    }
++    draw(left, right);
++  }
++}
++
+ void TabContainer::SetAvailableWidthCallback(
+     base::RepeatingCallback<int()> available_width_callback) {
+   available_width_callback_ = available_width_callback;
+@@ -694,6 +815,13 @@ void TabContainer::AnimateToIdealBounds() {
+     AnimateTabSlotViewTo(header, target_bounds);
+   }
+ 
++  // Aux rooms move with the tabs around them.
++  for (size_t i = 0; i < aux_rooms_.size(); ++i) {
++    if (aux_rooms_[i].view) {
++      AnimateViewTo(aux_rooms_[i].view.get(), AuxRoomBounds(i));
++    }
++  }
++
+   AnimateViewTo(&*overall_bounds_view_, gfx::Rect(GetIdealTrailingX(), 0));
+ 
+   // Because the preferred size of the tabstrip depends on the IsAnimating()
+@@ -823,8 +951,10 @@ void TabContainer::SetTabSlotVisibility() {
+         current_group.has_value() &&
+         controller_->IsGroupCollapsed(current_group.value());
+ 
++    // Aux: a tab of another Space is collapsed the same way.
+     const bool is_collapsed =
+-        (is_collapsed_by_group || is_collapsed_by_focus_mode) &&
++        (is_collapsed_by_group || is_collapsed_by_focus_mode ||
++         tab->aux_hidden()) &&
+         (tab->bounds().width() <= tab->tab_style()->GetTabOverlap());
+     const bool should_be_visible = is_collapsed ? false : last_tab_visible;
+ 
+@@ -893,6 +1023,52 @@ void TabContainer::Layout(PassKey) {
+   UpdateAccessibleTabIndicesIfNeeded();
+ }
+ 
++void TabContainer::OnPaint(gfx::Canvas* canvas) {
++  views::View::OnPaint(canvas);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (!GetColorProvider()) {
++    return;
++  }
++  // Pinned tabs share one tray with a soft fill behind
++  // the run of them, where the other tabs sit bare on the strip. Pinned tabs
++  // lead the model, and one being dragged is out of this container. A pin
++  // that isn't open is a tile of the tray too (a pinned room).
++  // The tray is the tiles' own extent: what a pinned tab fills on hover
++  // (HorizontalTabStyleViews::GetPath, kHighlight).
++  const TabStyle* const style = TabStyle::Get();
++  const int top = GetLayoutConstant(LayoutConstant::kTabStripPadding);
++  const int height = GetLayoutConstant(LayoutConstant::kTabHeight) - top -
++                     GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
++  gfx::Rect tray;
++  for (int i = 0; i < GetTabCount(); ++i) {
++    const Tab* const tab = GetTabAtModelIndex(i);
++    if (!tab->data().pinned) {
++      break;
++    }
++    if (tab->GetVisible() && !tab->closing()) {
++      gfx::Rect body = tab->bounds();
++      body.Inset(gfx::Insets::VH(0, style->GetBottomExtensionWidth()));
++      tray.Union(gfx::Rect(body.x(), top, body.width(), height));
++    }
++  }
++  for (const AuxRoom& room : aux_rooms_) {
++    if (room.pinned && room.view && room.view->GetVisible()) {
++      tray.Union(room.view->bounds());
++    }
++  }
++  if (!tray.IsEmpty()) {
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setColor(SkColorSetA(
++        aux_theme::TintedInk(GetColorProvider()->GetColor(ui::kColorFrameActive)),
++        0x14));
++    canvas->DrawRoundRect(gfx::RectF(GetMirroredRect(tray)),
++                          style->GetTopCornerRadius(), flags);
++  }
++  PaintAuxFolderLines(canvas);
++#endif
++}
++
+ void TabContainer::PaintChildren(const views::PaintInfo& paint_info) {
+   // N.B. We override PaintChildren only to define paint order for our children.
+   // We do this instead of GetChildrenInZOrder because GetChildrenInZOrder is
+@@ -1202,7 +1378,14 @@ void TabContainer::UpdateIdealBounds() {
+     return;
+   }
+ 
+-  layout_helper_->UpdateIdealBounds(CalculateAvailableWidthForTabs());
++  std::vector<TabStripLayoutHelper::AuxRoom> rooms;
++  for (const AuxRoom& room : aux_rooms_) {
++    rooms.push_back({.before = room.before,
++                     .advance = room.width + AuxSlotSpacing()});
++  }
++  layout_helper_->set_aux_rooms(std::move(rooms));
++  aux_ideal_trailing_x_ =
++      layout_helper_->UpdateIdealBounds(CalculateAvailableWidthForTabs());
+ }
+ 
+ void TabContainer::SnapToIdealBounds() {
+@@ -1222,6 +1405,12 @@ void TabContainer::SnapToIdealBounds() {
+     header_pair.second->UpdateBounds();
+   }
+ 
++  for (size_t i = 0; i < aux_rooms_.size(); ++i) {
++    if (aux_rooms_[i].view) {
++      aux_rooms_[i].view->SetBoundsRect(AuxRoomBounds(i));
++    }
++  }
++
+   overall_bounds_view_->SetBoundsRect(gfx::Rect(GetIdealTrailingX(), 0));
+ 
+   // If a drag session is active, inform the parent container that the
+@@ -1392,10 +1581,14 @@ gfx::Rect TabContainer::GetTargetBoundsForClosingTab(
+ }
+ 
+ int TabContainer::GetIdealTrailingX() const {
+-  // Our ideal width is the trailing x of our rightmost tab's ideal bounds.
+-  return GetTabCount() > 0
+-             ? tabs_view_model_.ideal_bounds(GetTabCount() - 1).right()
+-             : 0;
++  // Our ideal width is the trailing x of our rightmost tab's ideal bounds,
++  // or of an Aux room after it.
++  const int tabs = GetTabCount() > 0
++                       ? tabs_view_model_.ideal_bounds(GetTabCount() - 1).right()
++                       : 0;
++  return aux_rooms_.empty() || GetTabCount() == 0
++             ? tabs
++             : std::max(tabs, aux_ideal_trailing_x_);
+ }
+ 
+ std::optional<int> TabContainer::GetMidAnimationTrailingX() const {
+@@ -1491,6 +1684,9 @@ bool TabContainer::IsTabVisible(const Tab* tab) const {
+   if (!tab) {
+     return false;
+   }
++  if (tab->aux_hidden()) {
++    return false;
++  }
+   if (tab->data().pinned) {
+     return true;
+   }

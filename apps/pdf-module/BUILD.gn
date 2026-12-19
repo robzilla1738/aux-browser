@@ -1,0 +1,45 @@
+# Copyright Aux Authors. Licensed under the Apache License, Version 2.0.
+declare_args() {
+  aux_pdf_node_headers = ""
+}
+
+assert(is_mac && current_cpu == "arm64")
+assert(aux_pdf_node_headers != "",
+       "Run prepare.py before generating the PDF graph.")
+
+loadable_module("aux_pdf") {
+  output_prefix_override = true
+  output_name = "aux-pdf"
+  output_extension = "node"
+  sources = [
+    "src/document.cc",
+    "src/document.h",
+    "src/forms.cc",
+    "src/module.cc",
+    "src/render.cc",
+    "src/values.h",
+  ]
+
+  defines = [ "NAPI_VERSION=8" ]
+  include_dirs = [
+    aux_pdf_node_headers,
+    "//third_party/pdfium/public",
+    "//third_party/zlib",
+  ]
+
+  configs -= [
+    "//build/config/compiler:no_exceptions",
+    "//build/config/compiler:no_rtti",
+  ]
+  configs += [
+    "//build/config/compiler:exceptions",
+    "//build/config/compiler:no_exit_time_destructors",
+    "//build/config/compiler:rtti",
+  ]
+
+  deps = [
+    "//third_party/pdfium",
+    "//third_party/zlib",
+  ]
+  ldflags = [ "-Wl,-undefined,dynamic_lookup" ]
+}

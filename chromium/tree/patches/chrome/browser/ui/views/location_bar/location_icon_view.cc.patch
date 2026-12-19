@@ -1,0 +1,57 @@
+diff --git a/chrome/browser/ui/views/location_bar/location_icon_view.cc b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+index 035e8b5c14254c62a168f8d8309fa164d0b3e59f..679cf60bf7361ece7a5efb2f4be376f2c83aea8c 100644
+--- a/chrome/browser/ui/views/location_bar/location_icon_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_icon_view.cc
+@@ -10,6 +10,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/extensions/extension_ui_util.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+@@ -192,7 +193,19 @@ int LocationIconView::GetMinimumLabelTextWidth() const {
+   return GetMinimumSizeForPreferredSize(GetSizeForLabelWidth(width)).width();
+ }
+ 
++bool LocationIconView::Delegate::IsAuxSidebarNavigation() const {
++  return false;
++}
++
++bool LocationIconView::Delegate::IsAuxSoftField() const {
++  return IsAuxSidebarNavigation();
++}
++
+ bool LocationIconView::GetShowText() const {
++  if (delegate_->IsAuxSidebarNavigation() &&
++      delegate_->GetLocationBarModel()->GetSecureDisplayText().empty()) {
++    return false;
++  }
+   return location_bar::ShouldShowSecurityChipText(
+       delegate_->GetLocationBarModel(), delegate_->GetWebContents(),
+       delegate_->IsEditingOrEmpty());
+@@ -344,7 +357,11 @@ void LocationIconView::UpdateBackground() {
+           is_text_dangerous ? kColorOmniboxSecurityChipDangerousBackground
+                             : kColorOmniboxIconBackground);
+ 
+-  SetBackgroundColor(GetColorProvider()->GetColor(id));
++  // In a soft address field the page icon sits on the field itself; only a
++  // warning chip with text keeps its own backing.
++  SetBackgroundColor(delegate_->IsAuxSoftField() && !GetShowText()
++                         ? SK_ColorTRANSPARENT
++                         : GetColorProvider()->GetColor(id));
+ 
+   if (is_text_dangerous) {
+     ConfigureInkDropForRefresh2023(this, kColorOmniboxSecurityChipInkDropHover,
+@@ -377,6 +394,11 @@ void LocationIconView::Update(bool suppress_animations,
+   // level.
+   UpdateLabelColors();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Keep the empty address bar's search glyph unfilled over the shared tint.
++  force_hide_background |=
++      !delegate_->GetLocationBarModel()->ShouldDisplayURL() && GetText().empty();
++#endif
+   if (force_hide_background) {
+     SetBackgroundColor(SK_ColorTRANSPARENT);
+   }

@@ -1,0 +1,180 @@
+diff --git a/chrome/browser/ui/views/global_error_bubble_view.cc b/chrome/browser/ui/views/global_error_bubble_view.cc
+index 114713db85396e8be8a7855e4a1aab9d6b8e4980..b4a5fc432424899af7521ef7604a4125440d44aa 100644
+--- a/chrome/browser/ui/views/global_error_bubble_view.cc
++++ b/chrome/browser/ui/views/global_error_bubble_view.cc
+@@ -10,6 +10,11 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/interaction/element_tracker_views.h"
++#include "ui/base/interaction/element_tracker.h"
++#include "ui/base/class_property.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+@@ -28,6 +33,11 @@
+ #include "ui/base/mojom/dialog_button.mojom.h"
+ #include "ui/base/resource/resource_bundle.h"
+ #include "ui/gfx/image/image.h"
++#include "base/strings/string_util.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
++#include "skia/ext/image_operations.h"
++#include "ui/gfx/image/image_skia_operations.h"
+ #include "ui/views/bubble/bubble_frame_view.h"
+ #include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/button/md_text_button.h"
+@@ -35,6 +45,66 @@
+ #include "ui/views/controls/label.h"
+ #include "ui/views/layout/box_layout.h"
+ 
++namespace {
++
++// A window whose app menu isn't drawn anchors to its fallback popup anchor,
++// which is tracked only while the window shows (and only once BrowserView::Init
++// has made it): a window being made, put away or readied for a swap has none.
++// This shows the error's bubble once it appears. Owned by the window's widget
++// through `kPendingGlobalErrorBubbleKey`.
++class PendingGlobalErrorBubble {
++ public:
++  PendingGlobalErrorBubble(views::Widget* widget,
++                           ui::ElementContext context,
++                           BrowserWindowInterface* browser,
++                           base::WeakPtr<GlobalErrorWithStandardBubble> error)
++      : widget_(widget), browser_(browser->GetWeakPtr()), error_(std::move(error)) {
++    subscription_ =
++        ui::ElementTracker::GetElementTracker()->AddElementShownCallback(
++            kFallbackPopupAnchorElementId, context,
++            base::BindRepeating(&PendingGlobalErrorBubble::OnAnchorShown,
++                                base::Unretained(this)));
++  }
++  PendingGlobalErrorBubble(const PendingGlobalErrorBubble&) = delete;
++  PendingGlobalErrorBubble& operator=(const PendingGlobalErrorBubble&) = delete;
++  ~PendingGlobalErrorBubble() = default;
++
++ private:
++  void OnAnchorShown(ui::TrackedElement*);
++
++  const raw_ptr<views::Widget> widget_;
++  const base::WeakPtr<BrowserWindowInterface> browser_;
++  const base::WeakPtr<GlobalErrorWithStandardBubble> error_;
++  ui::ElementTracker::Subscription subscription_;
++};
++
++DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(PendingGlobalErrorBubble,
++                                   kPendingGlobalErrorBubbleKey)
++
++}  // namespace
++
++DEFINE_UI_CLASS_PROPERTY_TYPE(PendingGlobalErrorBubble*)
++
++namespace {
++
++void PendingGlobalErrorBubble::OnAnchorShown(ui::TrackedElement*) {
++  // Shown after the tracker's notification, unless it showed some other way
++  // meanwhile (the window's first show brings up a pending error too).
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](base::WeakPtr<BrowserWindowInterface> browser,
++             base::WeakPtr<GlobalErrorWithStandardBubble> error) {
++            if (browser && error && !error->HasShownBubbleView()) {
++              error->ShowBubbleView(browser.get());
++            }
++          },
++          browser_, error_));
++  widget_->ClearProperty(kPendingGlobalErrorBubbleKey);
++}
++
++}  // namespace
++
+ // GlobalErrorBubbleViewBase ---------------------------------------------------
+ 
+ // static
+@@ -43,8 +113,33 @@ GlobalErrorBubbleViewBase* GlobalErrorBubbleViewBase::ShowStandardBubbleView(
+     const base::WeakPtr<GlobalErrorWithStandardBubble>& error) {
+   views::BubbleAnchor anchor;
+   if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser)) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // Aux draws no app menu: an alert hangs from the address field, where the
++    // site's and extensions' other bubbles do, rather than from the fallback
++    // anchor floating at the window's top edge.
++    auto* menu = browser_view->toolbar_button_provider()->GetAppMenuControl();
++    if (auto* field = browser_view->GetLocationBarView();
++        field && field->IsDrawn() && !(menu && menu->IsDrawn())) {
++      auto* bubble_view = new GlobalErrorBubbleView(
++          views::BubbleAnchor(field), views::BubbleBorder::TOP_LEFT, browser, error);
++      views::BubbleDialogDelegateView::CreateBubble(bubble_view);
++      bubble_view->GetWidget()->Show();
++      return bubble_view;
++    }
++#endif
+     if (auto* control =
+             browser_view->toolbar_button_provider()->GetAppMenuControl()) {
++      if (!control->HasAnchor()) {
++        // No anchor yet: none is shown, and it comes up once there is one.
++        if (auto* widget = browser_view->GetWidget()) {
++          widget->SetProperty(
++              kPendingGlobalErrorBubbleKey,
++              std::make_unique<PendingGlobalErrorBubble>(
++                  widget, views::ElementTrackerViews::GetContextForView(browser_view),
++                  browser, error));
++        }
++        return nullptr;
++      }
+       anchor = control->GetAnchor();
+     }
+   }
+@@ -74,6 +169,16 @@ GlobalErrorBubbleView::GlobalErrorBubbleView(
+   CHECK(error_, base::NotFatalUntil::M162);
+ 
+   WidgetDelegate::SetTitle(error_->GetBubbleViewTitle());
++  // The extension's own icon beside its name in the header.
++  if (const ui::ImageModel icon = error_->GetBubbleViewIcon(); !icon.IsEmpty()) {
++    constexpr int kHeaderIcon = 28;
++    WidgetDelegate::SetIcon(icon.IsImage()
++        ? ui::ImageModel::FromImageSkia(gfx::ImageSkiaOperations::CreateResizedImage(
++              icon.GetImage().AsImageSkia(), skia::ImageOperations::RESIZE_BEST,
++              gfx::Size(kHeaderIcon, kHeaderIcon)))
++        : icon);
++    WidgetDelegate::SetShowIcon(true);
++  }
+   WidgetDelegate::SetShowCloseButton(error_->ShouldShowCloseButton());
+   WidgetDelegate::RegisterWindowClosingCallback(base::BindOnce(
+       [](base::WeakPtr<GlobalErrorWithStandardBubble> error,
+@@ -141,12 +246,31 @@ void GlobalErrorBubbleView::Init() {
+       ChromeLayoutProvider::Get()->GetDistanceMetric(
+           views::DISTANCE_RELATED_CONTROL_VERTICAL)));
+ 
++  constexpr int kMessageWidth = 362;
++  // A list item ("• Read and change…") hangs from its bullet, so a line that
++  // wraps lines up with the text above it, not under the bullet.
++  constexpr std::u16string_view kBullet = u"\u2022";
++  constexpr int kBulletWidth = 16;
+   for (const auto& message_string : error_->GetBubbleViewMessages()) {
++    std::u16string_view text = message_string;
++    const bool item = text.starts_with(kBullet);
++    views::View* parent = this;
++    if (item) {
++      text = base::TrimWhitespace(text.substr(kBullet.size()), base::TRIM_LEADING);
++      parent = AddChildView(std::make_unique<views::View>());
++      auto* row = parent->SetLayoutManager(
++          std::make_unique<views::BoxLayout>(views::BoxLayout::Orientation::kHorizontal));
++      row->set_cross_axis_alignment(views::BoxLayout::CrossAxisAlignment::kStart);
++      auto* bullet = parent->AddChildView(
++          std::make_unique<views::Label>(std::u16string(kBullet)));
++      bullet->SetPreferredSize(gfx::Size(kBulletWidth, bullet->GetPreferredSize().height()));
++      bullet->SetHorizontalAlignment(gfx::ALIGN_CENTER);
++    }
+     auto* message_label =
+-        AddChildView(std::make_unique<views::Label>(message_string));
++        parent->AddChildView(std::make_unique<views::Label>(std::u16string(text)));
+     message_label->SetMultiLine(true);
+     message_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+-    message_label->SetMaximumWidth(362);
++    message_label->SetMaximumWidth(kMessageWidth - (item ? kBulletWidth : 0));
+   }
+ 
+   // These bubbles show at times where activation is sporadic (like at startup,

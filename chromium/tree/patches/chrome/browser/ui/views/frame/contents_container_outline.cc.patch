@@ -1,0 +1,105 @@
+diff --git a/chrome/browser/ui/views/frame/contents_container_outline.cc b/chrome/browser/ui/views/frame/contents_container_outline.cc
+index d4cf5067cc380b29ff81ae2e6bc3efeb862b13a6..8afcf5b58d1e94a9cf860e851577453b98707a48 100644
+--- a/chrome/browser/ui/views/frame/contents_container_outline.cc
++++ b/chrome/browser/ui/views/frame/contents_container_outline.cc
+@@ -4,10 +4,16 @@
+ 
+ #include "chrome/browser/ui/views/frame/contents_container_outline.h"
+ 
++#include <algorithm>
++
+ #include "base/i18n/rtl.h"
+ #include "third_party/skia/include/core/SkMatrix.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkPathBuilder.h"
++#include "third_party/skia/include/core/SkRRect.h"
++#include "chrome/browser/buildflags.h"
++#include "ui/gfx/aux_continuous_corners.h"
++#include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/color/color_provider.h"
+ #include "ui/compositor/layer.h"
+@@ -16,6 +22,9 @@
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/border.h"
+ #include "ui/views/view_class_properties.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/color/color_provider_key.h"
++#include "ui/views/widget/widget.h"
+ 
+ ContentsContainerOutline::ContentsContainerOutline(views::View* mini_toolbar)
+     : mini_toolbar_(mini_toolbar) {
+@@ -128,15 +137,26 @@ void ContentsContainerOutline::OnPaint(gfx::Canvas* canvas) {
+   // Draw the bordering stroke.
+   cc::PaintFlags flags;
+   flags.setStrokeWidth(GetThickness(is_highlighted_));
+-  flags.setColor(
+-      GetColorProvider()->GetColor(GetColor(is_active_, is_highlighted_)));
++  SkColor outline = GetColorProvider()->GetColor(GetColor(is_active_, is_highlighted_));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Focus lives in the pane header. Keep the same quiet card edge on
++  // both sides of the gutter, independent of the system's accent colour.
++  if (!is_highlighted_) {
++    const bool dark =
++        GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++    flags.setStrokeWidth(1.f / canvas->image_scale());
++    outline = SkColorSetA(dark ? SK_ColorWHITE : SK_ColorBLACK,
++                          dark ? 0x30 : 0x20);
++  }
++#endif
++  flags.setColor(outline);
+   flags.setStyle(cc::PaintFlags::kStroke_Style);
+   flags.setAntiAlias(true);
+ 
+   gfx::RectF local_bounds(GetLocalBounds());
+-  const float half_thickness = GetThickness(is_highlighted_) / 2.0f;
++  const float half_thickness = flags.getStrokeWidth() / 2.0f;
+   local_bounds.Inset(half_thickness);
+-  const float corner_radius = kCornerRadius - half_thickness;
++  const float corner_radius = CornerRadius() - half_thickness;
+ 
+   // Get the mini toolbar size if it's visible.
+   gfx::SizeF mini_toolbar_size;
+@@ -145,9 +165,13 @@ void ContentsContainerOutline::OnPaint(gfx::Canvas* canvas) {
+     CHECK(mini_toolbar_.get());
+     mini_toolbar_size = gfx::SizeF(mini_toolbar_->size());
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The Aux pane header sits inside the outline, so there is no notch.
++  mini_toolbar_size = gfx::SizeF();
++#endif
+ 
+   SkPath path =
+-      GetPath(local_bounds, corner_radius, kCornerRadius, mini_toolbar_size);
++      GetPath(local_bounds, corner_radius, CornerRadius(), mini_toolbar_size);
+ 
+   canvas->DrawPath(path, flags);
+ }
+@@ -167,10 +191,18 @@ void ContentsContainerOutline::OnViewIsDeleting(views::View* observed_view) {
+ void ContentsContainerOutline::SetClipPath() {
+   // Set clip path on the mini toolbar view, it uses half thickness less corner
+   // radius than the outline. This path needs to match the outline path.
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The floating pane control takes the corner Aux's fields and other small
++  // controls have: 8 in the standard style, a full pill in Capsule.
++  const float radius = std::min<float>(aux::frame_metrics::ControlRadius(),
++                                       mini_toolbar_->height() / 2.0f);
++  mini_toolbar_->SetClipPath(
++      gfx::ContinuousRoundRectPath(gfx::RectF(gfx::Rect(mini_toolbar_->size())), radius));
++#else
+   gfx::Rect mini_toolbar_rect(mini_toolbar_->GetLocalBounds());
+   const float half_thickness = GetThickness(is_highlighted_) / 2.0f;
+   mini_toolbar_rect.Inset(half_thickness);
+-  const float corner_radius = kCornerRadius - half_thickness;
++  const float corner_radius = CornerRadius() - half_thickness;
+ 
+   SkPathBuilder clip_path;
+   clip_path.moveTo(mini_toolbar_rect.right(), mini_toolbar_rect.y());
+@@ -202,6 +234,7 @@ void ContentsContainerOutline::SetClipPath() {
+   }
+ 
+   mini_toolbar_->SetClipPath(clip_path.detach());
++#endif
+ }
+ 
+ BEGIN_METADATA(ContentsContainerOutline)

@@ -1,0 +1,86 @@
+diff --git a/chrome/browser/ui/webui_browser/webui_browser_ui.h b/chrome/browser/ui/webui_browser/webui_browser_ui.h
+index f0b2bca701326b52c82c47f0f9f60f9b5a8c6869..7a4055066bc2e9c7ed7d43c8bdb8bf247a87b76a 100644
+--- a/chrome/browser/ui/webui_browser/webui_browser_ui.h
++++ b/chrome/browser/ui/webui_browser/webui_browser_ui.h
+@@ -5,8 +5,20 @@
+ #ifndef CHROME_BROWSER_UI_WEBUI_BROWSER_WEBUI_BROWSER_UI_H_
+ #define CHROME_BROWSER_UI_WEBUI_BROWSER_WEBUI_BROWSER_UI_H_
+ 
++#include <atomic>
++#include <cstdint>
++#include <map>
+ #include <memory>
+-
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/callback_list.h"
++#include "base/files/file_path.h"
++#include "base/files/file.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/weak_ptr.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
+ #include "chrome/browser/ui/webui/metrics_reporter/metrics_reporter.h"
+ #include "chrome/browser/ui/webui_browser/bookmark_bar.mojom.h"
+@@ -20,6 +32,7 @@
+ #include "components/browser_apis/ui_controllers/toolbar/extensions_bar.mojom.h"
+ #include "components/guest_contents/common/guest_contents.mojom.h"
+ #include "components/omnibox/browser/searchbox.mojom.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_ui_controller.h"
+ #include "content/public/browser/webui_config.h"
+@@ -29,6 +42,11 @@
+ #include "ui/webui/resources/js/tracked_element/tracked_element.mojom.h"
+ 
+ class BrowserWindowInterface;
++class BackForwardMenuModel;
++namespace views {
++class MenuModelAdapter;
++class MenuRunner;
++}
+ 
+ namespace content {
+ class BrowserContext;
+@@ -44,6 +62,13 @@ class TrackedElementHandler;
+ 
+ class RealboxHandler;
+ class WebUIBrowserUI;
++namespace password_manager {
++class PasswordImporter;
++struct ImportResults;
++}
++namespace device_reauth {
++class DeviceAuthenticator;
++}
+ class WebUIBrowserBookmarkBarPageHandler;
+ 
+ class WebUIBrowserUIConfig
+@@ -75,8 +100,7 @@ class WebUIBrowserUI : public ui::MojoWebUIController,
+       mojo::PendingReceiver<extensions_bar::mojom::PageHandlerFactory>
+           receiver);
+   void BindInterface(
+-      mojo::PendingReceiver<searchbox::mojom::PageHandlerFactory>
+-          receiver);
++      mojo::PendingReceiver<searchbox::mojom::PageHandlerFactory> receiver);
+   void BindInterface(
+       mojo::PendingReceiver<guest_contents::mojom::GuestContentsHost> receiver);
+   void BindInterface(
+@@ -112,6 +136,7 @@ class WebUIBrowserUI : public ui::MojoWebUIController,
+  private:
+   WEB_UI_CONTROLLER_TYPE_DECL();
+ 
++
+   // webui_browser::mojom::PageHandlerFactory:
+   void CreatePageHandler(
+       mojo::PendingRemote<webui_browser::mojom::Page> page,
+@@ -156,6 +181,7 @@ class WebUIBrowserUI : public ui::MojoWebUIController,
+   mojo::Receiver<webui_browser::mojom::PageHandlerFactory>
+       page_factory_receiver_{this};
+ 
++
+   mojo::Receiver<bookmark_bar::mojom::PageHandlerFactory>
+       bookmark_bar_page_factory_receiver_{this};
+   mojo::Receiver<extensions_bar::mojom::PageHandlerFactory>

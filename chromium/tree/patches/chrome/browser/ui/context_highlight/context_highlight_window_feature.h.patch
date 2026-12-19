@@ -1,0 +1,56 @@
+diff --git a/chrome/browser/ui/context_highlight/context_highlight_window_feature.h b/chrome/browser/ui/context_highlight/context_highlight_window_feature.h
+index 473c232f986a75afc3fdb65c289ee87f8ce11ca6..a3d3470258cbb5a9f82dff8be6e84451099f12c5 100644
+--- a/chrome/browser/ui/context_highlight/context_highlight_window_feature.h
++++ b/chrome/browser/ui/context_highlight/context_highlight_window_feature.h
+@@ -5,8 +5,11 @@
+ #ifndef CHROME_BROWSER_UI_CONTEXT_HIGHLIGHT_CONTEXT_HIGHLIGHT_WINDOW_FEATURE_H_
+ #define CHROME_BROWSER_UI_CONTEXT_HIGHLIGHT_CONTEXT_HIGHLIGHT_WINDOW_FEATURE_H_
+ 
++#include "base/memory/weak_ptr.h"
+ #include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "components/viz/common/surfaces/tracked_element_rects.h"
+ #include "content/public/browser/tracked_element_observer.h"
+ #include "ui/base/interaction/element_identifier.h"
+@@ -38,9 +41,20 @@ class ContextHighlightWindowFeature {
+   // Called when the tracked element bounds from a
+   void CheckAndUpdateTrackedElementRects();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool CanPauseForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  // Call after real committed target insertion OR real source rollback.
++  void FinishForAuxProfileSwitch();
++#endif
++
+   DECLARE_USER_DATA(ContextHighlightWindowFeature);
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  void LeaveAuxMutation();
++#endif
++
+   // content::TrackedElementObserver:
+   void OnTrackedElementRectsChanged(const viz::TrackedElementRects& rects,
+                                     float device_scale_factor);
+@@ -54,11 +68,18 @@ class ContextHighlightWindowFeature {
+   // Sets up the overlay view in the browser window.
+   void CreateViewForOverlay();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool aux_profile_switch_prepared_ = false;
++  int aux_update_depth_ = 0;
++#endif
++
+   raw_ptr<BrowserWindowInterface> browser_;
+   views::ViewTracker context_highlight_view_tracker_;
+   base::CallbackListSubscription active_tab_subscription_;
+ 
+   ui::ScopedUnownedUserData<ContextHighlightWindowFeature> scoped_data_;
++
++  base::WeakPtrFactory<ContextHighlightWindowFeature> aux_mutation_weak_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_CONTEXT_HIGHLIGHT_CONTEXT_HIGHLIGHT_WINDOW_FEATURE_H_

@@ -1,0 +1,387 @@
+diff --git a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+index 261d99025282d4150b4a158a76e4f343ffa8df45..ff610e4281a5809fd12f6e4b41339f6c34700d77 100644
+--- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+@@ -20,6 +20,7 @@
+ #include "chrome/browser/apps/app_shim/app_shim_host_mac.h"
+ #include "chrome/browser/apps/app_shim/app_shim_manager_mac.h"
+ #include "chrome/browser/browsing_data/browsing_data_important_sites_util.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/global_keyboard_shortcuts_mac.h"
+ #include "chrome/browser/media/router/media_router_feature.h"
+ #include "chrome/browser/ui/actions/chrome_action_id.h"
+@@ -79,6 +80,21 @@
+ #import "ui/views/cocoa/native_widget_mac_ns_window_host.h"
+ #include "ui/views/interaction/element_tracker_views.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/aux_experiments.h"
++#include "chrome/browser/ui/aux_feature_commands.h"
++#include "chrome/browser/ui/aux_keyboard_shortcuts.h"
++#include "chrome/browser/ui/browser_init_state.h"
++#include "chrome/browser/ui/views/frame/aux_app_install.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#import "components/remote_cocoa/app_shim/browser_native_widget_window_mac.h"
++#include "ui/base/accelerators/accelerator.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/keycodes/keyboard_code_conversion_mac.h"
++#endif
++
+ namespace {
+ 
+ AppShimHost* GetHostForBrowser(BrowserView* browser_view) {
+@@ -150,6 +166,72 @@ int GetGlassCornerPadding() {
+   return GetLayoutConstant(LayoutConstant::kToolbarCornerRadius) * 2;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// Aux's own windows that open as browser popups.
++enum class AuxPopupKind {
++  kNone,
++  // Little Aux and Peek: one bar beside the window controls, as tall as the
++  // window's toolbar.
++  kPreview,
++  // The account password window: the page draws the whole window, with no
++  // window controls.
++  kPassword,
++  // An extension's popup: the page draws the whole window and only the close
++  // button shows.
++  kExtension,
++};
++
++const BrowserInitState* GetInitState(BrowserView* browser_view) {
++  return browser_view ? BrowserInitState::From(browser_view->browser())
++                      : nullptr;
++}
++
++AuxPopupKind GetAuxPopupKind(BrowserView* browser_view) {
++  const BrowserInitState* state = GetInitState(browser_view);
++  if (!state) {
++    return AuxPopupKind::kNone;
++  }
++  const std::string& app_name = state->create_params().app_name;
++  if (app_name == "aux-preview-popup") {
++    return AuxPopupKind::kPreview;
++  }
++  if (app_name == "aux-account-password-popup") {
++    return AuxPopupKind::kPassword;
++  }
++  if (app_name == "aux-extension-popup") {
++    return AuxPopupKind::kExtension;
++  }
++  return AuxPopupKind::kNone;
++}
++
++// A window that holds a Space's tabs, ready for a quick switch to it: it has
++// real tabs and views but is never seen, clicked, read aloud or listed.
++bool IsProfileSwitchCache(BrowserView* browser_view) {
++  const BrowserInitState* state = GetInitState(browser_view);
++  return state && state->is_aux_profile_switch_cache();
++}
++
++// The shortcut a key-down is, as the shortcut settings name chords.
++ui::Accelerator AcceleratorForKeyEvent(NSEvent* event) {
++  const NSEventModifierFlags flags = event.modifierFlags;
++  int modifiers = ui::EF_NONE;
++  if (flags & NSEventModifierFlagShift) {
++    modifiers |= ui::EF_SHIFT_DOWN;
++  }
++  if (flags & NSEventModifierFlagControl) {
++    modifiers |= ui::EF_CONTROL_DOWN;
++  }
++  if (flags & NSEventModifierFlagOption) {
++    modifiers |= ui::EF_ALT_DOWN;
++  }
++  if (flags & NSEventModifierFlagCommand) {
++    modifiers |= ui::EF_COMMAND_DOWN;
++  }
++  return ui::Accelerator(ui::KeyboardCodeFromKeyCode(event.keyCode),
++                         modifiers);
++}
++#endif
++
+ }  // namespace
+ 
+ // NSGlassEffectView intercepts hit testing even when added below the
+@@ -276,6 +358,28 @@ int32_t BrowserNativeWidgetMac::SheetOffsetY() {
+ void BrowserNativeWidgetMac::GetWindowFrameTitlebarHeight(
+     bool* override_titlebar_height,
+     float* titlebar_height) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  switch (GetAuxPopupKind(browser_view_)) {
++    case AuxPopupKind::kNone:
++      break;
++    case AuxPopupKind::kPreview: {
++      // The traffic lights centre on the bar beside them.
++      const ToolbarView* const toolbar = browser_view_->toolbar();
++      const int height = toolbar ? toolbar->height() : 0;
++      *override_titlebar_height = height > 0;
++      *titlebar_height = height > 0 ? height : 0;
++      return;
++    }
++    case AuxPopupKind::kPassword:
++      *override_titlebar_height = true;
++      *titlebar_height = 0;
++      return;
++    case AuxPopupKind::kExtension:
++      *override_titlebar_height = false;
++      *titlebar_height = 0;
++      return;
++  }
++#endif
+   if (browser_view_ && browser_view_->browser_widget() &&
+       browser_view_->browser_widget()->GetFrameView()) {
+     *override_titlebar_height = true;
+@@ -288,6 +392,16 @@ void BrowserNativeWidgetMac::GetWindowFrameTitlebarHeight(
+     if (!browser_view_->ShouldDrawTabStrip()) {
+       *titlebar_height += kWebAppMenuMargin * 2;
+     }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // When the collapsed sidebar slides out as a card one gutter inside the
++    // window, it carries the traffic lights. Two gutters more make AppKit
++    // centre them one gutter lower, on the card's top row.
++    if (const VerticalTabStripRegionView* const region =
++            browser_view_->vertical_tab_strip_region_view();
++        region && region->aux_window_controls_floating()) {
++      *titlebar_height += 2 * aux::frame_metrics::Gutter();
++    }
++#endif
+   } else {
+     *override_titlebar_height = false;
+     *titlebar_height = 0;
+@@ -448,6 +562,21 @@ void BrowserNativeWidgetMac::ValidateUserInterfaceItem(
+           !media_router::MediaRouterEnabled(browser->GetProfile());
+       break;
+     }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    case IDC_INSTALL_PWA:
++      // "Install as app…" or "Open in <app>", for the front page each time
++      // the File menu opens.
++      result->new_title.emplace(aux::PageAppMenuTitle(*browser));
++      break;
++    case IDC_AUX_SMART_COPY:
++    case aux::kAuxPopOutElement:
++      // Settings › Experiments: switched off, their menu items go.
++      result->set_hidden_state = true;
++      result->new_hidden_state = !aux::experiments::IsOn(
++          browser->GetProfile(),
++          aux::experiments::Experiment::kPopOutSmartCopy);
++      break;
++#endif
+     case IDC_BACK:
+     case IDC_BOOKMARK_ALL_TABS:
+     case IDC_BOOKMARK_THIS_TAB:
+@@ -730,6 +859,36 @@ bool BrowserNativeWidgetMac::ExecuteCommand(
+   return true;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool BrowserNativeWidgetMac::GetAuxMenuKeyEquivalent(
++    int32_t command,
++    remote_cocoa::mojom::AuxMenuKeyEquivalent* key_equivalent) {
++  if (!browser_view_) {
++    return false;
++  }
++  aux::GetMenuKeyEquivalent(browser_view_->browser()->GetProfile(), command,
++                            &key_equivalent->key,
++                            &key_equivalent->modifier_mask);
++  return true;
++}
++
++void BrowserNativeWidgetMac::ResolveAuxKeyboardShortcut(
++    const ui::Accelerator& accelerator,
++    int32_t built_in_command,
++    remote_cocoa::mojom::AuxKeyboardShortcutResolution* resolution) {
++  if (!browser_view_) {
++    return;
++  }
++  BrowserWindowInterface* const browser = browser_view_->browser();
++  resolution->before_page = aux::ResolveKeyboardShortcut(
++      browser, GetNativeWindow(), accelerator, /*before_page=*/true);
++  resolution->after_page = aux::ResolveKeyboardShortcut(
++      browser, GetNativeWindow(), accelerator, /*before_page=*/false);
++  resolution->owns_built_in_command =
++      aux::IsKeyboardShortcutCommand(built_in_command);
++}
++#endif
++
+ void BrowserNativeWidgetMac::PopulateCreateWindowParams(
+     const views::Widget::InitParams& widget_params,
+     remote_cocoa::mojom::CreateWindowParams* params) {
+@@ -762,8 +921,92 @@ void BrowserNativeWidgetMac::PopulateCreateWindowParams(
+     params->window_class = remote_cocoa::mojom::WindowClass::kDefault;
+   }
+   params->animation_enabled = true;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (IsProfileSwitchCache(browser_view_)) {
++    // Never shown: a plain borderless window with nothing to draw or animate.
++    params->window_class = remote_cocoa::mojom::WindowClass::kDefault;
++    params->style_mask = NSWindowStyleMaskBorderless;
++    params->titlebar_appears_transparent = false;
++    params->window_title_hidden = true;
++    params->animation_enabled = false;
++    return;
++  }
++  switch (GetAuxPopupKind(browser_view_)) {
++    case AuxPopupKind::kNone:
++      break;
++    case AuxPopupKind::kPreview:
++      // The browser window's surface, with the page and its bar running up
++      // beside the traffic lights.
++      params->window_class = remote_cocoa::mojom::WindowClass::kBrowser;
++      params->style_mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
++                           NSWindowStyleMaskMiniaturizable |
++                           NSWindowStyleMaskResizable |
++                           NSWindowStyleMaskFullSizeContentView;
++      params->titlebar_appears_transparent = true;
++      params->window_title_hidden = true;
++      break;
++    case AuxPopupKind::kPassword:
++    case AuxPopupKind::kExtension:
++      // The page is the whole window.
++      params->window_class = remote_cocoa::mojom::WindowClass::kBrowser;
++      params->style_mask = NSWindowStyleMaskTitled |
++                           NSWindowStyleMaskClosable |
++                           NSWindowStyleMaskFullSizeContentView;
++      params->titlebar_appears_transparent = true;
++      params->window_title_hidden = true;
++      break;
++  }
++#endif
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++namespace {
++
++// Gives one of Aux's own windows the NSWindow behaviour its kind needs.
++void PrepareAuxWindow(BrowserView* browser_view, NSWindow* ns_window) {
++  if (!ns_window) {
++    return;
++  }
++  BrowserNativeWidgetWindow* const browser_window =
++      base::apple::ObjCCast<BrowserNativeWidgetWindow>(ns_window);
++  if (IsProfileSwitchCache(browser_view)) {
++    // It stays out of sight even if something orders it in: transparent, not
++    // hit by the pointer, absent from accessibility, the Window menu, window
++    // cycling and native tabs, and left alone by Hide.
++    ns_window.alphaValue = 0;
++    ns_window.ignoresMouseEvents = YES;
++    ns_window.accessibilityElement = NO;
++    ns_window.canHide = NO;
++    ns_window.excludedFromWindowsMenu = YES;
++    // The bridge adds the managed or transient behaviour when it sets the
++    // window's parent.
++    ns_window.collectionBehavior = NSWindowCollectionBehaviorIgnoresCycle;
++    ns_window.tabbingMode = NSWindowTabbingModeDisallowed;
++  }
++  switch (GetAuxPopupKind(browser_view)) {
++    case AuxPopupKind::kNone:
++      break;
++    case AuxPopupKind::kPreview:
++      // Its bar has no draggable region of its own, so the background moves
++      // the window.
++      [browser_window setCloseButtonOnly:NO];
++      [browser_window setTrafficLightsHidden:NO];
++      ns_window.movableByWindowBackground = YES;
++      break;
++    case AuxPopupKind::kPassword:
++      [browser_window setCloseButtonOnly:NO];
++      [browser_window setTrafficLightsHidden:YES];
++      break;
++    case AuxPopupKind::kExtension:
++      [browser_window setCloseButtonOnly:YES];
++      [browser_window setTrafficLightsHidden:NO];
++      break;
++  }
++}
++
++}  // namespace
++#endif
++
+ NativeWidgetMacNSWindow* BrowserNativeWidgetMac::CreateNSWindow(
+     const remote_cocoa::mojom::CreateWindowParams* params) {
+   CHECK(browser_view_);
+@@ -772,6 +1015,11 @@ NativeWidgetMacNSWindow* BrowserNativeWidgetMac::CreateNSWindow(
+       initWithBrowser:browser_view_->browser()
+                window:ns_window];
+   [ns_window setWindowTouchBarDelegate:touch_bar_delegate_];
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Before the bridge takes the window, so the window's parent and init
++  // settings apply on top of these.
++  PrepareAuxWindow(browser_view_, ns_window);
++#endif
+ 
+   return ns_window;
+ }
+@@ -805,6 +1053,10 @@ void BrowserNativeWidgetMac::OnWidgetInitDone() {
+       GetWidget()->RegisterPaintAsActiveChangedCallback(
+           base::BindRepeating(&BrowserNativeWidgetMac::UpdateBackgroundColor,
+                               base::Unretained(this)));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux draws its own window surface, which shows through the layer.
++  GetNSWindowHost()->SetLayerAndCompositorOpaque(false);
++#else
+   // GlassFrameService is only available if glass frame is enabled.
+   if (auto* const glass_frame_service = GlassFrameService::GetInstance()) {
+     glass_eligibility_subscription_ =
+@@ -821,6 +1073,7 @@ void BrowserNativeWidgetMac::OnWidgetInitDone() {
+       UpdateGlassEligibility(true);
+     }
+   }
++#endif
+ 
+   // The location bar takes focus inside Widget::Show(), and with an input
+   // method such as Japanese, AppKit then activates that input method for the
+@@ -885,6 +1138,13 @@ void BrowserNativeWidgetMac::OnWidgetActivationChanged(views::Widget* widget,
+                                                        bool active) {
+   last_theme_color_.reset();
+   UpdateBackgroundColor();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Each Space keeps its own shortcut settings: the main menu shows the key
++  // window's.
++  if (active && browser_view_) {
++    aux::RefreshKeyboardShortcutMenu(browser_view_->browser()->GetProfile());
++  }
++#endif
+ }
+ 
+ void BrowserNativeWidgetMac::EnabledStateChangedForCommand(int id,
+@@ -938,11 +1198,36 @@ BrowserNativeWidgetMac::PreHandleKeyboardEvent(
+   // NOT_HANDLED or NOT_HANDLED_IS_SHORTCUT.
+   NSEvent* ns_event = event.os_event.Get();
+   if (EventUsesPerformKeyEquivalent(ns_event)) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // The shortcut settings decide a key-down chord they know. One they run
++    // before the page was already dispatched, so it is not a shortcut here;
++    // one they run after the page is.
++    if (browser_view_ && ns_event.type == NSEventTypeKeyDown) {
++      const ui::Accelerator accelerator = AcceleratorForKeyEvent(ns_event);
++      if (aux::ResolveKeyboardShortcut(browser_view_->browser(),
++                                       GetNativeWindow(), accelerator,
++                                       /*before_page=*/true)) {
++        return content::KeyboardEventProcessingResult::NOT_HANDLED;
++      }
++      if (aux::ResolveKeyboardShortcut(browser_view_->browser(),
++                                       GetNativeWindow(), accelerator,
++                                       /*before_page=*/false)) {
++        return content::KeyboardEventProcessingResult::NOT_HANDLED_IS_SHORTCUT;
++      }
++    }
++#endif
+     int command_id = CommandForKeyEvent(ns_event).chrome_command;
+     if (command_id == -1) {
+       command_id = DelayedWebContentsCommandForKeyEvent(ns_event);
+     }
+     if (command_id != -1) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // A built-in command the shortcut settings took over no longer answers
++      // to its default chord.
++      if (aux::IsKeyboardShortcutCommand(command_id)) {
++        return content::KeyboardEventProcessingResult::NOT_HANDLED;
++      }
++#endif
+       return content::KeyboardEventProcessingResult::NOT_HANDLED_IS_SHORTCUT;
+     }
+   }

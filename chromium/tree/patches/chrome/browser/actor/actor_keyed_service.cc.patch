@@ -1,0 +1,138 @@
+diff --git a/chrome/browser/actor/actor_keyed_service.cc b/chrome/browser/actor/actor_keyed_service.cc
+index 4d23dbc8b2651f45e3d08099944ae884085e4274..8be556bfa763b5895aaef6e44253ae44bbae8811 100644
+--- a/chrome/browser/actor/actor_keyed_service.cc
++++ b/chrome/browser/actor/actor_keyed_service.cc
+@@ -26,6 +26,7 @@
+ #include "chrome/browser/actor/actor_surface_registry.h"
+ #include "chrome/browser/actor/actor_tab_data.h"
+ #include "chrome/browser/actor/actor_task.h"
++#include "chrome/browser/buildflags.h"
+ #include "components/sessions/core/session_id.h"
+ #include "ui/base/page_transition_types.h"
+ #if BUILDFLAG(IS_ANDROID)
+@@ -192,20 +193,8 @@ ActorKeyedService::ActorKeyedService(Profile* profile) : profile_(profile) {
+     InitializeTraceRecording(trace_path);
+   }
+ 
+-  // TODO(crbug.com/572907956): Reconsider ownership of
+-  // ChromeActuationTransportHandlerFactory.
+-  if (base::FeatureList::IsEnabled(browser_actuator::kBrowserActuator)) {
+-    browser_actuator::transport::TransportService* transport_service =
+-        browser_actuator::transport::TransportServiceFactory::GetForProfile(
+-            profile_);
+-    if (transport_service && transport_service->GetChannel()) {
+-      actuation_transport_handler_factory_ =
+-          std::make_unique<ChromeActuationTransportHandlerFactory>(this);
+-      transport_service->GetChannel()
+-          ->GetHandlerFactoryRegistry()
+-          ->RegisterFactory(actuation_transport_handler_factory_.get());
+-    }
+-  }
++  // Aux: no ChromeActuationTransportHandlerFactory. Browser actuation is
++  // Google's cloud driver; Aux drives the actor only through AuxActor.
+ }
+ 
+ void ActorKeyedService::InitializeTraceRecording(
+@@ -337,6 +326,17 @@ ActorKeyedService* ActorKeyedService::Get(content::BrowserContext* context) {
+   return ActorKeyedServiceFactory::GetActorKeyedService(context);
+ }
+ 
++const ActorTask* ActorKeyedService::GetRestrictedActingTaskForWebContents(
++    content::WebContents* web_contents) {
++  const ActorTask* task = GetActingActorTaskForWebContents(web_contents);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (task && IsAuxAgentTask(*task)) {
++    return nullptr;
++  }
++#endif
++  return task;
++}
++
+ const ActorTask* ActorKeyedService::GetActingActorTaskForWebContents(
+     content::WebContents* web_contents) {
+   const ActorSurfaceHandle actor_surface_handle =
+@@ -603,6 +603,24 @@ TaskId ActorKeyedService::CreateTask(
+       /*initial_invocation_source=*/std::nullopt, allowed_schemes);
+ }
+ 
++TaskId ActorKeyedService::CreateTaskWithDelegate(
++    const TaskSourceInfo& source_info,
++    const EnterprisePolicyChecker* policy_checker,
++    base::WeakPtr<ActorTaskDelegate> delegate,
++    AllowedSchemes allowed_schemes) {
++  return CreateTaskWithOptions(
++      source_info, policy_checker, /*options=*/nullptr, std::move(delegate),
++      actor_ui_state_manager_.get(),
++      /*initial_invocation_source=*/std::nullopt, allowed_schemes);
++}
++
++// static
++bool ActorKeyedService::IsAuxAgentTask(const ActorTask& task) {
++  const TaskSourceInfo& source = task.source_info();
++  return source.type == TaskSourceInfo::Client::kExperimentalActor &&
++         source.id == kAuxAgentTaskSource;
++}
++
+ TaskId ActorKeyedService::CreateTaskWithOptions(
+     const TaskSourceInfo& source_info,
+     const EnterprisePolicyChecker* policy_checker,
+@@ -827,32 +845,35 @@ void ActorKeyedService::RequestActorSurfaceObservation(
+             if (result.has_value() &&
+                 result.value()->annotated_page_content_result.has_value()) {
+               auto& fetch_result = **result;
+-              size_t size = fetch_result.annotated_page_content_result->proto
+-                                .ByteSizeLong();
+-              std::vector<uint8_t> buffer(size);
+-              fetch_result.annotated_page_content_result->proto
+-                  .SerializeToArray(buffer.data(), size);
+-              pending_journal_entry->GetJournal().LogAnnotatedPageContent(
+-                  last_committed_url, pending_journal_entry->GetTaskId(),
+-                  buffer);
+-
+-              if (fetch_result.screenshot_result.has_value()) {
+-                auto& data = fetch_result.screenshot_result->screenshot_data;
+-                std::optional<std::vector<uint8_t>> iframe_data = std::nullopt;
+-                if (fetch_result.annotated_page_content_result->proto
+-                        .gemini_in_chrome_page_metadata()
+-                        .screenshot_info()
+-                        .iframe_info_size() > 0) {
+-                  iframe_data = actor::GetScreenshotWithIframeBoundingBoxes(
+-                      data, fetch_result.screenshot_result->mime_type,
+-                      fetch_result.annotated_page_content_result->proto
++              if (pending_journal_entry->GetJournal().HasObservers()) {
++                size_t size = fetch_result.annotated_page_content_result->proto
++                                  .ByteSizeLong();
++                std::vector<uint8_t> buffer(size);
++                fetch_result.annotated_page_content_result->proto
++                    .SerializeToArray(buffer.data(), size);
++                pending_journal_entry->GetJournal().LogAnnotatedPageContent(
++                    last_committed_url, pending_journal_entry->GetTaskId(),
++                    buffer);
++
++                if (fetch_result.screenshot_result.has_value()) {
++                  auto& data = fetch_result.screenshot_result->screenshot_data;
++                  std::optional<std::vector<uint8_t>> iframe_data =
++                      std::nullopt;
++                  if (fetch_result.annotated_page_content_result->proto
+                           .gemini_in_chrome_page_metadata()
+-                          .screenshot_info());
++                          .screenshot_info()
++                          .iframe_info_size() > 0) {
++                    iframe_data = actor::GetScreenshotWithIframeBoundingBoxes(
++                        data, fetch_result.screenshot_result->mime_type,
++                        fetch_result.annotated_page_content_result->proto
++                            .gemini_in_chrome_page_metadata()
++                            .screenshot_info());
++                  }
++                  pending_journal_entry->GetJournal().LogScreenshot(
++                      last_committed_url, pending_journal_entry->GetTaskId(),
++                      fetch_result.screenshot_result->mime_type,
++                      base::as_byte_span(data), iframe_data);
+                 }
+-                pending_journal_entry->GetJournal().LogScreenshot(
+-                    last_committed_url, pending_journal_entry->GetTaskId(),
+-                    fetch_result.screenshot_result->mime_type,
+-                    base::as_byte_span(data), iframe_data);
+               }
+ 
+               if (ActorSurface* actor_surface = actor_surface_handle.Get()) {

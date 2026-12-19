@@ -1,0 +1,253 @@
+diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
+index a6213b71201fca88ab7c0c2582fa00c345f9c1e0..775bef598f19ce8ff026096955efb655b74f75ab 100644
+--- a/chrome/browser/profiles/profile_manager.cc
++++ b/chrome/browser/profiles/profile_manager.cc
+@@ -49,6 +49,12 @@
+ #include "chrome/browser/browsing_data/chrome_browsing_data_lifetime_manager.h"
+ #include "chrome/browser/browsing_data/chrome_browsing_data_lifetime_manager_factory.h"
+ #include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_profile_switch_session_rebuild.h"
++#include "chrome/browser/ui/views/frame/aux_window_swap.h"
++#include "chrome/browser/ui/views/frame/aux_window_swap_machine.h"
++#include "chrome/browser/profiles/aux_async_profile_creation_admission.h"
++#endif
+ #include "chrome/browser/lifetime/application_lifetime.h"
+ #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service_factory.h"
+ #include "chrome/browser/prefs/incognito_mode_prefs.h"
+@@ -130,8 +136,10 @@
+ #include "chrome/browser/accessibility/live_caption/live_caption_controller_factory.h"
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+ #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"  // nogncheck
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"  // nogncheck
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"  // nogncheck
++#include "ui/base/base_window.h"
+ #include "components/live_caption/live_caption_controller.h"
+ #include "components/optimization_guide/core/model_execution/model_execution_features.h"
+ #else
+@@ -511,6 +519,11 @@ void ProfileManager::ShutdownSessionServices() {
+   ProfileManager* pm = g_browser_process->profile_manager();
+   if (!pm)  // Is nullptr when running unit tests.
+     return;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Normal Quit shuts services down before individual windows close. Drain the
++  // delayed workspace snapshot while those services still run.
++  aux::ProfileSwitchSessionRebuild::FlushPendingBeforeClose();
++#endif
+   for (auto* profile : pm->GetLoadedProfiles()) {
+     // Don't construct SessionServices for every type just to
+     // shut them down. If they were never created, just skip.
+@@ -599,6 +612,8 @@ std::vector<Profile*> ProfileManager::GetLastOpenedProfiles() {
+     // Make a copy because the list might change in the calls to GetProfile.
+     const base::ListValue profile_list =
+         local_state->GetList(prefs::kProfilesLastActive).Clone();
++    std::vector<std::string> profile_names;
++    profile_names.reserve(profile_list.size());
+     for (const auto& entry : profile_list) {
+       const std::string* profile_base_name = entry.GetIfString();
+       if (!profile_base_name || profile_base_name->empty() ||
+@@ -607,9 +622,17 @@ std::vector<Profile*> ProfileManager::GetLastOpenedProfiles() {
+         LOG(WARNING) << "Invalid entry in " << prefs::kProfilesLastActive;
+         continue;
+       }
++      profile_names.push_back(*profile_base_name);
++    }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    profile_names = aux::SelectStartupProfilesForAux(
++        *local_state, profile_names,
++        local_state->GetString(prefs::kProfileLastUsed));
++#endif
++    for (const std::string& profile_base_name : profile_names) {
+       Profile* profile =
+           profile_manager->GetProfile(profile_manager->user_data_dir().Append(
+-              base::FilePath::FromUTF8Unsafe(*profile_base_name)));
++              base::FilePath::FromUTF8Unsafe(profile_base_name)));
+       if (profile) {
+         // crbug.com/41377418 -> CHECK that the profiles aren't guest or
+         // incognito, causing a crash during session restore.
+@@ -840,6 +863,29 @@ void ProfileManager::CreateProfileAsync(
+   TRACE_EVENT1("browser,startup", "ProfileManager::CreateProfileAsync",
+                "profile_path", profile_path.AsUTF8Unsafe());
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  const uint64_t aux_generation = aux::CaptureAsyncProfileCreationGeneration();
++  if (!aux::IsAsyncProfileCreationGenerationCurrent(aux_generation)) {
++    if (initialized_callback)
++      std::move(initialized_callback).Run(nullptr);
++    return;
++  }
++  // Queued closures retain this generation in both nullable completion and
++  // created-publication wrappers. Re-entry below also checks permanent close.
++  if (initialized_callback) {
++    initialized_callback = base::BindOnce(
++        &aux::DeliverAsyncProfileInitialization<
++            base::OnceCallback<void(Profile*)>, Profile>,
++        aux_generation, std::move(initialized_callback));
++  }
++  if (created_callback) {
++    created_callback = base::BindOnce(
++        &aux::DeliverAsyncProfileCreated<base::OnceCallback<void(Profile*)>,
++                                         Profile>,
++        aux_generation, std::move(created_callback));
++  }
++#endif
++
+   // Defer async profile creation during startup, to avoid colliding with
+   // synchronous creation.
+   if (defer_async_loading_) {
+@@ -876,12 +922,25 @@ void ProfileManager::CreateProfileAsync(
+     info = iter->second.get();
+   } else {
+     // Initiate asynchronous creation process.
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (!aux::RunAsyncProfileCreationDispatch(aux_generation, [&] {
++          info = RegisterOwnedProfile(CreateProfileAsyncHelper(profile_path));
++        })) {
++      if (initialized_callback)
++        std::move(initialized_callback).Run(nullptr);
++      return;
++    }
++#else
+     info = RegisterOwnedProfile(CreateProfileAsyncHelper(profile_path));
++#endif
+   }
+ 
+   // Call or enqueue the callback.
+   if (!initialized_callback.is_null() || !created_callback.is_null()) {
+     if (iter != profiles_info_.end() && info->GetCreatedProfile()) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      if (!aux::RunAsyncProfileCreationDispatch(aux_generation, [&] {
++#endif
+       Profile* profile = info->GetCreatedProfile();
+       // If this was the Guest profile, apply settings and go OffTheRecord.
+       // The system profile also needs characteristics of being off the record,
+@@ -894,6 +953,12 @@ void ProfileManager::CreateProfileAsync(
+       // Profile has already been created. Run callback immediately.
+       if (!initialized_callback.is_null())
+         std::move(initialized_callback).Run(profile);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      })) {
++        if (initialized_callback)
++          std::move(initialized_callback).Run(nullptr);
++      }
++#endif
+     } else {
+       // Profile is either already in the process of being created, or new.
+       // Add callback to the list.
+@@ -1047,6 +1112,10 @@ void ProfileManager::CreateMultiProfileAsync(
+   CHECK(profiles::IsDefaultAvatarIconIndex(icon_index),
+         base::NotFatalUntil::M162);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  const uint64_t aux_generation = aux::CaptureAsyncProfileCreationGeneration();
++  if (!aux::RunAsyncProfileCreationDispatch(aux_generation, [&] {
++#endif
+   ProfileManager* profile_manager = g_browser_process->profile_manager();
+ 
+   ProfileAttributesStorage& storage =
+@@ -1097,11 +1166,35 @@ void ProfileManager::CreateMultiProfileAsync(
+       FROM_HERE,
+       {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      base::BindOnce(
++          [](uint64_t generation, const base::FilePath& path,
++             base::OnceClosure continuation) {
++            if (!aux::RunAsyncProfileCreationDispatch(generation, [&] {
++                  NukeProfileFromDisk(path, std::move(continuation));
++                })) {
++              // Nullable failure is delivered by the real UI entrypoint. Never
++              // invoke a profile callback on this ThreadPool thread.
++              content::GetUIThreadTaskRunner({})->PostTask(
++                  FROM_HERE, std::move(continuation));
++            }
++          },
++          aux_generation, new_path,
++          base::BindOnce(&ProfileManager::CreateProfileAsync,
++                         profile_manager->weak_factory_.GetWeakPtr(), new_path,
++                         std::move(initialized_callback),
++                         std::move(created_callback))));
++  })) {
++    if (initialized_callback)
++      std::move(initialized_callback).Run(nullptr);
++  }
++#else
+       base::BindOnce(&NukeProfileFromDisk, new_path,
+                      base::BindOnce(&ProfileManager::CreateProfileAsync,
+                                     profile_manager->weak_factory_.GetWeakPtr(),
+                                     new_path, std::move(initialized_callback),
+                                     std::move(created_callback))));
++#endif
+ }
+ 
+ // static
+@@ -2143,6 +2236,9 @@ void ProfileManager::SaveActiveProfiles() {
+   std::set<base::FilePath> profile_paths;
+   std::vector<raw_ptr<Profile, VectorExperimental>>::const_iterator it;
+   for (it = active_profiles_.begin(); it != active_profiles_.end(); ++it) {
++    // Every profile with a window comes back at launch, a put-away Space's
++    // too: PutAwayRestoredWindows (aux_window_swap.h) puts it back behind its
++    // frame. Leaving one out lost its session, and its tabs, a launch later.
+     // crbug.com/41377418 -> CHECK that the profiles aren't guest or incognito,
+     // causing a crash during session restore.
+     CHECK((!(*it)->IsGuestSession()))
+@@ -2165,8 +2261,46 @@ void ProfileManager::SaveActiveProfiles() {
+       profile_list.Append(profile_path.AsUTF8Unsafe());
+     }
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Preserve put-away isolated Spaces deferred at startup so quitting before
++  // revealing them never drops their membership or saved session.
++  std::vector<std::string> live_names;
++  live_names.reserve(profile_list.size());
++  for (const base::Value& entry : profile_list) {
++    if (const std::string* s = entry.GetIfString()) {
++      live_names.push_back(*s);
++    }
++  }
++  const std::vector<std::string> merged = aux::MergeActiveProfilesWithDeferred(
++      live_names, aux::GetDeferredPutAwayProfilesForAux());
++  auto& storage = GetProfileAttributesStorage();
++  for (size_t i = live_names.size(); i < merged.size(); ++i) {
++    const std::string& deferred_name = merged[i];
++    const base::FilePath profile_path =
++        base::FilePath::FromUTF8Unsafe(deferred_name);
++    if (profile_path == base::FilePath(chrome::kSystemProfileDir) ||
++        profile_paths.contains(profile_path)) {
++      continue;
++    }
++    const ProfileAttributesEntry* entry =
++        storage.GetProfileAttributesWithPath(user_data_dir_.Append(profile_path));
++    if (!entry || entry->IsOmitted() || entry->IsEphemeral()) {
++      continue;
++    }
++    profile_paths.insert(profile_path);
++    profile_list.Append(deferred_name);
++  }
++#endif
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++void ProfileManager::RefreshSavedActiveProfiles() {
++  if (!closing_all_browsers_) {
++    SaveActiveProfiles();
++  }
++}
++#endif
++
+ void ProfileManager::TakeOwnershipOfProfile(std::unique_ptr<Profile> profile,
+                                             ProfileInfo* info) {
+   info->TakeOwnershipOfProfile(
+@@ -2379,6 +2513,11 @@ void ProfileManager::OnClosingAllBrowsersChanged(bool closing) {
+   // Save active profiles when the browser begins shutting down, or if shutdown
+   // is cancelled. The active profiles won't be changed during the shutdown
+   // process as windows are closed.
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (closing) {
++    aux::RecordWindowSwapStateBeforeQuit();
++  }
++#endif
+   closing_all_browsers_ = closing;
+   SaveActiveProfiles();
+ }

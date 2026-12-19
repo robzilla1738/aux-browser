@@ -1,0 +1,49 @@
+diff --git a/chrome/browser/content_settings/sound_content_setting_observer_unittest.cc b/chrome/browser/content_settings/sound_content_setting_observer_unittest.cc
+index e4abe3dc8f4422202d3f064b76c761a9b486da62..cd99d7926f0e41fa5ca315f148c432f045782f16 100644
+--- a/chrome/browser/content_settings/sound_content_setting_observer_unittest.cc
++++ b/chrome/browser/content_settings/sound_content_setting_observer_unittest.cc
+@@ -10,6 +10,10 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/actor/agent_surface.h"
++#endif
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+@@ -287,3 +291,33 @@ TEST_F(SoundContentSettingObserverTest,
+   ExpectRecordedForReason(
+       SoundContentSettingObserver::MuteReason::kSiteException);
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++TEST_F(SoundContentSettingObserverTest, AgentSurfaceStaysSilentAcrossNavigation) {
++  aux::actor::AgentSurface::Attach(
++      web_contents(), {},
++      aux::actor::OriginScope::ForUrl(
++          GURL(kURL1), aux::actor::OriginScope::Navigation::kAny));
++  web_contents()->SetAudioMuted(true);
++  NavigateAndCommit(GURL(kURL2));
++  EXPECT_TRUE(web_contents()->IsAudioMuted());
++
++  ChangeSoundContentSettingTo(CONTENT_SETTING_BLOCK);
++  SetMuteStateForReason(false, TabMutedReason::kAudioIndicator);
++  ChangeSoundContentSettingTo(CONTENT_SETTING_ALLOW);
++  EXPECT_TRUE(web_contents()->IsAudioMuted());
++
++  aux::actor::AgentSurface::Release(web_contents());
++  SetMuteStateForReason(false, TabMutedReason::kAudioIndicator);
++  NavigateAndCommit(GURL(kURL1));
++  EXPECT_FALSE(web_contents()->IsAudioMuted());
++}
++
++TEST_F(SoundContentSettingObserverTest, AgentGroupMuteSurvivesSiteAllow) {
++  SetMuteStateForReason(true, TabMutedReason::kAgentGroup);
++  NavigateAndCommit(GURL(kURL2));
++  EXPECT_TRUE(web_contents()->IsAudioMuted());
++  ChangeSoundContentSettingTo(CONTENT_SETTING_ALLOW);
++  EXPECT_TRUE(web_contents()->IsAudioMuted());
++}
++#endif

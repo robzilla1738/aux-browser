@@ -1,0 +1,47 @@
+diff --git a/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_view.cc b/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_view.cc
+index c79bcbb699893ce7ca4dde027428252d6892ecf9..8826936a4164c79650833976e4ac7bf7ca2e2f58 100644
+--- a/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_view.cc
++++ b/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_view.cc
+@@ -118,7 +118,16 @@ WebAppFrameToolbarView::WebAppFrameToolbarView(BrowserView* browser_view)
+   const auto* app_controller =
+       web_app::AppBrowserController::From(browser_view_->browser());
+ 
+-  if (app_controller->HasMinimalUiButtons()) {
++  bool has_left_container = app_controller->HasMinimalUiButtons();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux: every window with a title bar of its own has the leading container,
++  // for the app's icon and for back and forward while they can go somewhere.
++  // Windows whose title bar is the page's (window controls overlay) or a tab
++  // strip have no title beside it.
++  has_left_container |= !app_controller->AppUsesWindowControlsOverlay() &&
++                        !app_controller->has_tab_strip();
++#endif
++  if (has_left_container) {
+     left_container_ =
+         AddChildView(std::make_unique<WebAppNavigationButtonContainer>(
+             browser_view_, /*toolbar_button_provider=*/this));
+@@ -188,6 +197,14 @@ void WebAppFrameToolbarView::UpdateCaptionColors() {
+   UpdateChildrenColor(/*color_changed=*/color_previously_set);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void WebAppFrameToolbarView::UpdateAppIcon() {
++  if (left_container_ && GetWidget()) {
++    left_container_->SetAppIcon(browser_view_->GetWindowAppIcon());
++  }
++}
++#endif
++
+ void WebAppFrameToolbarView::SetPaintAsActive(bool active) {
+   if (paint_as_active_ == active) {
+     return;
+@@ -473,6 +490,9 @@ void WebAppFrameToolbarView::ChildPreferredSizeChanged(views::View* child) {
+ void WebAppFrameToolbarView::OnThemeChanged() {
+   views::AccessiblePaneView::OnThemeChanged();
+   UpdateCaptionColors();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  UpdateAppIcon();
++#endif
+ }
+ 
+ views::View* WebAppFrameToolbarView::GetContentSettingContainerForTesting() {

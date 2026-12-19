@@ -1,0 +1,47 @@
+diff --git a/chrome/browser/ui/views/location_bar/omnibox_popup_file_selector.h b/chrome/browser/ui/views/location_bar/omnibox_popup_file_selector.h
+index 6dc3ec65835f1b4dcc3df3645bdbe16479f5071e..53c00fe8ba4f615ae4411dd143893638ac242f32 100644
+--- a/chrome/browser/ui/views/location_bar/omnibox_popup_file_selector.h
++++ b/chrome/browser/ui/views/location_bar/omnibox_popup_file_selector.h
+@@ -5,10 +5,13 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_LOCATION_BAR_OMNIBOX_POPUP_FILE_SELECTOR_H_
+ #define CHROME_BROWSER_UI_VIEWS_LOCATION_BAR_OMNIBOX_POPUP_FILE_SELECTOR_H_
+ 
++#include <cstddef>
++#include <cstdint>
+ #include <optional>
+ 
+ #include "base/files/file_path.h"
+ #include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/types/expected.h"
+ #include "components/contextual_search/contextual_search_types.h"
+@@ -47,6 +50,14 @@ class OmniboxPopupFileSelector : public ui::SelectFileDialog::Listener {
+   OmniboxPopupFileSelector& operator=(const OmniboxPopupFileSelector&) = delete;
+   ~OmniboxPopupFileSelector() override;
+ 
++  // `context_owners_settled` is supplied only after the location bar verifies
++  // its original renderer/native session, input and pending-context owners.
++  bool CanRetireUnusedForAuxProfileSwitch(
++      bool context_owners_settled = false) const;
++  // Reads and context handoffs use this selector's current source/options.
++  // Do not replace them until every original callback has completed or retired.
++  bool CanOpenFileUploadDialog() const;
++
+   // Helper to create image encoding options from the Omnibox feature config.
+   static std::optional<lens::ImageEncodingOptions> CreateImageEncodingOptions();
+ 
+@@ -100,6 +111,13 @@ class OmniboxPopupFileSelector : public ui::SelectFileDialog::Listener {
+   virtual void OpenAiMode();
+ 
+  private:
++  base::ScopedClosureRunner TrackAuxPendingFileOperation();
++  size_t aux_pending_file_operations_ = 0;
++  bool aux_ever_started_work_ = false;
++  // Cancellation proves no upload work only when this owner never selected files.
++  bool aux_has_selected_files_ = false;
++  bool aux_canceled_dialog_complete_ = false;
++  uint64_t aux_selection_generation_ = 0;
+   scoped_refptr<ui::SelectFileDialog> file_dialog_;
+   std::string file_info_type_;
+   base::WeakPtr<content::WebContents> web_contents_;

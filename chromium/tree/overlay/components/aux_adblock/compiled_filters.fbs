@@ -1,0 +1,113 @@
+// Copyright 2026 Aux Authors. BSD-3-Clause; see //LICENSE.
+// Versioned zero-copy filter image mapped read-only at runtime.
+namespace aux_adblock.cache;
+
+// Contiguous slice [begin, begin + count) inside StringIndex.values.
+struct IndexSlice {
+  begin:uint;
+  count:uint;
+}
+
+// Open-addressed linear-probing slot inside StringIndex.hash_slots.
+// entry == 0 marks an empty slot; otherwise entry - 1 indexes keys/slices.
+struct HashSlot {
+  hash:uint;
+  entry:uint;
+}
+
+// Pre-indexed string -> [uint] lookup table with sorted keys, contiguous
+// uint32 rule-index slices, and an inline open-addressed hash table.
+table StringIndex {
+  keys:[string] (required);
+  slices:[IndexSlice] (required);
+  values:[uint] (required);
+  hash_slots:[HashSlot];
+}
+
+// Fixed-size inline row for each network rule (28 bytes, zero vtable lookups).
+// Rule text bytes live in CompiledFilters.network_text_pool[text_offset..].
+// extras_index == -1 when the rule has no domains, regex, redirect,
+// remove_param, or method options.
+struct NetworkRuleRow {
+  text_offset:uint;
+  source:uint;
+  line:int;
+  extras_index:int;
+  text_size:ushort;
+  pattern_begin:ushort;
+  pattern_size:ushort;
+  flags:ushort;
+  types:ushort;
+  excluded:ushort;
+}
+
+// Rare optional fields stored only for network rules with extras_index >= 0.
+table NetworkRuleExtra {
+  domains:[string];
+  regex_pattern:string;
+  regex_index:int = -1;
+  redirect:string;
+  remove_param:string;
+  method:string;
+}
+
+// Fixed-size inline row for each cosmetic rule (20 bytes, zero vtable lookups).
+// Selector and value bytes live in CompiledFilters.cosmetic_text_pool;
+// domains live in CompiledFilters.cosmetic_domains[domains_begin..].
+// op_kind: 0=none, 1=":has-text(", 2=":matches-attr(", 3=":matches-css(".
+struct CosmeticRuleRow {
+  selector_offset:uint;
+  value_offset:uint;
+  domains_begin:uint;
+  selector_size:ushort;
+  value_size:ushort;
+  domains_count:ushort;
+  exception:bool;
+  op_kind:ubyte;
+}
+
+// Precomputed generic cosmetic rule keyed by rightmost #id or .class token.
+// Token bytes live inside cosmetics[cosmetic_index]'s selector[token_begin..].
+struct IndexedGenericCosmetic {
+  rank:uint;
+  cosmetic_index:uint;
+  token_begin:ushort;
+  token_size:ushort;
+  is_id:bool;
+}
+
+struct UnindexedGenericCosmetic {
+  rank:uint;
+  cosmetic_index:uint;
+}
+
+table CompiledFilters {
+  version:uint;
+  sources_key:string (required);
+  diagnostics:string (required);
+  source_ids:[string] (required);
+  network_text_pool:[ubyte] (required);
+  network_rules:[NetworkRuleRow] (required);
+  network_rule_extras:[NetworkRuleExtra] (required);
+  host_index:StringIndex (required);
+  token_index:StringIndex (required);
+  untokened_rules:[uint] (required);
+  regex_rule_indices:[uint] (required);
+  cosmetic_text_pool:[ubyte] (required);
+  cosmetic_domains:[string] (required);
+  cosmetics:[CosmeticRuleRow] (required);
+  cosmetic_host_index:StringIndex (required);
+  generic_cosmetics:[uint] (required);
+  conditional_generic_cosmetics:[uint] (required);
+  unconditional_generic_exceptions:[uint] (required);
+  unconditional_generic_css:string (required);
+  unconditional_generic_offsets:[uint] (required);
+  unconditional_generic_procedural:[uint] (required);
+  generic_total_count:uint;
+  generic_unindexed_css:string (required);
+  generic_indexed:[IndexedGenericCosmetic] (required);
+  generic_unindexed:[UnindexedGenericCosmetic] (required);
+}
+
+root_type CompiledFilters;
+file_identifier "AUXF";

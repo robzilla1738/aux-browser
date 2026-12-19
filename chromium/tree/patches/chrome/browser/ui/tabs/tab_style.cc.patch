@@ -1,0 +1,52 @@
+diff --git a/chrome/browser/ui/tabs/tab_style.cc b/chrome/browser/ui/tabs/tab_style.cc
+index 52d26ae7db69e4ea111e91cda165f1d8449c4129..93ecff52a21924502dbb0af3f8301540ece15f57 100644
+--- a/chrome/browser/ui/tabs/tab_style.cc
++++ b/chrome/browser/ui/tabs/tab_style.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ 
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++
+ #include <array>
+ 
+ #include "chrome/browser/ui/layout_constants.h"
+@@ -47,10 +50,17 @@ int TabStyle::GetStandardWidth(const bool is_split) const {
+ }
+ 
+ int TabStyle::GetPinnedWidth(const bool is_split) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Pinned tabs are compact tiles in one tray (tab_container.cc), a tile every
++  // 30 points: each tab is wider than that by what it overlaps the next.
++  const int standard_pinned_width =
++      aux::frame_metrics::Tweak("pinned-pitch", 30) + GetTabOverlap();
++#else
+   constexpr int kTabPinnedContentWidth = 24;
+   const int standard_pinned_width = kTabPinnedContentWidth +
+                                     GetContentsInsets().left() +
+                                     GetContentsInsets().right();
++#endif
+   if (is_split) {
+     // Split tabs will recoup half of the tab overlap to reduce extra
+     // whitespace.
+@@ -95,11 +105,19 @@ int TabStyle::GetMinimumInactiveWidth() const {
+ }
+ 
+ int TabStyle::GetTopCornerRadius() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return aux::frame_metrics::Tweak("tab-radius", 10);
++#else
+   return 10;
++#endif
+ }
+ 
+ int TabStyle::GetBottomCornerRadius() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return aux::frame_metrics::Tweak("tab-foot-radius", 12);
++#else
+   return 12;
++#endif
+ }
+ 
+ int TabStyle::GetBottomExtensionWidth() const {

@@ -1,0 +1,82 @@
+diff --git a/chrome/browser/ui/cocoa/applescript/bookmark_node_applescript.mm b/chrome/browser/ui/cocoa/applescript/bookmark_node_applescript.mm
+index 6a80b1e486a60fcdaabf3d2d2cad77733999c24c..3b3f0b9d6eff93b36bcffbee1fe90f3263354aa8 100644
+--- a/chrome/browser/ui/cocoa/applescript/bookmark_node_applescript.mm
++++ b/chrome/browser/ui/cocoa/applescript/bookmark_node_applescript.mm
+@@ -9,12 +9,17 @@
+ #include "base/check_op.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "base/uuid.h"
++#include "chrome/browser/buildflags.h"
+ #import "chrome/browser/app_controller_mac.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+ #import "chrome/browser/chrome_browser_application_mac.h"
+ #include "chrome/browser/profiles/profile.h"
+ #import "chrome/browser/ui/cocoa/applescript/bookmark_item_applescript.h"
++#import "chrome/browser/ui/cocoa/applescript/bookmark_model_applescript.h"
+ #import "chrome/browser/ui/cocoa/applescript/error_applescript.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_space_bookmarks.h"
++#endif
+ #include "components/bookmarks/browser/bookmark_model.h"
+ #include "components/bookmarks/browser/bookmark_node.h"
+ #import "components/bookmarks/common/bookmark_metrics.h"
+@@ -72,7 +77,11 @@ using bookmarks::BookmarkNode;
+ }
+ 
+ - (const bookmarks::BookmarkNode*)bookmarkNode {
+-  return self.bookmarkModel->GetNodeByUuid(
++  BookmarkModel* model = self.bookmarkModel;
++  if (!model) {
++    return nullptr;
++  }
++  return model->GetNodeByUuid(
+       _bookmarkGUID,
+       bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+ }
+@@ -118,26 +127,29 @@ using bookmarks::BookmarkNode;
+     return nil;
+   }
+ 
+-  size_t index = parent->GetIndexOf(bookmarkNode).value();
+-  // NOTE: AppleScript is 1-Based.
+-  return @(index + 1);
++  size_t index = 0;
++  for (const auto& sibling : parent->children()) {
++    if (sibling.get() == bookmarkNode) {
++      // NOTE: AppleScript is 1-Based.
++      return @(index + 1);
++    }
++    const bool same_type = bookmarkNode->is_folder() ? sibling->is_folder()
++                                                     : sibling->is_url();
++    if (!same_type) {
++      continue;
++    }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (sibling->is_folder() && aux::IsSpaceBookmarkFolder(*sibling)) {
++      continue;
++    }
++#endif
++    ++index;
++  }
++  return nil;
+ }
+ 
+ - (BookmarkModel*)bookmarkModel {
+-  Profile* lastProfile = AppController.sharedController.lastProfile;
+-  if (!lastProfile) {
+-    AppleScript::SetError(AppleScript::Error::kGetProfile);
+-    return nullptr;
+-  }
+-
+-  BookmarkModel* model =
+-      BookmarkModelFactory::GetForBrowserContext(lastProfile);
+-  if (!model->loaded()) {
+-    AppleScript::SetError(AppleScript::Error::kBookmarkModelLoad);
+-    return nullptr;
+-  }
+-
+-  return model;
++  return GetLoadedBookmarkModelForAppleScript();
+ }
+ 
+ @end

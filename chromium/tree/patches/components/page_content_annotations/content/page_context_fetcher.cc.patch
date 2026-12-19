@@ -1,0 +1,93 @@
+diff --git a/components/page_content_annotations/content/page_context_fetcher.cc b/components/page_content_annotations/content/page_context_fetcher.cc
+index 92f21438b8fa18cbc24e911ab36cd0680b1e2f08..c973671322241362755c49867c43fb974206bbbb 100644
+--- a/components/page_content_annotations/content/page_context_fetcher.cc
++++ b/components/page_content_annotations/content/page_context_fetcher.cc
+@@ -68,6 +68,7 @@
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
++#include "ui/gfx/geometry/vector2d.h"
+ #include "url/origin.h"
+ 
+ namespace page_content_annotations {
+@@ -436,15 +437,18 @@ void PageContextFetcher::FetchStart(content::WebContents& aweb_contents,
+         options.screenshot_options &&
+         !options.screenshot_options->use_paint_preview();
+     ai_page_content_options->include_passwords_for_redaction =
+-        base::FeatureList::IsEnabled(kGlicScreenshotPasswordRedaction) &&
+-        !use_tracked_elements_for_password_screenshot_redaction;
++        ai_page_content_options->include_passwords_for_redaction ||
++        (base::FeatureList::IsEnabled(kGlicScreenshotPasswordRedaction) &&
++         !use_tracked_elements_for_password_screenshot_redaction);
+     ai_page_content_options->include_sensitive_payments_for_redaction =
++        ai_page_content_options->include_sensitive_payments_for_redaction ||
+         base::FeatureList::IsEnabled(kGlicScreenshotSensitivePaymentRedaction);
+     // OTP redaction reuses the shared APC Autofill feature gate because there
+     // is no separate screenshot-only OTP pipeline. The browser asks APC for
+     // OTP boxes through the shared Autofill gate, and APC folds them into the
+     // final screenshot redaction vector.
+     ai_page_content_options->include_otps_for_redaction =
++        ai_page_content_options->include_otps_for_redaction ||
+         base::FeatureList::IsEnabled(
+             optimization_guide::features::
+                 kAnnotatedPageContentAutofillOtpRedactions);
+@@ -510,7 +514,8 @@ void PageContextFetcher::GetTabScreenshot(
+     progress_listener_->BeginScreenshot();
+   }
+ 
+-  if (!view || !view->IsSurfaceAvailableForCopy()) {
++  // Paint Preview asks the renderer to paint even when a background tab has no compositor surface.
++  if (!view || (!screenshot_options.use_paint_preview() && !view->IsSurfaceAvailableForCopy())) {
+     ReceivedEncodedScreenshot(
+         base::unexpected(ScreenshotError{
+             ScreenshotCaptureStatus::kNoViewOrSurface,
+@@ -519,6 +524,7 @@ void PageContextFetcher::GetTabScreenshot(
+   }
+ 
+   screenshot_redaction_color_ = screenshot_options.redaction_color();
++  screenshot_full_page_ = screenshot_options.capture_full_page();
+   screenshot_collection_options_ =
+       screenshot_options.screenshot_collection_options();
+ 
+@@ -552,7 +558,10 @@ void PageContextFetcher::GetTabScreenshot(
+     SetCaptureCountLock(web_contents);
+     ScheduleScreenshotTimeout();
+ 
+-    gfx::Rect clip_rect = gfx::Rect(view_size);
++    // Paint Preview records in Blink layout pixels, before the compositor
++    // applies the requested screenshot scale. On a Retina display a DIP
++    // clip here records only the top-left part of the viewport.
++    gfx::Rect clip_rect(original_view_size_pixels_);
+     paint_preview::mojom::ClipCoordOverride clip_coord_override =
+         paint_preview::mojom::ClipCoordOverride::kScrollOffset;
+ 
+@@ -753,9 +762,26 @@ void PageContextFetcher::RedactAndEncodeScreenshotIfNeeded() {
+   const std::vector<gfx::Rect>& visible_bounding_boxes_for_redaction_from_apc =
+       pending_result_->annotated_page_content_result
+           ->visible_bounding_boxes_for_redaction;
+-  for (const gfx::Rect& rect : visible_bounding_boxes_for_redaction_from_apc) {
+-    visible_bounding_boxes_for_redaction.push_back(
+-        gfx::ScaleToEnclosingRect(rect, scale_x, scale_y));
++  if (screenshot_full_page_) {
++    // The boxes are on the viewport, and a full-page picture is the document
++    // at its own scale: they are where the root scroller has scrolled to.
++    const auto& visible_area =
++        pending_result_->annotated_page_content_result->proto.root_node()
++            .content_attributes()
++            .interaction_info()
++            .scroller_info()
++            .visible_area();
++    const gfx::Vector2d scroll_offset(visible_area.x(), visible_area.y());
++    for (const gfx::Rect& rect :
++         visible_bounding_boxes_for_redaction_from_apc) {
++      visible_bounding_boxes_for_redaction.push_back(rect + scroll_offset);
++    }
++  } else {
++    for (const gfx::Rect& rect :
++         visible_bounding_boxes_for_redaction_from_apc) {
++      visible_bounding_boxes_for_redaction.push_back(
++          gfx::ScaleToEnclosingRect(rect, scale_x, scale_y));
++    }
+   }
+ 
+   RedactAndEncodeScreenshot(std::move(visible_bounding_boxes_for_redaction));

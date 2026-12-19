@@ -1,0 +1,1049 @@
+diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+index 87b2cca2a37cf11275148f49e8cde0125aaeb566..ef0223b08377f590692ac85f4d3c5c691597e67a 100644
+--- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
+@@ -15,6 +15,8 @@
+ #include "base/trace_event/common/trace_event_common.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
+ #include "chrome/browser/ui/animation/browser_animation_controller.h"
+ #include "chrome/browser/ui/animation/browser_animation_types.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -31,6 +33,12 @@
+ #include "chrome/browser/ui/views/animations/side_panel_animations.h"
+ #include "chrome/browser/ui/views/animations/tab_strip_animations.h"
+ #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_profile_preview_admission.h"
++#include "chrome/browser/ui/views/frame/aux_sidebar_ink.h"
++#include "chrome/browser/ui/views/frame/browser_frame_view.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/browser_widget.h"
+ #include "chrome/browser/ui/views/frame/custom_corners.h"
+ #include "chrome/browser/ui/views/frame/custom_corners_background.h"
+ #include "chrome/browser/ui/views/frame/custom_floating_corner.h"
+@@ -48,18 +56,26 @@
+ #include "chrome/browser/ui/views/tabs/organizer/layout_constants.h"
+ #include "chrome/browser/ui/views/tabs/organizer/organizer_panel_host.h"
+ #include "chrome/browser/ui/views/tabs/organizer/organizer_tray_view.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/common/constants.h"
+ #include "ui/base/ui_base_features.h"
++#include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
+ #include "ui/compositor/layer.h"
++#include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/outsets.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/size_conversions.h"
++#include "ui/native_theme/native_theme.h"
+ #include "ui/views/controls/separator.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
+ #include "ui/views/view_utils.h"
++#include "url/gurl.h"
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/ui/fullscreen_util_mac.h"
+@@ -70,6 +86,31 @@ namespace {
+ // Minimum area next to caption buttons to use as a grab handle.
+ constexpr int kVerticalTabsGrabHandleSize = 40;
+ 
++const BrowserView* AsBrowserView(const views::View* browser_view) {
++  return views::AsViewClass<BrowserView>(browser_view);
++}
++
++// Whether the address field and navigation buttons live in the sidebar, which
++// leaves the toolbar row out of the window's own layout.
++bool IsNavigationInSidebar(const views::View* browser_view) {
++  const BrowserView* const view = AsBrowserView(browser_view);
++  return view && view->IsAuxSidebarNavigationHosted();
++}
++
++// Whether the active tab shows one of the Agent's own pages, which sit in
++// their own card like a page beside the vertical tab strip.
++bool ShowsAgentPage(views::View* browser_view) {
++  BrowserView* const view = views::AsViewClass<BrowserView>(browser_view);
++  content::WebContents* const contents =
++      view ? view->GetActiveWebContents() : nullptr;
++  if (!contents) {
++    return false;
++  }
++  const GURL& url = contents->GetPrimaryMainFrame()->GetLastCommittedURL();
++  return url.SchemeIs(extensions::kExtensionScheme) &&
++         url.host() == aux::kAgentExtensionId;
++}
++
+ // Maximum portion of the window a "size-restricted" contents-height side panel
+ // can take up. This is not the only limit on side panel size.
+ constexpr float kMaxContentsHeightSidePanelFraction = 2.f / 3.f;
+@@ -289,8 +330,24 @@ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
+       layout_data_->horizontal_layout.force_top_container_to_top;
+   const bool has_infobar = delegate().IsInfobarVisible();
+   const bool is_split_view = layout_data_->horizontal_layout.is_split_view;
+-
+-  const bool would_have_separator = has_infobar || !is_split_view;
++  // Beside the vertical tab strip, or when it shows an Agent page, a single
++  // page sits in its own card, whose edge does the separator's work, unless
++  // more contrast is asked for.
++  const bool more_contrast =
++      views().browser_view->GetNativeTheme()->preferred_contrast() ==
++      ui::NativeTheme::PreferredContrast::kMore;
++  const bool is_card =
++      !is_split_view && !more_contrast &&
++      (layout_data_->tab_strip_type == TabStripType::kVertical ||
++       (!has_infobar && ShowsAgentPage(views().browser_view)));
++
++  const bool would_have_separator = has_infobar || (!is_split_view && !is_card);
++  // A toolbar whose controls live in the sidebar leaves nothing above the page
++  // for a separator to divide.
++  const bool navigation_in_sidebar =
++      IsNavigationInSidebar(views().browser_view);
++  const bool toolbar_in_top_container =
++      delegate().IsToolbarVisible() && !navigation_in_sidebar;
+   switch (layout_data_->window_state) {
+     case WindowState::kNormal:
+     case WindowState::kMaximized: {
+@@ -298,7 +355,8 @@ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
+       info.shadow_box =
+           has_side_panel && (has_infobar || !is_split_view || !is_force_to_top);
+       const bool suppress_separator = info.shadow_box && is_force_to_top;
+-      info.multi_contents_separator = !suppress_separator && !has_infobar;
++      info.multi_contents_separator =
++          !suppress_separator && !has_infobar && !is_card;
+       info.top_container_separator = !suppress_separator && has_infobar;
+       info.side_panel_top_padding = !is_force_to_top;
+       info.adjust_for_missing_separator =
+@@ -312,18 +370,31 @@ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
+       // However, if top container elements are not visible (for example,
+       // because they are offscreen), the separator is not shown.
+       info.top_container_separator =
+-          delegate().IsToolbarVisible() || delegate().IsBookmarkBarVisible();
++          (toolbar_in_top_container || delegate().IsBookmarkBarVisible()) &&
++          (has_infobar || !is_card);
+       info.side_panel_top_padding = true;
+       break;
+     case WindowState::kFullscreenWithToolbar:
+       // In fullscreen, split view outline serves as shadow box.
+       info.shadow_box = has_side_panel && (has_infobar || !is_split_view);
+-      info.top_container_separator = !info.shadow_box && would_have_separator;
++      info.top_container_separator =
++          !info.shadow_box && would_have_separator &&
++          (!navigation_in_sidebar || delegate().IsBookmarkBarVisible());
+       info.adjust_for_missing_separator =
+           info.shadow_box && would_have_separator;
+       break;
+   }
+ 
++  // A card panel already has its gutter and the window's corners, so the
++  // stock shadow box would paint a second set of corners and edges over it.
++  if (has_side_panel && !is_fullscreen(layout_data_->window_state) &&
++      views().side_panel && views().side_panel->aux_card() &&
++      (layout_data_->tab_strip_type != TabStripType::kVertical ||
++       views().vertical_tab_strip_region_view->GetAuxProfilePreviewAdmission())) {
++    info.shadow_box = false;
++    info.side_panel_top_padding = false;
++  }
++
+   return info;
+ }
+ 
+@@ -448,6 +519,13 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+   layout.force_top_container_to_top =
+       layout_data_->tab_strip_type != TabStripType::kHorizontal;
+ 
++  // A card panel shares the toolbar row in vertical-tab windows.
++  if (layout_data_->tab_strip_type == TabStripType::kVertical &&
++      views().side_panel && views().side_panel->aux_card() &&
++      views().side_panel->GetCurrentEntryType() == SidePanelType::kToolbar) {
++    layout.force_top_container_to_top = false;
++  }
++
+   layout.is_split_view = delegate().IsActiveTabSplit();
+ 
+   if (views().side_panel &&
+@@ -458,7 +536,11 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+   layout.min_content_width = kContentsContainerMinimumWidth;
+ 
+   // Get information about the vertical tabstrip, if present.
+-  const int toolbar_minimum_width = views().toolbar->GetMinimumSize().width();
++  // A toolbar whose controls live in the sidebar asks for no width.
++  const int toolbar_minimum_width =
++      IsNavigationInSidebar(views().browser_view)
++          ? 0
++          : views().toolbar->GetMinimumSize().width();
+   int min_vertical_tab_strip_width = 0;
+   int preferred_vertical_tab_strip_width = 0;
+   if (layout_data_->tab_strip_type == TabStripType::kVertical) {
+@@ -544,6 +626,10 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+     // Add additional padding.
+     layout.side_panel_padding =
+         GetLayoutConstant(LayoutConstant::kSidePanelInset);
++    // A card panel carries its own gutter.
++    if (views().side_panel->aux_card()) {
++      layout.side_panel_padding = 0;
++    }
+ 
+     // See if the toolbar-height side panel can fit next to the toolbar. If not,
+     // it is forced into content height.
+@@ -647,8 +733,8 @@ BrowserViewTabbedLayoutImpl::CalculateVerticalTabStripAnimation() {
+ 
+   auto* const controller = delegate().GetAnimationController();
+ 
++  double top_corner_collapsed_state = 1.0;
+   if (layout_data_->tab_strip_type == TabStripType::kVertical) {
+-    double top_corner_collapsed_state = 1.0;
+     const bool would_have_separator = has_infobar || !is_split_view;
+     switch (layout_data_->window_state) {
+       case WindowState::kFullscreen:
+@@ -706,6 +792,81 @@ BrowserViewTabbedLayoutImpl::CalculateVerticalTabStripAnimation() {
+   animation.bottom_corner = *controller->GetCurrentValue(
+       TabStripAnimations::kVerticalTabStrip, TabStripAnimations::kBottomCorner);
+ 
++  const auto* const region = views().vertical_tab_strip_region_view.get();
++  if (const auto* const admission =
++          region ? region->GetAuxProfilePreviewAdmission() : nullptr) {
++    // The sidebar's own slide replaces the tab strip's collapse motion; only
++    // the hover flyout still comes from the animation controller.
++    const bool flyout =
++        admission->hover_expanded() || admission->retained() ||
++        animation.current_motion == TabStripAnimations::kExpandOnHover ||
++        animation.current_motion == TabStripAnimations::kCollapseOnHover;
++    if (admission->collapse_animating()) {
++      animation.current_motion = delegate().IsVerticalTabStripCollapsed()
++                                     ? TabStripAnimations::kCollapse
++                                     : TabStripAnimations::kExpand;
++    } else {
++      animation.current_motion = BrowserAnimationMotion();
++    }
++    if (!flyout) {
++      animation.expand_on_hover_width = 0.0;
++      animation.expand_on_hover_opacity = 0.0;
++    }
++
++    const double slide = admission->collapse_value();
++    animation.tab_strip_width = slide;
++
++    // A settled collapsed sidebar starts below the caption buttons and the
++    // toolbar, unless the profile preview holds it open or it flies out.
++    const bool collapsed = delegate().IsVerticalTabStripCollapsed();
++    const bool flies_out = collapsed && (admission->hover_expanded() ||
++                                         animation.expand_on_hover_width > 0.0);
++    animation.top_offset = 0;
++    if (!admission->collapse_animating() && slide == 0.0 &&
++        !admission->retained() && !flies_out) {
++      // It clears the toolbar row, and the caption buttons too when the
++      // toolbar shares the window's top edge with them.
++      const auto& params = layout_data_->revised_params;
++      int top = 0;
++      if (delegate().IsToolbarVisible() &&
++          !IsNavigationInSidebar(views().browser_view)) {
++        top = GetBoundsWithExclusion(params, views().toolbar).height();
++      }
++      if (IsParentedTo(views().top_container, views().browser_view) &&
++          !params.leading_exclusion.IsEmpty()) {
++        top = std::max(
++            top, base::ClampCeil(
++                     params.leading_exclusion.ContentWithPadding().height()));
++      }
++      animation.top_offset = top;
++    }
++
++    // While the sidebar slides, the collapsed corner fades out over the first
++    // quarter and the docked corner fades in over the last.
++    double top_corner = 1.0;
++    if (admission->collapse_animating()) {
++      if (top_corner_collapsed_state < 1.0) {
++        top_corner = slide < 0.5 ? top_corner_collapsed_state *
++                                       std::max(0.0, 1.0 - 4.0 * slide)
++                                 : std::max(0.0, 1.0 - 4.0 * (1.0 - slide));
++      }
++    } else if (slide == 0.0) {
++      top_corner = top_corner_collapsed_state;
++    }
++    // Over the page, as it flies out or is held open, the corner gives way
++    // to the card's; otherwise it keeps the docked limit.
++    const double hover = animation.expand_on_hover_width;
++    const bool overlay =
++        hover > 0.0 || admission->hover_expanded() || admission->retained();
++    if (overlay) {
++      top_corner = gfx::Tween::DoubleValueBetween(hover, top_corner, -1.0);
++    } else if (max_uncollapsed_top_corner) {
++      top_corner = std::min(top_corner, *max_uncollapsed_top_corner);
++    }
++    animation.top_corner = top_corner;
++    animation.bottom_corner = gfx::Tween::DoubleValueBetween(hover, 1.0, -1.0);
++  }
++
+   return animation;
+ }
+ 
+@@ -716,9 +877,12 @@ int BrowserViewTabbedLayoutImpl::GetMinimumGrabHandlePadding() const {
+ 
+ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumMainAreaSize(
+     const BrowserLayoutParams& params) const {
+-  gfx::Size toolbar_size = views().toolbar->GetMinimumSize();
+-  const auto tab_strip_type = delegate().GetTabStripType();
+-  if (tab_strip_type == TabStripType::kVertical) {
++  // Controls hosted in the sidebar leave no toolbar row, but the caption
++  // buttons still need their width beside a vertical tab strip.
++  gfx::Size toolbar_size = IsNavigationInSidebar(views().browser_view)
++                               ? gfx::Size()
++                               : views().toolbar->GetMinimumSize();
++  if (delegate().GetTabStripType() == TabStripType::kVertical) {
+     toolbar_size.Enlarge(GetExclusionWidth(params), 0);
+   }
+   const gfx::Size bookmark_bar_size =
+@@ -731,7 +895,7 @@ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumMainAreaSize(
+ 
+   int width = std::max({toolbar_size.width(), bookmark_bar_size.width(),
+                         infobar_container_size.width(),
+-                            kContentsContainerMinimumWidth});
++                        kContentsContainerMinimumWidth});
+   const int height = toolbar_size.height() + bookmark_bar_size.height() +
+                      infobar_container_size.height() + contents_size.height();
+ 
+@@ -740,9 +904,21 @@ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumMainAreaSize(
+ 
+ BrowserViewTabbedLayoutImpl::VerticalTabStripCollapsedState
+ BrowserViewTabbedLayoutImpl::GetVerticalTabStripCollapsedState() const {
+-  if (!views().vertical_tab_strip_region_view) {
++  const auto* const region = views().vertical_tab_strip_region_view.get();
++  if (!region) {
+     return VerticalTabStripCollapsedState::kExpanded;
+   }
++  const bool collapsed = delegate().IsVerticalTabStripCollapsed();
++  // Aux's sidebar slides on its own collapse animation rather than the tab
++  // strip's motion, so that animation decides while it runs.
++  if (const auto* const admission = region->GetAuxProfilePreviewAdmission()) {
++    if (admission->collapse_animating()) {
++      return collapsed ? VerticalTabStripCollapsedState::kCollapsing
++                       : VerticalTabStripCollapsedState::kExpanding;
++    }
++    return collapsed ? VerticalTabStripCollapsedState::kCollapsed
++                     : VerticalTabStripCollapsedState::kExpanded;
++  }
+   const auto motion = delegate().GetAnimationController()->GetCurrentMotion(
+       TabStripAnimations::kVerticalTabStrip);
+   if (motion == TabStripAnimations::kCollapse) {
+@@ -751,10 +927,24 @@ BrowserViewTabbedLayoutImpl::GetVerticalTabStripCollapsedState() const {
+   if (motion == TabStripAnimations::kExpand) {
+     return VerticalTabStripCollapsedState::kExpanding;
+   }
+-  if (delegate().IsVerticalTabStripCollapsed()) {
+-    return VerticalTabStripCollapsedState::kCollapsed;
++  return collapsed ? VerticalTabStripCollapsedState::kCollapsed
++                   : VerticalTabStripCollapsedState::kExpanded;
++}
++
++double BrowserViewTabbedLayoutImpl::GetAuxSidebarDockedAmount() const {
++  switch (GetVerticalTabStripCollapsedState()) {
++    case VerticalTabStripCollapsedState::kExpanded:
++      return 1.0;
++    case VerticalTabStripCollapsedState::kCollapsed:
++      return 0.0;
++    case VerticalTabStripCollapsedState::kCollapsing:
++    case VerticalTabStripCollapsedState::kExpanding:
++      break;
+   }
+-  return VerticalTabStripCollapsedState::kExpanded;
++  const auto* const region = views().vertical_tab_strip_region_view.get();
++  const auto* const admission =
++      region ? region->GetAuxProfilePreviewAdmission() : nullptr;
++  return admission ? std::clamp(admission->collapse_value(), 0.0, 1.0) : 0.0;
+ }
+ 
+ int BrowserViewTabbedLayoutImpl::GetCollapsedVerticalTabStripRelativeTop()
+@@ -775,8 +965,10 @@ int BrowserViewTabbedLayoutImpl::GetCollapsedVerticalTabStripRelativeTop()
+   const int exclusion_height =
+       base::ClampCeil(params.leading_exclusion.ContentWithPadding().height());
+ 
+-  // Try to align with toolbar. But if it's not visible, then don't.
+-  if (!delegate().IsToolbarVisible()) {
++  // Try to align with toolbar. But if it's not visible, or its controls live in
++  // the sidebar, then don't.
++  if (!delegate().IsToolbarVisible() ||
++      IsNavigationInSidebar(views().browser_view)) {
+     return exclusion_height;
+   }
+ 
+@@ -909,15 +1101,42 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+             horizontal_layout.vertical_tab_strip_width;
+       }
+ 
++      auto* const region = views().vertical_tab_strip_region_view.get();
++      const auto* const admission = region->GetAuxProfilePreviewAdmission();
++      const double hover = vertical_tab_strip_animation.expand_on_hover_width;
++
+       const int vertical_tab_strip_hover_width =
+           std::max(0, tabs::kVerticalTabStripDefaultUncollapsedWidth -
+                           horizontal_layout.vertical_tab_strip_width) *
+-          vertical_tab_strip_animation.expand_on_hover_width;
+-
++          hover;
+       int vertical_tab_strip_width =
+           horizontal_layout.vertical_tab_strip_width +
+           vertical_tab_strip_hover_width;
+ 
++      // With the profile preview, a hovered sidebar opens to the width the
++      // user gave it, and one held open for the preview is at least the
++      // default width. A sidebar that flies out is a floating card at that
++      // full width.
++      bool floating = false;
++      if (admission) {
++        floating = admission->retained() ||
++                   (delegate().IsVerticalTabStripCollapsed() &&
++                    (admission->hover_expanded() || hover > 0.0));
++        const int target_width =
++            admission->retained()
++                ? std::max(region->uncollapsed_width(),
++                           aux::frame_metrics::kRetainedSidebarMinWidth)
++                : region->uncollapsed_width();
++        vertical_tab_strip_width =
++            floating ? target_width
++                     : horizontal_layout.vertical_tab_strip_width +
++                           base::ClampRound(
++                               std::max(0, target_width -
++                                               horizontal_layout
++                                                   .vertical_tab_strip_width) *
++                               hover);
++      }
++
+       // The overall width during an expand must change monotonically.
+       if (vertical_tab_strip_animation.current_motion ==
+           TabStripAnimations::kExpand) {
+@@ -944,12 +1163,23 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+                     params.visual_client_area.height() -
+                         vertical_tab_strip_animation.top_offset);
+ 
++      // The floating card is inset by the gutter and slides in from beyond
++      // the leading edge, reserving no width beside the page.
++      if (floating) {
++        const int gutter = aux::frame_metrics::Gutter();
++        const int hidden_offset = base::ClampRound(
++            (vertical_tab_strip_width + gutter) *
++            (1.0 - std::clamp(hover, 0.0, 1.0)));
++        vertical_tab_strip_bounds.Offset(gutter - hidden_offset, gutter);
++        vertical_tab_strip_bounds.set_height(
++            std::max(0, vertical_tab_strip_bounds.height() - 2 * gutter));
++      }
++
+       if (layout_data_->window_state == WindowState::kFullscreenWithToolbar &&
+           layout_data_->separator_info.adjust_for_missing_separator) {
+         vertical_tab_strip_bounds.Inset(
+             gfx::Insets::TLBR(views::Separator::kThickness, 0, 0, 0));
+       }
+-
+       views().vertical_tab_strip_region_view->SetOrganizerPanelShowPercent(
+           layout_data_->organizer_panel_animation.location ==
+                       OrganizerPanelLocation::kVerticalTabStrip ||
+@@ -957,7 +1187,6 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+                       .blend_with_vertical_tabs
+               ? layout_data_->organizer_panel_animation.reveal_amount
+               : 0.0);
+-
+       if (layout_data_->organizer_panel_animation.blend_with_vertical_tabs) {
+         const double extra_percent =
+             layout_data_->organizer_panel_animation.tab_strip_extra_size;
+@@ -969,6 +1198,21 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+             gfx::Outsets::TLBR(0, 0, 0, extra_amount));
+       }
+ 
++      // While it slides, the sidebar keeps its full width and moves out past
++      // the leading edge, showing only its trailing part.
++      gfx::Rect slide_clip;
++      const int visible_width = vertical_tab_strip_bounds.width();
++      if (admission && admission->collapse_animating() && !floating &&
++          visible_width > 0 && visible_width < region->uncollapsed_width()) {
++        const int hidden = region->uncollapsed_width() - visible_width;
++        vertical_tab_strip_bounds.set_x(vertical_tab_strip_bounds.x() - hidden);
++        vertical_tab_strip_bounds.set_width(region->uncollapsed_width());
++        slide_clip =
++            gfx::Rect(base::i18n::IsRTL() ? 0 : hidden, 0, visible_width,
++                      vertical_tab_strip_bounds.height());
++      }
++      region->SetAuxSlideClip(slide_clip);
++
+       const int inset_amount = horizontal_layout.vertical_tab_strip_width -
+                                GetVerticalTabStripContentOverlap();
+       params.InsetHorizontal(inset_amount, /*leading=*/true);
+@@ -977,24 +1221,35 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+       if (vertical_tab_strip_animation.current_motion) {
+         clip_content_for_animation =
+             vertical_tab_strip_animation.is_expanding_or_collapsing();
+-        unclipped_contents_region.Inset(
+-            gfx::Insets::TLBR(0, tabs::kVerticalTabStripCollapsedWidth, 0, 0));
++        // Aux's sidebar slides away entirely rather than to a collapsed rail.
++        unclipped_contents_region.Inset(gfx::Insets::TLBR(
++            0, admission ? 0 : tabs::kVerticalTabStripCollapsedWidth, 0, 0));
+       } else {
+         unclipped_contents_region.Inset(gfx::Insets::TLBR(
+             0, horizontal_layout.vertical_tab_strip_width, 0, 0));
+       }
+     }
++    // A collapsed sidebar has no width; hiding it also hides its controls
++    // and accessibility nodes, while it stays attached for the edge monitor.
+     layout.AddChild(views().vertical_tab_strip_region_view,
+                     vertical_tab_strip_bounds,
+-                    layout_data_->tab_strip_type == TabStripType::kVertical);
++                    layout_data_->tab_strip_type == TabStripType::kVertical &&
++                        !vertical_tab_strip_bounds.IsEmpty());
+   }
+ 
++  // Aux's sidebar draws its own surface, without the separate corner pieces,
++  // and blurs behind it whenever it flies out, glass mode or not.
++  const bool aux_sidebar =
++      views().vertical_tab_strip_region_view &&
++      views().vertical_tab_strip_region_view->GetAuxProfilePreviewAdmission();
++
+   if (IsParentedTo(views().vertical_tab_strip_background_blur_backdrop,
+                    views().browser_view)) {
+     layout.AddChild(
+         views().vertical_tab_strip_background_blur_backdrop,
+         vertical_tab_strip_bounds,
+-        in_glass_mode() && features::kGlassExpandOnHoverEnabled.Get() &&
++        (aux_sidebar || in_glass_mode()) &&
++            features::kGlassExpandOnHoverEnabled.Get() &&
+             layout_data_->vertical_tab_strip_animation.expand_on_hover_width >
+                 0.0f);
+   }
+@@ -1006,6 +1261,7 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+     const double top_corner = layout_data_->vertical_tabs_top_corner();
+     const bool top_corner_visible =
+         layout_data_->tab_strip_type == TabStripType::kVertical &&
++        !aux_sidebar && !vertical_tab_strip_bounds.IsEmpty() &&
+         top_corner > 0.0;
+ 
+     // The top corner is drawn when the tabstrip goes all the way to the top.
+@@ -1029,6 +1285,7 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+     const double bottom_corner = layout_data_->vertical_tabs_bottom_corner();
+     const bool bottom_corner_visible =
+         layout_data_->tab_strip_type == TabStripType::kVertical &&
++        !aux_sidebar && !vertical_tab_strip_bounds.IsEmpty() &&
+         bottom_corner > 0.0;
+     if (bottom_corner_visible) {
+       auto preferred =
+@@ -1092,7 +1349,9 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+     } else {
+       main_background_bounds = params.visual_client_area;
+     }
+-    const bool main_background_visibility = horizontal_layout.has_side_panel();
++    // The glass material shows through where the main background would sit.
++    const bool main_background_visibility =
++        horizontal_layout.has_side_panel() && !aux_theme::GlassMaterial();
+     main_background_layout =
+         &layout.AddChild(views().main_background_region, main_background_bounds,
+                          main_background_visibility);
+@@ -1253,6 +1512,36 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+     views().multi_contents_view->SetSplitViewInsets(contents_insets);
+   }
+ 
++  // Outside full screen the page is a card, one gutter in from the window
++  // edges. Beside a docked sidebar the sidebar's own gutter separates them,
++  // so the leading gutter shrinks away as the sidebar docks.
++  // With the minimal UI, a page beside a docked sidebar fills the window, and
++  // otherwise keeps one gutter all round that shrinks away as the sidebar
++  // docks.
++  const BrowserView* const browser_view = AsBrowserView(views().browser_view);
++  const bool minimal_ui =
++      layout_data_->tab_strip_type == TabStripType::kVertical && browser_view &&
++      browser_view->IsAuxMinimalUiEnabled();
++  if (is_fullscreen(layout_data_->window_state) ||
++      (minimal_ui && GetAuxSidebarDockedAmount() >= 1.0)) {
++    views().multi_contents_view->SetAuxCardLayout(false);
++  } else {
++    if (layout_data_->tab_strip_type == TabStripType::kVertical) {
++      const int gutter = aux::frame_metrics::Gutter();
++      const int leading_gutter = base::ClampRound(
++          aux::frame_metrics::Gutter() * (1.0 - GetAuxSidebarDockedAmount()));
++      views().multi_contents_view->SetSplitViewInsets(
++          minimal_ui
++              ? gfx::Insets(leading_gutter)
++              : gfx::Insets::TLBR(gutter, leading_gutter, gutter, gutter));
++    } else {
++      views().multi_contents_view->SetSplitViewInsets(gfx::Insets::TLBR(
++          0, aux::frame_metrics::Gutter(), aux::frame_metrics::Gutter(),
++          aux::frame_metrics::Gutter()));
++    }
++    views().multi_contents_view->SetAuxCardLayout(true);
++  }
++
+   // Update the multi-contents view about if we will be animating content
+   // bounds. This is to make optimizations during animations e.g. avoid
+   // repositioning status bubble.
+@@ -1294,44 +1583,44 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+ 
+   // Maybe expand and clip the web contents to avoid issues during animation.
+   if (browser_animations::GetPanelAnimationType() ==
+-      browser_animations::PanelAnimationType::kClipAndSingleReflow) {
+-    if (clip_content_for_animation) {
+-      // Vertical span is whatever it is, minus any shadow overlay insets.
+-      unclipped_contents_region.set_y(contents_layout.bounds.y());
+-      unclipped_contents_region.set_height(contents_layout.bounds.height());
+-      if (side_panel_is_animating) {
+-        // During animation, want the vertical extent of the contents region to
+-        // be the exact extent that the contents will reach in the fully-closed
+-        // state. This means adjusting for the shadow box insets *and* (in some
+-        // cases) the addition of a separator.
+-        int top_inset = shadow_overlay_insets.top();
+-        if (layout_data_->separator_info.adjust_for_missing_separator) {
+-          top_inset = std::max(0, top_inset - views::Separator::kThickness);
+-        }
+-        unclipped_contents_region.Outset(gfx::Outsets::TLBR(
+-            top_inset, 0, shadow_overlay_insets.bottom(), 0));
++          browser_animations::PanelAnimationType::kClipAndSingleReflow &&
++      clip_content_for_animation) {
++    // Vertical span is whatever it is, minus any shadow overlay insets.
++    unclipped_contents_region.set_y(contents_layout.bounds.y());
++    unclipped_contents_region.set_height(contents_layout.bounds.height());
++    if (side_panel_is_animating) {
++      // During animation, want the vertical extent of the contents region to
++      // be the exact extent that the contents will reach in the fully-closed
++      // state. This means adjusting for the shadow box insets *and* (in some
++      // cases) the addition of a separator.
++      int top_inset = shadow_overlay_insets.top();
++      if (layout_data_->separator_info.adjust_for_missing_separator) {
++        top_inset = std::max(0, top_inset - views::Separator::kThickness);
+       }
++      unclipped_contents_region.Outset(
++          gfx::Outsets::TLBR(top_inset, 0, shadow_overlay_insets.bottom(), 0));
++    }
+ 
+-      // Avoid cases where these areas are somehow misaligned (shouldn't happen,
+-      // but want to avoid visual artifacts if they are).
+-      contents_layout.bounds.Intersect(unclipped_contents_region);
+-      const auto clip_insets =
+-          unclipped_contents_region.InsetsFrom(contents_layout.bounds);
+-
+-      // Set the target size of the contents.
+-      views().multi_contents_view->SetTargetContentBounds(
+-          MultiContentsView::TargetContentBounds(
+-              unclipped_contents_region.size(), clip_insets));
+-
+-      // Paint the main background during animations when clipping is
+-      // required. This prevents "cracking" at the edge of the contents area
+-      // as the clip region is manipulated.
+-      if (main_background_layout) {
+-        main_background_layout->visibility = true;
+-      }
+-    } else {
+-      views().multi_contents_view->SetTargetContentBounds(std::nullopt);
++    // Avoid cases where these areas are somehow misaligned (shouldn't happen,
++    // but want to avoid visual artifacts if they are).
++    contents_layout.bounds.Intersect(unclipped_contents_region);
++    const auto clip_insets =
++        unclipped_contents_region.InsetsFrom(contents_layout.bounds);
++
++    // Set the target size of the contents.
++    views().multi_contents_view->SetTargetContentBounds(
++        MultiContentsView::TargetContentBounds(unclipped_contents_region.size(),
++                                               clip_insets));
++
++    // Paint the main background during animations when clipping is
++    // required. This prevents "cracking" at the edge of the contents area
++    // as the clip region is manipulated.
++    if (main_background_layout) {
++      main_background_layout->visibility = true;
+     }
++  } else {
++    // A resized page keeps no target from an earlier clipped animation.
++    views().multi_contents_view->SetTargetContentBounds(std::nullopt);
+   }
+ 
+   // Make final visual adjustments required for child views to paint.
+@@ -1346,8 +1635,21 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+ 
+     int toolbar_height = 0;
+     int caption_button_width = 0;
+-
+-    // If the toolbar is not in the browser, then the exclusion isn't either.
++    // While the sidebar slides at full width its origin is past the window
++    // edge; the caption row still measures from where the sidebar shows.
++    const gfx::Rect slide_clip =
++        views().vertical_tab_strip_region_view->layer()->clip_rect();
++    const int slide_hidden =
++        slide_clip.IsEmpty()
++            ? 0
++            : (base::i18n::IsRTL()
++                   ? std::max(0, tabstrip_bounds->width() - slide_clip.width())
++                   : slide_clip.x());
++    const int tabstrip_x = tabstrip_bounds->x() + slide_hidden;
++
++    // If the toolbar is not in the browser, then the exclusion isn't either,
++    // unless the sidebar hosts the toolbar's controls: its top row then shares
++    // the caption row and needs the caption width to sit beside it.
+     if (toolbar_bounds) {
+       // Calculate the toolbar height adjacent to the tabstrip. This will be
+       // zero if the toolbar is in e.g. an immersive mode overlay, or is not
+@@ -1357,7 +1659,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+ 
+       caption_button_width =
+           base::ClampCeil(browser_params.leading_exclusion.content.width()) -
+-          tabstrip_bounds->x();
++          tabstrip_x;
++    } else if (IsNavigationInSidebar(views().browser_view)) {
++      caption_button_width =
++          base::ClampCeil(browser_params.leading_exclusion.content.width()) -
++          tabstrip_x;
+     }
+ 
+     views().vertical_tab_strip_region_view->SetToolbarHeightForLayout(
+@@ -1437,6 +1743,23 @@ gfx::Rect BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
+     bool needs_exclusion) const {
+   const int original_top = params.visual_client_area.y();
+ 
++  // An overlaid top container starts beside a shown sidebar: it makes room
++  // for the sidebar's own width, and for the caption buttons while the
++  // sidebar is expanded.
++  if (layout_data_->tab_strip_type == TabStripType::kVertical &&
++      !IsParentedTo(views().top_container, views().browser_view) &&
++      IsParentedToAndVisible(views().vertical_tab_strip_region_view,
++                             views().browser_view)) {
++    int inset =
++        views().vertical_tab_strip_region_view->GetPreferredSize().width();
++    if (!delegate().IsVerticalTabStripCollapsed()) {
++      inset = std::max(
++          inset, base::ClampCeil(
++                     params.leading_exclusion.ContentWithPadding().width()));
++    }
++    params.InsetHorizontal(inset, /*leading=*/true);
++  }
++
+   if (IsParentedTo(views().horizontal_tab_strip_region_view,
+                    views().top_container)) {
+     gfx::Rect tabstrip_bounds;
+@@ -1497,6 +1820,17 @@ gfx::Rect BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
+                     layout_data_->separator_info.top_container_separator);
+   }
+ 
++  // The overlaid container keeps the inset; its shown children are placed
++  // from its own edge.
++  if (!IsParentedTo(views().top_container, views().browser_view) &&
++      params.visual_client_area.x() != 0) {
++    for (auto& [child, child_layout] : layout.children) {
++      if (!child_layout.bounds.IsEmpty()) {
++        child_layout.bounds.Offset(-params.visual_client_area.x(), 0);
++      }
++    }
++  }
++
+   return gfx::Rect(params.visual_client_area.x(), original_top,
+                    params.visual_client_area.width(),
+                    params.visual_client_area.y() - original_top);
+@@ -1525,6 +1859,29 @@ void BrowserViewTabbedLayoutImpl::ConfigureTopContainerBackground(
+   // By default, this is just a flat background.
+   CustomCornersBackground::Corners corners;
+ 
++  // Beside Aux's sidebar the toolbar sits on the frame's one surface, which
++  // rounds the window's top corners wherever the sidebar leaves them open.
++  const bool aux_sidebar =
++      layout_data_->tab_strip_type == TabStripType::kVertical &&
++      views().vertical_tab_strip_region_view &&
++      views().vertical_tab_strip_region_view->GetAuxProfilePreviewAdmission();
++  if (aux_sidebar && !is_fullscreen(layout_data_->window_state)) {
++    background->SetPrimaryColor(CustomCorners::FrameTheme());
++    corners[CornerOrientation::kTopTrailing] =
++        background->GetWindowCorner(/*upper=*/true);
++    // The leading corner is open unless the sidebar stands beside the top
++    // container, as when it is docked, rather than below it or slid away.
++    const bool sidebar_beside_top =
++        layout_data_->horizontal_layout.vertical_tab_strip_width > 0 &&
++        layout_data_->vertical_tab_strip_animation.top_offset == 0;
++    if (!sidebar_beside_top) {
++      corners[CornerOrientation::kTopLeading] =
++          background->GetWindowCorner(/*upper=*/true);
++    }
++    background->SetCorners(corners);
++    return;
++  }
++
+   // Round top corners when `top_container` reaches the top edge of a
+   // non-maximized, non-fullscreen window.
+   if (layout_data_->window_state == WindowState::kNormal) {
+@@ -1586,8 +1943,18 @@ void BrowserViewTabbedLayoutImpl::DoPreLayoutComputations(
+ 
+ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     const BrowserLayoutParams& params) {
++  // Aux draws the vertical tab strip as its sidebar: one surface with the
++  // frame, or a floating card while it flies out over the page.
++  const aux::ProfilePreviewAdmission* const aux_sidebar =
++      layout_data_->tab_strip_type == TabStripType::kVertical &&
++              views().vertical_tab_strip_region_view
++          ? views()
++                .vertical_tab_strip_region_view->GetAuxProfilePreviewAdmission()
++          : nullptr;
++
+   // If the window goes out of glass mode, these changes won't hurt anything.
+-  if (in_glass_mode()) {
++  // Aux's page card clips its corners whether or not the window is glass.
++  if (aux_sidebar || in_glass_mode()) {
+     gfx::RoundedCornersF content_corners;
+     if (layout_data_->tab_strip_type == TabStripType::kVertical &&
+         !is_fullscreen(layout_data_->window_state)) {
+@@ -1602,6 +1969,52 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+         content_corners.set_lower_left(radius);
+       }
+     }
++    if (aux_sidebar) {
++      // The page's ground takes the window's lower corners, and its upper
++      // ones too when nothing of the toolbar sits above it.
++      const gfx::RoundedCornersF window_corners =
++          AsBrowserView(views().browser_view)
++              ->browser_widget()
++              ->GetFrameView()
++              ->GetWindowRoundedCorners();
++      content_corners.set_lower_left(window_corners.lower_left());
++      content_corners.set_lower_right(window_corners.lower_left());
++      if (IsNavigationInSidebar(views().browser_view)) {
++        content_corners.set_upper_left(window_corners.upper_left());
++        content_corners.set_upper_right(window_corners.upper_right());
++      }
++      // As a card in the gutter it rounds only the corners on the window's
++      // edge: the leading ones square up as the sidebar docks beside them,
++      // and a side panel squares the corners on its side.
++      if (views().multi_contents_view->aux_card_layout()) {
++        const bool panel = layout_data_->horizontal_layout.has_side_panel();
++        const bool panel_leading =
++            panel &&
++            views().side_panel->IsRightAligned() == base::i18n::IsRTL();
++        const double leading_round =
++            panel_leading ? 0.0 : 1.0 - GetAuxSidebarDockedAmount();
++        const bool panel_trailing = panel && !panel_leading;
++        if (base::i18n::IsRTL()) {
++          content_corners.set_upper_right(content_corners.upper_right() *
++                                          leading_round);
++          content_corners.set_lower_right(content_corners.lower_right() *
++                                          leading_round);
++          if (panel_trailing) {
++            content_corners.set_upper_left(0);
++            content_corners.set_lower_left(0);
++          }
++        } else {
++          content_corners.set_upper_left(content_corners.upper_left() *
++                                         leading_round);
++          content_corners.set_lower_left(content_corners.lower_left() *
++                                         leading_round);
++          if (panel_trailing) {
++            content_corners.set_upper_right(0);
++            content_corners.set_lower_right(0);
++          }
++        }
++      }
++    }
+     views().multi_contents_view->SetBackgroundRadii(content_corners);
+   }
+ 
+@@ -1633,27 +2046,71 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     CHECK(vertical_tabs_background)
+         << "Expected vertical tab strip to have a CustomCornersBackground.";
+ 
+-    if (in_glass_mode()) {
+-      if (!is_fullscreen(layout_data_->window_state)) {
+-        frame_color.opacity = 0.0f;
+-      }
+-      // Use a curve that goes very close to 1 very quickly, but still has a
+-      // visible fade. This isn't perfect, but hopefully with glass
+-      // expand-on-hover it will improve.
+-      auto vertical_tabs_background_color = frame_color;
++    // Aux's sidebar shares the frame's one surface: on glass it takes the
++    // sidebar opacity from Appearance, and is opaque otherwise.
++    bool glass_window = false;
++    if (aux_sidebar) {
++      glass_window = aux_theme::GlassWindow(views().browser_view->GetWidget());
++      frame_color.opacity =
++          glass_window ? aux_theme::GlassSidebarSurfaceOpacity() : 1.0f;
++    }
++    // The sidebar flies out as a card when held open for the profile preview
++    // or when a collapsed sidebar opens on hover.
++    const bool is_card =
++        aux_sidebar &&
++        (aux_sidebar->retained() || (delegate().IsVerticalTabStripCollapsed() &&
++                                     (aux_sidebar->hover_expanded() ||
++                                      animation.expand_on_hover_width > 0.0)));
++    // Aux's sidebar can fly out as a card, slide or open on hover over the
++    // page, so the side panel only clears the room the sidebar takes in the
++    // layout.
++    if (aux_sidebar) {
++      side_panel_start =
++          params.visual_client_area.x() +
++          layout_data_->horizontal_layout.vertical_tab_strip_width;
++    }
++    // Use a curve that goes very close to 1 very quickly, but still has a
++    // visible fade. This isn't perfect, but hopefully with glass
++    // expand-on-hover it will improve.
++    const auto flyover_color = [&](CustomCorners::ColorChoiceWithAlpha base) {
+       const double flyover_background_base_opacity =
+           layout_data_->vertical_tabs_background_base_opacity();
+-      vertical_tabs_background_color.opacity = static_cast<float>(
+-          (1.0 - flyover_background_base_opacity) * frame_color.opacity +
++      base.opacity = static_cast<float>(
++          (1.0 - flyover_background_base_opacity) * base.opacity +
+           flyover_background_base_opacity * flyover_panel_opacity);
+-      vertical_tabs_background->SetPrimaryColor(vertical_tabs_background_color);
++      return base;
++    };
++    if (is_card) {
++      // The flying card is the sidebar's surface, or in a Frosted window the
++      // lighter shade an expanded sidebar takes.
++      auto card_color = frame_color;
++      if (glass_window &&
++          aux_theme::FrostedWindow(views().browser_view->GetWidget())) {
++        card_color.opacity = aux_theme::GlassPopupOpacity();
++      }
++      vertical_tabs_background->SetPrimaryColor(card_color);
++    } else if (aux_sidebar) {
++      // Clear glass keeps the sidebar's own opacity as it flies over the page;
++      // opaque and Frosted sidebars fade toward the flyover panel's.
++      vertical_tabs_background->SetPrimaryColor(
++          !glass_window ||
++                  aux_theme::FrostedWindow(views().browser_view->GetWidget())
++              ? flyover_color(frame_color)
++              : frame_color);
++    } else if (in_glass_mode()) {
++      if (!is_fullscreen(layout_data_->window_state)) {
++        frame_color.opacity = 0.0f;
++      }
++      vertical_tabs_background->SetPrimaryColor(flyover_color(frame_color));
+     } else {
+       vertical_tabs_background->SetPrimaryColor(frame_color);
+     }
+ 
+-    // Ensure that corners of the window remain rounded.
++    // Ensure that corners of the window remain rounded. Aux's sidebar keeps
++    // the window's leading corners whenever the window has its own corners.
+     CustomCornersBackground::Corners vertical_tabs_corners;
+-    if (layout_data_->window_state == WindowState::kNormal) {
++    if (aux_sidebar ? !is_fullscreen(layout_data_->window_state)
++                    : layout_data_->window_state == WindowState::kNormal) {
+       if (animation.top_offset == 0) {
+         vertical_tabs_corners[CornerOrientation::kTopLeading] =
+             vertical_tabs_background->GetWindowCorner(/*upper=*/true);
+@@ -1691,6 +2148,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+           vertical_tabs_bottom_corner_size;
+     }
+ 
++    // The flying card rounds all four corners like the page card.
++    if (is_card) {
++      const int card_radius = aux::frame_metrics::CardRadius();
++      for (const auto orientation :
++           {CornerOrientation::kTopLeading, CornerOrientation::kTopTrailing,
++            CornerOrientation::kBottomLeading,
++            CornerOrientation::kBottomTrailing}) {
++        vertical_tabs_corners[orientation] = {
++            .type = CustomCornersBackground::CornerType::kRounded,
++            .radius = card_radius};
++      }
++      vertical_tabs_bottom_corner_size = card_radius;
++    }
++
+     vertical_tabs_background->SetCorners(vertical_tabs_corners);
+ 
+     // Apply shadow for expand-on-hover.
+@@ -1726,6 +2197,32 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     if (animation.expand_on_hover_width > 0.0) {
+       vertical_tabs_outline.bottom = true;
+     }
++    if (is_card) {
++      // The card's edge is a faint line in the sidebar's ink, all the way
++      // round, light on a dark frame and dark on a light one.
++      vertical_tabs_outline = {
++          .color = {.color = kColorSidePanelContentAreaSeparator,
++                    .opacity = 1.0f},
++          .ink = aux::SidebarInk(
++              *views().vertical_tab_strip_region_view,
++              SkColorSetA(
++                  color_utils::GetColorWithMaxContrast(
++                      views()
++                          .vertical_tab_strip_region_view->GetColorProvider()
++                          ->GetColor(ui::kColorFrameActive)),
++                  0x24)),
++          .top = true,
++          .leading = true,
++          .bottom = true,
++          .trailing = true,
++      };
++    } else if (aux_sidebar) {
++      // Outside full screen the page card's gutter separates the docked
++      // sidebar from the page, so only full screen draws its trailing edge.
++      vertical_tabs_outline.color.color = kColorSidePanelContentAreaSeparator;
++      vertical_tabs_outline.trailing =
++          is_fullscreen(layout_data_->window_state);
++    }
+     vertical_tabs_background->SetOutline(vertical_tabs_outline);
+ 
+     // Cut the vertical tab strip out of the top container.
+@@ -1782,7 +2279,6 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+             views()
+                 .organizer_tray->background()
+                 ->AsA<CustomCornersBackground>()) {
+-
+       const CustomCorners::ColorChoice base_color =
+           anim.blend_with_vertical_tabs
+               ? CustomCorners::ColorChoice(CustomCorners::FrameTheme())
+@@ -1857,6 +2353,18 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+   CHECK(toolbar_background)
+       << "Expected toolbar to have a CustomCornersBackground.";
+ 
++  // Beside Aux's sidebar the toolbar draws no surface of its own: the top
++  // container's frame-colored one shows through it. Nor does it when its
++  // controls live in the sidebar.
++  const bool navigation_in_sidebar =
++      IsNavigationInSidebar(views().browser_view);
++  const bool toolbar_on_frame = !navigation_in_sidebar && aux_sidebar &&
++                                !is_fullscreen(layout_data_->window_state);
++  const bool toolbar_surface = !navigation_in_sidebar && !toolbar_on_frame;
++  toolbar_background->SetPrimaryColor(
++      toolbar_on_frame ? CustomCorners::ColorChoice(CustomCorners::FrameTheme())
++                       : CustomCornersBackground::ToolbarTheme());
++
+   // Set toolbar corners.
+   CustomCornersBackground::Corners toolbar_corners;
+   switch (layout_data_->tab_strip_type) {
+@@ -1897,7 +2405,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+       // happen.
+       break;
+   }
++  if (!toolbar_surface) {
++    toolbar_corners = CustomCornersBackground::Corners();
++  }
+   toolbar_background->SetCorners(toolbar_corners);
++  toolbar_background->SetVisible(toolbar_surface);
+ 
+   auto* const top_container_background =
+       views().top_container->background()->AsA<CustomCornersBackground>();
+@@ -1908,9 +2420,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+   // is active for the current window.
+   if (features::IsGlassFrameEnabled()) {
+     if (!is_fullscreen(layout_data_->window_state)) {
+-      toolbar_background->SetCutoutFrom(top_container_cutout_views);
++      toolbar_background->SetCutoutFrom(
++          toolbar_surface ? top_container_cutout_views
++                          : CustomCornersBackground::Cutouts());
+       // Cut the toolbar corners out of the top container itself.
+-      if (in_glass_mode()) {
++      if (in_glass_mode() && toolbar_surface) {
+         top_container_cutout_views.push_back(
+             CustomCornersBackground::InverseOf(*toolbar_background));
+       }
+@@ -2016,9 +2530,12 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+     }
+ 
+     // Need to ensure the bottom of the window is properly rounded for normal
+-    // windows.
+-    if (layout_data_->window_state == WindowState::kNormal) {
+-      if (layout_data_->tab_strip_type != TabStripType::kVertical) {
++    // windows. The page card inside Aux's frame leaves both bottom corners of
++    // the frame showing whenever the window has its own corners.
++    if (aux_sidebar ? !is_fullscreen(layout_data_->window_state)
++                    : layout_data_->window_state == WindowState::kNormal) {
++      if (layout_data_->tab_strip_type != TabStripType::kVertical ||
++          aux_sidebar) {
+         main_background_corners[CornerOrientation::kBottomLeading] =
+             main_background->GetWindowCorner(/*upper=*/false);
+       }

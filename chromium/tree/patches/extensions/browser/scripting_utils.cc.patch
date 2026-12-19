@@ -1,0 +1,31 @@
+diff --git a/extensions/browser/scripting_utils.cc b/extensions/browser/scripting_utils.cc
+index dcf14cf88ec048c5a7d26e73b7bcdf218d883475..109aa070b00201309133e56d90bf0c13fdcd9828 100644
+--- a/extensions/browser/scripting_utils.cc
++++ b/extensions/browser/scripting_utils.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+@@ -334,6 +335,7 @@ ValidateScriptsResult ValidateParsedScriptsOnFileThread(
+ }
+ 
+ bool CanAccessTarget(const PermissionsData& permissions,
++                     const ExtensionId& extension_id,
+                      const scripting::InjectionTarget& target,
+                      content::BrowserContext* browser_context,
+                      bool include_incognito_information,
+@@ -345,7 +347,9 @@ bool CanAccessTarget(const PermissionsData& permissions,
+   content::WebContents* web_contents = nullptr;
+   if (!browser_client->IsValidTabId(browser_context, target.tab_id,
+                                     include_incognito_information,
+-                                    &web_contents)) {
++                                    &web_contents) ||
++      (aux::ghost::IsGhost(web_contents) &&
++       util::IsGhostHiddenFromExtension(extension_id, browser_context))) {
+     *error_out = ErrorUtils::FormatErrorMessage(
+         kInvalidTabIdError, base::NumberToString(target.tab_id));
+     return false;

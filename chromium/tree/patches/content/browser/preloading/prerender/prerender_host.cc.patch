@@ -1,0 +1,35 @@
+diff --git a/content/browser/preloading/prerender/prerender_host.cc b/content/browser/preloading/prerender/prerender_host.cc
+index bf974d5d9553b93e1829aa94252b8abc45723b86..fa66e116503f652350c90096e33bc5f6f3bd6290 100644
+--- a/content/browser/preloading/prerender/prerender_host.cc
++++ b/content/browser/preloading/prerender/prerender_host.cc
+@@ -588,6 +588,13 @@ PrerenderHost::~PrerenderHost() {
+ // for example.
+ bool PrerenderHost::StartPrerendering() {
+   TRACE_EVENT("navigation", "PrerenderHost::StartPrerendering");
++  if (attributes_.initiator_frame_token) {
++    auto* frame = RenderFrameHostImpl::FromFrameToken(attributes_.initiator_process_id,
++        *attributes_.initiator_frame_token);
++    if (!GetContentClient()->browser()->AllowUninspectableNetworkTransport(
++            web_contents_->GetBrowserContext(), frame, "speculation")) return false;
++  }
++
+ 
+   CHECK(!has_started_prerendering_);
+   has_started_prerendering_ = true;
+@@ -1121,9 +1128,13 @@ bool PrerenderHost::AreInitialPrerenderNavigationParamsCompatibleWithNavigation(
+   // Relaxes checks for initiator, transition type, and headers. This logic is
+   // intended to be used for WebView, as WebView is intended to host
+   // embedder-trusted contests.
+-  bool allow_partial_mismatch =
+-      web_contents_->GetDelegate()->ShouldAllowPartialParamMismatchOfPrerender2(
+-          navigation_request);
++  // A WebContents can be temporarily detached from its embedder during tab
++  // adoption. Without a delegate, retain the default strict compatibility
++  // checks rather than dereferencing an absent optional policy provider.
++  auto* delegate = web_contents_->GetDelegate();
++  const bool allow_partial_mismatch =
++      delegate && delegate->ShouldAllowPartialParamMismatchOfPrerender2(
++                      navigation_request);
+   // Compare BeginNavigationParams.
+   ActivationNavigationParamsMatch result =
+       AreBeginNavigationParamsCompatibleWithNavigation(

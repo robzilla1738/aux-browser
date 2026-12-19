@@ -1,0 +1,74 @@
+diff --git a/content/browser/websockets/websocket_connector_impl.cc b/content/browser/websockets/websocket_connector_impl.cc
+index eaf7d1eb13d3d5893d0dc6cfc190edec0250aba2..3b2b9d187cb7c7759c2832d3fb3eb92e5ac861a1 100644
+--- a/content/browser/websockets/websocket_connector_impl.cc
++++ b/content/browser/websockets/websocket_connector_impl.cc
+@@ -125,6 +125,58 @@ void WebSocketConnectorImpl::Connect(
+   }
+ 
+   RenderFrameHost* frame = RenderFrameHost::FromID(frame_id_);
++
++  content::ContentBrowserClient::WebSocketOptions options =
++      GetContentClient()->browser()->GetWebSocketOptions(frame);
++  auto headers = std::move(options.header_client);
++  GetContentClient()->browser()->CheckWebSocketConnection(
++      frame, frame_id_.child_id, url, origin_, isolation_info_,
++      std::move(headers),
++      base::BindOnce(
++          [](base::WeakPtr<WebSocketConnectorImpl> connector, GURL url,
++             std::vector<std::string> protocols,
++             std::optional<std::string> user_agent,
++             mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
++                 client,
++             std::optional<base::UnguessableToken> throttling,
++             network::mojom::IPAddressSpace address_space,
++             content::ContentBrowserClient::WebSocketOptions options,
++             bool allowed,
++             mojo::PendingRemote<network::mojom::TrustedHeaderClient> headers,
++             GURL routed_url) {
++            if (!connector || !allowed || !routed_url.SchemeIsWSOrWSS() ||
++                routed_url.has_username() || routed_url.has_password() ||
++                (url.SchemeIs("wss") && !routed_url.SchemeIs("wss")) ||
++                network::VerifyWebSocketConnectParameters(
++                    routed_url, protocols, connector->isolation_info_)) {
++              return;
++            }
++            options.header_client = std::move(headers);
++            connector->ConnectAfterCheck(routed_url, protocols, user_agent,
++                                         std::move(client),
++                                         throttling, address_space,
++                                         std::move(options));
++          },
++          weak_factory_.GetWeakPtr(), url, requested_protocols, user_agent,
++          std::move(handshake_client),
++          throttling_profile_id, target_address_space, std::move(options)));
++}
++
++void WebSocketConnectorImpl::ConnectAfterCheck(
++    const GURL& url,
++    const std::vector<std::string>& requested_protocols,
++    const std::optional<std::string>& user_agent,
++    mojo::PendingRemote<network::mojom::WebSocketHandshakeClient> handshake_client,
++    const std::optional<base::UnguessableToken>& throttling_profile_id,
++    network::mojom::IPAddressSpace target_address_space,
++    content::ContentBrowserClient::WebSocketOptions options) {
++  if (frame_id_.frame_routing_id != IPC::mojom::kRoutingIdNone &&
++      !weak_document_.AsRenderFrameHostIfValid()) {
++    return;
++  }
++  auto* process = RenderProcessHost::FromID(frame_id_.child_id);
++  auto* frame = RenderFrameHost::FromID(frame_id_);
++  if (!process) return;
+   net::handles::NetworkHandle target_network =
+       net::handles::kInvalidNetworkHandle;
+   if (frame) {
+@@ -132,10 +184,6 @@ void WebSocketConnectorImpl::Connect(
+       target_network = web_contents->GetTargetNetwork();
+     }
+   }
+-
+-  content::ContentBrowserClient::WebSocketOptions options =
+-      GetContentClient()->browser()->GetWebSocketOptions(frame);
+-
+   content::ContentBrowserClient::WebSocketFactory factory = base::BindOnce(
+       ConnectCalledByContentBrowserClient, requested_protocols,
+       storage_access_api_status_, isolation_info_, frame_id_,

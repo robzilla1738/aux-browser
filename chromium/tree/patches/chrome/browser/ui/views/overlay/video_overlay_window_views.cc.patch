@@ -1,0 +1,60 @@
+diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+index a20b96209b1a4b764141ebe910119047a3954cda..f0247b7272f0a842817352264c2eefeb2f7787d5 100644
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -18,6 +18,8 @@
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#include "ui/gfx/geometry/rounded_corners_f.h"
+ #include "chrome/browser/media/media_engagement_service.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_occlusion_tracker.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+@@ -358,6 +360,12 @@ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+   // though we're using `views::Widget::InitParams::remove_standard_frame`.
+   params.native_widget =
+       new VideoOverlayWindowNativeWidgetMac(overlay_window.get());
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux: the video and its controls sit in a rounded window, as Aux's other
++  // floating surfaces do. The native content view clips to it, so the window,
++  // its shadow and the corners all follow one shape.
++  params.rounded_corners = gfx::RoundedCornersF(12);
++#endif
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -1383,6 +1391,10 @@ void VideoOverlayWindowViews::SetUpViews() {
+ 
+   live_caption_button_ = playback_controls_container_view_->AddChildView(
+       std::move(live_caption_button));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux has no Live Caption, so the floating player offers no caption button.
++  live_caption_button_->SetVisible(false);
++#endif
+   live_caption_dialog_ =
+       controls_container_view_->AddChildView(std::move(live_caption_dialog));
+ 
+@@ -1684,9 +1696,12 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+   live_caption_button_->SetPosition(live_caption_button_bounds.origin());
+ 
+   if (toggle_mute_button_) {
++    // Without the caption button, mute takes its place at the edge.
+     toggle_mute_button_->SetPosition(
+-        {live_caption_button_bounds.x() - kActionButtonSize.width() - 4,
+-         live_caption_button_bounds.y()});
++        live_caption_button_->GetVisible()
++            ? gfx::Point(live_caption_button_bounds.x() - kActionButtonSize.width() - 4,
++                         live_caption_button_bounds.y())
++            : live_caption_button_bounds.origin());
+   }
+ 
+   live_caption_dialog_->SetPosition(
+@@ -2118,6 +2133,7 @@ gfx::Rect VideoOverlayWindowViews::GetProgressViewBounds() {
+ }
+ 
+ gfx::Rect VideoOverlayWindowViews::GetLiveCaptionButtonBounds() {
++  if (!live_caption_button_->GetVisible()) return gfx::Rect();
+   return live_caption_button_->GetMirroredBounds();
+ }
+ 

@@ -1,0 +1,57 @@
+diff --git a/chrome/browser/importer/external_process_importer_host.h b/chrome/browser/importer/external_process_importer_host.h
+index e30cfba33a058c8fab9fedceab4563af4c358338..772a43bed3b5104ecb3bf2463c74312b35353db9 100644
+--- a/chrome/browser/importer/external_process_importer_host.h
++++ b/chrome/browser/importer/external_process_importer_host.h
+@@ -9,10 +9,13 @@
+ 
+ #include <memory>
+ 
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/importer/importer_progress_observer.h"
+ #include "chrome/browser/importer/profile_writer.h"
+ #include "components/bookmarks/browser/base_bookmark_model_observer.h"
+@@ -45,6 +48,14 @@ class ExternalProcessImporterHost
+ 
+   void Cancel();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Wait for source preparation to finish before launching
++  // the utility process. The callback is consumed once; false ends the import.
++  using AuxPreparationCallback =
++      base::OnceCallback<void(base::OnceCallback<void(bool)>)>;
++  void SetAuxPreparationCallback(AuxPreparationCallback callback);
++#endif
++
+   // Starts the process of importing the settings and data depending on what the
+   // user selected.
+   // |source_profile| - importer profile to import.
+@@ -91,6 +102,10 @@ class ExternalProcessImporterHost
+   // complete.
+   virtual void LaunchImportIfReady();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  void OnAuxPreparationComplete(bool succeeded);
++#endif
++
+   // bookmarks::BaseBookmarkModelObserver:
+   void BookmarkModelLoaded(bool ids_reassigned) override;
+   void BookmarkModelBeingDeleted() override;
+@@ -150,6 +165,12 @@ class ExternalProcessImporterHost
+   // True if source profile is readable.
+   bool is_source_readable_;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  AuxPreparationCallback aux_preparation_;
++  bool aux_preparation_started_ = false;
++  bool aux_preparation_complete_ = false;
++#endif
++
+   // Writes data from the importer back to the profile.
+   scoped_refptr<ProfileWriter> writer_;
+ 

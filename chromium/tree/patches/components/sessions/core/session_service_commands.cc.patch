@@ -1,0 +1,67 @@
+diff --git a/components/sessions/core/session_service_commands.cc b/components/sessions/core/session_service_commands.cc
+index 6832a5e8f4d53fdcf3995a469491ff54f5cbd176..121e5057ec604ef4d15308608b2c237eaada84ff 100644
+--- a/components/sessions/core/session_service_commands.cc
++++ b/components/sessions/core/session_service_commands.cc
+@@ -847,8 +847,38 @@ bool CreateTabsAndWindows(
+           return false;
+         }
+ 
+-        split->split_visual_data_ = split_tabs::SplitTabVisualData(
++        split_tabs::SplitTabVisualData visual_data(
+             SplitTabLayoutFromString(split_layout_str), split_ratio);
++        if (!iter.ReachedEnd()) {
++          uint32_t version, root, count;
++          if (!iter.ReadUInt32(&version) || version != 1 ||
++              !iter.ReadUInt32(&root) || !iter.ReadUInt32(&count) ||
++              count == 0 || count > 15) return false;
++          std::vector<split_tabs::SplitPaneTree::Node> nodes;
++          for (uint32_t i = 0; i < count; ++i) {
++            split_tabs::SplitPaneTree::Node node;
++            uint32_t axis;
++            if (!iter.ReadUInt32(&node.id) || !iter.ReadUInt32(&node.slot) ||
++                !iter.ReadUInt32(&axis) || axis > 1 ||
++                !iter.ReadUInt32(&node.first) ||
++                !iter.ReadUInt32(&node.second) ||
++                !iter.ReadDouble(&node.ratio)) return false;
++            node.axis = static_cast<split_tabs::SplitPaneTree::Axis>(axis);
++            nodes.push_back(node);
++          }
++          if (!iter.ReadUInt32(&count) || count < 2 || count > 8) return false;
++          std::vector<uint32_t> slots;
++          for (uint32_t i = 0; i < count; ++i) {
++            uint32_t slot;
++            if (!iter.ReadUInt32(&slot)) return false;
++            slots.push_back(slot);
++          }
++          if (!iter.ReachedEnd()) return false;
++          auto tree = split_tabs::SplitPaneTree::Decode(
++              root, std::move(nodes), std::move(slots));
++          if (!tree || !visual_data.SetPaneTree(std::move(*tree))) return false;
++        }
++        split->split_visual_data_ = std::move(visual_data);
+         break;
+       }
+ 
+@@ -1217,6 +1247,22 @@ std::unique_ptr<SessionCommand> CreateSplitTabDataUpdateCommand(
+   pickle.WriteString(
+       SplitTabLayoutToString(split_tab_visual_data->split_layout()));
+ 
++  if (split_tab_visual_data->pane_tree()) {
++    const auto& tree = *split_tab_visual_data->pane_tree();
++    pickle.WriteUInt32(1);  // Versioned extension; absent for legacy two panes.
++    pickle.WriteUInt32(tree.root());
++    pickle.WriteUInt32(static_cast<uint32_t>(tree.nodes().size()));
++    for (const auto& node : tree.nodes()) {
++      pickle.WriteUInt32(node.id);
++      pickle.WriteUInt32(node.slot);
++      pickle.WriteUInt32(static_cast<uint32_t>(node.axis));
++      pickle.WriteUInt32(node.first);
++      pickle.WriteUInt32(node.second);
++      pickle.WriteDouble(node.ratio);
++    }
++    pickle.WriteUInt32(static_cast<uint32_t>(tree.pane_slots().size()));
++    for (uint32_t slot : tree.pane_slots()) pickle.WriteUInt32(slot);
++  }
+   return std::make_unique<SessionCommand>(kCommandSetSplitTabData, pickle);
+ }
+ 

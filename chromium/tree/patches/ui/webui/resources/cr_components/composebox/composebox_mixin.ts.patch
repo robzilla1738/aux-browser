@@ -1,0 +1,123 @@
+diff --git a/ui/webui/resources/cr_components/composebox/composebox_mixin.ts b/ui/webui/resources/cr_components/composebox/composebox_mixin.ts
+index 63a787b4230bcf6c76bc19386af201c1a0c4f897..c3bd918704b688f340f86cc42e9c65037c41a1c3 100644
+--- a/ui/webui/resources/cr_components/composebox/composebox_mixin.ts
++++ b/ui/webui/resources/cr_components/composebox/composebox_mixin.ts
+@@ -263,6 +263,19 @@ export const ComposeboxEmbedderMixin =
+         automaticActiveTab: ComposeboxFile|null = null;
+         earlyTerminalUploads: Map<UnguessableToken, ContextUploadStatus> =
+             new Map();
++        private auxPendingContextActions_: number = 0;
++        private auxContextCompletionWaiters_: Array<() => void> = [];
++
++        private finishAuxContextAction_() {
++          --this.auxPendingContextActions_;
++          if (this.auxPendingContextActions_ === 0) {
++            const waiters = this.auxContextCompletionWaiters_;
++            this.auxContextCompletionWaiters_ = [];
++            for (const resolve of waiters) {
++              resolve();
++            }
++          }
++        }
+         dragAndDropEnabled: boolean =
+             loadTimeData.getBoolean('composeboxContextDragAndDropEnabled');
+         composeboxSource: string = loadTimeData.getString('composeboxSource');
+@@ -1616,6 +1629,7 @@ export const ComposeboxEmbedderMixin =
+             this.pendingDelayedTabRequests_.add(pendingRequest);
+             this.requestUpdate();
+           }
++          ++this.auxPendingContextActions_;
+           try {
+             const token = await this.getSearchboxHandler().addTabContext(
+                 tabUpload.tabId, tabUpload.delayUpload,
+@@ -1701,6 +1715,7 @@ export const ComposeboxEmbedderMixin =
+             }
+             return null;
+           } finally {
++            this.finishAuxContextAction_();
+             if (pendingRequest) {
+               this.pendingDelayedTabRequests_.delete(pendingRequest);
+               this.requestUpdate();
+@@ -1726,6 +1741,15 @@ export const ComposeboxEmbedderMixin =
+         }
+ 
+         async handleFuseboxAction(request: ComposeboxFuseboxActionRequest) {
++          ++this.auxPendingContextActions_;
++          try {
++            await this.handleFuseboxActionImpl_(request);
++          } finally {
++            this.finishAuxContextAction_();
++          }
++        }
++
++        private async handleFuseboxActionImpl_(request: ComposeboxFuseboxActionRequest) {
+           const action = request.fuseboxAction;
+           let text = request.suggestion;
+           if (action?.queryActionOverride) {
+@@ -1802,6 +1826,15 @@ export const ComposeboxEmbedderMixin =
+         }
+ 
+         async updateState(state: Partial<ComposeboxState>) {
++          ++this.auxPendingContextActions_;
++          try {
++            await this.updateStateImpl_(state);
++          } finally {
++            this.finishAuxContextAction_();
++          }
++        }
++
++        private async updateStateImpl_(state: Partial<ComposeboxState>) {
+           if (!this.inputState) {
+             // Block submission across the `getInputState()` await when the
+             // state carries delayed tabs; their own guards start only below.
+@@ -2693,6 +2726,26 @@ export const ComposeboxEmbedderMixin =
+           this.activeQueryId = -1;
+         }
+ 
++        async canRetireForAuxProfileSwitch(): Promise<boolean> {
++          // Await actual renderer completions without polling or fabricating
++          // cancellation. A reopened generation is rejected by the AIM caller.
++          do {
++            if (this.auxPendingContextActions_ !== 0) {
++              await new Promise<void>(resolve => {
++                this.auxContextCompletionWaiters_.push(resolve);
++              });
++            }
++            // This reply orders the original clearFiles/stopAutocomplete on
++            // their own pipe. Its transient native-idle value is NOT a durable
++            // renderer-reset proof; native owners are checked live by C++.
++            await this.getSearchboxHandler().getAuxRetirementState();
++          } while (this.auxPendingContextActions_ !== 0);
++          return this.auxPendingContextActions_ === 0 &&
++              !this.submitting && !this.inVoiceSearchMode &&
++              !this.contextMenuOpened && this.input.length === 0 &&
++              this.attachedContext.size === 0 && this.pendingUploads.size === 0;
++        }
++
+         /**
+          * Resets composebox state for a new session or popup lifecycle
+          * handover.
+@@ -2766,6 +2819,15 @@ export const ComposeboxEmbedderMixin =
+         }
+ 
+         async addFileContext(files: File[]) {
++          ++this.auxPendingContextActions_;
++          try {
++            await this.addFileContextImpl_(files);
++          } finally {
++            this.finishAuxContextAction_();
++          }
++        }
++
++        private async addFileContextImpl_(files: File[]) {
+           const composeboxFiles: Map<UnguessableToken, ComposeboxFile> =
+               new Map();
+           for (const file of files) {
+@@ -3709,6 +3771,7 @@ export interface ComposeboxEmbedderMixinInterface extends I18nMixinLitInterface,
+   hasNonTabFiles(): boolean;
+   resetSmartComposeStats(): void;
+   resetSession(): void;
++  canRetireForAuxProfileSwitch(): Promise<boolean>;
+   queryAutocomplete(clearMatches: boolean, inputMethod?: InputMethod): void;
+   clearAutocompleteMatches(): void;
+   computeSubmitEnabled(): boolean;

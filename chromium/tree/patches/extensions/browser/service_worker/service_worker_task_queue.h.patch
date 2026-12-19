@@ -1,0 +1,98 @@
+diff --git a/extensions/browser/service_worker/service_worker_task_queue.h b/extensions/browser/service_worker/service_worker_task_queue.h
+index 3ce8c6406830e0b7c83b3e7e40fbba7701a1bfc1..59550caeef83d94583c32bfcf78648f56985c9ef 100644
+--- a/extensions/browser/service_worker/service_worker_task_queue.h
++++ b/extensions/browser/service_worker/service_worker_task_queue.h
+@@ -5,6 +5,7 @@
+ #ifndef EXTENSIONS_BROWSER_SERVICE_WORKER_SERVICE_WORKER_TASK_QUEUE_H_
+ #define EXTENSIONS_BROWSER_SERVICE_WORKER_SERVICE_WORKER_TASK_QUEUE_H_
+ 
++#include <cstdint>
+ #include <map>
+ #include <optional>
+ #include <string>
+@@ -156,6 +157,46 @@ class ServiceWorkerTaskQueue
+       public content::ServiceWorkerContextObserverSynchronous,
+       public ServiceWorkerState::Observer {
+  public:
++  struct WorkerAdmissionObservation {
++    SequencedContextId context_id;
++    std::optional<WorkerId> worker_id;
++    bool starting;
++    bool ready;
++  };
++  struct ClosedRegistrationObservation {
++    SequencedContextId context_id;
++    blink::ServiceWorkerStatusCode status;
++  };
++  struct ClosedVerificationObservation {
++    SequencedContextId context_id;
++    content::ServiceWorkerCapability capability;
++  };
++  struct QueueStartAdmissionSnapshot {
++    base::UnguessableToken browser_context_token;
++    uint64_t captured_generation;
++    std::vector<WorkerAdmissionObservation> workers;
++    // These observations survive deactivation; they are not stop receipts.
++    std::vector<WorkerAdmissionObservation> retired_workers;
++    size_t pending_tasks = 0;
++    size_t registration_callbacks = 0;
++    size_t verification_callbacks = 0;
++    size_t pending_storage_registrations = 0;
++    size_t pending_unregistrations = 0;
++    std::vector<ClosedRegistrationObservation> closed_registration_results;
++    std::vector<ClosedVerificationObservation> closed_verification_results;
++  };
++  struct ProcessStartAdmissionSnapshot {
++    bool admission_open;
++    uint64_t generation;
++    std::vector<QueueStartAdmissionSnapshot> queues;
++    // Destruction cannot prove a pending content-layer start was cancelled.
++    std::vector<QueueStartAdmissionSnapshot> destroyed_queues;
++  };
++  // Browser UI sequence only, irreversible for the lifetime of this process.
++  // Cancels queue retry timers, not content-layer starts or running workers.
++  static ProcessStartAdmissionSnapshot CloseStartAdmissionForMigration();
++  static ProcessStartAdmissionSnapshot InspectStartAdmissionForMigration();
++
+   explicit ServiceWorkerTaskQueue(content::BrowserContext* browser_context);
+ 
+   ServiceWorkerTaskQueue(const ServiceWorkerTaskQueue&) = delete;
+@@ -270,6 +311,8 @@ class ServiceWorkerTaskQueue
+                                 const GURL& scope) override;
+   void OnRegistrationDeletedSync(int64_t registration_id,
+                                  const GURL& scope) override;
++  void OnRegistrationJobFinishedSync(const GURL& scope,
++                                     bool registration_stored) override;
+   void OnReportConsoleMessageSync(
+       content::ChildProcessId render_process_id,
+       int64_t version_id,
+@@ -544,6 +587,16 @@ class ServiceWorkerTaskQueue
+                        std::string_view histogram_prefix,
+                        bool success);
+ 
++  bool CanAdmitStart() const;
++  QueueStartAdmissionSnapshot InspectQueueStartAdmission() const;
++  void CloseQueueStartAdmission();
++  const uint64_t start_admission_generation_;
++  size_t registration_callbacks_ = 0;
++  size_t verification_callbacks_ = 0;
++  std::vector<ClosedRegistrationObservation> closed_registration_results_;
++  std::vector<ClosedVerificationObservation> closed_verification_results_;
++  std::vector<WorkerAdmissionObservation> retired_worker_observations_;
++
+   // Whether the task queue (as a keyed service) has been informed that the
+   // browser context is shutting down. Used for metrics purposes and to check
+   // that extensions are not activated during shutdown.
+@@ -593,8 +646,10 @@ class ServiceWorkerTaskQueue
+   // These are registrations that succeeded in the first step (triggering
+   // `DidRegisterServiceWorker`), but have not yet been stored.
+   // They are cleared out (and the registration state is stored) in response to
+-  // `OnRegistrationStoredSync`. The key is the extension's ID and the value is
+-  // the activation token expected for that registration.
++  // `OnRegistrationStoredSync`, or by `OnRegistrationJobFinishedSync` when the
++  // job resolved to an already-stored registration or failed after resolving.
++  // The key is the extension's ID and the value is the activation token
++  // expected for that registration.
+   std::map<ExtensionId, base::UnguessableToken> pending_storage_registrations_;
+ 
+   // A set of service worker unregistrations that are pending completion.

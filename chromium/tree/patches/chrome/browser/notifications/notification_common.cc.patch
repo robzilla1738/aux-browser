@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/notifications/notification_common.cc b/chrome/browser/notifications/notification_common.cc
+index b7d8e7ab47d5c5301cf304d148c14f3283199140..d8a13e8321659f0e3dea6de637a7fd67ed98cc95 100644
+--- a/chrome/browser/notifications/notification_common.cc
++++ b/chrome/browser/notifications/notification_common.cc
+@@ -5,6 +5,10 @@
+ #include "chrome/browser/notifications/notification_common.h"
+ 
+ #include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/agent_extension_pages.h"
++#endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/chrome_pages.h"
+ #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
+@@ -45,6 +49,15 @@ NonPersistentNotificationMetadata::From(const Metadata* metadata) {
+   return static_cast<const NonPersistentNotificationMetadata*>(metadata);
+ }
+ 
++// static
++bool NotificationCommon::IsAuxNotificationOrigin(const GURL& origin) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  return aux::IsAgentExtensionUrl(origin);
++#else
++  return false;
++#endif
++}
++
+ // static
+ void NotificationCommon::OpenNotificationSettings(Profile* profile,
+                                                   const GURL& origin) {
+@@ -57,6 +70,11 @@ void NotificationCommon::OpenNotificationSettings(Profile* profile,
+   NOTREACHED();
+ #else
+   chrome::ScopedTabbedBrowserDisplayer browser_displayer(profile);
++  if (IsAuxNotificationOrigin(origin)) {
++    chrome::ShowAuxNotificationSettings(
++        browser_displayer.browser_window_interface());
++    return;
++  }
+   chrome::ShowContentSettingsExceptions(
+       browser_displayer.browser_window_interface(),
+       ContentSettingsType::NOTIFICATIONS);

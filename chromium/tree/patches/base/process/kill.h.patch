@@ -1,0 +1,24 @@
+diff --git a/base/process/kill.h b/base/process/kill.h
+index 112d6c4b67f0e10252c2b9cc428e3a161ac30629..a5102c487fbae0126dbcc4578e1df48c99d176c1 100644
+--- a/base/process/kill.h
++++ b/base/process/kill.h
+@@ -106,6 +106,19 @@ BASE_EXPORT bool KillProcesses(const FilePath::StringType& executable_name,
+ BASE_EXPORT TerminationStatus GetTerminationStatus(ProcessHandle handle,
+                                                    int* exit_code);
+ 
++#if BUILDFLAG(IS_POSIX)
++// Exact evidence from the existing native wait, independent of compatibility
++// termination status (which can report normal termination after wait failure).
++enum class AuxChildReapEvidence { pending, reaped, unknown };
++BASE_EXPORT TerminationStatus GetTerminationStatusWithAuxReapEvidence(
++    ProcessHandle handle, bool known_dead, int* exit_code,
++    AuxChildReapEvidence* evidence);
++#endif
++#if BUILDFLAG(IS_MAC)
++BASE_EXPORT AuxChildReapEvidence EnsureProcessTerminatedWithAuxReapEvidence(
++    Process process);
++#endif
++
+ #if BUILDFLAG(IS_POSIX)
+ // Send a kill signal to the process and then wait for the process to exit
+ // and get the termination status.

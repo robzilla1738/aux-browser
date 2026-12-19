@@ -1,0 +1,38 @@
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_code_cache.cc b/third_party/blink/renderer/bindings/core/v8/v8_code_cache.cc
+index 510e2c6caa00b99b587d0996c027ec2a258a9150..006f6b89ce1bac36f732015c488c344d61946076 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_code_cache.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_code_cache.cc
+@@ -12,6 +12,7 @@
+ #include "build/build_config.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/loader/code_cache_util.h"
++#include "third_party/blink/public/common/scheme_registry.h"
+ #include "third_party/blink/public/mojom/v8_cache_options.mojom-blink.h"
+ #include "third_party/blink/public/web/web_settings.h"
+ #include "third_party/blink/renderer/bindings/core/v8/module_record.h"
+@@ -26,6 +27,7 @@
+ #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/cached_metadata.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/code_cache_host.h"
++#include "third_party/blink/renderer/platform/weborigin/kurl.h"
+ #include "third_party/blink/renderer/platform/wtf/text/text_encoding.h"
+ #include "v8/include/v8-script.h"
+ 
+@@ -478,6 +480,17 @@ V8CodeCache::GetCompileOptionsInternal(
+     cache_options = mojom::blink::V8CacheOptions::kCodeWithoutHeatCheck;
+   }
+ 
++  // Extension scripts are local, immutable package files validated by a
++  // SHA-256 content hash, so skip the two-load / 72-hour heat check and
++  // generate V8 bytecode on the first load (without downgrading an explicit
++  // full-code cache request such as Service Worker install).
++  if ((cache_options == mojom::blink::V8CacheOptions::kDefault ||
++       cache_options == mojom::blink::V8CacheOptions::kCode) &&
++      url.IsValid() && !url.ProtocolIsInHttpFamily() &&
++      CommonSchemeRegistry::IsExtensionScheme(url.Protocol().Ascii())) {
++    cache_options = mojom::blink::V8CacheOptions::kCodeWithoutHeatCheck;
++  }
++
+   bool local_compile_hints_enabled =
+       base::FeatureList::IsEnabled(features::kLocalCompileHints) &&
+       !might_generate_crowdsourced_compile_hints &&

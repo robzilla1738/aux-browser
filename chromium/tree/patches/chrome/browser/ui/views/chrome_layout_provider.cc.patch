@@ -1,0 +1,70 @@
+diff --git a/chrome/browser/ui/views/chrome_layout_provider.cc b/chrome/browser/ui/views/chrome_layout_provider.cc
+index a87175f6a1f96407f6dbefbc04049ebf0b33790e..e6ec3a597efb593dde6150cab42f572f4490293e 100644
+--- a/chrome/browser/ui/views/chrome_layout_provider.cc
++++ b/chrome/browser/ui/views/chrome_layout_provider.cc
+@@ -8,6 +8,8 @@
+ 
+ #include "base/containers/fixed_flat_map.h"
+ #include "base/feature_list.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "components/omnibox/common/omnibox_features.h"
+@@ -15,6 +17,10 @@
+ #include "ui/gfx/shadow_value.h"
+ #include "ui/views/layout/layout_provider.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#endif
++
+ namespace {
+ 
+ ChromeLayoutProvider* g_chrome_layout_provider = nullptr;
+@@ -208,7 +214,12 @@ int ChromeLayoutProvider::GetDistanceMetric(int metric) const {
+     case DISTANCE_TOAST_BUBBLE_BETWEEN_LABEL_MENU_BUTTON_SPACING:
+       return 16;
+     case DISTANCE_TOAST_BUBBLE_HEIGHT:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // Aux's confirmations are a small chip of the popup pane.
++      return 40;
++#else
+       return 48;
++#endif
+     case DISTANCE_TOAST_BUBBLE_HEIGHT_ACTION_BUTTON:
+       return 36;
+     case DISTANCE_TOAST_BUBBLE_HEIGHT_CONTENT:
+@@ -355,6 +366,19 @@ int ChromeLayoutProvider::GetCornerRadiusMetric(views::ShapeContextToken token,
+   CHECK_LT(token, kChromeShapeContextTokenEnd, base::NotFatalUntil::M162);
+ 
+   if (token < views::ShapeContextTokens::kShapeContextTokenEnd) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // Every popup has one corner: a bubble or dialog that names no radius of
++    // its own, and a menu, take the popover's, which Capsule rounds further.
++    if (token == views::ShapeContextTokens::kDialogRadius ||
++        token == views::ShapeContextTokens::kMenuRadius ||
++        token == views::ShapeContextTokens::kMenuAuxRadius) {
++      return aux::frame_metrics::PopoverRadius();
++    }
++    // A select is a control like any other: 8, a pill in Capsule.
++    if (token == views::ShapeContextTokens::kComboboxRadius) {
++      return aux::frame_metrics::ControlRadius();
++    }
++#endif
+     return LayoutProvider::GetCornerRadiusMetric(token, size);
+   }
+ 
+@@ -367,6 +391,12 @@ int ChromeLayoutProvider::GetCornerRadiusMetric(views::ShapeContextToken token,
+     case kActionAppMenuBlockEntryCornerRadius:
+     case kExtensionsMenuButtonRadius:
+     case kFindBarViewRadius:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++      if (token == kFindBarViewRadius) {
++        return aux::frame_metrics::PopoverRadius();
++      }
++#endif
++      return GetCornerRadiusMetric(GetShapeSysToken(token));
+     case kOmniboxExpandedRadius:
+       return GetCornerRadiusMetric(GetShapeSysToken(token));
+     case kRecentActivityFaviconContainerRadius:

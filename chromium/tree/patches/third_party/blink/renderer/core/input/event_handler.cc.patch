@@ -1,0 +1,45 @@
+diff --git a/third_party/blink/renderer/core/input/event_handler.cc b/third_party/blink/renderer/core/input/event_handler.cc
+index 168d248b477a9e43a2f2a9b80c0af24630499e6d..ac428aabd3171dd6da9717a24037ecf839d32af0 100644
+--- a/third_party/blink/renderer/core/input/event_handler.cc
++++ b/third_party/blink/renderer/core/input/event_handler.cc
+@@ -925,6 +925,13 @@ WebInputEventResult EventHandler::HandleMousePressEvent(
+     discarded_events_.mouse_down_time = base::TimeTicks();
+   }
+ 
++  if (!mouse_event.native_mouse_down_nonce.is_empty() && frame_->Client()) {
++    const KURL href = mev.GetHitTestResult().AbsoluteLinkURL();
++    if (!href.IsEmpty()) {
++      frame_->Client()->DidReceiveTrustedMouseDownLink(href);
++    }
++  }
++
+   LocalFrame::NotifyUserActivation(
+       frame_, mojom::blink::UserActivationNotificationType::kInteraction,
+       RuntimeEnabledFeatures::TrustedUserActivationTriggersEnabled());
+@@ -1352,6 +1359,26 @@ WebInputEventResult EventHandler::HandleMouseReleaseEvent(
+   return event_result;
+ }
+ 
++void EventHandler::CancelMousePress() {
++  if (!mouse_event_manager_->MousePressed()) {
++    return;
++  }
++  HandlePointerEvent(WebPointerEvent::CreatePointerCausesUaActionEvent(
++                         WebPointerProperties::PointerType::kMouse,
++                         base::TimeTicks::Now()),
++                     Vector<WebPointerEvent>(), Vector<WebPointerEvent>());
++  mouse_event_manager_->InvalidateClick();
++  mouse_event_manager_->ReleaseMousePress();
++  mouse_event_manager_->ClearDragHeuristicState();
++  capturing_mouse_events_element_ = nullptr;
++  ReleaseMouseCaptureFromLocalRoot();
++  if (Document* document = frame_->GetDocument()) {
++    document->UpdateHoverActiveState(/*is_active=*/false,
++                                     /*update_active_chain=*/true,
++                                     document->HoverElement());
++  }
++}
++
+ static LocalFrame* LocalFrameFromTargetNode(Node* target) {
+   auto* html_frame_base_element = DynamicTo<HTMLFrameElementBase>(target);
+   if (html_frame_base_element) {

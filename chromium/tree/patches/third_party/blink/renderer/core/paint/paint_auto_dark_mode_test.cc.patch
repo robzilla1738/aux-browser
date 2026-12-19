@@ -1,0 +1,86 @@
+diff --git a/third_party/blink/renderer/core/paint/paint_auto_dark_mode_test.cc b/third_party/blink/renderer/core/paint/paint_auto_dark_mode_test.cc
+index 7ad9a5030c9273a72c1c2ee8bad8cae22ba057d0..27ded145ffe0c214e83fe829b4075aa788bdc378 100644
+--- a/third_party/blink/renderer/core/paint/paint_auto_dark_mode_test.cc
++++ b/third_party/blink/renderer/core/paint/paint_auto_dark_mode_test.cc
+@@ -214,4 +214,81 @@ TEST_F(PaintAutoDarkModeTest, SVGDocumentImage) {
+   }
+ }
+ 
++TEST_F(PaintAutoDarkModeTest, HorizontalWordmarkLogo) {
++  DarkModeSettings settings;
++  DarkModeFilter filter(settings);
++
++  // Horizontal header wordmarks (height <= 48, 64 < width <= 320, aspect >= 2.2)
++  // are classified as icons so monochrome brand logos can invert cleanly.
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(180, 36),
++                                                          gfx::RectF(180, 36)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(200, 40),
++                                                          gfx::RectF(200, 40)));
++  EXPECT_TRUE(filter.ShouldApplyFilterToImage(
++      ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(180, 36),
++                                                    gfx::RectF(180, 36))));
++  // Zoomed wordmark (180x36 CSS at 2x layout zoom) still classifies as icon.
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            ImageClassifierHelper::GetImageTypeForTesting(
++                gfx::RectF(360, 72), gfx::RectF(180, 36), 2.0f));
++
++  // Wide banners, tall strips, and larger images remain classified as photos.
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(400, 40),
++                                                          gfx::RectF(400, 40)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(20, 200),
++                                                          gfx::RectF(20, 200)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(100, 50),
++                                                          gfx::RectF(100, 50)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(50, 100),
++                                                          gfx::RectF(50, 100)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(200, 200),
++                                                          gfx::RectF(200, 200)));
++
++  // SVG document wordmarks follow the same rule.
++  ScopedAutoDarkModeSVGSizeThresholdForTest size_threshold(true);
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            GetSVGDocumentType(1.0f, gfx::Rect(180, 36)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            GetSVGDocumentType(1.0f, gfx::Rect(200, 40)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            GetSVGDocumentType(2.0f, gfx::Rect(360, 72)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            GetSVGDocumentType(1.0f, gfx::Rect(400, 40)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            GetSVGDocumentType(1.0f, gfx::Rect(100, 50)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            GetSVGDocumentType(1.0f, gfx::Rect(50, 100)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            GetSVGDocumentType(1.0f, gfx::Rect(200, 200)));
++}
++
++TEST_F(PaintAutoDarkModeTest, SquareEmblemLogo) {
++  // Near-square hero brand emblems (80..160 CSS px) classify as icons so
++  // DarkModeImageClassifier can invert dark monochrome logos without touching
++  // colorful photos.
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(120, 120),
++                                                          gfx::RectF(120, 120)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(144, 120),
++                                                          gfx::RectF(144, 120)));
++  // Larger square images still classify as photos.
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(200, 200),
++                                                          gfx::RectF(200, 200)));
++
++  ScopedAutoDarkModeSVGSizeThresholdForTest size_threshold(true);
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            GetSVGDocumentType(1.0f, gfx::Rect(120, 120)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
++            GetSVGDocumentType(1.0f, gfx::Rect(200, 200)));
++}
++
+ }  // namespace blink

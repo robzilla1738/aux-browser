@@ -1,0 +1,118 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_view_webui.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_view_webui.cc
+index e2406ab8041f4898535df2bd2528798efcb26fdd..d884451297df8286467016637309cfd01b017a55 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_popup_view_webui.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_popup_view_webui.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ 
+ #include "base/check.h"
++#include "base/logging.h"
+ #include "base/feature_list.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "build/build_config.h"
+@@ -15,6 +16,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
+ #include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
++#include "chrome/browser/ui/views/omnibox/omnibox_popup_presenter.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_webui_content.h"
+ #include "chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h"
+ #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
+@@ -33,6 +35,8 @@ OmniboxPopupViewWebUI::OmniboxPopupViewWebUI(
+     : OmniboxPopupView(controller),
+       omnibox_view_(omnibox_view),
+       location_bar_(location_bar),
++      presenter_delegate_(location_bar ? location_bar->GetPresenterDelegate()
++                                       : nullptr),
+       popup_host_(std::move(popup_host)) {
+   CHECK(popup_host_);
+   controller->edit_model()->set_popup_view(this);
+@@ -43,8 +47,60 @@ OmniboxPopupViewWebUI::~OmniboxPopupViewWebUI() {
+   controller()->edit_model()->set_popup_view(nullptr);
+ }
+ 
++bool OmniboxPopupViewWebUI::CanPrepareForAuxProfileSwitch() const {
++  const auto reject = [](const char* stage) {
++    LOG(WARNING) << "Aux profile transition rejected: " << stage;
++    return false;
++  };
++  if (aux_profile_switch_paused_)
++    return reject("classic-idle.view-paused");
++  if (!popup_host_)
++    return reject("classic-idle.presenter-missing");
++  if (!edit_model_observation_.IsObserving())
++    return reject("classic-idle.model-observer");
++  if (controller()->edit_model()->user_input_in_progress())
++    return reject("classic-idle.input-in-progress");
++  if (!controller()->autocomplete_controller()->done())
++    return reject("classic-idle.autocomplete-running");
++  if (controller()->popup_state_manager()->popup_state() !=
++      OmniboxPopupState::kNone)
++    return reject("classic-idle.popup-state");
++  auto* presenter = static_cast<OmniboxPopupPresenter*>(popup_host_.get());
++  if (!presenter->CanRetireIdleClassicForAuxProfileSwitch()) {
++    LOG(WARNING) << "Aux profile transition rejected: classic-idle.presenter";
++    return false;
++  }
++  auto* content = popup_host_->GetWebUIContent();
++  if (!content || !content->CanRetireIdleForAuxProfileSwitch()) {
++    LOG(WARNING) << "Aux profile transition rejected: classic-idle.content-interaction";
++    return false;
++  }
++  return true;
++}
++
++void OmniboxPopupViewWebUI::PrepareForAuxProfileSwitch() {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  aux_profile_switch_paused_ = true;
++  edit_model_observation_.Reset();
++  // Synchronous presenter destruction drains its widget deletion queue and
++  // destroys the source WebContents, Mojo handlers and profile observations
++  // before OmniboxController destroys the old AutocompleteController.
++  popup_host_.reset();
++}
++
++void OmniboxPopupViewWebUI::ResumeAfterAuxProfileSwitch() {
++  CHECK(aux_profile_switch_paused_);
++  CHECK(!popup_host_);
++  CHECK(presenter_delegate_);
++  // Both commit and abort restore a coherent client/profile before this call.
++  popup_host_ = std::make_unique<OmniboxPopupPresenter>(
++      location_bar_, *presenter_delegate_, controller());
++  edit_model_observation_.Observe(controller()->edit_model());
++  aux_profile_switch_paused_ = false;
++}
++
+ bool OmniboxPopupViewWebUI::IsOpen() const {
+-  return popup_host_->IsShown();
++  return popup_host_ && popup_host_->IsShown();
+ }
+ 
+ OmniboxPopupHost* OmniboxPopupViewWebUI::popup_host() const {
+@@ -54,6 +110,8 @@ OmniboxPopupHost* OmniboxPopupViewWebUI::popup_host() const {
+ void OmniboxPopupViewWebUI::InvalidateLine(size_t line) {}
+ 
+ void OmniboxPopupViewWebUI::UpdatePopupAppearance() {
++  if (aux_profile_switch_paused_)
++    return;
+   const bool has_results =
+       !controller()->autocomplete_controller()->result().empty();
+   // TODO(crbug.com/498556249): Consolidate/correct chip visibility logic.
+@@ -138,6 +196,8 @@ void OmniboxPopupViewWebUI::GetPopupAccessibleNodeData(
+ void OmniboxPopupViewWebUI::StepSelection(
+     OmniboxPopupSelection::Direction direction,
+     OmniboxPopupSelection::Step step) {
++  if (aux_profile_switch_paused_)
++    return;
+   auto* controller =
+       popup_host_->GetWebUIContent()->contents_wrapper()->GetWebUIController();
+   if (auto* handler = controller ? controller->omnibox_handler() : nullptr) {
+@@ -154,6 +214,8 @@ void OmniboxPopupViewWebUI::StepSelection(
+ 
+ void OmniboxPopupViewWebUI::OpenCurrentSelection(
+     ui::mojom::WindowOpenDisposition disposition) {
++  if (aux_profile_switch_paused_)
++    return;
+   auto* controller =
+       popup_host_->GetWebUIContent()->contents_wrapper()->GetWebUIController();
+   if (auto* handler = controller ? controller->omnibox_handler() : nullptr) {

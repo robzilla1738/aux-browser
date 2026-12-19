@@ -1,0 +1,52 @@
+diff --git a/sandbox/mac/seatbelt_exec.h b/sandbox/mac/seatbelt_exec.h
+index 87fbf78533224952f557d55442dda61240dfe6b9..215314b2c99c94e49b36671b0c2563d8a7c81338 100644
+--- a/sandbox/mac/seatbelt_exec.h
++++ b/sandbox/mac/seatbelt_exec.h
+@@ -6,6 +6,8 @@
+ #define SANDBOX_MAC_SEATBELT_EXEC_H_
+ 
+ #include <memory>
++#include <array>
++#include <cstdint>
+ #include <string>
+ 
+ #include "sandbox/mac/seatbelt_export.h"
+@@ -22,6 +24,7 @@ SEATBELT_EXPORT extern const char kSeatbeltClient[];
+ 
+ // This is the same as kSeatbeltClient without the prefix and suffix.
+ SEATBELT_EXPORT extern const char kSeatbeltClientName[];
++SEATBELT_EXPORT extern const char kAuxSeatbeltReceipt[];
+ 
+ }  // namespace switches
+ 
+@@ -45,12 +48,21 @@ class SEATBELT_EXPORT SeatbeltExecClient {
+ 
+   // Sends the policy to the SeatbeltExecServer and returns success or failure.
+   bool SendPolicy(const std::string& serialized_policy);
++  // Optional receipt channel. Native generation comes from retained embedder
++  // authority; the unpredictable challenge is generated internally.
++  int EnableAuxAppliedPolicyReceipt(uint64_t generation);
++  bool ReadAuxAppliedPolicyReceipt(const std::string& expected_policy);
++
+ 
+  private:
+   bool WriteString(const std::string& str);
+ 
+   // A file descriptor pair used for interprocess communication.
+   int pipe_[2];
++  int aux_receipt_[2] = {-1, -1};
++  uint64_t aux_generation_ = 0;
++  std::array<uint8_t, 32> aux_challenge_{};
++
+ };
+ 
+ // SeatbeltExecServer is used by the process that will be sandboxed to receive
+@@ -94,6 +106,8 @@ class SEATBELT_EXPORT SeatbeltExecServer {
+ 
+   // The file descriptor used to communicate with the launcher process.
+   int fd_;
++  int aux_receipt_fd_ = -1;
++
+ };
+ 
+ }  // namespace sandbox

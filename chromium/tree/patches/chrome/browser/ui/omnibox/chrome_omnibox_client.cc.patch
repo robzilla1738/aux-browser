@@ -1,0 +1,116 @@
+diff --git a/chrome/browser/ui/omnibox/chrome_omnibox_client.cc b/chrome/browser/ui/omnibox/chrome_omnibox_client.cc
+index e4fa74bf7c8d5c2e87ca74e89734d72f25898137..3222c805a643dc8813e91c71783bcb7104c1fff9 100644
+--- a/chrome/browser/ui/omnibox/chrome_omnibox_client.cc
++++ b/chrome/browser/ui/omnibox/chrome_omnibox_client.cc
+@@ -33,6 +33,7 @@
+ #include "chrome/browser/bitmap_fetcher/bitmap_fetcher_service_factory.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/command_updater.h"
+ #include "chrome/browser/contextual_tasks/search_journey_tracker.h"
+ #include "chrome/browser/contextual_tasks/search_journey_tracker_factory.h"
+@@ -145,6 +146,10 @@
+ #include "chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_service.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ namespace {
+ 
+ using ExtensionControlledDialogResult =
+@@ -564,6 +569,11 @@ void ChromeOmniboxClient::OnFocusChanged(OmniboxFocusState state,
+ 
+ void ChromeOmniboxClient::MaybeShowOnFocusHatsSurvey(
+     AutocompleteProviderClient* client) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux::ghost::IsGhost(location_bar_->GetWebContents())) {
++    return;
++  }
++#endif
+   if (!g_browser_process ||
+       !base::StartsWith(g_browser_process->GetApplicationLocale(), "en")) {
+     return;
+@@ -687,6 +697,12 @@ void ChromeOmniboxClient::OnResultChanged(
+     bool default_match_changed,
+     bool should_preload,
+     const BitmapFetchedCallback& on_bitmap_fetched) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost's suggestions preload nothing: the Space's search prefetch and
++  // preload run on the Space's own partition.
++  should_preload =
++      should_preload && !aux::ghost::IsGhost(location_bar_->GetWebContents());
++#endif
+   if (should_preload) {
+     if (auto* dictionary_preload_service =
+             AutocompleteDictionaryPreloadServiceFactory::GetForProfile(
+@@ -828,6 +844,13 @@ void ChromeOmniboxClient::OnTextChanged(const AutocompleteMatch& current_match,
+                                         const std::u16string& user_text,
+                                         const AutocompleteResult& result,
+                                         bool has_focus) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost's typing teaches the Space's action predictor nothing and starts
++  // no prerender or preconnect from it.
++  user_input_in_progress =
++      user_input_in_progress &&
++      !aux::ghost::IsGhost(location_bar_->GetWebContents());
++#endif
+   AutocompleteActionPredictor::Action recommended_action =
+       AutocompleteActionPredictor::ACTION_NONE;
+   if (user_input_in_progress) {
+@@ -880,6 +903,12 @@ void ChromeOmniboxClient::OnURLOpenedFromOmnibox(OmniboxLog* log) {
+   // values (kHitFinished, kUnused, kCancelled) are recorded in
+   // PrerenderManager.
+   content::WebContents* web_contents = location_bar_->GetWebContents();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // What a Ghost opens teaches the Space's predictors nothing.
++  if (aux::ghost::IsGhost(web_contents)) {
++    return;
++  }
++#endif
+   if (web_contents) {
+     if (SearchPrefetchService* search_prefetch_service =
+             SearchPrefetchServiceFactory::GetForProfile(profile_)) {
+@@ -918,6 +947,12 @@ void ChromeOmniboxClient::OnNavigationLikely(
+     size_t index,
+     const AutocompleteMatch& match,
+     omnibox::mojom::NavigationPredictor navigation_predictor) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost preloads nothing on its Space's partition.
++  if (aux::ghost::IsGhost(location_bar_->GetWebContents())) {
++    return;
++  }
++#endif
+   if (SearchPrefetchService* search_prefetch_service =
+           SearchPrefetchServiceFactory::GetForProfile(profile_)) {
+     search_prefetch_service->OnNavigationLikely(
+@@ -1003,6 +1038,14 @@ void ChromeOmniboxClient::OnAutocompleteAccept(
+             chrome_navigation_initiator::kOmniboxDefaultSearchEngine);
+       }
+     }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A Ghost's navigation gets no observer (Create skips a null one): it
++    // leaves no shortcut, removes no keyword on a 404 and probes no
++    // alternative URL with its Space's cookies.
++    if (navigation && aux::ghost::IsGhost(navigation->GetWebContents())) {
++      navigation = nullptr;
++    }
++#endif
+     ChromeOmniboxNavigationObserver::Create(
+         navigation.get(), profile_, text,
+         match_with_url ? *match_with_url : match, alternative_nav_match);
+@@ -1121,6 +1164,12 @@ void ChromeOmniboxClient::MaybePrewarmForDefaultSearchEngine(
+       }
+       break;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost prewarms no search result on its Space's partition.
++  if (aux::ghost::IsGhost(location_bar_->GetWebContents())) {
++    return;
++  }
++#endif
+ 
+   auto* prerender_manager = PrerenderManager::GetOrCreateForWebContents(
+       location_bar_->GetWebContents());

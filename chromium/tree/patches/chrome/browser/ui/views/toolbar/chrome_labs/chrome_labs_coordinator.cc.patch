@@ -1,0 +1,168 @@
+diff --git a/chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.cc b/chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.cc
+index 7194d3f0d343024cd6b98d8048d55562123c5a26..6f35889d7395c341e33e1a9ae01fa8fa5f9e54be 100644
+--- a/chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.cc
++++ b/chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.cc
+@@ -4,7 +4,13 @@
+ 
+ #include "chrome/browser/ui/views/toolbar/chrome_labs/chrome_labs_coordinator.h"
+ 
++#include <algorithm>
++#include "base/check_op.h"
++#include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/views/widget/widget.h"
+ #include "chrome/browser/about_flags.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -55,6 +61,81 @@ ChromeLabsCoordinator::~ChromeLabsCoordinator() {
+   TearDown();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool ChromeLabsCoordinator::CanRebindForAuxProfileSwitch() const {
++  return !aux_profile_switch_prepared_ && !aux_callback_depth_ &&
++         browser_->GetProfile()->IsRegularProfile() &&
++         From(browser_) == this && chrome_labs_action_item_ &&
++         chrome_labs_action_item_ == actions::ActionManager::Get().FindAction(
++             kActionShowChromeLabs,
++             BrowserActions::From(browser_)->root_action_item()) &&
++         !chrome_labs_bubble_view_tracker_.view() &&
++         !controller_ && !flags_storage_ && !flags_state_ &&
++         pinned_actions_observation_.IsObservingSource(
++             PinnedToolbarActionsModel::Get(browser_->GetProfile())) &&
++         std::ranges::none_of(aux_live_widgets_,
++                              [](const auto& widget) { return !!widget; });
++}
++
++void ChromeLabsCoordinator::PrepareForAuxProfileSwitch() {
++  CHECK(CanRebindForAuxProfileSwitch());
++  aux_source_profile_ = browser_->GetProfile()->GetWeakPtr();
++  aux_profile_switch_prepared_ = true;
++  pinned_actions_observation_.Reset();
++  chrome_labs_action_item_ = nullptr;
++}
++
++void ChromeLabsCoordinator::BindForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(!aux_callback_depth_);
++  CHECK(!pinned_actions_observation_.IsObserving());
++  CHECK(!chrome_labs_bubble_view_tracker_.view());
++  CHECK(!controller_ && !flags_storage_ && !flags_state_);
++  pinned_actions_observation_.Observe(
++      PinnedToolbarActionsModel::Get(browser_->GetProfile()));
++  chrome_labs_action_item_ = actions::ActionManager::Get().FindAction(
++      kActionShowChromeLabs, BrowserActions::From(browser_)->root_action_item());
++  CHECK(chrome_labs_action_item_);
++  aux_profile_switch_prepared_ = false;
++  aux_source_profile_.reset();
++  // Existing implementation reads actual target experiment state and actual
++  // newly rebuilt pinned button. Do not write flags or fabricate a notification.
++  MaybeInstallDotIndicator();
++}
++
++void ChromeLabsCoordinator::RebindForAuxProfileSwitch(Profile* target_profile) {
++  CHECK(target_profile && target_profile->IsRegularProfile());
++  CHECK_EQ(browser_->GetProfile(), target_profile);
++  CHECK(browser_->GetTabStripModel()->empty());
++  BindForAuxProfileSwitch();
++}
++
++void ChromeLabsCoordinator::AbortForAuxProfileSwitch(Profile* source_profile) {
++  CHECK(aux_source_profile_);
++  CHECK_EQ(source_profile, aux_source_profile_.get());
++  CHECK_EQ(browser_->GetProfile(), source_profile);
++  auto* model = browser_->GetTabStripModel();
++  CHECK(model);
++  for (int index = 0; index < model->count(); ++index) {
++    CHECK_EQ(model->GetWebContentsAt(index)->GetBrowserContext(), source_profile);
++  }
++  BindForAuxProfileSwitch();
++}
++
++base::ScopedClosureRunner ChromeLabsCoordinator::EnterAuxProfileCallback() {
++  ++aux_callback_depth_;
++  return base::ScopedClosureRunner(base::BindOnce(
++      &ChromeLabsCoordinator::LeaveAuxProfileCallback,
++      aux_weak_factory_.GetWeakPtr()));
++}
++
++void ChromeLabsCoordinator::LeaveAuxProfileCallback() {
++  CHECK_GT(aux_callback_depth_, 0u);
++  --aux_callback_depth_;
++}
++#endif
++
++
+ void ChromeLabsCoordinator::TearDown() {
+   if (BubbleExists()) {
+     GetChromeLabsBubbleView()->GetWidget()->CloseWithReason(
+@@ -73,6 +154,10 @@ bool ChromeLabsCoordinator::BubbleExists() {
+ }
+ 
+ void ChromeLabsCoordinator::Show(ShowUserType user_type) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  CHECK(!aux_profile_switch_prepared_);
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Bypass possible incognito profile same as chrome://flags does.
+   Profile* original_profile = browser_->GetProfile()->GetOriginalProfile();
+@@ -122,6 +207,10 @@ void ChromeLabsCoordinator::Show(ShowUserType user_type) {
+ 
+   views::Widget* const widget = views::BubbleDialogDelegateView::CreateBubble(
+       std::move(chrome_labs_bubble_view));
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  std::erase_if(aux_live_widgets_, [](const auto& previous) { return !previous; });
++  aux_live_widgets_.push_back(widget->GetWeakPtr());
++#endif
+   widget->Show();
+ 
+   // Hide dot indicator once bubble has been shown.
+@@ -132,6 +221,10 @@ void ChromeLabsCoordinator::Show(ShowUserType user_type) {
+ }
+ 
+ void ChromeLabsCoordinator::Hide() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  CHECK(!aux_profile_switch_prepared_);
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+   if (BubbleExists()) {
+     GetChromeLabsBubbleView()->GetWidget()->CloseWithReason(
+         views::Widget::ClosedReason::kUnspecified);
+@@ -139,6 +232,10 @@ void ChromeLabsCoordinator::Hide() {
+ }
+ 
+ void ChromeLabsCoordinator::ShowOrHide() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  CHECK(!aux_profile_switch_prepared_);
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   if (is_waiting_to_show_) {
+     return;
+@@ -200,6 +297,10 @@ ChromeLabsBubbleView* ChromeLabsCoordinator::GetChromeLabsBubbleView() {
+ }
+ 
+ void ChromeLabsCoordinator::OnChromeLabsBubbleClosing() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  CHECK(!aux_profile_switch_prepared_);
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+   controller_.reset();
+   flags_storage_.reset();
+   flags_state_ = nullptr;
+@@ -218,6 +319,12 @@ void ChromeLabsCoordinator::OnChromeLabsBubbleClosing() {
+ }
+ 
+ void ChromeLabsCoordinator::MaybeInstallDotIndicator() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++  auto callback_scope = EnterAuxProfileCallback();
++#endif
+   PinnedActionToolbarButton* button = GetChromeLabsButton();
+   if (!button) {
+     return;

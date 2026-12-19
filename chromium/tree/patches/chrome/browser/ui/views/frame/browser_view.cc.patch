@@ -1,0 +1,1306 @@
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 0dabb7764594611945a317120e64a8cfa50f2751..9eaebadc2de0354a121e5409ecf761d11d5e515a 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4,6 +4,40 @@
+ 
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ 
++#include "chrome/browser/aux/aux_drag_region.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "base/supports_user_data.h"
++#include "chrome/browser/aux/aux_startup_marks.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "chrome/browser/ui/views/frame/aux_page_tint.h"
++#include "chrome/browser/ui/views/frame/themed_background.h"
++#endif
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_web_header_drag.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
++#endif
++#include "chrome/browser/ui/views/frame/aux_navigation_placement.h"
++#include "components/omnibox/browser/omnibox_pref_names.h"
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
++#endif
++
++#include "chrome/browser/aux/profile_gate.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_keyboard_shortcuts.h"
++#include "chrome/browser/ui/views/frame/aux_update_toast.h"
++#endif
++#include "chrome/browser/ui/views/frame/aux_tab_search_bubble.h"
++#include "chrome/browser/aux/ntp_prerender_service.h"
++#include "chrome/browser/extensions/chrome_extension_web_contents_observer.h"
++#include "chrome/browser/extensions/api/aux_mini_popup/aux_mini_popup_api.h"
++#include "chrome/browser/ui/views/frame/aux_app_icon.h"
++#include "chrome/browser/ui/performance/native_performance.h"
++
+ #include <stdint.h>
+ 
+ #include <algorithm>
+@@ -12,6 +46,7 @@
+ #include <set>
+ #include <utility>
+ 
++#include "base/logging.h"
+ #include "base/auto_reset.h"
+ #include "base/byte_size.h"
+ #include "base/check.h"
+@@ -52,6 +87,11 @@
+ #include "chrome/browser/enterprise/watermark/settings.h"
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
+ #include "chrome/browser/extensions/extension_util.h"
++#include "chrome/browser/extensions/extension_view_host.h"
++#include "chrome/browser/extensions/extension_view_host_factory.h"
++#include "extensions/browser/extension_registry.h"
++#include "chrome/browser/ui/views/extensions/extension_popup.h"
++#include "chrome/browser/ui/extensions/extension_popup_types.h"
+ #include "chrome/browser/feature_engagement/tracker_factory.h"
+ #include "chrome/browser/glic/public/features.h"
+ #include "chrome/browser/headless/headless_mode_util.h"
+@@ -84,6 +124,7 @@
+ #include "chrome/browser/ui/browser_command_controller.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
++#include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+@@ -93,6 +134,7 @@
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/browser_window_state.h"
+ #include "chrome/browser/ui/browser_window_theme_observer/browser_window_theme_observer.h"
++#include "chrome/browser/ui/webui_browser/webui_browser_window.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_bubble_type.h"
+@@ -355,14 +397,19 @@
+ #include "ui/views/accessibility/view_accessibility_utils.h"
+ #include "ui/views/animation/compositor_animation_runner.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
++#include "ui/views/controls/label_layer_policy.h"
+ #include "ui/views/controls/button/menu_button.h"
+ #include "ui/views/controls/textfield/textfield.h"
+ #include "ui/views/controls/webview/webview.h"
++#include "ui/views/controls/scrollbar/scroll_bar.h"
++#include "ui/views/controls/resize_area.h"
++#include "ui/views/controls/button/button.h"
+ #include "ui/views/interaction/element_tracker_views.h"
+ #include "ui/views/interaction/view_subregion_anchor.h"
+ #include "ui/views/layout/fill_layout.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/view_tracker.h"
+ #include "ui/views/view_utils.h"
+ #include "ui/views/views_features.h"
+ #include "ui/views/widget/native_widget.h"
+@@ -431,6 +478,37 @@ using web_modal::WebContentsModalDialogHost;
+ 
+ namespace {
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void ObserveStartupFirstPaint(content::WebContents* contents) {
++  if (!contents ||
++      aux::HasStartupMark(aux::StartupStage::kActiveTabFirstPaint)) {
++    return;
++  }
++  if (contents->CompletedFirstVisuallyNonEmptyPaint()) {
++    aux::RecordStartupMark(aux::StartupStage::kActiveTabFirstPaint);
++    return;
++  }
++  class AuxStartupFirstPaintMark final : public base::SupportsUserData::Data,
++                                         public content::WebContentsObserver {
++   public:
++    explicit AuxStartupFirstPaintMark(content::WebContents* wc)
++        : content::WebContentsObserver(wc) {}
++    void DidFirstVisuallyNonEmptyPaint() override {
++      aux::RecordStartupMark(aux::StartupStage::kActiveTabFirstPaint);
++      Observe(nullptr);
++    }
++    void WebContentsDestroyed() override { Observe(nullptr); }
++  };
++  static constexpr char kAuxStartupFirstPaintKey[] =
++      "aux.startup.active_tab_first_paint_mark";
++  if (!contents->GetUserData(kAuxStartupFirstPaintKey)) {
++    contents->SetUserData(
++        kAuxStartupFirstPaintKey,
++        std::make_unique<AuxStartupFirstPaintMark>(contents));
++  }
++}
++#endif
++
+ // The visible height of the shadow above the tabs. Clicks in this area are
+ // treated as clicks to the frame, rather than clicks to the tab.
+ const int kTabShadowSize = 2;
+@@ -1005,6 +1083,16 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+     }
+     vertical_tab_strip_region_view_ =
+         AddChildView(std::move(vertical_tab_strip_container));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A genuine header slot before saved pins/body; hidden by default. The
++    // existing vertical FlexLayout owns its preferred height and width.
++    aux_navigation_sidebar_host_ = vertical_tab_strip_region_view_->AddChildViewAt(
++        std::make_unique<views::View>(), 2);
++    aux_navigation_sidebar_host_->SetLayoutManager(
++        std::make_unique<views::FillLayout>());
++    aux_navigation_sidebar_host_->SetVisible(false);
++#endif
++
+ 
+     vertical_tab_strip_top_corner_ =
+         AddChildView(std::make_unique<CustomFloatingCorner>(
+@@ -1036,6 +1124,13 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+         base::PassKey<BrowserView>(), OrganizerPanelView::Create(*browser_));
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Sparkle's progress, in the page area's bottom-right corner.
++  if (GetIsNormalType()) {
++    AddChildView(std::make_unique<aux::AuxUpdateToast>(multi_contents_view_));
++  }
++#endif
++
+   // Create do-nothing view for the sake of controlling the z-order of the find
+   // bar widget.
+   find_bar_host_view_ = AddChildView(std::make_unique<View>());
+@@ -1061,12 +1156,18 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+   }
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_fullscreen_allowed_without_policy_ = CanFullscreen();
++  BindPrefsForAuxProfileSwitch();
++  UpdateFullscreenAllowedFromPolicy(aux_fullscreen_allowed_without_policy_);
++#else
+   registrar_.Init(GetProfile()->GetPrefs());
+   registrar_.Add(
+       prefs::kFullscreenAllowed,
+       base::BindRepeating(&BrowserView::UpdateFullscreenAllowedFromPolicy,
+                           base::Unretained(this), CanFullscreen()));
+   UpdateFullscreenAllowedFromPolicy(CanFullscreen());
++#endif
+ 
+   WebUIContentsPreloadManager::GetInstance()->WarmupForBrowser(browser_.get());
+ 
+@@ -1122,6 +1223,15 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+ }
+ 
+ BrowserView::~BrowserView() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux_frame_tearing_down_ = true;
++  // The toolbar outlives or precedes the sidebar's row; it owns its field.
++  if (toolbar_)
++    toolbar_->ReclaimAuxLocationBar();
++  aux_navigation_placement_.reset();
++  aux_navigation_sidebar_host_ = nullptr;
++#endif
++
+   // Remove the layout manager to avoid dangling. This needs to be earlier than
+   // other cleanups that destroy views referenced in the layout manager.
+   SetLayoutManager(nullptr);
+@@ -1195,12 +1305,24 @@ BrowserWindow* BrowserWindow::FindBrowserWindowWithWebContents(
+   // level NativeView.
+   if (const auto* widget = views::Widget::GetTopLevelWidgetForNativeView(
+           web_contents->GetNativeView())) {
+-    return BrowserView::GetBrowserViewForNativeWindow(
+-        widget->GetNativeWindow());
++    if (auto* window = WebUIBrowserWindow::FromNativeWindow(
++            widget->GetNativeWindow())) {
++      return window;
++    }
++    if (auto* window = BrowserView::GetBrowserViewForNativeWindow(
++            widget->GetNativeWindow())) {
++      return window;
++    }
+   }
+-  const auto* browser =
++  auto* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
+-  return browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
++  if (!browser) {
++    return nullptr;
++  }
++  if (auto* window = WebUIBrowserWindow::FromBrowser(browser)) {
++    return window;
++  }
++  return BrowserView::GetBrowserViewForBrowser(browser);
+ }
+ 
+ // static
+@@ -1238,6 +1360,19 @@ void BrowserView::SetDisableRevealerDelayForTesting(bool disable) {
+ gfx::Rect BrowserView::GetFindBarBoundingBox() const {
+   gfx::Rect contents_bounds = multi_contents_view_->ConvertRectToWidget(
+       multi_contents_view_->GetLocalBounds());
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // With navigation in the sidebar, find sits at the top of the page card
++  // (the active pane in a split), inside the gutter, not under the sidebar's
++  // narrow address field.
++  if (toolbar_ && toolbar_->IsAuxSidebarNavigationLayout()) {
++    auto* active = multi_contents_view_->GetActiveContentsContainerView();
++    if (active && active->GetVisible()) {
++      gfx::Rect card = active->ConvertRectToWidget(active->GetLocalBounds());
++      card.Inset(gfx::Insets::TLBR(0, 0, 0, gfx::scrollbar_size()));
++      return multi_contents_view_->GetMirroredRect(card);
++    }
++  }
++#endif
+ 
+   // If the location bar is visible use it to position the bounding box,
+   // otherwise use the contents container.
+@@ -1530,6 +1665,10 @@ bool BrowserView::GetAccelerator(int cmd_id,
+     cmd_id = IDC_TASK_MANAGER_SHORTCUT;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux::GetKeyboardShortcut(browser_->GetProfile(), cmd_id, accelerator))
++    return true;
++#endif
+ #if BUILDFLAG(IS_MAC)
+   // On macOS, most accelerators are defined in MainMenu.xib and are user
+   // configurable. Furthermore, their values and enabled state depends on the
+@@ -1644,12 +1783,36 @@ void BrowserView::OnVerticalTabStripModeChanged(
+ 
+   UpdateTabSearchBubbleHost();
+   InvalidateLayout();
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The window keeps its Space and its theme in either layout. What says which
++  // tabs are the Space's moves between the sidebar and the window itself, and
++  // the surfaces differ between the two (which views paint the window's shade,
++  // and how see-through each is): every view works out its own again and
++  // repaints, and Aux's pages are tinted again (OnThemeChanged). Without this
++  // a surface kept what it had painted for the layout just left.
++  if (auto* organization =
++          aux::AuxOrganizationWindowController::FromBrowser(browser_.get())) {
++    organization->TabLayoutChanged();
++  }
++  if (views::Widget* const widget = GetWidget()) {
++    widget->ThemeChanged();
++    ThemedBackground::RepaintAuxWindowSurface(*widget);
++  }
++#endif
+ }
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+ // BrowserView, BrowserWindow implementation:
+ 
+ void BrowserView::Show() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A cached workspace owns real tabs/Views but never becomes an OS window.
++  // Its role is fixed before registration, so setup polling cannot show it.
++  if (BrowserInitState::From(browser())->is_aux_profile_switch_cache()) return;
++  if (!aux::CanShowBrowser(browser(), base::BindRepeating(&extensions::ChromeExtensionWebContentsObserver::CreateForWebContents))) return;
++  aux::ScheduleNtpPrerender(browser());
++#endif
+   // Attempts to show closed windows should no-op.
+   if (browser_widget_->IsClosed()) {
+     return;
+@@ -1696,6 +1859,12 @@ void BrowserView::Show() {
+   }
+ 
+   OnWindowDidShow();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++    aux::RecordStartupMark(aux::StartupStage::kWindowVisible);
++    ObserveStartupFirstPaint(GetActiveWebContents());
++  }
++#endif
+ 
+   // The fullscreen transition clears out focus, but there are some cases (for
+   // example, new window in Mac fullscreen with toolbar showing) where we need
+@@ -1715,8 +1884,25 @@ void BrowserView::Show() {
+ }
+ 
+ void BrowserView::ShowInactive() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A cached workspace owns real tabs/Views but never becomes an OS window.
++  // Its role is fixed before registration, so setup polling cannot show it.
++  if (BrowserInitState::From(browser())->is_aux_profile_switch_cache()) return;
++  if (!aux::CanShowBrowser(browser(), base::BindRepeating(&extensions::ChromeExtensionWebContentsObserver::CreateForWebContents))) return;
++  aux::ScheduleNtpPrerender(browser());
++#endif
+   if (!browser_widget_->IsVisible()) {
++    auto weak_ptr = weak_ptr_factory_.GetWeakPtr();
+     browser_widget_->ShowInactive();
++    if (!weak_ptr) {
++      return;
++    }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
++      aux::RecordStartupMark(aux::StartupStage::kWindowVisible);
++      ObserveStartupFirstPaint(GetActiveWebContents());
++    }
++#endif
+   }
+ }
+ 
+@@ -1933,6 +2119,13 @@ void BrowserView::UpdateTitleBar() {
+     web_app_window_title_->SetText(GetWindowTitle());
+     InvalidateLayout();
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The app's icon beside its title: it loads after the window opens, and a
++  // manifest update can replace it.
++  if (web_app_frame_toolbar_) {
++    web_app_frame_toolbar_->UpdateAppIcon();
++  }
++#endif
+   if (!IsLoadingAnimationRunning() && CanChangeWindowIcon()) {
+     browser_widget_->UpdateWindowIcon();
+   }
+@@ -2037,6 +2230,7 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+   }
+ 
+   WebContentsObserver::Observe(new_contents);
++  OnBackgroundColorChanged();
+ 
+   // If |contents_web_view| already has the correct WebContents, we can save
+   // some work.  This also prevents extra events from being reported by the
+@@ -2079,8 +2273,11 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+       GetWidget()->GetFocusManager()->ClearFocus();
+     }
+ 
+-    multi_contents_view_->GetInactiveContentsView()->SetWebContents(nullptr);
+-    active_contents_view->SetWebContents(nullptr);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    multi_contents_view_->GetActiveContentsView()->PrepareAuxNtpTransition(
++        new_contents);
++#endif
++    multi_contents_view_->ClearAllWebContents();
+   }
+ 
+   // Do this before updating InfoBarContainer as the InfoBarContainer may
+@@ -2171,6 +2368,12 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+   UpdateTitleBar();
+ 
+   CHECK_DEREF(TranslateController::From(browser_.get())).CloseBubble();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
++      browser_widget_->IsVisible()) {
++    ObserveStartupFirstPaint(new_contents);
++  }
++#endif
+ }
+ 
+ void BrowserView::OnTabDetached(content::WebContents* contents,
+@@ -2301,6 +2504,9 @@ void BrowserView::FullscreenStateChanging() {
+   if (browser_widget_->IsClosed()) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  AuxWindowMaterialChanged();
++#endif
+ 
+   if (base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState)) {
+     PrepareFullscreen(IsFullscreen());
+@@ -2347,6 +2553,9 @@ void BrowserView::FullscreenStateChanged() {
+   multi_contents_view_->SetProperty(views::kWidgetForAnchoringKey,
+                                     widget_for_anchoring);
+   GetFrameView()->OnFullscreenStateChanged();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  AuxWindowMaterialChanged();
++#endif
+ 
+   // On Mac, a failed enter never goes through ProcessFullscreen(false), so
+   // PrepareFullscreen(false) never ran. We must tear down the host explicitly.
+@@ -2913,6 +3122,67 @@ bool BrowserView::AreDraggableRegionsEnabled() const {
+   return IsWindowControlsOverlayEnabled() || IsUnframedModeEnabled();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void BrowserView::AuxPopupDraggableRegionsChanged(
++    const std::vector<blink::mojom::DraggableRegionPtr>& regions,
++    content::WebContents* contents) {
++  const auto& app_name = BrowserInitState::From(browser())->create_params().app_name;
++  if ((app_name != "aux-account-password-popup" &&
++       app_name != "aux-extension-popup") ||
++      !contents || contents != GetActiveWebContents()) {
++    return;
++  }
++  SkRegion result;
++  for (const auto& region : regions) {
++    result.op(SkIRect::MakeLTRB(region->bounds.x(), region->bounds.y(),
++                              region->bounds.right(), region->bounds.bottom()),
++              region->draggable ? SkRegion::kUnion_Op
++                                : SkRegion::kDifference_Op);
++  }
++  aux_popup_draggable_contents_ = contents->GetWeakPtr();
++  aux_popup_draggable_region_ = std::move(result);
++}
++
++void BrowserView::ClearAuxPopupDraggableRegions(content::WebContents* contents) {
++  if (aux_popup_draggable_contents_.get() == contents) {
++    aux_popup_draggable_contents_.reset();
++    aux_popup_draggable_region_.reset();
++  }
++}
++
++bool BrowserView::IsPointInAuxPageDragRegion(const gfx::Point& point) {
++  // The page under the point owns the region, including in a split. Route
++  // a real header hit directly to AppKit without waiting on renderer script.
++  if (GetWidget()->IsFullscreen()) return false;
++  for (views::View* target = GetEventHandlerForPoint(point); target; target = target->parent()) {
++    if (auto* web_view = views::AsViewClass<views::WebView>(target)) {
++      gfx::Point in_page(point);
++      views::View::ConvertPointToTarget(this, web_view, &in_page);
++      return web_view->GetLocalBounds().Contains(in_page) && web_view->web_contents() &&
++             aux::InDragRegion(*web_view->web_contents(), in_page.x(), in_page.y());
++    }
++  }
++  return false;
++}
++
++bool BrowserView::IsPointInAuxPopupDraggableRegion(const gfx::Point& point) {
++  const auto& app_name = BrowserInitState::From(browser())->create_params().app_name;
++  if ((app_name != "aux-account-password-popup" &&
++       app_name != "aux-extension-popup") ||
++      !aux_popup_draggable_region_ ||
++      !aux_popup_draggable_contents_ ||
++      aux_popup_draggable_contents_.get() != GetActiveWebContents()) {
++    return false;
++  }
++  auto* contents_view = GetActiveContentsWebView();
++  if (!contents_view) return false;
++  gfx::Point in_contents(point);
++  views::View::ConvertPointToTarget(this, contents_view, &in_contents);
++  return contents_view->GetLocalBounds().Contains(in_contents) &&
++         aux_popup_draggable_region_->contains(in_contents.x(), in_contents.y());
++}
++#endif
++
+ void BrowserView::OnFocusBookmarksToolbar() {
+   if (bookmark_bar_view_ && bookmark_bar_view_->GetVisible() &&
+       bookmark_bar_view_->GetPreferredSize().height() != 0) {
+@@ -3054,8 +3324,27 @@ void BrowserView::OnWidgetWindowModalVisibilityChanged(views::Widget* widget,
+ #endif
+ }
+ 
++void BrowserView::OnBackgroundColorChanged() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Repaint the native surface when the active renderer supplies its CSS color.
++  if (ShouldDrawVerticalTabStrip() && top_container_) {
++    top_container_->SchedulePaint();
++    if (toolbar_)
++      toolbar_->SchedulePaint();
++  }
++#endif
++}
++
+ void BrowserView::TitleWasSet(content::NavigationEntry* entry) {
+   UpdateAccessibleNameForRootView();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Settings may update the page title without a navigation.
++  // The resting toolbar reads that active title during layout.
++  if (auto* location_bar = GetLocationBarView()) {
++    location_bar->InvalidateLayout();
++    location_bar->SchedulePaint();
++  }
++#endif
+ }
+ 
+ void BrowserView::DidFinishNavigation(
+@@ -3096,6 +3385,9 @@ void BrowserView::MaybeShowReadingListInSidePanelIPH() {
+ }
+ 
+ bool BrowserView::IsBookmarkBarVisible() const {
++  if (IsAuxMinimalUiEnabled())
++    return false;
++
+   if (!WindowFeatureController::From(browser_)->SupportsWindowFeature(
+           WindowFeatureController::WindowFeature::kFeatureBookmarkBar)) {
+     return false;
+@@ -3563,6 +3855,26 @@ void BrowserView::OnSplitTabChanged(const SplitTabChange& change) {
+           browser_->GetTabStripModel()->GetActiveTab();
+ 
+       if (active_tab->GetSplit() == change.split_id) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++        // A pane closed out of a split of three or more: the model keeps the
++        // split and only reports its smaller tree, so the panes shown (their
++        // pages, chips and outlines) are matched to its tabs again, not just
++        // laid out by the new tree over the old panes.
++        const auto tabs = browser_->GetTabStripModel()
++                              ->GetSplitData(change.split_id)
++                              ->ListTabs();
++        bool panes_match = multi_contents_view_->pane_count() == tabs.size();
++        for (size_t i = 0; panes_match && i < tabs.size(); ++i) {
++          panes_match = multi_contents_view_->contents_container_views()[i]
++                            ->contents_view()
++                            ->web_contents() == tabs[i]->GetContents();
++        }
++        if (!panes_match) {
++          multi_contents_view_->BeginAuxPaneSettle();
++          ShowSplitView(GetActiveContentsWebView()->HasFocus() ||
++                        !GetFocusManager()->GetFocusedView());
++        } else
++#endif
+         multi_contents_view_->UpdateSplitVisualData(
+             change.GetVisualsChange()->new_visual_data());
+       }
+@@ -3585,7 +3897,10 @@ void BrowserView::OnSplitTabChanged(const SplitTabChange& change) {
+           browser_->GetTabStripModel()->GetActiveTab();
+ 
+       if (active_tab->GetSplit() == change.split_id) {
+-        multi_contents_view_->SwapContentsInSplitView();
++        if (browser_->GetTabStripModel()->GetSplitData(change.split_id)->visual_data()->pane_tree())
++          ShowSplitView(false);
++        else
++          multi_contents_view_->SwapContentsInSplitView();
+       }
+       break;
+     }
+@@ -3616,6 +3931,19 @@ void BrowserView::OnTabChangedAt(tabs::TabInterface* tab,
+                                  TabChangeType change_type) {
+   content::WebContents* contents = tab->GetContents();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A page's favicon arrives after the page commits, and a page that turns out
++  // to have none is known once its load ends. The resting address field leads
++  // with the favicon and reads it during layout.
++  if ((change_type == TabChangeType::kAll ||
++       change_type == TabChangeType::kLoadingOnly) &&
++      contents && contents == GetActiveWebContents()) {
++    if (auto* location_bar = GetLocationBarView()) {
++      location_bar->InvalidateLayout();
++    }
++  }
++#endif
++
+   if (change_type != TabChangeType::kLoadingOnly || contents->IsLoading()) {
+     return;
+   }
+@@ -3653,6 +3981,19 @@ void BrowserView::OnTabStripModelChanged(
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Selection follows the containing window when tabs are moved or replaced.
++  if (change.type() == TabStripModelChange::kRemoved) {
++    for (const auto& removal : change.GetRemove()->contents) {
++      aux::RefreshAuxPageSelectionTint(*removal.contents, nullptr);
++    }
++  } else if (change.type() == TabStripModelChange::kReplaced) {
++    const auto* replacement = change.GetReplace();
++    aux::RefreshAuxPageSelectionTint(*replacement->old_contents, nullptr);
++    aux::RefreshAuxPageSelectionTint(*replacement->new_contents, browser_);
++  }
++#endif
++
+   if (change.type() != TabStripModelChange::kInserted) {
+     return;
+   }
+@@ -3672,6 +4013,9 @@ void BrowserView::OnTabStripModelChanged(
+       CHECK(contents.contents->GetNativeView()->GetRootWindow(),
+             base::NotFatalUntil::M162);
+     }
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    aux::RefreshAuxPageSelectionTint(*contents.contents, browser_);
+ #endif
+     multi_contents_view_->ExecuteOnEachVisibleContentsView(
+         base::BindRepeating([](ContentsWebView* contents_view) {
+@@ -3980,7 +4324,9 @@ void BrowserView::ReparentTabStripAndWebAppViewsToBrowserView(
+ void BrowserView::EnsureFocusOrder() {
+   // We want the infobar to come before the content pane, but after the bookmark
+   // bar (if present) or top container (i.e. toolbar, again if present).
+-  if (bookmark_bar_view_ && bookmark_bar_view_->parent() == this) {
++  if (IsAuxSidebarNavigationHosted() && vertical_tab_strip_region_view_) {
++    infobar_container_->InsertAfterInFocusList(vertical_tab_strip_region_view_);
++  } else if (bookmark_bar_view_ && bookmark_bar_view_->parent() == this) {
+     infobar_container_->InsertAfterInFocusList(bookmark_bar_view_.get());
+   } else if (top_container_->parent() == this) {
+     infobar_container_->InsertAfterInFocusList(top_container_);
+@@ -4334,12 +4680,19 @@ const views::Widget* BrowserView::GetWidget() const {
+ }
+ 
+ void BrowserView::CreateTabSearchBubble() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  ToggleAuxProfileSearch(browser(), GetLocationBarView());
++#else
+   if (auto* tab_search_host = GetTabSearchBubbleHost()) {
+     tab_search_host->ShowTabSearchBubble(true);
+   }
++#endif
+ }
+ 
+ void BrowserView::CloseTabSearchBubble() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  CloseAuxProfileSearch(browser());
++#endif
+   if (auto* tab_search_host = GetTabSearchBubbleHost()) {
+     tab_search_host->CloseTabSearchBubble();
+   }
+@@ -4386,6 +4739,15 @@ void BrowserView::UpdateTabSearchBubbleHost() {
+       vertical_tab_strip_state_controller->ShouldDisplayVerticalTabs()) {
+     auto* combo_button =
+         vertical_tab_strip_region_view_->GetTopContainer()->GetComboButton();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // The vertical strip can omit its search button. Attach the host
++    // only when the button exists.
++    if (!combo_button->end_button()) {
++      combo_button->SetTabSearchBubbleHost(nullptr);
++      tab_search_bubble_host_.reset();
++      return;
++    }
++#endif
+     tab_search_bubble_host_ = std::make_unique<TabSearchBubbleHost>(
+         combo_button->end_button(), browser_.get());
+     combo_button->SetTabSearchBubbleHost(tab_search_bubble_host_.get());
+@@ -4393,6 +4755,18 @@ void BrowserView::UpdateTabSearchBubbleHost() {
+     auto* combo_button =
+         BrowserElementsViews::From(browser_.get())
+             ->GetViewAs<TabStripComboButton>(kTabStripComboButtonElementId);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // Aux's strip has no tab search chevron either (its combo has no leaf):
++    // there is no button for a host to hang from. Tab search opens from its
++    // command, CreateTabSearchBubble above, which needs no host.
++    if (!combo_button || !combo_button->end_button()) {
++      if (combo_button) {
++        combo_button->SetTabSearchBubbleHost(nullptr);
++      }
++      tab_search_bubble_host_.reset();
++      return;
++    }
++#endif
+     tab_search_bubble_host_ = std::make_unique<TabSearchBubbleHost>(
+         combo_button->end_button(), browser_.get());
+     combo_button->SetTabSearchBubbleHost(tab_search_bubble_host_.get());
+@@ -4411,8 +4785,26 @@ void BrowserView::ShowSplitView(bool focus_active_view) {
+ 
+   std::vector<tabs::TabInterface*> split_tabs = split_data->ListTabs();
+ 
+-  for (size_t i = 0; tabs::TabInterface* tab : split_tabs) {
+-    multi_contents_view_->SetWebContentsAtIndex(tab->GetContents(), i++);
++  const auto& containers = multi_contents_view_->contents_container_views();
++  // Keep unchanged panes attached. Hiding and immediately showing every
++  // native view when a pane joins can leave a retained page blank on macOS.
++  // Detach moved pages before assigning any of their new hosts, including
++  // when two tabs trade places.
++  for (size_t i = 0; i < containers.size(); ++i) {
++    auto* view = containers[i]->contents_view();
++    if (view->web_contents() &&
++        (i >= split_tabs.size() ||
++         view->web_contents() != split_tabs[i]->GetContents())) {
++      view->SetWebContents(nullptr);
++    }
++  }
++  multi_contents_view_->PrepareSplitView(*split_data->visual_data(),
++                                         split_tabs.size());
++  for (size_t i = 0; i < split_tabs.size(); ++i) {
++    auto* contents = split_tabs[i]->GetContents();
++    if (containers[i]->contents_view()->web_contents() != contents) {
++      multi_contents_view_->SetWebContentsAtIndex(contents, i);
++    }
+   }
+   const int first_split_tab_index =
+       browser_->GetTabStripModel()->GetIndexOfTab(split_tabs[0]);
+@@ -4459,8 +4851,13 @@ void BrowserView::UpdateActiveTabInSplitView() {
+   // When active tab changes inside a split, it's generally due to focus change.
+   // However, there are cases where inactive tab can be activated without a
+   // focus change e.g. using tab shortcuts and in these cases update focus.
+-  if (GetWidget()->IsActive() &&
+-      multi_contents_view_->GetInactiveContentsView()->HasFocus()) {
++  const bool inactive_focused = std::ranges::any_of(
++      multi_contents_view_->contents_container_views(), [this](const auto& container) {
++        return container->GetVisible() &&
++            container->contents_view() != multi_contents_view_->GetActiveContentsView() &&
++            container->contents_view()->HasFocus();
++      });
++  if (GetWidget()->IsActive() && inactive_focused) {
+     multi_contents_view_->GetActiveContentsView()->RequestFocus();
+   }
+ }
+@@ -4470,8 +4867,7 @@ bool BrowserView::IsTabChangeInSplitView(content::WebContents* old_contents,
+   return multi_contents_view_->IsInSplitView() &&
+          multi_contents_view_->GetActiveContentsView()->web_contents() ==
+              old_contents &&
+-         multi_contents_view_->GetInactiveContentsView()->web_contents() ==
+-             new_contents;
++         multi_contents_view_->IsInactiveWebContents(new_contents);
+ }
+ 
+ void BrowserView::UpdateTabModalDialogHost() {
+@@ -4519,10 +4915,10 @@ void BrowserView::MaybeUpdateStoredFocusForWebContents(
+ std::vector<ContentsWebView*> BrowserView::GetAllVisibleContentsWebViews() {
+   std::vector<ContentsWebView*> contents_views;
+   contents_views.push_back(multi_contents_view_->GetActiveContentsView());
+-  ContentsWebView* inactive_contents_view =
+-      multi_contents_view_->GetInactiveContentsView();
+-  if (multi_contents_view_->IsInSplitView()) {
+-    contents_views.push_back(inactive_contents_view);
++  for (const auto& container : multi_contents_view_->contents_container_views()) {
++    if (container->GetVisible() &&
++        container->contents_view() != multi_contents_view_->GetActiveContentsView())
++      contents_views.push_back(container->contents_view());
+   }
+   return contents_views;
+ }
+@@ -4598,6 +4994,15 @@ void BrowserView::GetAccessiblePanes(std::vector<views::View*>* panes) {
+ bool BrowserView::ShouldDescendIntoChildForEventHandling(
+     gfx::NativeView child,
+     const gfx::Point& location) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  gfx::Point in_browser(location);
++  views::View::ConvertPointToTarget(GetWidget()->GetRootView(), this, &in_browser);
++  if (IsPointInAuxPopupDraggableRegion(in_browser) || IsPointInAuxPageDragRegion(in_browser)) {
++    // Draggable page regions normally send hits to the window. Keep
++    // input for anchored widgets such as alerts and the find bar.
++    return WidgetOwnedByAnchorContainsPoint(in_browser);
++  }
++#endif
+   // Window for PWAs with window-controls-overlay display override should claim
+   // mouse events that fall within the draggable region.
+   web_app::AppBrowserController* controller =
+@@ -4664,6 +5069,24 @@ bool BrowserView::RotatePaneFocusFromView(views::View* focused_view,
+ // BrowserView, views::ClientView overrides:
+ 
+ views::CloseRequestResult BrowserView::OnWindowCloseRequested() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  std::string aux_preview_reason;
++  if (!aux::preview::CanClose(browser_, &aux_preview_reason)) {
++    if (auto* contents = browser_->GetTabStripModel()->GetActiveWebContents())
++      aux::preview::ReportRestriction(contents, aux_preview_reason);
++    return views::CloseRequestResult::kCannotClose;
++  }
++#endif
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (BrowserInitState::From(browser_) &&
++      static_cast<Browser*>(browser_.get())->DeferCloseForAuxProfileSwitch()) {
++    // Do not hide the frame or start teardown while its actual tabs/profile
++    // are being transferred. The real Close request is retried after
++    // settlement.
++    return views::CloseRequestResult::kCannotClose;
++  }
++#endif
+   // You cannot close a frame for which there is an active originating drag
+   // session.
+   if (tab_strip_view() && !tab_strip_view()->IsTabStripCloseable()) {
+@@ -4755,6 +5178,17 @@ int BrowserView::NonClientHitTest(const gfx::Point& point) {
+   views::View::ConvertPointToTarget(parent(), this,
+                                     &point_in_browser_view_coords);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Peek / Quick window: the space beside the traffic lights in the bar drags
++  // the window (its toolbar replaces the titlebar).
++  if (toolbar_ && aux::preview::GetKind(browser())) {
++    const int component = views::GetHitTestComponent(toolbar_, point);
++    if (component != HTNOWHERE) {
++      return component;
++    }
++  }
++#endif
++
+   // Check if the point is in the web_app_frame_toolbar_. Because this toolbar
+   // can entirely be within the window controls overlay area, this check needs
+   // to be done before the window controls overlay area check below.
+@@ -4879,6 +5313,34 @@ int BrowserView::NonClientHitTest(const gfx::Point& point) {
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Every blank stretch of Aux's chrome moves the window (the gutter around
++  // the page, the inset above it, the strip's gaps), and an Aux page in the
++  // chrome drags where its CSS says; controls and pages never do.
++  if (bounds().Contains(point_in_browser_view_coords) && !GetWidget()->IsFullscreen()) {
++    for (views::View* target = GetEventHandlerForPoint(point_in_browser_view_coords); target;
++         target = target->parent()) {
++      if (views::IsViewClass<views::WebView>(target)) {
++        if (IsPointInAuxPageDragRegion(point_in_browser_view_coords)) return HTCAPTION;
++        break;
++      }
++      // The title and favicon handle pane drags. Treat them as client
++      // controls before the window can interpret the gesture as a move.
++      if (views::IsViewClass<MultiContentsViewMiniToolbar>(target)) {
++        return HTCLIENT;
++      }
++      if (target == this) return HTNOWHERE;
++      if (target->GetFocusBehavior() != views::View::FocusBehavior::NEVER ||
++          views::IsViewClass<views::Button>(target) || views::IsViewClass<views::Textfield>(target) ||
++          views::IsViewClass<views::ScrollBar>(target) ||
++          // A split's divider (and every resize handle) drags itself, not the window.
++          views::IsViewClass<views::ResizeArea>(target) || target->context_menu_controller()) {
++        break;
++      }
++    }
++  }
++#endif
++
+   // If the point's y coordinate is below the top of the topmost view and
+   // otherwise within the bounds of this view, the point is considered to be
+   // within the client area.
+@@ -4976,6 +5438,13 @@ void BrowserView::Layout(PassKey) {
+   }
+ 
+   LayoutSuperclass<views::View>(this);
++  // Reparent only in a posted update after this layout traversal. This also
++  // provides the latest measured sidebar width without a second layout owner.
++  ScheduleAuxFramePresentationUpdate();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Whatever moved in the window repaints the backdrop it carries.
++  ThemedBackground::RepaintMovedAuxBackdrops(*this);
++#endif
+ 
+   // TODO(jamescook): Why was this in the middle of layout code?
+   toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
+@@ -5071,6 +5540,9 @@ void BrowserView::ViewHierarchyChanged(
+ }
+ 
+ void BrowserView::AddedToWidget() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  aux::InstallWebHeaderDrag();
++#endif
+   // BrowserView may be added to a widget more than once if the user changes
+   // themes after starting the browser. Do not re-initialize BrowserView in
+   // this case.
+@@ -5079,6 +5551,11 @@ void BrowserView::AddedToWidget() {
+   }
+ 
+   views::ClientView::AddedToWidget();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The Space background and floating chrome use translucent layers.
++  GetWidget()->SetProperty(views::kAdaptLabelAntialiasingToLayer, true);
++#endif
++  native_performance_ = NativePerformance::Install(GetWidget(), nullptr, browser_->GetTabStripModel());
+ 
+ #if BUILDFLAG(IS_WIN)
+   // Register for screen capture exclusion updates. This is specific to
+@@ -5155,6 +5632,14 @@ void BrowserView::AddedToWidget() {
+ 
+   LoadAccelerators();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (GetIsNormalType() &&
++      !BrowserInitState::From(browser())->is_aux_profile_switch_cache()) {
++    extensions::InitializeAuxMiniPopup(GetProfile());
++    aux::ApplyAuxAppIcon();
++  }
++#endif
++
+   // ImmersiveModeController may depend on the presence of a Widget, so it
+   // is initialized here.
+   auto* const immersive_mode_controller =
+@@ -5171,6 +5656,11 @@ void BrowserView::AddedToWidget() {
+       web_app_window_title_ =
+           AddChildView(std::make_unique<views::Label>(GetWindowTitle()));
+       web_app_window_title_->SetID(VIEW_ID_WINDOW_TITLE);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // Aux's window paints the title over its clear layer, which subpixel
++      // text can't blend onto.
++      web_app_window_title_->SetSubpixelRenderingEnabled(false);
++#endif
+     }
+   }
+ 
+@@ -5231,7 +5721,9 @@ void BrowserView::AddedToWidget() {
+   // be constructed following the check above.
+   autofill_bubble_handler_ =
+       std::make_unique<autofill::AutofillBubbleHandlerImpl>(
+-          browser_.get(), toolbar_button_provider);
++          browser_.get(),
++          base::BindRepeating(&ToolbarButtonProvider::GetBubbleAnchor,
++                              base::Unretained(toolbar_button_provider)));
+ 
+   auto* const frame_view = GetFrameView();
+   frame_view->OnBrowserViewInitViewsComplete();
+@@ -5279,6 +5771,7 @@ void BrowserView::AddedToWidget() {
+           views::features::kSkipRedundantSetNativeThemeUpdate)) {
+     FrameColorsChanged();
+   }
++  ScheduleAuxFramePresentationUpdate();
+ }
+ 
+ void BrowserView::RemovedFromWidget() {
+@@ -5307,6 +5800,31 @@ void BrowserView::PaintChildren(const views::PaintInfo& paint_info) {
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void BrowserView::AuxWindowMaterialChanged() {
++  if (!initialized_) {
++    return;
++  }
++  // The sidebar's shade is set in layout.
++  InvalidateLayout();
++  // The pages' own grounds, and the surface under a page that leaves its
++  // ground clear for the Aura light (New Tab).
++  for (const auto& container : multi_contents_view_->contents_container_views()) {
++    container->contents_view()->AuxWindowMaterialChanged();
++  }
++  multi_contents_view_->AuxPageGroundChanged();
++  aux::RefreshAuxPageTints(*browser_);
++  ThemedBackground::RepaintAuxWindowSurface(*GetWidget());
++#if BUILDFLAG(IS_MAC)
++  for (views::Widget* overlay : {overlay_widget(), tab_overlay_widget()}) {
++    if (overlay) {
++      ThemedBackground::RepaintAuxWindowSurface(*overlay);
++    }
++  }
++#endif
++}
++#endif
++
+ void BrowserView::OnThemeChanged() {
+   views::ClientView::OnThemeChanged();
+   if (!initialized_) {
+@@ -5314,6 +5832,21 @@ void BrowserView::OnThemeChanged() {
+   }
+ 
+   FrameColorsChanged();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Whether the window material shows depends on the Space theme in effect.
++  InvalidateLayout();
++  // Sidebar views keep theme-derived fills in cached layers, and a theme change
++  // alone doesn't repaint a view, so every one of them repaints here.
++  if (vertical_tab_strip_region_view_) {
++    const auto repaint = [](const auto& self, views::View* view) -> void {
++      view->SchedulePaint();
++      for (views::View* child : view->children()) self(self, child);
++    };
++    repaint(repaint, vertical_tab_strip_region_view_);
++  }
++  // Aux's own pages in this window follow the same theme.
++  aux::RefreshAuxPageTints(*browser_);
++#endif
+ }
+ 
+ bool BrowserView::GetDropFormats(
+@@ -6175,6 +6708,7 @@ void BrowserView::OnWillChangeFocus(View* focused_before, View* focused_now) {
+ }
+ void BrowserView::OnDidChangeFocus(View* focused_before, View* focused_now) {
+   UpdateAccessibleNameForRootView();
++  ScheduleAuxFramePresentationUpdate();
+ }
+ 
+ WebAppFrameToolbarView* BrowserView::web_app_frame_toolbar() {
+@@ -6186,6 +6720,7 @@ const WebAppFrameToolbarView* BrowserView::web_app_frame_toolbar() const {
+ }
+ 
+ void BrowserView::PaintAsActiveChanged() {
++  ScheduleAuxFramePresentationUpdate();
+   // Do not propagate Browser active state changes if the Browser has already
+   // been scheduled for destruction.
+   if (browser_->IsDeleteScheduled()) {
+@@ -6259,6 +6794,309 @@ void BrowserView::UpdateAccessibleURLForRootView(const GURL& url) {
+   }
+ }
+ 
++bool BrowserView::IsAuxSidebarNavigationHosted() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return toolbar_ && aux_navigation_sidebar_host_ &&
++         toolbar_->parent() == aux_navigation_sidebar_host_;
++#else
++  return false;
++#endif
++}
++
++bool BrowserView::IsAuxMinimalUiEnabled() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return aux_minimal_ui_enabled_;
++#else
++  return false;
++#endif
++}
++
++void BrowserView::ScheduleAuxFramePresentationUpdate() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (!initialized_ || aux_frame_tearing_down_ || aux_frame_update_pending_ ||
++      aux_profile_switch_paused_ || suppress_layout_for_teardown_)
++    return;
++  aux_frame_update_pending_ = true;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&BrowserView::UpdateAuxFramePresentation,
++                               weak_ptr_factory_.GetWeakPtr()));
++#endif
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void BrowserView::OnAuxFramePreferenceChanged() {
++  aux_navigation_refused_width_ = -1;
++  ScheduleAuxFramePresentationUpdate();
++}
++
++void BrowserView::UpdateAuxFramePresentation() {
++  aux_frame_update_pending_ = false;
++  if (!initialized_ || aux_frame_tearing_down_ || aux_profile_switch_paused_ ||
++      suppress_layout_for_teardown_ || in_process_fullscreen_ ||
++      !GetWidget() || !toolbar_ || !vertical_tab_strip_region_view_ ||
++      !aux_navigation_sidebar_host_ || !top_container_ ||
++      (browser_widget_ && browser_widget_->IsClosed()))
++    return;
++  const auto alive = weak_ptr_factory_.GetWeakPtr();
++  const auto* preferences = GetProfile()->GetPrefs();
++  const auto read_bool = [preferences](const char* name) {
++    return preferences->FindPreference(name) && preferences->GetBoolean(name);
++  };
++  auto inputs = vertical_tab_strip_region_view_->GetAuxFramePresentationInputs();
++  auto* vertical = tabs::VerticalTabStripStateController::From(browser_);
++  inputs.minimal = read_bool(aux::kMinimalUiEnabledPref) && GetIsNormalType();
++  // Minimal mode reclaims the page's top toolbar row by moving the SAME
++  // trusted native controls into the docked sidebar. Collapse/hover keeps the
++  // existing top host; focus/menu/drag locks still defer actual reparenting.
++  // In full screen the edge reveals the whole sidebar, including
++  // the address field.
++  inputs.sidebar_navigation = vertical && vertical->ShouldDisplayVerticalTabs() &&
++      (read_bool(aux::kSidebarNavigationEnabledPref) || inputs.minimal) &&
++      GetIsNormalType();
++  inputs.always_show_full_url = read_bool(omnibox::kPreventUrlElisionsInOmnibox);
++  const views::View* focused_view =
++      GetFocusManager() ? GetFocusManager()->GetFocusedView() : nullptr;
++  inputs.navigation_has_focus =
++      focused_view &&
++      (toolbar_->Contains(focused_view) ||
++       (toolbar_->location_bar_view() &&
++        toolbar_->location_bar_view()->Contains(focused_view)));
++  // A window that opens in the background still places navigation where it
++  // belongs; only real menus, focus and drags defer a move.
++  inputs.menu_open |= toolbar_->IsAuxNavigationInteractionActive();
++
++  if (!aux_navigation_placement_) {
++    if (toolbar_->parent() != top_container_)
++      return;
++    aux_navigation_placement_ = std::make_unique<aux::AuxNavigationPlacement>(
++        *toolbar_, *top_container_, *aux_navigation_sidebar_host_);
++  }
++  const bool was_hosted = IsAuxSidebarNavigationHosted();
++  // A collapsed sidebar is measured at the width it reopens to.
++  const int sidebar_width =
++      inputs.sidebar_collapsed && vertical
++          ? vertical->GetUncollapsedWidth()
++          : vertical_tab_strip_region_view_->GetContentsBounds().width();
++  if (!inputs.sidebar_navigation)
++    aux_navigation_refused_width_ = -1;
++  // On a newly opened window (e.g. Incognito chrome://newtab), Chromium
++  // synchronously focuses the Omnibox before the first presentation task runs.
++  // Allow initial docking into the sidebar instead of trapping the window in
++  // top-toolbar mode until focus blurs, and restore focus afterward.
++  views::ViewTracker initial_focus_tracker;
++  bool restoring_initial_focus = false;
++  const bool sidebar_ready =
++      sidebar_width > 0 && sidebar_width != aux_navigation_refused_width_ &&
++      toolbar_->CanUseAuxSidebarNavigationLayout();
++  if (aux::ShouldAllowInitialSidebarNavigationDock(
++          inputs, aux_initial_navigation_settled_, was_hosted, sidebar_ready)) {
++    if (auto* focus = GetFocusManager()) {
++      if (views::View* focused = focus->GetFocusedView();
++          focused &&
++          (toolbar_->Contains(focused) ||
++           (toolbar_->location_bar_view() &&
++            toolbar_->location_bar_view()->Contains(focused)))) {
++        initial_focus_tracker.SetView(focused);
++        focus->ClearFocus();
++        inputs.navigation_has_focus = false;
++        restoring_initial_focus = true;
++      }
++    }
++  }
++  // Nothing placement reads moved since the last pass.
++  auto last_inputs = std::make_tuple(inputs, was_hosted,
++      vertical_tab_strip_region_view_->GetContentsBounds().width(),
++      aux_navigation_refused_width_);
++  if (!restoring_initial_focus && last_inputs == aux_frame_last_inputs_)
++    return;
++  aux_frame_last_inputs_ = std::move(last_inputs);
++  const auto current_host = was_hosted ? aux::NavigationHost::kSidebar
++                                     : aux::NavigationHost::kTop;
++  const auto desired = aux::ResolveFramePresentation(inputs, current_host);
++  vertical_tab_strip_region_view_->SetAuxNavigationPlacementHold(
++      was_hosted && inputs.sidebar_collapsed && desired.relocation_deferred);
++  if (!alive)
++    return;
++  if (desired.navigation == aux::NavigationHost::kSidebar && !was_hosted) {
++    if (sidebar_width == aux_navigation_refused_width_ ||
++        !toolbar_->CanUseAuxSidebarNavigationLayout()) {
++      inputs.sidebar_navigation = false;
++    } else if (!desired.relocation_deferred) {
++      toolbar_->SetAuxSidebarNavigationLayout(true);
++    }
++  }
++  if (!alive)
++    return;
++  const auto result = aux_navigation_placement_->Update(inputs, sidebar_width);
++  if (!alive)
++    return;
++  if (result == aux::AuxNavigationPlacement::Result::kUnavailable) {
++    aux_frame_last_inputs_.reset();
++    return;
++  }
++  const bool is_hosted = IsAuxSidebarNavigationHosted();
++  if (!inputs.sidebar_navigation || is_hosted ||
++      (sidebar_width > 0 &&
++       result == aux::AuxNavigationPlacement::Result::kInsufficientWidth)) {
++    aux_initial_navigation_settled_ = true;
++  }
++  if (!is_hosted)
++    vertical_tab_strip_region_view_->SetAuxNavigationPlacementHold(false);
++  if (!alive)
++    return;
++  if (!is_hosted && toolbar_->IsAuxSidebarNavigationLayout())
++    toolbar_->SetAuxSidebarNavigationLayout(false);
++  if (!alive)
++    return;
++  if (result == aux::AuxNavigationPlacement::Result::kInsufficientWidth)
++    aux_navigation_refused_width_ = sidebar_width;
++  aux_navigation_sidebar_host_->SetVisible(is_hosted);
++  if (!alive)
++    return;
++  const bool minimal_changed = aux_minimal_ui_enabled_ != inputs.minimal;
++  aux_minimal_ui_enabled_ = inputs.minimal;
++  toolbar_->SetAuxMinimalUiLayout(inputs.minimal);
++  if (!alive)
++    return;
++  if (was_hosted != is_hosted)
++    EnsureFocusOrder();
++  if (was_hosted != is_hosted || minimal_changed) {
++    InvalidateLayout();
++    if (alive)
++      SchedulePaint();
++  }
++  if (restoring_initial_focus && alive && initial_focus_tracker.view() &&
++      GetFocusManager() &&
++      (toolbar_->Contains(initial_focus_tracker.view()) ||
++       vertical_tab_strip_region_view_->Contains(
++           initial_focus_tracker.view()))) {
++    if (initial_focus_tracker.view()->IsFocusable()) {
++      initial_focus_tracker.view()->RequestFocus();
++    } else {
++      auto tracker =
++          std::make_unique<views::ViewTracker>(initial_focus_tracker.view());
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE,
++          base::BindOnce(
++              [](base::WeakPtr<BrowserView> self,
++                 std::unique_ptr<views::ViewTracker> tracker) {
++                views::View* target = tracker ? tracker->view() : nullptr;
++                if (!self || !target || !self->GetFocusManager() ||
++                    self->GetFocusManager()->GetFocusedView()) {
++                  return;
++                }
++                if (((self->toolbar_ && self->toolbar_->Contains(target)) ||
++                     (self->vertical_tab_strip_region_view_ &&
++                      self->vertical_tab_strip_region_view_->Contains(target))) &&
++                    target->IsFocusable()) {
++                  target->RequestFocus();
++                }
++              },
++              weak_ptr_factory_.GetWeakPtr(), std::move(tracker)));
++    }
++  }
++}
++#endif
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool BrowserView::CanRebindForAuxProfileSwitch(Profile* target) const {
++  if (!(!aux_profile_switch_paused_)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.view.01";
++    return false;
++  }
++  if (!(GetProfile()->IsRegularProfile())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.view.02";
++    return false;
++  }
++  if (!(target)) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.view.03";
++    return false;
++  }
++  if (!(target->IsRegularProfile())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.view.04";
++    return false;
++  }
++  if (!(target != GetProfile())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.view.05";
++    return false;
++  }
++  if (!(registrar_.prefs() == GetProfile()->GetPrefs())) {
++    LOG(WARNING) << "Aux profile transition rejected: readiness.view.06";
++    return false;
++  }
++  return true;
++}
++
++uint64_t BrowserView::BeginAuxProfileSwitch(Profile* target) {
++  CHECK(CanRebindForAuxProfileSwitch(target));
++  CloseTabSearchBubble();
++  aux_profile_switch_paused_ = true;
++  aux_profile_switch_source_ = GetProfile()->GetWeakPtr();
++  aux_profile_switch_target_ = target->GetWeakPtr();
++  // The source profile's deferred sidebar URL placement cannot retain the
++  // target profile's hover surface through the paused rebind interval.
++  if (vertical_tab_strip_region_view_)
++    vertical_tab_strip_region_view_->ClearAuxNavigationPlacementHoldWithoutLayout();
++  registrar_.Reset();
++  return ++aux_profile_switch_generation_;
++}
++
++void BrowserView::BindPrefsForAuxProfileSwitch() {
++  CHECK(!registrar_.prefs());
++  registrar_.Init(GetProfile()->GetPrefs());
++  registrar_.Add(
++      prefs::kFullscreenAllowed,
++      base::BindRepeating(&BrowserView::UpdateFullscreenAllowedFromPolicy,
++                          base::Unretained(this),
++                          aux_fullscreen_allowed_without_policy_));
++  for (const auto* pref : {aux::kSidebarNavigationEnabledPref,
++                           aux::kMinimalUiEnabledPref,
++                           omnibox::kPreventUrlElisionsInOmnibox}) {
++    if (registrar_.prefs()->FindPreference(pref)) {
++      registrar_.Add(pref, base::BindRepeating(
++          &BrowserView::OnAuxFramePreferenceChanged, base::Unretained(this)));
++    }
++  }
++  aux_navigation_refused_width_ = -1;
++  if (registrar_.prefs()->FindPreference(aux::kSidebarAddressPositionPref)) {
++    registrar_.Add(aux::kSidebarAddressPositionPref, base::BindRepeating(
++        &BrowserView::UpdateAuxAddressPosition, base::Unretained(this)));
++  }
++  UpdateAuxAddressPosition();
++}
++
++void BrowserView::UpdateAuxAddressPosition() {
++  if (vertical_tab_strip_region_view_)
++    vertical_tab_strip_region_view_->UpdateAuxAddressPosition();
++}
++
++void BrowserView::RebindAuxProfileSwitch(uint64_t generation) {
++  CHECK(aux_profile_switch_paused_);
++  CHECK_EQ(generation, aux_profile_switch_generation_);
++  CHECK(aux_profile_switch_target_);
++  CHECK_EQ(GetProfile(), aux_profile_switch_target_.get());
++  CHECK(browser_->GetTabStripModel()->empty());
++  BindPrefsForAuxProfileSwitch();
++}
++
++void BrowserView::EndAuxProfileSwitch(uint64_t generation) {
++  CHECK(aux_profile_switch_paused_);
++  CHECK_EQ(generation, aux_profile_switch_generation_);
++  CHECK(GetProfile() == aux_profile_switch_source_.get() ||
++        GetProfile() == aux_profile_switch_target_.get());
++  // Rollback restores the source's real preference service after its tabs.
++  if (registrar_.prefs() != GetProfile()->GetPrefs()) {
++    registrar_.Reset();
++    BindPrefsForAuxProfileSwitch();
++  }
++  aux_profile_switch_paused_ = false;
++  aux_profile_switch_source_.reset();
++  aux_profile_switch_target_.reset();
++  UpdateFullscreenAllowedFromPolicy(aux_fullscreen_allowed_without_policy_);
++  ScheduleAuxFramePresentationUpdate();
++}
++#endif
++
+ void BrowserView::UpdateFullscreenAllowedFromPolicy(
+     bool allowed_without_policy) {
+   auto* fullscreen_pref_path = prefs::kFullscreenAllowed;
+@@ -6271,6 +7109,8 @@ void BrowserView::UpdateFullscreenAllowedFromPolicy(
+ 
+ void BrowserView::OnFirstPresentation(
+     const viz::FrameTimingDetails& frame_timing_details) {
++  if (native_performance_)
++    native_performance_->RecordFirstFrame(frame_timing_details.presentation_feedback.timestamp);
+   if (auto* manager = InitialWebUIWindowMetricsManager::From(browser_)) {
+     manager->OnBrowserWindowFirstPresentation(
+         frame_timing_details.presentation_feedback.timestamp);

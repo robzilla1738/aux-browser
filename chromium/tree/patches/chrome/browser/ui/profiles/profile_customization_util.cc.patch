@@ -1,0 +1,30 @@
+diff --git a/chrome/browser/ui/profiles/profile_customization_util.cc b/chrome/browser/ui/profiles/profile_customization_util.cc
+index 9797a52342b5b16bf9dd719e7b10e54570816c51..63afa44dbbf1b1bbfcdf1bd0f0c41f1a25d2794c 100644
+--- a/chrome/browser/ui/profiles/profile_customization_util.cc
++++ b/chrome/browser/ui/profiles/profile_customization_util.cc
+@@ -8,6 +8,10 @@
+ #include "base/functional/bind.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/profile_gate.h"
++#endif
+ #include "chrome/browser/profiles/profile_attributes_entry.h"
+ #include "chrome/browser/profiles/profile_attributes_storage.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+@@ -68,6 +72,14 @@ void FinalizeNewProfileSetup(Profile* profile,
+     // is forced by policy.
+     entry->SetIsEphemeral(false);
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Post bootstrap after finalizing the profile. The profile may
++  // have closed by the time this task runs.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce([](base::WeakPtr<Profile> weak_profile) {
++        if (weak_profile) aux::RequestProfileBootstrap(weak_profile.get());
++      }, profile->GetWeakPtr()));
++#endif
+ }
+ 
+ // -- ProfileNameResolver ------------------------------------------------------

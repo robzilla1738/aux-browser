@@ -1,0 +1,24 @@
+diff --git a/extensions/browser/unpacked_installer.h b/extensions/browser/unpacked_installer.h
+index 723fcd240767a0941cdbf03165888ec8fdc0f3df..d1e9c5015a08679b9e08f02513654cf72444aa08 100644
+--- a/extensions/browser/unpacked_installer.h
++++ b/extensions/browser/unpacked_installer.h
+@@ -87,6 +87,11 @@ class UnpackedInstaller : public base::RefCountedThreadSafe<
+     be_noisy_on_failure_ = be_noisy_on_failure;
+   }
+ 
++  // Optional destination check on the UI sequence after validation and before
++  // writing any preferences. A non-empty error leaves the installation intact.
++  using BeforeInstall = base::OnceCallback<std::u16string(const Extension&)>;
++  void set_before_install(BeforeInstall check) { before_install_ = std::move(check); }
++
+   void set_completion_callback(CompletionCallback callback) {
+     callback_ = std::move(callback);
+   }
+@@ -193,6 +198,7 @@ class UnpackedInstaller : public base::RefCountedThreadSafe<
+   // Install prefs needed for the Declarative Net Request API.
+   base::DictValue ruleset_install_prefs_;
+ 
++  BeforeInstall before_install_;
+   CompletionCallback callback_;
+ 
+   // Override default file access.

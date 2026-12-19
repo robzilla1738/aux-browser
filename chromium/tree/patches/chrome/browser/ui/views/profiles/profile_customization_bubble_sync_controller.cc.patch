@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.cc b/chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.cc
+index 808601f1efff1d31fda7aa0a72ba5495a64f5fda..05621f9cc0cb91bc5c267ff7de63c5110c58df1c 100644
+--- a/chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.cc
++++ b/chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/check_deref.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/search/background/ntp_custom_background_service.h"
+ #include "chrome/browser/search/background/ntp_custom_background_service_factory.h"
+ #include "chrome/browser/sync/sync_service_factory.h"
+@@ -178,3 +179,24 @@ void ProfileCustomizationBubbleSyncController::MaybeInvokeCallback(
+     std::move(show_bubble_callback_).Run(outcome);
+   }
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool ProfileCustomizationBubbleSyncController::CanPrepareForAuxProfileSwitch() const {
++  return bwi_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         bwi_->GetProfile()->IsRegularProfile() && !show_bubble_callback_;
++}
++
++void ProfileCustomizationBubbleSyncController::PrepareForAuxProfileSwitch() {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  // The waiter captures old profile services with Unretained(this).
++  theme_waiter_.reset();
++}
++
++void ProfileCustomizationBubbleSyncController::RebindForAuxProfileSwitch(Profile& target) {
++  CHECK(CanPrepareForAuxProfileSwitch());
++  CHECK(target.IsRegularProfile());
++  CHECK_EQ(bwi_->GetProfile(), &target);
++  CHECK(bwi_->GetTabStripModel()->empty());
++  profile_ = target;
++}
++#endif

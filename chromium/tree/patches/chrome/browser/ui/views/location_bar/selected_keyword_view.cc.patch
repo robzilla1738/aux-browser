@@ -1,0 +1,150 @@
+diff --git a/chrome/browser/ui/views/location_bar/selected_keyword_view.cc b/chrome/browser/ui/views/location_bar/selected_keyword_view.cc
+index 6249a0e19d7967864424f42e85fe62caf53d2e7e..15846ac84bba67c91e511f216475a33491db3621 100644
+--- a/chrome/browser/ui/views/location_bar/selected_keyword_view.cc
++++ b/chrome/browser/ui/views/location_bar/selected_keyword_view.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "chrome/browser/ui/views/location_bar/selected_keyword_view.h"
+ 
++#include <algorithm>
++#include <cmath>
++
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/extensions/api/omnibox/omnibox_api.h"
+@@ -23,6 +26,8 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/theme_provider.h"
+ #include "ui/base/ui_base_features.h"
++#include "ui/color/color_id.h"
++#include "ui/gfx/color_conversions.h"
+ #include "ui/gfx/font_list.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
+@@ -32,12 +37,18 @@
+ #include "ui/gfx/paint_vector_icon.h"
+ #include "ui/gfx/text_constants.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/border.h"
+ #include "ui/views/property_effects.h"
+ 
+ namespace {
+ 
+ constexpr auto kForegroundColorId = kColorOmniboxKeywordSelected;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++// After Tab selects a search provider, identify the site by its display name.
++constexpr int kAuxChipPadding = 10;
++#endif
++
+ }  // namespace
+ 
+ // static
+@@ -140,6 +151,12 @@ SelectedKeywordView::SelectedKeywordView(
+   GetViewAccessibility().SetLiveRegionContainer(
+       views::ViewAccessibility::LiveRegionStatus::kPolite,
+       views::ViewAccessibility::kLiveRegionRelevantDefault, /*atomic=*/true);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Always the filled pill: its colour is computed (GetBackgroundColor), not
++  // one of the theme's ids, so the bubble has to be told it has a fill.
++  SetBackgroundVisibility(BackgroundVisibility::kAlways);
++  UpdateBorder();
++#endif
+ }
+ 
+ SelectedKeywordView::~SelectedKeywordView() = default;
+@@ -149,13 +166,21 @@ void SelectedKeywordView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
+ }
+ 
+ SkColor SelectedKeywordView::GetForegroundColor() const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return SK_ColorWHITE;
++#else
+   return GetColorProvider()->GetColor(kForegroundColorId);
++#endif
+ }
+ 
+ gfx::Size SelectedKeywordView::CalculatePreferredSize(
+     const views::SizeBounds& available_size) const {
+   // Height will be ignored by the LocationBarView.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return GetSizeForLabelWidth(partial_label_.GetPreferredSize().width());
++#else
+   return GetSizeForLabelWidth(full_label_.GetPreferredSize().width());
++#endif
+ }
+ 
+ gfx::Size SelectedKeywordView::GetMinimumSize() const {
+@@ -168,6 +193,35 @@ void SelectedKeywordView::OnThemeChanged() {
+   UpdateIcon();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++SkColor SelectedKeywordView::GetBackgroundColor() const {
++  return AuxChipColor(GetColorProvider()->GetColor(ui::kColorSysPrimary));
++}
++
++// static
++SkColor SelectedKeywordView::AuxChipColor(SkColor accent) {
++  // oklch(from accent 0.5 calc(c * 1.4) h), mapped into sRGB as CSS does.
++  const auto [x, y, z] = gfx::SRGBToXYZD50(SkColorGetR(accent) / 255.f,
++                                           SkColorGetG(accent) / 255.f,
++                                           SkColorGetB(accent) / 255.f);
++  const auto [l, a, b] = gfx::XYZD50ToOklab(x, y, z);
++  const auto [unused_l, chroma, hue] = gfx::LabToLch(l, a, b);
++  const auto [l2, a2, b2] = gfx::LchToLab(0.5f, chroma * 1.4f, hue);
++  const auto [x2, y2, z2] = gfx::OklabToXYZD50(l2, a2, b2, /*gamut_map=*/true);
++  const auto [r, g, bl] = gfx::XYZD50ToSRGB(x2, y2, z2);
++  const auto channel = [](float v) {
++    return static_cast<U8CPU>(std::lround(std::clamp(v, 0.f, 1.f) * 255));
++  };
++  return SkColorSetRGB(channel(r), channel(g), channel(bl));
++}
++
++void SelectedKeywordView::RebindForAuxProfileSwitch(Profile& profile) {
++  profile_ = &profile;
++  SetKeyword(std::u16string());
++  UpdateIcon();
++}
++#endif
++
+ void SelectedKeywordView::SetKeyword(const std::u16string& keyword) {
+   if (keyword_ == keyword) {
+     return;
+@@ -203,7 +257,21 @@ int SelectedKeywordView::GetExtraInternalSpacing() const {
+   return 14;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool SelectedKeywordView::ShouldShowSeparator() const {
++  return false;
++}
++
++void SelectedKeywordView::UpdateBorder() {
++  SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, kAuxChipPadding)));
++}
++#endif
++
+ void SelectedKeywordView::SetLabelForCurrentWidth() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The chip names the site; the field's "Search…" says what Tab did.
++  SetLabel(partial_label_.GetText(), full_label_.GetText());
++#else
+   // Keep showing the full label as long as there's more than enough width for
+   // the partial label. Otherwise there will be empty space displayed next to
+   // the partial label.
+@@ -211,11 +279,14 @@ void SelectedKeywordView::SetLabelForCurrentWidth() {
+       width() >
+       GetSizeForLabelWidth(partial_label_.GetPreferredSize().width()).width();
+   SetLabel(use_full_label ? full_label_.GetText() : partial_label_.GetText());
++#endif
+ }
+ 
+ void SelectedKeywordView::UpdateIcon() {
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
+   IconLabelBubbleView::SetImageModel(
+       GetKeywordIcon(keyword_, omnibox_controller_, profile_));
++#endif
+ }
+ 
+ BEGIN_METADATA(SelectedKeywordView)

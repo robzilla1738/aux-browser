@@ -1,0 +1,213 @@
+diff --git a/chrome/browser/ui/omnibox/ai_mode_page_action_controller.cc b/chrome/browser/ui/omnibox/ai_mode_page_action_controller.cc
+index b8656ac397ced15e52d72a703912fb879f7e0c65..175b4cff44636cca25eb2e2f2d5e294315f3ae56 100644
+--- a/chrome/browser/ui/omnibox/ai_mode_page_action_controller.cc
++++ b/chrome/browser/ui/omnibox/ai_mode_page_action_controller.cc
+@@ -5,6 +5,8 @@
+ #include "chrome/browser/ui/omnibox/ai_mode_page_action_controller.h"
+ 
+ #include "base/check.h"
++#include "base/check_op.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -100,11 +102,19 @@ AiModePageActionController::AiModePageActionController(
+     BrowserWindowInterface& bwi,
+     Profile& profile,
+     LocationBar& location_bar)
++    : AiModePageActionController(bwi, profile, location_bar, false) {}
++
++AiModePageActionController::AiModePageActionController(
++    BrowserWindowInterface& bwi,
++    Profile& profile,
++    LocationBar& location_bar,
++    bool initially_prepared)
+     : page_actions::PageActionObserver(kActionAiMode),
+       bwi_(bwi),
+       profile_(profile),
+       location_bar_(location_bar),
+-      scoped_data_(bwi.GetUnownedUserDataHost(), *this) {
++      scoped_data_(bwi.GetUnownedUserDataHost(), *this),
++      aux_profile_switch_prepared_(initially_prepared) {
+   if (auto* omnibox_controller = location_bar.GetOmniboxController()) {
+     omnibox_edit_model_observation_.Observe(omnibox_controller->edit_model());
+   }
+@@ -127,11 +137,83 @@ AiModePageActionController::AiModePageActionController(
+ 
+ AiModePageActionController::~AiModePageActionController() = default;
+ 
++void AiModePageActionController::LeaveAuxCallback() {
++  CHECK(aux_callback_depth_ > 0);
++  --aux_callback_depth_;
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool AiModePageActionController::CanRetireForAuxProfileSwitch() const {
++  auto* controller = location_bar_->GetOmniboxController();
++  return !aux_profile_switch_prepared_ && !aux_callback_depth_ &&
++         From(&bwi_.get()) == this &&
++         bwi_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         profile_->IsRegularProfile() &&
++         bwi_->GetProfile() == &profile_.get() && controller &&
++         omnibox_edit_model_observation_.IsObserving() &&
++         omnibox_edit_model_observation_.GetSource() == controller->edit_model();
++}
++
++void AiModePageActionController::PrepareForAuxProfileSwitch() {
++  CHECK(CanRetireForAuxProfileSwitch());
++  aux_profile_switch_prepared_ = true;
++  omnibox_edit_model_observation_.Reset();
++  pref_change_registrar_.Reset();
++  ai_mode_config_subscription_ = {};
++  // Original boundaries cancel only transient old-profile UI callback work.
++  // Do not hide the per-tab action, log a fake icon result or cancel a request
++  // through a different profile's service.
++  favicon_fetch_weak_factory_.InvalidateWeakPtrs();
++  weak_factory_.InvalidateWeakPtrs();
++}
++
++std::unique_ptr<AiModePageActionController>
++AiModePageActionController::CreatePreparedForAuxProfileSwitch(
++    BrowserWindowInterface& bwi,
++    Profile& profile,
++    LocationBar& location_bar) {
++  CHECK_EQ(bwi.GetProfile(), &profile);
++  CHECK(profile.IsRegularProfile());
++  CHECK(AiModeButtonServiceFactory::GetForProfile(&profile));
++  // RegisterOnConfigChanged runs immediately. This constructor explicitly
++  // defers that UI update until the private owner is assigned and tabs settle.
++  return std::unique_ptr<AiModePageActionController>(
++      new AiModePageActionController(bwi, profile, location_bar, true));
++}
++
++void AiModePageActionController::FinishForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(!aux_callback_depth_);
++  CHECK_EQ(From(&bwi_.get()), this);
++  CHECK_EQ(bwi_->GetProfile(), &profile_.get());
++  CHECK_EQ(bwi_->GetTabStripModel()->profile(), &profile_.get());
++  CHECK(AiModeButtonServiceFactory::GetForProfile(&profile_.get()));
++  auto* controller = location_bar_->GetOmniboxController();
++  CHECK(controller);
++  CHECK(omnibox_edit_model_observation_.IsObserving());
++  CHECK_EQ(omnibox_edit_model_observation_.GetSource(), controller->edit_model());
++  aux_profile_switch_prepared_ = false;
++  // Last operation: actual UI observers may destroy this private owner/window.
++  UpdatePageAction();
++}
++#endif
++
+ void AiModePageActionController::OnContentsChanged() {
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   UpdatePageAction();
+ }
+ 
+ void AiModePageActionController::UpdatePageAction() {
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   page_actions::PageActionController* page_action_controller =
+       GetPageActionController(*bwi_);
+   if (!page_action_controller) {
+@@ -140,6 +222,9 @@ void AiModePageActionController::UpdatePageAction() {
+ 
+   // Register as observer for first time or update for tab change.
+   RegisterAsPageActionObserver(*page_action_controller);
++  // A moved real tab may already have its action visible. Registration copies
++  // the real state without generating an icon-shown event.
++  is_visible_ = GetCurrentPageActionState().showing;
+ 
+   const bool is_visible =
+       ShouldShowPageAction(base::to_address(profile_), *location_bar_);
+@@ -254,17 +339,29 @@ bool AiModePageActionController::ShouldShowPageAction(
+ 
+ void AiModePageActionController::OnPageActionIconShown(
+     const page_actions::PageActionState& page_action) {
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   CHECK_EQ(page_action.action_id, kActionAiMode, base::NotFatalUntil::M162);
+   is_visible_ = true;
+ }
+ 
+ void AiModePageActionController::OnPageActionIconHidden(
+     const page_actions::PageActionState& page_action) {
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   CHECK_EQ(page_action.action_id, kActionAiMode, base::NotFatalUntil::M162);
+   is_visible_ = false;
+ }
+ 
+ void AiModePageActionController::UpdatePageActionUi(bool is_visible) {
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   if (!is_visible) {
+     favicon_fetch_weak_factory_.InvalidateWeakPtrs();
+     Hide(IconSource::kInvisible);
+@@ -358,6 +455,10 @@ void AiModePageActionController::UpdatePageActionUi(bool is_visible) {
+ }
+ 
+ void AiModePageActionController::Hide(IconSource source) {
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   base::UmaHistogramEnumeration(kIconSourceHistogram, source);
+   if (page_actions::PageActionController* page_action_controller =
+           GetPageActionController(*bwi_)) {
+@@ -370,6 +471,10 @@ void AiModePageActionController::ShowAndOverrideImage(
+     const ui::ImageModel& image_model,
+     const ImageCacheKey& key,
+     IconSource source) {
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   base::UmaHistogramEnumeration(kIconSourceHistogram, source);
+   if (base::FeatureList::IsEnabled(features::kAiModePageActionOptimization)) {
+     cached_image_model_ = image_model;
+@@ -387,6 +492,10 @@ void AiModePageActionController::ShowAndOverrideImage(
+ void AiModePageActionController::OnFaviconFetchedLocally(
+     const GURL& favicon_url,
+     const gfx::Image& favicon) {
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   // If visibility became false, this callback should have been cancelled.
+   CHECK(ShouldShowPageAction(base::to_address(profile_), *location_bar_));
+ 
+@@ -409,6 +518,10 @@ void AiModePageActionController::OnFaviconFetchedLocally(
+ 
+ void AiModePageActionController::FetchFaviconFromNetwork(
+     const GURL& favicon_url) {
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   BitmapFetcherService* fetcher_service =
+       BitmapFetcherServiceFactory::GetForBrowserContext(
+           base::to_address(profile_));
+@@ -426,6 +539,10 @@ void AiModePageActionController::FetchFaviconFromNetwork(
+ void AiModePageActionController::OnFaviconFetchedFromNetwork(
+     const GURL& favicon_url,
+     SkBitmap bitmap) {
++  ++aux_callback_depth_;
++  base::ScopedClosureRunner callback_scope(base::BindOnce(
++      &AiModePageActionController::LeaveAuxCallback,
++      aux_lifetime_factory_.GetWeakPtr()));
+   // If visibility became false, this callback should have been cancelled.
+   CHECK(ShouldShowPageAction(base::to_address(profile_), *location_bar_));
+ 

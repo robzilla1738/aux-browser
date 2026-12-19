@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/resources/side_panel/read_anything/shared/common.ts b/chrome/browser/resources/side_panel/read_anything/shared/common.ts
+index 43069e179ffc19c8cf6b7ac88a7e32e7031eb3e0..bc21d961347dede7e1c0ee712ad2fe295477fd53 100644
+--- a/chrome/browser/resources/side_panel/read_anything/shared/common.ts
++++ b/chrome/browser/resources/side_panel/read_anything/shared/common.ts
+@@ -37,13 +37,19 @@ export function openMenu(
+   // for now.
+   requestAnimationFrame(() => {
+     requestAnimationFrame(() => {
+-      const minY = target.getBoundingClientRect().bottom;
++      const rect = target.getBoundingClientRect();
++      const minY = rect.bottom + (isSubmenu ? 0 : 4);
++      const viewportInset = 12;
+       menuToOpen.showAt(
+           target,
+           Object.assign(
+               {
+                 minY: minY,
+-                anchorAlignmentX: AnchorAlignment.AFTER_START,
++                minX: viewportInset,
++                maxX: Math.max(viewportInset, window.innerWidth - viewportInset),
++                anchorAlignmentX: isSubmenu ?
++                    AnchorAlignment.AFTER_START :
++                    AnchorAlignment.BEFORE_END,
+                 anchorAlignmentY: AnchorAlignment.AFTER_END,
+                 noOffset: true,
+               },
+@@ -60,8 +66,12 @@ export function openMenu(
+         const menuWidth = dialog.offsetWidth;
+         const idealLeft =
+             isRTL() ? targetRect.right : targetRect.left - menuWidth;
+-        const maxLeftAllowed = viewportWidth - menuWidth;
+-        const exactLeft = Math.max(0, Math.min(idealLeft, maxLeftAllowed));
++        const edgeInset = menuWidth + (viewportInset * 2) <= viewportWidth ?
++            viewportInset :
++            0;
++        const maxLeftAllowed = viewportWidth - menuWidth - edgeInset;
++        const exactLeft =
++            Math.max(edgeInset, Math.min(idealLeft, maxLeftAllowed));
+ 
+         dialog.style.left = `${exactLeft}px`;
+         dialog.style.right = 'auto';

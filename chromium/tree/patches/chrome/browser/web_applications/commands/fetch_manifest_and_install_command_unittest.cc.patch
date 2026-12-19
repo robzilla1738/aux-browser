@@ -1,0 +1,70 @@
+diff --git a/chrome/browser/web_applications/commands/fetch_manifest_and_install_command_unittest.cc b/chrome/browser/web_applications/commands/fetch_manifest_and_install_command_unittest.cc
+index 1cac2b8d56b47d14e87363198099a34b1402c8a0..36bd169bb5f6ae999885c13904b35db527da8ff4 100644
+--- a/chrome/browser/web_applications/commands/fetch_manifest_and_install_command_unittest.cc
++++ b/chrome/browser/web_applications/commands/fetch_manifest_and_install_command_unittest.cc
+@@ -23,6 +23,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/shortcuts/shortcut_icon_generator.h"
+ #include "chrome/browser/ui/web_applications/web_app_dialog_utils.h"
++#include "chrome/browser/web_applications/generated_icon_fix_util.h"
+ #include "chrome/browser/web_applications/mojom/user_display_mode.mojom.h"
+ #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
+ #include "chrome/browser/web_applications/test/command_metrics_test_helper.h"
+@@ -35,6 +36,7 @@
+ #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+ #include "chrome/browser/web_applications/test/web_app_test.h"
+ #include "chrome/browser/web_applications/test/web_app_test_utils.h"
++#include "chrome/browser/web_applications/web_app.h"
+ #include "chrome/browser/web_applications/web_app_command_manager.h"
+ #include "chrome/browser/web_applications/web_app_command_scheduler.h"
+ #include "chrome/browser/web_applications/web_app_filter.h"
+@@ -991,6 +993,49 @@ TEST_F(FetchManifestAndInstallCommandUniversalInstallTest, NoManifest) {
+       webapps::InstallResultCode::kSuccessNewInstall);
+ }
+ 
++// Aux: when a manifest's icons fail to download, the page's own icons, its
++// apple-touch-icon included, stand in for them rather than generated letters,
++// and the app is left needing the site's manifest icons.
++TEST_F(FetchManifestAndInstallCommandUniversalInstallTest,
++       ManifestIconFailureFallsBackToPageIcons) {
++  SetupPageTitleAndIcons();
++  CreateCraftedAppPage();
++  auto& manifest_icon_state =
++      web_contents_manager().GetOrCreateIconState(kDefaultIconUrl);
++  manifest_icon_state.bitmaps = {};
++  manifest_icon_state.http_status_code = net::HTTP_NOT_FOUND;
++
++  const GURL kTouchIconUrl("https://example.com/apple-touch-icon.png");
++  auto& page_state = web_contents_manager().GetOrCreatePageState(kWebAppUrl);
++  page_state.opt_metadata = webapps::mojom::WebPageMetadata::New();
++  auto touch_icon = webapps::mojom::WebPageIconInfo::New();
++  touch_icon->url = kTouchIconUrl;
++  touch_icon->square_size_px = 180;
++  page_state.opt_metadata->icons.push_back(std::move(touch_icon));
++  web_contents_manager().GetOrCreateIconState(kTouchIconUrl).bitmaps = {
++      CreateSquareIcon(180, kIconColor)};
++
++  EXPECT_EQ(
++      InstallAndWait(webapps::WebappInstallSource::OMNIBOX_INSTALL_ICON,
++                     CreateDialogCallback(/*accept=*/true,
++                                          mojom::UserDisplayMode::kStandalone),
++                     FallbackBehavior::kUseFallbackInfoWhenNotInstallable),
++      webapps::InstallResultCode::kSuccessNewInstall);
++
++  const WebApp* app = provider()->registrar_unsafe().GetAppById(kWebAppId);
++  ASSERT_TRUE(app);
++  EXPECT_FALSE(app->is_generated_icon());
++  EXPECT_TRUE(generated_icon_fix_util::NeedsSiteIcons(*app));
++
++  base::test::TestFuture<IconMetadataFromDisk> icons_future;
++  provider()->icon_manager().ReadTrustedIconsWithFallbackToManifestIcons(
++      kWebAppId, {icon_size::k256}, IconPurpose::ANY,
++      icons_future.GetCallback());
++  OrderedSizeToBitmap bitmaps = std::move(icons_future.Take().icons_map);
++  ASSERT_TRUE(bitmaps.contains(icon_size::k256));
++  EXPECT_EQ(bitmaps[icon_size::k256].getColor(128, 128), kIconColor);
++}
++
+ using FaviconOptions = std::variant<std::monostate, SkColor, base::FilePath>;
+ 
+ using ManifestConfig = std::tuple<

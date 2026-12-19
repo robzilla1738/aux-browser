@@ -1,0 +1,75 @@
+diff --git a/third_party/blink/renderer/core/css/style_engine.h b/third_party/blink/renderer/core/css/style_engine.h
+index 491cae5ce8784206643f5d003dd43ecb09cd85af..7a3fdae8277316b33722118c80f267047a7cd59a 100644
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -79,6 +79,7 @@
+ namespace blink {
+ 
+ class AnchorEvaluator;
++class AuxDocumentCosmeticFilter;
+ class ComputedStyleBuilder;
+ class CounterStyle;
+ class CounterStyleMap;
+@@ -313,6 +314,15 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+                    WebCssOrigin = WebCssOrigin::kAuthor);
+   void RemoveInjectedSheet(const StyleSheetKey&,
+                            WebCssOrigin = WebCssOrigin::kAuthor);
++  void AppendInjectedUserSheetQuiet(const StyleSheetKey&, StyleSheetContents*);
++  void RemoveInjectedUserSheetQuiet(const StyleSheetKey&);
++  AuxDocumentCosmeticFilter* GetAuxCosmeticFilter() const {
++    return aux_cosmetic_filter_.Get();
++  }
++  bool SetAuxCosmeticFilter(uint64_t generic_id,
++                            uint32_t max_generic_count,
++                            const Vector<String>& generic_exceptions);
++  void ClearAuxCosmeticFilter();
+   CSSStyleSheet& CreateInspectorStyleSheet();
+   RuleSet* WatchedSelectorsRuleSet() {
+     DCHECK(global_rule_set_);
+@@ -803,7 +813,12 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+   mojom::blink::PreferredContrast GetPreferredContrast() const {
+     return preferred_contrast_;
+   }
+-  bool GetForceDarkModeEnabled() const { return force_dark_mode_enabled_; }
++  bool GetForceDarkModeEnabled() const {
++    return force_dark_mode_enabled_ && !page_is_already_dark_;
++  }
++  bool IsForceDarkModeSettingEnabled() const {
++    return force_dark_mode_enabled_;
++  }
+   ForcedColors GetForcedColors() const { return forced_colors_; }
+   void UpdateColorSchemeBackground(bool color_scheme_changed = false);
+   Color ForcedBackgroundColor() const { return forced_background_color_; }
+@@ -863,6 +878,8 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+                                   const Element* element);
+ 
+  private:
++  friend class AuxDocumentCosmeticFilter;
++
+   void UpdateCounters(const Element& element,
+                       CountersAttachmentContext& context);
+   // FontSelectorClient implementation.
+@@ -984,6 +1001,7 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+   CounterStyleMap& EnsureUserCounterStyleMap();
+ 
+   void UpdateColorScheme();
++  bool ComputePageIsAlreadyDark() const;
+   void UpdateForcedBackgroundColor();
+ 
+   void UpdateColorSchemeMetrics();
+@@ -1192,6 +1210,7 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+ 
+   ActiveStyleSheetVector active_user_style_sheets_;
+   HeapVector<RuleSetGroup> user_rule_set_groups_;
++  Member<AuxDocumentCosmeticFilter> aux_cosmetic_filter_;
+ 
+   using KeyframesRuleMap =
+       HeapHashMap<AtomicString, CascadeLayered<StyleRuleKeyframes>>;
+@@ -1261,6 +1280,7 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
+   Color forced_background_color_;
+ 
+   bool force_dark_mode_enabled_{false};
++  bool page_is_already_dark_{false};
+ 
+   friend class NodeTest;
+   friend class StyleCascadeTest;

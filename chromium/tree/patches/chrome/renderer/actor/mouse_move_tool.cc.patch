@@ -1,0 +1,36 @@
+diff --git a/chrome/renderer/actor/mouse_move_tool.cc b/chrome/renderer/actor/mouse_move_tool.cc
+index 08528fedb452f74a191246f82643034a92ed5e74..e3758cd7a3b81899a1944410381b9a0ff86fb601 100644
+--- a/chrome/renderer/actor/mouse_move_tool.cc
++++ b/chrome/renderer/actor/mouse_move_tool.cc
+@@ -48,22 +48,25 @@ MouseMoveTool::~MouseMoveTool() = default;
+ void MouseMoveTool::Execute(ToolFinishedCallback callback) {
+   CHECK(validated_target_.has_value())
+       << "Execute tool was called before validation";
+-  // Dispatch MouseMove event
++  WebWidget* widget = validated_target_->GetWidget(*this);
++  CHECK(widget);
++  // Dispatch MouseMove event with coherent screen coordinates.
+   blink::WebMouseEvent mouse_event(blink::WebInputEvent::Type::kMouseMove,
+                                    blink::WebInputEvent::kNoModifiers,
+                                    ui::EventTimeForNow());
+   // No button for move
+   mouse_event.button = blink::WebMouseEvent::Button::kNoButton;
+   mouse_event.SetPositionInWidget(validated_target_->widget_point);
++  mouse_event.SetPositionInScreen(
++      validated_target_->widget_point +
++      gfx::Vector2dF(widget->ViewRect().OffsetFromOrigin()));
+ 
+-  WebWidget* widget = validated_target_->GetWidget(*this);
+-  CHECK(widget);
+   blink::WebInputEventResult move_result = widget->HandleInputEvent(
+       blink::WebCoalescedInputEvent(mouse_event, ui::LatencyInfo()));
+ 
+-  // Note: KNotHandled probably shouldn't result in an error.
+-  if (move_result == blink::WebInputEventResult::kNotHandled ||
+-      move_result == blink::WebInputEventResult::kHandledSuppressed) {
++  // kNotHandled is normal for CSS :hover elements with no JS mousemove handler;
++  // only an explicitly suppressed event is a failure.
++  if (move_result == blink::WebInputEventResult::kHandledSuppressed) {
+     std::move(callback).Run(
+         MakeResult(mojom::ActionResultCode::kMouseMoveEventSuppressed));
+     return;

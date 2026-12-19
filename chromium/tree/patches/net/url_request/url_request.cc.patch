@@ -1,0 +1,78 @@
+diff --git a/net/url_request/url_request.cc b/net/url_request/url_request.cc
+index 8b978a241a046d4d2ea70c2e545f867335010ba8..ca862e8de990119d8cd26ea01f815c1b15b0bf30 100644
+--- a/net/url_request/url_request.cc
++++ b/net/url_request/url_request.cc
+@@ -820,6 +820,8 @@ void URLRequest::CancelWithSSLError(int error, const SSLInfo& ssl_info) {
+ }
+ 
+ int URLRequest::DoCancel(int error, const SSLInfo& ssl_info) {
++  pending_connection_policy_redirect_.reset();
++  committed_connection_policy_redirect_.reset();
+   DCHECK_LT(error, 0);
+   // If cancelled while calling a delegate, clear delegate info.
+   if (calling_delegate_) {
+@@ -904,6 +906,55 @@ bool URLRequest::failed() const {
+   return (status_ != OK && status_ != ERR_IO_PENDING);
+ }
+ 
++bool URLRequest::SetPendingConnectionPolicyRedirect(const GURL& original_url,
++                                                    const GURL& selected_url) {
++  const bool http =
++      url().SchemeIsHTTPOrHTTPS() && selected_url.SchemeIsHTTPOrHTTPS();
++  const bool websocket =
++      url().SchemeIsWSOrWSS() && selected_url.SchemeIsWSOrWSS();
++  if (!calling_delegate_ ||
++      (delegate_event_type_ !=
++           NetLogEventType::URL_REQUEST_DELEGATE_CONNECTED &&
++       delegate_event_type_ !=
++           NetLogEventType::NETWORK_DELEGATE_BEFORE_START_TRANSACTION) ||
++      !job_ || job_->has_response_started() || !is_pending_ || failed() ||
++      original_url != url() || selected_url == original_url ||
++      !selected_url.is_valid() || selected_url.has_username() ||
++      selected_url.has_password() || (!http && !websocket) ||
++      (url().SchemeIs("wss") && !selected_url.SchemeIs("wss")) ||
++      pending_connection_policy_redirect_) {
++    return false;
++  }
++  pending_connection_policy_redirect_ = selected_url;
++  return true;
++}
++
++std::optional<GURL> URLRequest::TakePendingConnectionPolicyRedirect() {
++  return std::exchange(pending_connection_policy_redirect_, std::nullopt);
++}
++
++void URLRequest::MarkConnectionPolicyRedirect(const GURL& selected_url) {
++  committed_connection_policy_redirect_ = std::make_pair(url(), selected_url);
++}
++
++bool URLRequest::ConsumeConnectionPolicyRedirect(const RedirectInfo& info) {
++  const auto receipt =
++      std::exchange(committed_connection_policy_redirect_, std::nullopt);
++  if (!receipt || receipt->first != url() || receipt->second != info.new_url ||
++      info.status_code != 307 || info.new_method != method_) {
++    return false;
++  }
++  if (url().SchemeIsWSOrWSS()) {
++    trusted_websocket_upgrade_source_ = info.new_url;
++  }
++  return true;
++}
++
++const GURL& URLRequest::WebSocketInternalUpgradeSource() const {
++  return trusted_websocket_upgrade_source_ ? *trusted_websocket_upgrade_source_
++                                           : original_url();
++}
++
+ int URLRequest::NotifyConnected(const TransportInfo& info,
+                                 CompletionOnceCallback callback) {
+   OnCallToDelegate(NetLogEventType::URL_REQUEST_DELEGATE_CONNECTED);
+@@ -1073,6 +1124,8 @@ void URLRequest::AbortAndCloseConnection() {
+ }
+ 
+ void URLRequest::PrepareToRestart() {
++  pending_connection_policy_redirect_.reset();
++  committed_connection_policy_redirect_.reset();
+   DCHECK(job_.get());
+ 
+   // Close the current URL_REQUEST_START_JOB, since we will be starting a new

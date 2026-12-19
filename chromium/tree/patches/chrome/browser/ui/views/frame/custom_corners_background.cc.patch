@@ -1,0 +1,139 @@
+diff --git a/chrome/browser/ui/views/frame/custom_corners_background.cc b/chrome/browser/ui/views/frame/custom_corners_background.cc
+index bff97f7c0be49bcd815da24d5084dce416edbe60..be27d85f7c6fb85368baa6ac4302547ac864d848 100644
+--- a/chrome/browser/ui/views/frame/custom_corners_background.cc
++++ b/chrome/browser/ui/views/frame/custom_corners_background.cc
+@@ -9,6 +9,11 @@
+ #include <tuple>
+ #include <variant>
+ 
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/themes/aux_theme_editor.h"
++#endif
++
+ #include "base/i18n/rtl.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/color/chrome_color_provider_utils.h"
+@@ -26,6 +31,8 @@
+ #include "ui/color/color_id.h"
+ #include "ui/color/color_variant.h"
+ #include "ui/compositor/layer.h"
++#include "ui/gfx/aux_continuous_corners.h"
++#include "ui/gfx/geometry/rrect_f.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -152,13 +159,20 @@ CustomCornersBackground::Corner CustomCornersBackground::GetWindowCorner(
+ }
+ 
+ void CustomCornersBackground::SetUseBackgroundBlur(bool use_background_blur) {
++  background_blur_requested_ = use_background_blur;
+   if (!view_->layer()) {
+     CHECK(!use_background_blur);
+     return;
+   }
+   auto* const layer = view_->layer();
+   CHECK(!layer->fills_bounds_opaquely());
+-  const float blur_radius = use_background_blur ? kBackgroundBlurRadius : 0.0f;
++  float blur_radius = use_background_blur ? kBackgroundBlurRadius : 0.0f;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (use_background_blur) {
++    blur_radius = aux_theme::MaterialBlurRadius(
++        browser_view().GetProfile(), view_->GetNativeTheme(), blur_radius);
++  }
++#endif
+   const std::optional<gfx::Rect> local_bounds =
+       use_background_blur ? std::make_optional(view_->GetLocalBounds())
+                           : std::nullopt;
+@@ -191,8 +205,9 @@ SkPath CustomCornersBackground::GetBackgroundPath(const gfx::Rect& in_bounds,
+                            default_radius_),
+       CornerToRadiusVector(corners[VisualCorner::kBottomLeft],
+                            default_radius_)};
+-  return SkPath::RRect(
+-      SkRRect::MakeRectRadii(gfx::RectToSkRect(in_bounds), radii->data()));
++  SkRRect shape;
++  shape.setRectRadii(gfx::RectToSkRect(in_bounds), radii->data());
++  return gfx::ContinuousRoundRectPath(gfx::RRectF(shape));
+ }
+ 
+ std::vector<SkPath> CustomCornersBackground::GetCornerPaths(
+@@ -327,6 +342,11 @@ void CustomCornersBackground::Paint(gfx::Canvas* canvas,
+     return;
+   }
+ 
++  auto corner_color = corner_color_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  corner_color.opacity = aux_theme::MaterialOpacity(
++      browser_view().GetProfile(), view_->GetNativeTheme(), corner_color.opacity);
++#endif
+   if (view->layer()) {
+     CHECK(!view->layer()->fills_bounds_opaquely());
+   }
+@@ -366,7 +386,7 @@ void CustomCornersBackground::Paint(gfx::Canvas* canvas,
+     const gfx::Rect bounds(0, 0, corner_radius, corner_radius);
+     const SkPath corner_path = SkPath::Rect(gfx::RectToSkRect(bounds));
+     const auto scope = maybe_clip(canvas, VisualCorner::kTopLeft, bounds);
+-    PaintPath(canvas, corner_path, corner_color_, /*anti_alias=*/false);
++    PaintPath(canvas, corner_path, corner_color, /*anti_alias=*/false);
+   }
+   if (corners[VisualCorner::kTopRight].type ==
+       CornerType::kRoundedWithBackground) {
+@@ -376,7 +396,7 @@ void CustomCornersBackground::Paint(gfx::Canvas* canvas,
+                            corner_radius);
+     const SkPath corner_path = SkPath::Rect(gfx::RectToSkRect(bounds));
+     const auto scope = maybe_clip(canvas, VisualCorner::kTopRight, bounds);
+-    PaintPath(canvas, corner_path, corner_color_, /*anti_alias=*/false);
++    PaintPath(canvas, corner_path, corner_color, /*anti_alias=*/false);
+   }
+   if (corners[VisualCorner::kBottomRight].type ==
+       CornerType::kRoundedWithBackground) {
+@@ -387,7 +407,7 @@ void CustomCornersBackground::Paint(gfx::Canvas* canvas,
+                            corner_radius);
+     const SkPath corner_path = SkPath::Rect(gfx::RectToSkRect(bounds));
+     const auto scope = maybe_clip(canvas, VisualCorner::kBottomRight, bounds);
+-    PaintPath(canvas, corner_path, corner_color_, /*anti_alias=*/false);
++    PaintPath(canvas, corner_path, corner_color, /*anti_alias=*/false);
+   }
+   if (corners[VisualCorner::kBottomLeft].type ==
+       CornerType::kRoundedWithBackground) {
+@@ -397,13 +417,19 @@ void CustomCornersBackground::Paint(gfx::Canvas* canvas,
+                            corner_radius);
+     const SkPath corner_path = SkPath::Rect(gfx::RectToSkRect(bounds));
+     const auto scope = maybe_clip(canvas, VisualCorner::kBottomLeft, bounds);
+-    PaintPath(canvas, corner_path, corner_color_, /*anti_alias=*/false);
++    PaintPath(canvas, corner_path, corner_color, /*anti_alias=*/false);
+   }
+ 
+   // Draw solid rect/rrect background:
+   CornerRadii radii;
++  auto primary = primary_color_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  primary.opacity = aux_theme::MaterialOpacity(browser_view().GetProfile(),
++                                                view_->GetNativeTheme(),
++                                                primary.opacity);
++#endif
+   PaintPath(canvas, GetBackgroundPath(view_->GetLocalBounds(), &radii),
+-            primary_color_, /*anti_alias=*/true);
++            primary, /*anti_alias=*/true);
+ 
+   // Paint strokes around the outside. Corners get strokes if they are between
+   // two sides with strokes and have a radius. Multiple paths may be drawn if
+@@ -411,7 +437,8 @@ void CustomCornersBackground::Paint(gfx::Canvas* canvas,
+   if (outline.has_strokes()) {
+     cc::PaintFlags stroke_flags;
+     stroke_flags.setStrokeWidth(views::Separator::kThickness);
+-    SkColor color = GetView().GetColorProvider()->GetColor(outline.color.color);
++    SkColor color = outline.ink.value_or(
++        GetView().GetColorProvider()->GetColor(outline.color.color));
+     color = SkColorSetA(
+         color, base::ClampRound(SkColorGetA(color) * outline.color.opacity));
+     stroke_flags.setColor(color);
+@@ -509,6 +536,8 @@ void CustomCornersBackground::Paint(gfx::Canvas* canvas,
+ 
+ void CustomCornersBackground::OnViewThemeChanged(views::View* view) {
+   Background::OnViewThemeChanged(view);
++  if (view_->layer())
++    SetUseBackgroundBlur(background_blur_requested_);
+   view_->SchedulePaint();
+ }
+ 

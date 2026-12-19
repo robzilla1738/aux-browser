@@ -1,0 +1,182 @@
+diff --git a/chrome/browser/ui/views/frame/browser_native_widget_mac_interactive_uitest.mm b/chrome/browser/ui/views/frame/browser_native_widget_mac_interactive_uitest.mm
+index a6a82bc1a085fd4542c28fe8c58545e2b06f303a..775dd52609448f90573381ce6b30eca7d223d96a 100644
+--- a/chrome/browser/ui/views/frame/browser_native_widget_mac_interactive_uitest.mm
++++ b/chrome/browser/ui/views/frame/browser_native_widget_mac_interactive_uitest.mm
+@@ -13,6 +13,7 @@
+ #include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/profiles/profile_test_util.h"
+ #include "chrome/browser/ui/browser_commands.h"
+@@ -52,6 +53,19 @@
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "base/uuid.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/ui/aux_preview/aux_workspace_browser.h"
++#include "chrome/browser/ui/find_bar/find_bar_controller.h"
++#include "components/surface_embed/common/features.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test_utils.h"
++#include "extensions/browser/extension_registrar.h"
++#include "extensions/common/extension_builder.h"
++#include "extensions/test/test_extension_dir.h"
++#endif
++
+ using BrowserNativeWidgetMacInteractiveTest = InProcessBrowserTest;
+ 
+ @interface KeyEquivalentSpyView : NSView
+@@ -154,6 +168,149 @@ IN_PROC_BROWSER_TEST_F(BrowserNativeWidgetMacInteractiveTest,
+   EXPECT_EQ(2, tabs->count());
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++class WorkspaceBrowserKeyboardInteractiveTest
++    : public BrowserNativeWidgetMacInteractiveTest {
++ public:
++  WorkspaceBrowserKeyboardInteractiveTest() {
++    features_.InitWithFeatures(
++        {features::kUseActionsForBrowserCommands,
++         surface_embed::features::kSurfaceEmbed},
++        {});
++  }
++
++ private:
++  base::test::ScopedFeatureList features_;
++};
++
++IN_PROC_BROWSER_TEST_F(WorkspaceBrowserKeyboardInteractiveTest,
++                       ShortcutsFollowGuestFocus) {
++  extensions::TestExtensionDir fixture;
++  fixture.WriteFile(FILE_PATH_LITERAL("main.html"),
++                    "<!doctype html><body><input id='address'>");
++  auto extension =
++      extensions::ExtensionBuilder("Aux workspace keyboard fixture")
++          .SetID(aux::kAgentExtensionId)
++          .SetPath(fixture.UnpackedPath())
++          .SetLocation(extensions::mojom::ManifestLocation::kComponent)
++          .AddAPIPermission("dev.aux.ext.private.browserPreferences")
++          .Build();
++  extensions::ExtensionRegistrar::Get(browser()->GetProfile())
++      ->AddExtension(extension);
++
++  ASSERT_TRUE(embedded_test_server()->Start());
++  const GURL guest_url = embedded_test_server()->GetURL("/title1.html");
++  const GURL regular_url = embedded_test_server()->GetURL("/title2.html");
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), regular_url));
++  auto* tabs = browser()->GetTabStripModel();
++  auto* regular = tabs->GetActiveWebContents();
++  chrome::AddTabAt(browser(), extension->GetResourceURL("main.html"), -1,
++                   /*foreground=*/true);
++  auto* owner = tabs->GetActiveWebContents();
++  ASSERT_NE(regular, owner);
++  ASSERT_TRUE(content::WaitForLoadStop(owner));
++  ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
++  owner->Focus();
++
++  const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
++  const auto state = aux::WorkspaceBrowserCommand(
++      owner->GetPrimaryMainFrame(),
++      base::DictValue()
++          .Set("id", id)
++          .Set("action", "open")
++          .Set("url", guest_url.spec()));
++  const auto* guest_id = state.FindString("guestId");
++  ASSERT_TRUE(guest_id);
++  ASSERT_TRUE(content::ExecJs(owner, content::JsReplace(R"(
++    const address = document.querySelector('#address');
++    chrome.auxBrowserPreferences.onWorkspaceBrowserAction.addListener(event => {
++      if (event.id === $1 && event.action === 'focusAddress') {
++        address.focus();
++      }
++    });
++    const pane = document.createElement('embed');
++    pane.type = 'application/x-chromium-surface-embed';
++    pane.setAttribute('data-content-id', $2);
++    pane.tabIndex = 0;
++    pane.width = '420';
++    pane.height = '280';
++    document.body.appendChild(pane);
++    pane.focus();
++  )", id, *guest_id)));
++
++  content::WebContents* guest = nullptr;
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    guest = aux::FocusedWorkspaceBrowserGuest(owner);
++    return guest && guest->GetLastCommittedURL() == guest_url;
++  }));
++  const auto owner_lifetime = owner->GetWeakPtr();
++  const auto guest_lifetime = guest->GetWeakPtr();
++  const auto press_command = [&](ui::KeyboardCode key) {
++    return ui_test_utils::SendKeyPressSync(browser(), key, /*control=*/false,
++                                           /*shift=*/false, /*alt=*/false,
++                                           /*command=*/true);
++  };
++  const auto focus_guest = [&] {
++    return owner_lifetime && guest_lifetime &&
++           content::ExecJs(owner, R"(
++             document.querySelector('#address').focus();
++             document.querySelector('embed').focus();
++           )") &&
++           base::test::RunUntil([&] {
++             return owner_lifetime && guest_lifetime &&
++                    aux::FocusedWorkspaceBrowserGuest(owner) == guest;
++           });
++  };
++
++  ASSERT_TRUE(content::ExecJs(guest, R"(
++    document.body.appendChild(document.createElement('input')).focus();
++  )"));
++  ASSERT_TRUE(press_command(ui::VKEY_L));
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return owner_lifetime &&
++           content::EvalJs(owner, "document.activeElement.id") == "address";
++  }));
++
++  ASSERT_TRUE(focus_guest());
++  ASSERT_TRUE(press_command(ui::VKEY_F));
++  auto* find = FindBarController::From(browser());
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return find->web_contents() == guest && chrome::CanCloseFind(browser());
++  }));
++  EXPECT_EQ("", content::EvalJs(guest, "document.querySelector('input').value"));
++  chrome::CloseFind(browser());
++
++  ASSERT_TRUE(focus_guest());
++  ASSERT_TRUE(content::ExecJs(guest, "window.beforeReload = true"));
++  ASSERT_TRUE(press_command(ui::VKEY_R));
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return guest_lifetime &&
++           content::EvalJs(guest, "typeof window.beforeReload") == "undefined";
++  }));
++  ASSERT_TRUE(owner_lifetime);
++  EXPECT_EQ(owner, tabs->GetActiveWebContents());
++
++  ASSERT_TRUE(focus_guest());
++  ASSERT_TRUE(press_command(ui::VKEY_W));
++  ASSERT_TRUE(base::test::RunUntil([&] { return !guest_lifetime; }));
++  ASSERT_TRUE(owner_lifetime);
++  ASSERT_EQ(2, tabs->count());
++  EXPECT_EQ(owner, tabs->GetActiveWebContents());
++
++  tabs->ActivateTabAt(tabs->GetIndexOfWebContents(regular));
++  regular->Focus();
++  ASSERT_TRUE(content::ExecJs(regular, "window.beforeReload = true"));
++  ASSERT_TRUE(press_command(ui::VKEY_R));
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return content::EvalJs(regular, "typeof window.beforeReload") ==
++           "undefined";
++  }));
++  ASSERT_TRUE(press_command(ui::VKEY_W));
++  ASSERT_TRUE(base::test::RunUntil([&] { return tabs->count() == 1; }));
++  EXPECT_EQ(owner, tabs->GetActiveWebContents());
++}
++#endif
++
+ namespace {
+ 
+ struct GlassViews {

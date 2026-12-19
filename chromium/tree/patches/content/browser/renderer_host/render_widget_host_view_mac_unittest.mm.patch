@@ -1,0 +1,440 @@
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm b/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
+index e4fa5428f46ea3ff8f8c75c4db7bfa1b05211a35..8b56b8e033508ebc0d4217139db7a3eff991ac53 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac_unittest.mm
+@@ -21,6 +21,7 @@
+ #include "base/command_line.h"
+ #include "base/containers/queue.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/memory/raw_ptr.h"
+@@ -30,6 +31,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+@@ -50,16 +52,20 @@
+ #include "content/common/features.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_widget_host_view_mac_delegate.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/public/common/page_visibility_state.h"
++#include "content/public/test/back_forward_cache_util.h"
+ #include "content/public/test/mock_render_process_host.h"
++#include "content/public/test/navigation_simulator.h"
+ #include "content/public/test/test_browser_context.h"
+ #include "content/public/test/test_utils.h"
+ #include "content/test/mock_render_input_router.h"
+ #include "content/test/mock_render_widget_host_delegate.h"
+ #include "content/test/mock_widget_input_handler.h"
+ #include "content/test/stub_render_widget_host_owner_delegate.h"
++#include "content/test/test_render_frame_host.h"
+ #include "content/test/test_render_view_host.h"
+ #include "content/test/test_render_widget_host.h"
+ #include "content/test/test_web_contents.h"
+@@ -109,6 +115,34 @@ using testing::Bool;
+ 
+ @end
+ 
++// Interleave work after the real Cocoa binding setter, before its bridge ACK.
++// This does not replace binding installation or fabricate admission/ACK state.
++@interface NativeInputBindingInterleave : NSObject {
++ @public
++  base::OnceClosure callback;
++}
++@end
++@implementation NativeInputBindingInterleave
++@end
++
++namespace {
++char kNativeInputBindingInterleave;
++}
++
++@interface InterleavedNativeInputRenderWidgetHostViewCocoa
++    : RenderWidgetHostViewCocoa
++@end
++@implementation InterleavedNativeInputRenderWidgetHostViewCocoa
++- (void)setNativeInputDocumentBinding:(const std::string&)binding {
++  [super setNativeInputDocumentBinding:binding];
++  NativeInputBindingInterleave* interleave =
++      objc_getAssociatedObject(self, &kNativeInputBindingInterleave);
++  if (!binding.empty() && interleave && interleave->callback) {
++    std::move(interleave->callback).Run();
++  }
++}
++@end
++
+ // Helper class with methods used to mock -[NSEvent phase], used by
+ // |MockScrollWheelEventWithPhase()|.
+ @interface MockPhaseMethods : NSObject {
+@@ -706,7 +740,362 @@ INSTANTIATE_TEST_SUITE_P(OptimizeCachedFirstRect,
+                          RenderWidgetHostViewMacCachedFirstRectTest,
+                          Bool());
+ 
+-TEST_F(RenderWidgetHostViewMacTest, Basic) {
++TEST_F(RenderWidgetHostViewMacTest, Basic) {}
++
++TEST_F(RenderWidgetHostViewMacTest,
++       NativeContextRetirementRequiresBoundDocument) {
++  unsigned retired = 0;
++  auto subscription = rwhv_mac_->ObserveNativeInputAdmissionRetirement(
++      WeakDocumentPtr(),
++      base::BindRepeating([](unsigned* count) { ++*count; }, &retired));
++  EXPECT_FALSE(subscription);
++  EXPECT_FALSE(
++      rwhv_mac_->HasNativeInputAdmissionForDocument(WeakDocumentPtr()));
++  EXPECT_EQ(retired, 0u);
++}
++
++TEST_F(RenderWidgetHostViewMacTest,
++       UnsupportedViewCannotProduceContextRetirement) {
++  auto* original = host_->GetView();
++  {
++    TestRenderWidgetHostView unsupported(host_.get());
++    auto subscription = unsupported.ObserveNativeInputAdmissionRetirement(
++        WeakDocumentPtr(), base::DoNothing());
++    EXPECT_FALSE(subscription);
++    EXPECT_FALSE(
++        unsupported.HasNativeInputAdmissionForDocument(WeakDocumentPtr()));
++    host_->SetView(nullptr);
++  }
++  host_->SetView(original);
++}
++
++namespace {
++
++// The NSView is retained across destruction so its class/association can always
++// be restored, including when the real view is destroyed before bridge ACK.
++class ScopedNativeInputBindingInterleave {
++ public:
++  ScopedNativeInputBindingInterleave(RenderWidgetHostViewCocoa* view,
++                                     base::OnceClosure callback)
++      : view_(view), original_class_(object_getClass(view)) {
++    auto* interleave = [[NativeInputBindingInterleave alloc] init];
++    interleave->callback = std::move(callback);
++    objc_setAssociatedObject(view_, &kNativeInputBindingInterleave, interleave,
++                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    object_setClass(view_,
++                    [InterleavedNativeInputRenderWidgetHostViewCocoa class]);
++  }
++  ScopedNativeInputBindingInterleave(
++      const ScopedNativeInputBindingInterleave&) = delete;
++  ScopedNativeInputBindingInterleave& operator=(
++      const ScopedNativeInputBindingInterleave&) = delete;
++
++  ~ScopedNativeInputBindingInterleave() {
++    object_setClass(view_, original_class_);
++    objc_setAssociatedObject(view_, &kNativeInputBindingInterleave, nil,
++                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++  }
++
++ private:
++  RenderWidgetHostViewCocoa* __strong view_;
++  Class original_class_;
++};
++
++}  // namespace
++
++// Unlike RenderWidgetHostViewMacTest's separate mock widget/delegate, this
++// fixture uses the widget owned by contents()'s actual live primary RFH.
++class RenderWidgetHostViewMacNativeInputTest
++    : public RenderViewHostImplTestHarness {
++ public:
++  void SetUp() override {
++    RenderViewHostImplTestHarness::SetUp();
++    window_ = [[CocoaTestHelperWindow alloc] init];
++    window_.releasedWhenClosed = NO;
++    window_.pretendIsKeyWindow = YES;
++    NavigateAndCommit(GURL("https://native-input.test/first"));
++    ASSERT_NO_FATAL_FAILURE(InstallPrimaryMacView());
++  }
++
++  void TearDown() override {
++    DeleteContents();
++    base::RunLoop().RunUntilIdle();
++    [window_ close];
++    window_ = nil;
++    RenderViewHostImplTestHarness::TearDown();
++  }
++
++ protected:
++  void InstallPrimaryMacView() {
++    ASSERT_TRUE(main_rfh()->IsActive());
++    ASSERT_TRUE(main_rfh()->IsRenderFrameLive());
++    auto* widget = contents()->GetPrimaryMainFrame()->GetRenderWidgetHost();
++    if (auto* previous = widget->GetView()) {
++      static_cast<RenderWidgetHostViewBase*>(previous)->DestroyOrDefer();
++    }
++    ASSERT_EQ(widget->GetView(), nullptr);
++    auto* view = new RenderWidgetHostViewMac(widget);
++    view_ = view->GetWeakPtr();
++    auto* cocoa = view->GetInProcessNSView();
++    ASSERT_NE(cocoa, nil);
++    [window_.contentView addSubview:cocoa];
++    [cocoa setFrame:window_.contentView.bounds];
++    view->ShowWithVisibility(PageVisibilityState::kVisible);
++  }
++
++  RenderWidgetHostViewMac* view() {
++    return static_cast<RenderWidgetHostViewMac*>(view_.get());
++  }
++
++  void AdmitPrimaryDocument() {
++    ASSERT_TRUE(view());
++    view()->InitAsChild(gfx::NativeView(window_.contentView));
++    ASSERT_TRUE(view()->HasNativeInputAdmissionForDocument(
++        main_rfh()->GetWeakDocumentPtr()));
++  }
++
++  CocoaTestHelperWindow* __strong window_;
++  base::WeakPtr<RenderWidgetHostViewBase> view_;
++};
++
++TEST_F(RenderWidgetHostViewMacNativeInputTest,
++       OriginalAdmissionRetiresOnceAcrossViewReplacement) {
++  ASSERT_NO_FATAL_FAILURE(AdmitPrimaryDocument());
++  auto document = main_rfh()->GetWeakDocumentPtr();
++  auto original_view = view_;
++  unsigned retired = 0;
++  auto subscription = view()->ObserveNativeInputAdmissionRetirement(
++      document,
++      base::BindRepeating(
++          [](RenderWidgetHostViewMac* view, WeakDocumentPtr document,
++             unsigned* retired) {
++            ++*retired;
++            EXPECT_FALSE(view->HasNativeInputAdmissionForDocument(document));
++            auto reentrant = view->ObserveNativeInputAdmissionRetirement(
++                document, base::DoNothing());
++            EXPECT_FALSE(reentrant);
++          },
++          view(), document, &retired));
++  ASSERT_TRUE(subscription);
++  view()->DestroyOrDefer();
++  EXPECT_FALSE(original_view);
++  EXPECT_EQ(retired, 1u);
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(retired, 1u);
++
++  // The same live document may acquire a new native view generation. The old
++  // original subscription must not follow it or fire when the new view retires.
++  ASSERT_NO_FATAL_FAILURE(InstallPrimaryMacView());
++  ASSERT_NO_FATAL_FAILURE(AdmitPrimaryDocument());
++  EXPECT_TRUE(view()->HasNativeInputAdmissionForDocument(document));
++  view()->DestroyOrDefer();
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(retired, 1u);
++}
++
++TEST_F(RenderWidgetHostViewMacNativeInputTest,
++       NavigationRetiresOriginalSubscriptionBeforeReplacementAdmission) {
++  ASSERT_NO_FATAL_FAILURE(AdmitPrimaryDocument());
++  auto document = main_rfh()->GetWeakDocumentPtr();
++  auto original_view = view_;
++  unsigned retired = 0;
++  auto subscription = view()->ObserveNativeInputAdmissionRetirement(
++      document,
++      base::BindRepeating([](unsigned* count) { ++*count; }, &retired));
++  ASSERT_TRUE(subscription);
++  NavigateAndCommit(GURL("https://native-input.test/second"));
++  EXPECT_EQ(retired, 1u);
++  if (original_view) {
++    EXPECT_FALSE(static_cast<RenderWidgetHostViewMac*>(original_view.get())
++                     ->HasNativeInputAdmissionForDocument(document));
++  }
++  ASSERT_NO_FATAL_FAILURE(InstallPrimaryMacView());
++  ASSERT_NO_FATAL_FAILURE(AdmitPrimaryDocument());
++  auto replacement = main_rfh()->GetWeakDocumentPtr();
++  ASSERT_NE(replacement.AsRenderFrameHostIfValid(),
++            document.AsRenderFrameHostIfValid());
++  EXPECT_FALSE(view()->HasNativeInputAdmissionForDocument(document));
++  EXPECT_TRUE(view()->HasNativeInputAdmissionForDocument(replacement));
++  NavigateAndCommit(GURL("https://native-input.test/third"));
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(retired, 1u);
++}
++
++class RenderWidgetHostViewMacNativeInputBFCacheTest
++    : public RenderWidgetHostViewMacNativeInputTest {
++ public:
++  void SetUp() override {
++    bfcache_features_.InitWithFeaturesAndParameters(
++        GetDefaultEnabledBackForwardCacheFeaturesForTesting(),
++        GetDefaultDisabledBackForwardCacheFeaturesForTesting());
++    RenderWidgetHostViewMacNativeInputTest::SetUp();
++  }
++
++ private:
++  base::test::ScopedFeatureList bfcache_features_;
++};
++
++TEST_F(RenderWidgetHostViewMacNativeInputBFCacheTest,
++       CacheRestoreReacquiresAdmissionWithoutReusingOriginalSubscription) {
++  ASSERT_NO_FATAL_FAILURE(AdmitPrimaryDocument());
++  const auto frame = contents()->GetPrimaryMainFrame()->GetWeakPtr();
++  const auto document = main_rfh()->GetWeakDocumentPtr();
++  const auto original_view = view_;
++  unsigned original_retired = 0;
++  auto original_subscription = view()->ObserveNativeInputAdmissionRetirement(
++      document, base::BindRepeating([](unsigned* count) { ++*count; },
++                                    &original_retired));
++  ASSERT_TRUE(original_subscription);
++  NavigateAndCommit(GURL("https://native-input-cache-next.test/second"));
++  base::RunLoop().RunUntilIdle();
++  ASSERT_TRUE(frame);
++  ASSERT_TRUE(frame->IsInBackForwardCache());
++  ASSERT_FALSE(frame->IsActive());
++  ASSERT_TRUE(original_view);
++  EXPECT_FALSE(static_cast<RenderWidgetHostViewMac*>(original_view.get())
++                   ->HasNativeInputAdmissionForDocument(document));
++  EXPECT_EQ(original_retired, 1u);
++
++  ASSERT_EQ(NavigationSimulator::GoBack(contents()), frame.get());
++  base::RunLoop().RunUntilIdle();
++  ASSERT_EQ(main_rfh(), frame.get());
++  ASSERT_TRUE(frame->IsActive());
++  ASSERT_EQ(main_rfh()->GetRenderWidgetHost()->GetView(), original_view.get());
++  view_ = original_view;
++  // No manual InitAsChild or synthetic ready state: actual restore hooks must
++  // publish a fresh binding and receive the real Cocoa acknowledgement.
++  ASSERT_TRUE(view()->HasNativeInputAdmissionForDocument(document));
++  EXPECT_EQ(original_retired, 1u);
++  unsigned restored_retired = 0;
++  auto restored_subscription = view()->ObserveNativeInputAdmissionRetirement(
++      document, base::BindRepeating([](unsigned* count) { ++*count; },
++                                    &restored_retired));
++  ASSERT_TRUE(restored_subscription);
++  NavigateAndCommit(GURL("https://native-input-cache-third.test/third"));
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(original_retired, 1u);
++  EXPECT_EQ(restored_retired, 1u);
++}
++
++TEST_F(RenderWidgetHostViewMacNativeInputTest,
++       QueuedAdmissionResultCannotSurviveNativeViewDestruction) {
++  const auto document = main_rfh()->GetWeakDocumentPtr();
++  auto admission_results = std::make_shared<std::vector<bool>>();
++  bool setter_ran = false;
++  ScopedNativeInputBindingInterleave interleave(
++      view()->GetInProcessNSView(), base::BindLambdaForTesting([&] {
++        setter_ran = true;
++        EXPECT_FALSE(view()->HasNativeInputAdmissionForDocument(document));
++        view()->AwaitNativeInputAdmissionForDocument(
++            document, base::BindLambdaForTesting(
++                          [results = admission_results](bool admitted) {
++                            results->push_back(admitted);
++                          }));
++      }));
++  // Use the real local bridge migration boundary to install a fresh binding.
++  view()->MigrateNSViewBridge(nullptr, 0);
++  ASSERT_TRUE(setter_ran);
++  ASSERT_TRUE(view()->HasNativeInputAdmissionForDocument(document));
++  EXPECT_TRUE(admission_results->empty());
++  view()->DestroyOrDefer();
++  EXPECT_FALSE(view_);
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(*admission_results, std::vector<bool>({false}));
++}
++
++TEST_F(RenderWidgetHostViewMacNativeInputTest,
++       QueuedAdmissionCannotFollowAReplacementNativeBridgeBinding) {
++  ASSERT_NO_FATAL_FAILURE(AdmitPrimaryDocument());
++  const auto document = main_rfh()->GetWeakDocumentPtr();
++  unsigned original_retired = 0;
++  auto subscription = view()->ObserveNativeInputAdmissionRetirement(
++      document, base::BindRepeating([](unsigned* count) { ++*count; },
++                                    &original_retired));
++  ASSERT_TRUE(subscription);
++  auto admission_results = std::make_shared<std::vector<bool>>();
++  bool setter_ran = false;
++  ScopedNativeInputBindingInterleave interleave(
++      view()->GetInProcessNSView(), base::BindLambdaForTesting([&] {
++        setter_ran = true;
++        view()->AwaitNativeInputAdmissionForDocument(
++            document, base::BindLambdaForTesting(
++                          [results = admission_results](bool admitted) {
++                            results->push_back(admitted);
++                          }));
++      }));
++  view()->MigrateNSViewBridge(nullptr, 0);
++  ASSERT_TRUE(setter_ran);
++  ASSERT_TRUE(view()->HasNativeInputAdmissionForDocument(document));
++  EXPECT_TRUE(admission_results->empty());
++  // View and document remain alive; only the genuine bridge binding changes.
++  view()->MigrateNSViewBridge(nullptr, 0);
++  ASSERT_TRUE(view()->HasNativeInputAdmissionForDocument(document));
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(*admission_results, std::vector<bool>({false}));
++  EXPECT_EQ(original_retired, 1u);
++  bool replacement_admitted = false;
++  view()->AwaitNativeInputAdmissionForDocument(
++      document,
++      base::BindOnce([](bool* result, bool admitted) { *result = admitted; },
++                     &replacement_admitted));
++  EXPECT_TRUE(replacement_admitted);
++}
++
++TEST_F(RenderWidgetHostViewMacNativeInputTest,
++       CocoaAckAfterViewDestructionCannotCompleteOriginalAdmission) {
++  const auto document = main_rfh()->GetWeakDocumentPtr();
++  auto admission_results = std::make_shared<std::vector<bool>>();
++  bool setter_ran = false;
++  ScopedNativeInputBindingInterleave interleave(
++      view()->GetInProcessNSView(), base::BindLambdaForTesting([&] {
++        setter_ran = true;
++        EXPECT_FALSE(view()->HasNativeInputAdmissionForDocument(document));
++        view()->AwaitNativeInputAdmissionForDocument(
++            document, base::BindLambdaForTesting(
++                          [results = admission_results](bool admitted) {
++                            results->push_back(admitted);
++                          }));
++        // The genuine Cocoa setter ran; destroy before the bridge returns ACK.
++        view()->DestroyOrDefer();
++      }));
++  view()->MigrateNSViewBridge(nullptr, 0);
++  EXPECT_TRUE(setter_ran);
++  EXPECT_FALSE(view_);
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(*admission_results, std::vector<bool>({false}));
++}
++
++TEST_F(RenderWidgetHostViewMacNativeInputTest,
++       CocoaAckAfterNavigationCannotAdmitOriginalDocument) {
++  const auto document = main_rfh()->GetWeakDocumentPtr();
++  const auto original_view = view_;
++  auto admission_results = std::make_shared<std::vector<bool>>();
++  bool setter_ran = false;
++  ScopedNativeInputBindingInterleave interleave(
++      view()->GetInProcessNSView(), base::BindLambdaForTesting([&] {
++        setter_ran = true;
++        EXPECT_FALSE(view()->HasNativeInputAdmissionForDocument(document));
++        view()->AwaitNativeInputAdmissionForDocument(
++            document, base::BindLambdaForTesting(
++                          [results = admission_results](bool admitted) {
++                            results->push_back(admitted);
++                          }));
++        NavigateAndCommit(
++            GURL("https://native-input.test/late-ack-replacement"));
++      }));
++  view()->MigrateNSViewBridge(nullptr, 0);
++  ASSERT_TRUE(setter_ran);
++  if (original_view) {
++    EXPECT_FALSE(static_cast<RenderWidgetHostViewMac*>(original_view.get())
++                     ->HasNativeInputAdmissionForDocument(document));
++  }
++  ASSERT_NO_FATAL_FAILURE(InstallPrimaryMacView());
++  ASSERT_NO_FATAL_FAILURE(AdmitPrimaryDocument());
++  EXPECT_FALSE(view()->HasNativeInputAdmissionForDocument(document));
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(*admission_results, std::vector<bool>({false}));
++  EXPECT_TRUE(view()->HasNativeInputAdmissionForDocument(
++      main_rfh()->GetWeakDocumentPtr()));
+ }
+ 
+ TEST_F(RenderWidgetHostViewMacTest, AcceptsFirstResponder) {

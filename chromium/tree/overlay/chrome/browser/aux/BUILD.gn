@@ -1,0 +1,714 @@
+import("//chrome/browser/buildflags.gni")
+
+# The Agent extension's id and the pages native code tells apart by path.
+source_set("agent_extension_pages") {
+  public = [ "agent_extension_pages.h" ]
+  public_deps = [ "//url" ]
+}
+
+source_set("platform") {
+  public_deps = [ ":agent_extension_pages", ":startup_marks" ]
+  sources = [
+    "aux_perf_features.cc",
+    "aux_perf_features.h",
+    "aux_development_build.h",
+    "ordinary_startup_build.h",
+    "feature_store/feature_write_participant.cc",
+    "feature_store/feature_write_participant.h",
+    "installation_auth.cc",
+    "installation_auth.h",
+    "daemon_supervisor.cc",
+    "daemon_supervisor.h",
+    "direct_daemon_quiesce_result.h",
+    "owned_direct_helper_quiesce.h",
+    "component_bootstrap.cc",
+    "component_bootstrap.h",
+    "browser_platform.cc",
+    "browser_platform.h",
+    "../devtools/aux_cdp_authority.cc",
+    "../devtools/aux_cdp_authority.h",
+  ]
+  deps = [ "//base", "//crypto", "//net", "//services/network/public/cpp", "//components/crx_file" ]
+  if (is_mac) {
+    defines = [ "AUX_BROWSER_ONLY_NATIVE_STARTUP=1" ]
+    deps += [
+      "//chrome/browser:buildflags",
+      "//chrome/common:constants",
+    ]
+    sources += [
+      "AuxNativeParentColdLaunch.cc",
+    "AuxBrowserNetworkPaths.cc",
+      "AuxNativeParentColdLaunch.h",
+      "AuxBenignAcl.h",
+      "AuxBrowserPrivateRoots.cc",
+      "AuxBrowserPrivateRoots.h",
+      "AuxContentPolicyBinding.cc",
+      "AuxContentPolicyBinding.h",
+      "AuxChromiumBrowserRootProducer.cc",
+      "AuxNativePeerTransport.cc",
+      "AuxNativePeerTransport.h",
+      "aux_authority_slot.cc",
+      "aux_authority_slot.h",
+      "aux_policy_downgrade_alert_mac.mm",
+      "AuxNativePeerWire.h",
+      "AuxOwnedNativePeerChild.cc",
+      "AuxOwnedNativePeerChild.h",
+      "AuxSelectedStateHome.cc",
+      "AuxSelectedStateHome.h",
+      "AuxSelectedHomePolicyBridge.h",
+    ]
+    deps += [ ":namespace_root_recovery", ":startup_progress_deadline", ":ui_storage_migration", "native_peer_policy:aux_parent_sealed_policy", "//content/public/browser" ]
+    frameworks = [ "AppKit.framework", "CoreFoundation.framework", "Security.framework" ]
+    libs = [ "bsm" ]
+  }
+}
+
+if (is_mac) {
+  source_set("namespace_root_recovery") {
+    sources = [
+      "AuxBenignAcl.h",
+      "aux_namespace_root_recovery.cc",
+      "aux_namespace_root_recovery.h",
+    ]
+    public_deps = [ "//base" ]
+  }
+
+  executable("aux_development_build_test") {
+    testonly = true
+    sources = [
+      "aux_development_build.h",
+      "aux_development_build_unittest.cc",
+    ]
+    deps = [
+      "//base",
+      "//base/test:run_all_unittests",
+      "//testing/gtest",
+    ]
+  }
+
+  executable("aux_namespace_root_recovery_test") {
+    testonly = true
+    sources = [ "aux_namespace_root_recovery_unittest.cc" ]
+    deps = [
+      ":namespace_root_recovery",
+      "//base",
+      "//base/test:run_all_unittests",
+      "//testing/gtest",
+    ]
+  }
+}
+
+# How long cold startup waits for the daemon: progress-based, with a cap.
+source_set("startup_progress_deadline") {
+  sources = [
+    "aux_startup_progress_deadline.cc",
+    "aux_startup_progress_deadline.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
+executable("aux_startup_progress_deadline_test") {
+  testonly = true
+  sources = [ "aux_startup_progress_deadline_unittest.cc" ]
+  deps = [
+    ":startup_progress_deadline",
+    "//base/test:run_all_unittests",
+    "//testing/gtest",
+  ]
+}
+
+# Startup stage marks: os_signpost + TRACE_EVENT_INSTANT + read-only clock.
+source_set("startup_marks") {
+  sources = [
+    "aux_startup_marks.cc",
+    "aux_startup_marks.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
+executable("aux_startup_marks_test") {
+  testonly = true
+  sources = [ "aux_startup_marks_unittest.cc" ]
+  deps = [
+    ":startup_marks",
+    "//base/test:run_all_unittests",
+    "//testing/gtest",
+  ]
+}
+
+executable("aux_perf_features_test") {
+  testonly = true
+  sources = [
+    "aux_extension_code_cache_unittest.cc",
+    "aux_perf_features.cc",
+    "aux_perf_features.h",
+    "aux_perf_features_unittest.cc",
+  ]
+  deps = [
+    "//base",
+    "//base/test:run_all_unittests",
+    "//extensions/browser:aux_extension_code_cache",
+    "//testing/gtest",
+  ]
+}
+
+# What the Chrome Web Store's own requests say of the browser: the rules, free
+# of the browser so they test alone, and the loader proxy that applies them.
+source_set("web_store_identity") {
+  sources = [
+    "web_store_identity.cc",
+    "web_store_identity.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [
+    "//net",
+    "//url",
+  ]
+}
+
+source_set("web_store_identity_proxy") {
+  sources = [
+    "web_store_identity_proxy.cc",
+    "web_store_identity_proxy.h",
+  ]
+  public_deps = [
+    "//base",
+    "//content/public/browser",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+  ]
+  deps = [
+    ":web_store_identity",
+    "//chrome/common:version_header",
+    "//components/embedder_support:user_agent",
+    "//components/version_info",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//third_party/blink/public/common:headers",
+    "//url",
+  ]
+}
+
+executable("web_store_identity_tests") {
+  testonly = true
+  sources = [ "web_store_identity_unittest.cc" ]
+  deps = [
+    ":web_store_identity",
+    "//base/test:run_all_unittests",
+    "//net",
+    "//testing/gtest",
+    "//url",
+  ]
+}
+
+# Safe post-update warm-up decision + prefs (Mac impl lives in //chrome/browser).
+source_set("aux_post_update_warmup") {
+  public = [ "aux_post_update_warmup.h" ]
+  sources = [ "aux_post_update_warmup.cc" ]
+  public_deps = [ "//base" ]
+  deps = [ "//components/prefs" ]
+}
+
+executable("aux_post_update_warmup_test") {
+  testonly = true
+  sources = [ "aux_post_update_warmup_unittest.cc" ]
+  deps = [
+    ":aux_post_update_warmup",
+    "//base/test:run_all_unittests",
+    "//testing/gtest",
+  ]
+}
+
+executable("auth_probe") {
+  testonly = true
+  sources = [ "auth_probe.cc" ]
+  deps = [ ":platform", "//base", "//crypto", "//net" ]
+}
+
+# Public interface only. Implementation lives in ui to avoid a dependency
+# cycle with UI's browser/tab helpers and PrerenderWebContentsDelegateImpl.
+source_set("ntp_prerender") {
+  public = [
+    "ntp_prerender_idle_policy.h",
+    "ntp_prerender_service.h",
+  ]
+  sources = [ "ntp_prerender_idle_policy.cc" ]
+  public_deps = [ "//base" ]
+}
+
+executable("aux_ntp_prerender_idle_test") {
+  testonly = true
+  sources = [ "ntp_prerender_idle_policy_unittest.cc" ]
+  deps = [
+    ":ntp_prerender",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//testing/gtest",
+  ]
+}
+
+# Public interface + pure policy for speculation. Service implementation
+# lives in //chrome/browser/ui (matching ntp_prerender) to avoid GN cycles.
+source_set("aux_speculation") {
+  public = [
+    "aux_speculation_policy.h",
+    "aux_speculation_service.h",
+  ]
+  sources = [ "aux_speculation_policy.cc" ]
+  public_deps = [
+    "//base",
+    "//url",
+  ]
+}
+
+executable("aux_speculation_policy_test") {
+  testonly = true
+  sources = [ "aux_speculation_policy_unittest.cc" ]
+  deps = [
+    ":aux_speculation",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//testing/gtest",
+    "//url",
+  ]
+}
+
+# What counts as a signed-in row of accounts.json, for every native reader.
+source_set("account_session_entry") {
+  sources = [ "account_session_entry.h" ]
+  public_deps = [ "//base" ]
+}
+
+source_set("profile_state") {
+  sources = [ "profile_state.cc", "profile_state.h", "profile_account_metadata.cc", "profile_account_metadata.h" ]
+  public_deps = [ "//base" ]
+  deps = [ ":account_session_entry" ]
+}
+
+source_set("account_bootstrap_state") {
+  sources = [ "account_bootstrap_state.cc", "account_bootstrap_state.h" ]
+  public_deps = [ "//base" ]
+  deps = [ ":account_session_entry" ]
+}
+
+# Stable tab metadata for sessions, previews and the account API.
+source_set("page_identity") {
+  sources = [
+    "../ui/aux/page_identity.cc",
+    "../ui/aux/page_identity.h",
+  ]
+  public_deps = [ "//content/public/browser" ]
+  deps = [
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/sessions",
+    "//components/sessions",
+    "//ui/gfx/geometry",
+  ]
+}
+
+source_set("profile_identity") {
+  sources = [ "profile_identity.cc", "profile_identity.h" ]
+  public_deps = [ "//base" ]
+  deps = [
+    "//chrome/browser:browser_process",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/profiles:profile_manager",
+    "//chrome/browser/profiles:profile_util",
+    "//components/prefs",
+    "//content/public/browser",
+  ]
+  if (enable_aux_browser && is_mac) {
+    deps += [ ":native_cli_open_headers" ]
+  }
+}
+
+source_set("profile_security_client") {
+  sources = [ "profile_security_client.cc", "profile_security_client.h" ]
+  public_deps = [ ":profile_state", "//services/network/public/cpp" ]
+  deps = [
+    ":profile_identity",
+    "//chrome/browser:browser_process",
+    "//components/prefs",
+    "//net",
+    "//url",
+  ]
+}
+
+# Interface only, exactly like ntp_prerender. Implemented by the full UI target.
+source_set("profile_gate") {
+  public = [ "profile_gate.h" ]
+  public_deps = [ "//base" ]
+}
+
+# Interface only; the complete implementation belongs to //chrome/browser/ui:ui.
+source_set("ui_storage_migration") {
+  public = [ "ui_storage_migration_controller.h", "ui_storage_migration_worker.h" ]
+  public_deps = [ "//base" ]
+}
+
+source_set("profile_gate_prefs") {
+  sources = [ "profile_gate_prefs.cc", "profile_gate_prefs.h", "account_profile_prefs.cc", "account_profile_prefs.h" ]
+  deps = [ "//components/prefs", "//components/pref_registry" ]
+}
+
+executable("profile_state_probe") {
+ testonly = true
+ sources = [ "profile_state_probe.cc" ]
+ deps = [ ":profile_state", "//base" ]
+}
+
+executable("auth_scheme_probe") {
+  testonly = true
+  sources = [ "auth_scheme_probe.cc" ]
+  deps = [ ":platform", "//base", "//crypto", "//net" ]
+}
+
+source_set("account_profile_source") {
+  sources = [ "account_profile_source.cc", "account_profile_source.h" ]
+  public_deps = [ "//base" ]
+  deps = [ ":account_bootstrap_state", ":account_session_entry" ]
+}
+source_set("account_profile_updater") {
+  sources = [ "account_profile_updater.cc", "account_profile_updater.h",
+              "account_profile_avatar.cc", "account_profile_avatar.h" ]
+  public_deps = [ "//chrome/browser/ui:aux_profile_search_headers", "//base", "//chrome/browser/profiles:profile",
+                  "//components/keyed_service/content" ]
+  deps = [
+    ":account_profile_source", ":platform", ":profile_gate_prefs",
+    ":profile_identity", ":profile_state",
+    "//chrome/browser:browser_process", "//chrome/browser/image_fetcher",
+    "//chrome/browser/net", "//chrome/browser/profiles",
+    "//chrome/browser/profiles:profile_manager",
+    "//chrome/browser/profiles:profile_util", "//chrome/browser/sync:factories",
+    "//components/image_fetcher/core", "//components/keyed_service/core",
+    "//components/prefs", "//components/sync/base", "//components/sync/service",
+    "//content/public/browser", "//google_apis", "//net",
+    "//services/network/public/cpp", "//ui/gfx", "//url",
+  ]
+}
+executable("account_profile_source_probe") {
+  testonly = true
+  sources = [ "account_profile_source_probe.cc" ]
+  deps = [ ":account_profile_source", "//base" ]
+}
+
+source_set("shared_browser_settings_prefs") {
+  sources = [
+    "shared_browser_settings_prefs.cc",
+    "shared_browser_settings_prefs.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ "//components/prefs" ]
+}
+
+source_set("shared_browser_settings") {
+  sources = [ "shared_browser_settings.cc", "shared_browser_settings.h" ]
+  public_deps = [
+    ":shared_browser_settings_prefs",
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//components/keyed_service/content",
+  ]
+  deps = [
+    "//base/i18n:language_tag",
+    "//chrome/browser:browser_process",
+    "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/profiles:profile_manager",
+    "//chrome/browser/profiles:profile_util",
+    "//chrome/browser/search_engines",
+    "//chrome/browser/themes",
+    "//chrome/browser/ui/views/frame:aux_app_preview_prefs",
+    "//chrome/browser/ui/zoom",
+    "//chrome/common",
+    "//components/content_settings/core/browser",
+    "//components/keyed_service/core",
+    "//components/language/core/browser",
+    "//components/live_caption:constants",
+    "//components/omnibox/browser",
+    "//components/prefs",
+    "//components/search_engines",
+    "//components/spellcheck/browser",
+    "//third_party/blink/public/common",
+    "//url",
+  ]
+}
+
+# Settings keyboard shortcut contract: parser is deliberately below
+# both MiniPopup and the command resolver, so neither depends on full UI.
+if (is_mac && enable_aux_browser) {
+  source_set("keyboard_shortcut_parser") {
+    public = [ "../ui/aux_keyboard_shortcut_parser.h" ]
+    public_deps = [
+      "//base",
+      "//ui/base",
+      "//ui/events",
+    ]
+  }
+
+  # The NSWindow side of the shortcut settings. It also runs in web app shims,
+  # which have no browser state, so it reaches the settings only through the
+  # window bridge's host and must never depend on browser targets.
+  source_set("window_keyboard_shortcuts") {
+    public = [ "../ui/aux_window_keyboard_shortcuts.h" ]
+    sources = [ "../ui/aux_window_keyboard_shortcuts.mm" ]
+    public_deps = [ "//components/remote_cocoa/common:mojo" ]
+    deps = [
+      "//base",
+      "//chrome/app:command_ids",
+      "//ui/base",
+      "//ui/events",
+    ]
+    frameworks = [ "AppKit.framework" ]
+  }
+
+  # Runs like an app shim: no browser process, only a host to ask. Also tests
+  # the parser's rules, which need no browser either.
+  executable("aux_window_keyboard_shortcuts_tests") {
+    testonly = true
+    sources = [
+      "../ui/aux_keyboard_shortcut_parser_unittest.cc",
+      "../ui/aux_window_keyboard_shortcuts_unittest.mm",
+    ]
+    deps = [
+      ":keyboard_shortcut_parser",
+      ":window_keyboard_shortcuts",
+      "//base",
+      "//base/test:run_all_unittests",
+      "//chrome/app:command_ids",
+      "//components/remote_cocoa/common:mojo",
+      "//testing/gtest",
+      "//ui/base",
+      "//ui/events",
+    ]
+    frameworks = [
+      "AppKit.framework",
+      "Carbon.framework",
+    ]
+  }
+
+  source_set("keyboard_shortcuts") {
+    public = [ "../ui/aux_keyboard_shortcuts.h" ]
+    sources = [ "../ui/aux_keyboard_shortcuts.mm" ]
+    public_deps = [ "//base" ]
+    deps = [
+      ":keyboard_shortcut_parser",
+      ":window_keyboard_shortcuts",
+      "//components/remote_cocoa/common:mojo",
+      ":platform",
+      ":profile_identity",
+      "//crypto",
+      "//base:i18n",
+      "//chrome/app:generated_resources",
+      "//chrome/browser/ui:aux_profile_search_headers",
+      "//chrome/browser:browser_process",
+      "//chrome/browser/extensions/api/aux_mini_popup",
+      "//chrome/browser/profiles:profile",
+      "//chrome/browser/profiles:profile_manager",
+      "//chrome/browser/ui/browser_window",
+        "//components/prefs",
+      "//content/public/browser",
+      "//ui/base",
+      "//ui/base/accelerators/global_accelerator_listener",
+      "//ui/events",
+      "//ui/gfx",
+    ]
+    frameworks = [ "AppKit.framework", "Carbon.framework" ]
+  }
+}
+
+# Synthetic packaged-generation predicate; no browser, Keychain or user state.
+if (is_mac) {
+  executable("startup_identity_probe") {
+    testonly = true
+    sources = [
+      "../../app/aux_packaged_state_identity.h",
+      "../../app/aux_startup_identity_probe.cc",
+    ]
+    deps = [ "//base" ]
+  }
+}
+
+# The shipped adopted-daemon supervisor against a fake native peer, and
+# the authority request slot against a scripted fake daemon peer.
+executable("daemon_lifecycle_tests") {
+  testonly = true
+  sources = [
+    "daemon_supervisor_lifecycle_unittest.cc",
+    "feature_store/feature_write_participant_unittest.cc",
+  ]
+  if (is_mac) {
+    sources += [ "aux_authority_slot_unittest.cc" ]
+  }
+  deps = [
+    ":platform",
+    "//base",
+    "//mojo/core/test:run_all_unittests",
+    "//base/test:test_support",
+    "//services/network:test_support",
+    "//testing/gtest",
+  ]
+}
+
+
+
+# Narrow native browser URL command. Common transport has only SDK dependencies;
+# the actual profile/approval/navigation implementation remains in :ui.
+if (enable_aux_browser && is_mac) {
+  source_set("native_cli_open_headers") {
+    public = [ "cli/AuxCliOpenCommand.h" ]
+  }
+  source_set("native_cli_ingress") {
+    public = [
+      "cli/AuxCliIngress.h",
+      "cli/AuxCliPeerCache.h",
+      "cli/AuxCliSealedImages.h",
+      "cli/AuxCliWire.h",
+      "cli/AuxCliOpenArguments.h",
+    ]
+    sources = public + [
+      "cli/AuxCliIngress.cc",
+      "cli/AuxCliSealedImages.cc",
+      "cli/AuxCliWire.cc",
+      "cli/AuxCliOpenArguments.cc",
+    ]
+    frameworks = [ "CoreFoundation.framework", "Security.framework" ]
+    libs = [ "bsm" ]
+  }
+  executable("cli_sealed_images_tests") {
+    testonly = true
+    sources = [
+      "cli/aux_cli_peer_cache_unittest.cc",
+      "cli/aux_cli_tool_folder_unittest.cc",
+    ]
+    deps = [
+      ":native_cli_ingress",
+      "//testing/gtest",
+      "//testing/gtest:gtest_main",
+    ]
+    frameworks = [ "CoreFoundation.framework", "Security.framework" ]
+    libs = [ "bsm" ]
+  }
+  executable("native_cli_open") {
+    # Genuine standalone SDK-only native frontend, not a Node/SEA launcher.
+    # Root packaging places this output in the fixed signed CLI bundle later.
+    sources = [
+      "cli/AuxCliMcpServer.h",
+      "cli/AuxCliMcpServer.mm",
+      "cli/AuxNativeCliFrontend.mm",
+      "cli/AuxNativeEndpointDelivery.cc",
+      "cli/AuxNativeEndpointDelivery.h",
+      "cli/packaged-identity-admission.h",
+    ]
+    deps = [ ":native_cli_ingress" ]
+    defines = [ "AUX_BROWSER_ONLY_NATIVE_STARTUP=1" ]
+    frameworks = [ "Foundation.framework", "AppKit.framework" ]
+    libs = [ "bsm" ]
+    # The reviewed global unsigned product config supplies the one link flag.
+  }
+}
+
+# The optional PDF module is separate from the browser and CLI.
+if (is_mac && path_exists("pdf_addon/BUILD.gn")) {
+  group("aux_pdf_addon") {
+    deps = [ "pdf_addon:aux_pdf(pdf_addon:pdf_addon_toolchain)" ]
+  }
+}
+
+executable("organization_sync_inbox_probe") {
+  testonly = true
+  sources = [ "organization/organization_sync_inbox_probe.cc" ]
+  deps = [ "//base" ]
+}
+
+source_set("first_restore_status") {
+  sources = [ "first_restore_status.cc", "first_restore_status.h" ]
+  deps = [ "//base", "//chrome/browser/profiles:profile" ]
+}
+
+executable("organization_model_test") {
+  testonly = true
+  sources = [
+    "organization/first_frame_snapshot.cc",
+    "organization/first_frame_snapshot.h",
+    "organization/first_frame_snapshot_unittest.cc",
+    "organization/organization_model.cc",
+    "organization/organization_codec.cc",
+    "organization/organization_persistence.cc",
+    "organization/organization_service.cc",
+    "organization/organization_model_unittest.cc",
+    "organization/organization_test_main.cc",
+    "routing/routing_model.cc",
+    "routing/routing_model.h",
+    "routing/routing_model_unittest.cc",
+  ]
+  deps = [ "//base", "//base/test:test_support", "//components/keyed_service/core", "//crypto", "//testing/gtest:gtest", "//ui/base", "//url" ]
+  # The pak organization_test_main.cc loads: named as data, so it is in the binary's runtime deps (the grit
+  # target's own outputs are not).
+  data = [ "$root_gen_dir/components/strings/components_strings_en-US.pak" ]
+  data_deps = [ "//components/strings:components_strings" ]
+}
+
+executable("organization_bookmark_sync_test") {
+  testonly = true
+  sources = [ "organization/organization_bookmark_sync_unittest.cc", "organization/organization_test_main.cc" ]
+  deps = [
+    "//base",
+    "//base/test:test_support",
+    "//components/bookmarks/browser",
+    "//components/bookmarks/common",
+    "//components/bookmarks/test:test",
+    "//testing/gtest:gtest",
+    "//ui/base",
+    "//url",
+  ]
+  data = [ "$root_gen_dir/components/strings/components_strings_en-US.pak" ]
+  data_deps = [ "//components/strings:components_strings" ]
+}
+
+# Pure event-bus routing and poll-schedule policy for native feed surfaces.
+source_set("native_feed_event_router") {
+  sources = [
+    "aux_native_feed_event_router.cc",
+    "aux_native_feed_event_router.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
+executable("aux_native_feed_event_router_test") {
+  testonly = true
+  sources = [ "aux_native_feed_event_router_unittest.cc" ]
+  deps = [
+    ":native_feed_event_router",
+    "//base/test:run_all_unittests",
+    "//testing/gtest",
+  ]
+}
+
+# Public interface + pure origin policy for S7 restart network warmth.
+# Service implementation lives in //chrome/browser/ui (matching ntp_prerender).
+source_set("aux_network_warmth") {
+  public = [ "aux_network_warmth.h" ]
+  sources = [ "aux_network_warmth.cc" ]
+  public_deps = [
+    "//base",
+    "//url",
+  ]
+  deps = [
+    "//components/pref_registry",
+    "//third_party/abseil-cpp:absl",
+  ]
+}
+
+executable("aux_network_warmth_test") {
+  testonly = true
+  sources = [ "aux_network_warmth_unittest.cc" ]
+  deps = [
+    ":aux_network_warmth",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//testing/gtest",
+    "//url",
+  ]
+}

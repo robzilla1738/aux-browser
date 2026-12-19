@@ -1,0 +1,133 @@
+diff --git a/chrome/browser/ui/views/tabs/common/split_tab_view.cc b/chrome/browser/ui/views/tabs/common/split_tab_view.cc
+index 43859808e0efc5e05f96541abf69f8609958d8bb..3c27f0fc34ab5ea707c403226f52628076c1ea00 100644
+--- a/chrome/browser/ui/views/tabs/common/split_tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/split_tab_view.cc
+@@ -6,7 +6,9 @@
+ 
+ #include <algorithm>
+ #include <vector>
++#include <limits>
+ 
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+@@ -160,27 +162,18 @@ std::optional<BrowserRootView::DropIndex> SplitTabView::GetLinkDropIndex(
+     return std::nullopt;
+   }
+ 
+-  CHECK_EQ(collection_node_->children().size(), 2ul);
+-
+-  const auto& start_node = collection_node_->children()[0];
+-  gfx::Point start_loc = views::View::ConvertPointToTarget(
+-      start_node->view(), this,
+-      start_node->view()->GetLocalBounds().CenterPoint());
+-  const auto& end_node = collection_node_->children()[1];
+-  gfx::Point end_loc = views::View::ConvertPointToTarget(
+-      end_node->view(), this, end_node->view()->GetLocalBounds().CenterPoint());
+-
+-  TabDragHandler& drag_handler =
+-      collection_node_->GetController()->GetDragHandler();
+-
+-  // Links can't be dropped between tabs in a split view so just determine the
+-  // closest tab to the drop point.
+-  if ((start_loc - loc_in_view).LengthSquared() <
+-      (end_loc - loc_in_view).LengthSquared()) {
+-    return drag_handler.GetLinkDropIndexForNode(*start_node, std::nullopt);
+-  } else {
+-    return drag_handler.GetLinkDropIndexForNode(*end_node, std::nullopt);
++  const auto& nodes = collection_node_->children();
++  if (nodes.empty()) return std::nullopt;
++  auto nearest = nodes.begin();
++  int distance = std::numeric_limits<int>::max();
++  for (auto item = nodes.begin(); item != nodes.end(); ++item) {
++    const auto center = views::View::ConvertPointToTarget(
++        (*item)->view(), this, (*item)->view()->GetLocalBounds().CenterPoint());
++    const int candidate = (center - loc_in_view).LengthSquared();
++    if (candidate < distance) { nearest = item; distance = candidate; }
+   }
++  return collection_node_->GetController()->GetDragHandler()
++      .GetLinkDropIndexForNode(**nearest, std::nullopt);
+ }
+ 
+ void SplitTabView::ShowHover(TabStyle::ShowHoverStyle style) {
+@@ -256,6 +249,7 @@ void SplitTabView::OnDataChanged() {
+ }
+ 
+ void SplitTabView::UpdateBorder() {
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
+   if (orientation_ == TabStripOrientation::kVertical && pinned_) {
+     const bool is_frame_active =
+         GetWidget() ? GetWidget()->ShouldPaintAsActive() : true;
+@@ -264,7 +258,9 @@ void SplitTabView::UpdateBorder() {
+         GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius),
+         is_frame_active ? kColorTabDividerFrameActive
+                         : kColorTabDividerFrameInactive));
+-  } else if (GetBorder()) {
++  } else
++#endif
++  if (GetBorder()) {
+     SetBorder(nullptr);
+   }
+ }
+@@ -303,11 +299,30 @@ views::ProposedLayout SplitTabView::CalculateHorizontalLayout(
+   views::ProposedLayout layouts;
+   const auto children = collection_node_ ? collection_node_->GetDirectChildren()
+                                          : TabCollectionNode::ChildViews();
+-  if (children.empty()) {
++  if (children.size() < 2) {
+     layouts.host_size = gfx::Size(0, 0);
+     return layouts;
+   }
+ 
++  if (children.size() > 2) {
++    const int height = TabStyle::Get()->GetStandardHeight();
++    const int overlap = TabStyle::Get()->GetTabOverlap();
++    int x = 0;
++    const int count = static_cast<int>(children.size());
++    const int available = size_bounds.width().is_bounded()
++        ? size_bounds.width().value() + overlap * (count - 1) : 0;
++    for (int i = 0; i < count; ++i) {
++      auto* child = children[i];
++      const int width = size_bounds.width().is_bounded()
++          ? available * (i + 1) / count - available * i / count
++          : child->GetPreferredSize().width();
++      layouts.child_layouts.emplace_back(child, child->GetVisible(),
++          gfx::Rect(x, 0, std::max(0, width), height));
++      x += width - (i + 1 < count ? overlap : 0);
++    }
++    layouts.host_size = gfx::Size(std::max(0, x), height);
++    return layouts;
++  }
+   const int height = TabStyle::Get()->GetStandardHeight();
+   const int tab_overlap = TabStyle::Get()->GetTabOverlap();
+ 
+@@ -351,11 +366,27 @@ views::ProposedLayout SplitTabView::CalculateVerticalLayout(
+ 
+   const auto children = collection_node_ ? collection_node_->GetDirectChildren()
+                                          : TabCollectionNode::ChildViews();
+-  if (children.size() != 2) {
++  if (children.size() < 2) {
+     layouts.host_size = gfx::Size(0, 0);
+     return layouts;
+   }
+ 
++  if (children.size() > 2) {
++    // Retain the native individual tab rows for compact N-pane groups.
++    int y = 0;
++    int max_width = 0;
++    for (auto* child : children) {
++      auto size = child->GetPreferredSize();
++      const int row_width = size_bounds.width().is_bounded()
++          ? size_bounds.width().value() : size.width();
++      layouts.child_layouts.emplace_back(child, child->GetVisible(),
++          gfx::Rect(0, y, row_width, size.height()));
++      y += size.height() + kSplitViewGap;
++      max_width = std::max(max_width, row_width);
++    }
++    layouts.host_size = gfx::Size(max_width, y - kSplitViewGap);
++    return layouts;
++  }
+   const int border_thickness =
+       pinned_
+           ? GetLayoutConstant(LayoutConstant::kVerticalTabPinnedBorderThickness)

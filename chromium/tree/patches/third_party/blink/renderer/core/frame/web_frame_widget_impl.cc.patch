@@ -1,0 +1,223 @@
+diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+index 61e0a27104cc4f07f128332159b4af05206606ac..56b34be055475ebf263d703f1a967d8707412345 100644
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -101,6 +101,7 @@
+ #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
+ #include "third_party/blink/renderer/core/editing/reveal_selection_scope.h"
+ #include "third_party/blink/renderer/core/editing/selection_template.h"
++#include "third_party/blink/renderer/core/editing/set_selection_options.h"
+ #include "third_party/blink/renderer/core/editing/visible_selection.h"
+ #include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/events/clipboard_event.h"
+@@ -113,6 +114,7 @@
+ #include "third_party/blink/renderer/core/exported/web_plugin_container_impl.h"
+ #include "third_party/blink/renderer/core/exported/web_settings_impl.h"
+ #include "third_party/blink/renderer/core/exported/web_view_impl.h"
++#include "third_party/blink/renderer/core/frame/aux_context_actions.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_metrics_aggregator.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+@@ -123,6 +125,7 @@
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
++#include "third_party/blink/renderer/core/geometry/dom_rect.h"
+ #include "third_party/blink/renderer/core/html/anchor_element_viewport_position_tracker.h"
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
+ #include "third_party/blink/renderer/core/html/forms/text_control_element.h"
+@@ -1741,6 +1744,7 @@ void WebFrameWidgetImpl::RequestDecode(const cc::DrawImage& image,
+ }
+ 
+ void WebFrameWidgetImpl::Trace(Visitor* visitor) const {
++  visitor->Trace(aux_context_actions_);
+   visitor->Trace(local_root_);
+   visitor->Trace(current_drag_data_);
+   visitor->Trace(frame_widget_host_);
+@@ -3624,6 +3628,8 @@ WebInputEventResult WebFrameWidgetImpl::HandleInputEvent(
+                WebInputEvent::GetName(input_event.GetType()));
+   DCHECK(!WebInputEvent::IsTouchEventType(input_event.GetType()));
+   CHECK(LocalRootImpl());
++  AuxInputNavigationScope aux_navigation_input(
++      *LocalRootImpl()->GetFrame(), input_event.AuxInputContinuation());
+ 
+   // Clients shouldn't be dispatching events to a provisional frame but this
+   // can happen. Ensure that event handling can assume we're in a committed
+@@ -3833,6 +3839,17 @@ void WebFrameWidgetImpl::MouseCaptureLost() {
+   mouse_capture_element_ = nullptr;
+ }
+ 
++void WebFrameWidgetImpl::CancelMousePress() {
++  // The browser took the press: every local frame in this widget ends it.
++  LocalFrame* root = LocalRootImpl() ? LocalRootImpl()->GetFrame() : nullptr;
++  for (Frame* frame = root; frame; frame = frame->Tree().TraverseNext(root)) {
++    auto* local = DynamicTo<LocalFrame>(frame);
++    if (local && &local->LocalFrameRoot() == root) {
++      local->GetEventHandler().CancelMousePress();
++    }
++  }
++}
++
+ void WebFrameWidgetImpl::SetPointerLocked(bool is_locked) {
+   if (auto* manager = widget_base_->widget_input_handler_manager()) {
+     manager->PostSetPointerLockedToInputThread(is_locked);
+@@ -4656,6 +4673,159 @@ bool WebFrameWidgetImpl::SetComposition(
+   return result;
+ }
+ 
++String WebFrameWidgetImpl::PrepareAuxContextAction(
++    mojom::blink::AuxContextActionParamsPtr params) {
++  if (!LocalRootImpl() || !LocalRootImpl()->GetFrame() ||
++      !LocalRootImpl()->GetFrame()->IsMainFrame() || IsProvisional()) {
++    return String();
++  }
++  if (!aux_context_actions_) {
++    aux_context_actions_ = MakeGarbageCollected<AuxContextActions>();
++  }
++  return aux_context_actions_->Prepare(
++      *LocalRootImpl()->GetFrame()->GetDocument(), std::move(params));
++}
++mojom::blink::AuxContextActionResult WebFrameWidgetImpl::ApplyAuxContextAction(
++    const String& token,
++    const String& owner,
++    float input_scale,
++    const gfx::PointF& screen_origin) {
++  using Result = mojom::blink::AuxContextActionResult;
++  if (!aux_context_actions_ || !LocalRootImpl() ||
++      !LocalRootImpl()->GetFrame() || IsProvisional()) {
++    return Result::kRefused;
++  }
++  auto* document = LocalRootImpl()->GetFrame()->GetDocument();
++  return aux_context_actions_->Apply(
++      *document, token, owner,
++      BindOnce(
++          [](WebFrameWidgetImpl* self, Document* document, float input_scale,
++             gfx::PointF screen_origin,
++             const mojom::blink::AuxContextActionParams& params) {
++            if (params.input_scale != input_scale) {
++              return Result::kRefused;
++            }
++            auto* editor = DynamicTo<Element>(
++                DOMNodeIds::NodeForId(params.editor_node_id));
++            auto* action = DynamicTo<Element>(
++                DOMNodeIds::NodeForId(params.action_node_id));
++            if (!editor || !action) {
++              return Result::kRefused;
++            }
++            if (params.operation ==
++                mojom::blink::AuxContextActionOperation::kFill) {
++              // This is the normal IME/editor writer, never
++              // setValue/innerText/JS click.
++              if (!AuxContextActions::MarkActiveInputDispatched()) {
++                return Result::kRefused;
++              }
++              editor->Focus();
++              if (!AuxContextActions::ValidateActiveContext(*document, true)) {
++                return Result::kUncertain;
++              }
++              if (auto* control = DynamicTo<TextControlElement>(editor)) {
++                control->select();
++              } else {
++                document->GetFrame()->Selection().SetSelection(
++                    SelectionInDomTree::Builder()
++                        .SelectAllChildren(*editor)
++                        .Build(),
++                    SetSelectionOptions());
++              }
++              if (!AuxContextActions::ValidateActiveTextContext(*document)) {
++                return Result::kUncertain;
++              }
++              self->CommitText(params.text, {}, gfx::Range::InvalidRange(), 0,
++                               DOMNodeIdType());
++              const String observed = AuxContextActions::EditorText(*editor);
++              return !observed.IsNull() && observed == params.text
++                         ? Result::kApplied
++                         : Result::kUncertain;
++            }
++            const auto can_dispatch_click = [self, document] {
++              return self->LocalRootImpl() &&
++                     self->LocalRootImpl()->GetFrame() &&
++                     self->LocalRootImpl()->GetFrame()->GetDocument() ==
++                         document &&
++                     !self->IsProvisional() && !self->doing_drag_and_drop_ &&
++                     self->GetPage() &&
++                     !self->GetPage()
++                          ->GetPageLifecycleState()
++                          ->is_in_back_forward_cache &&
++                     !self->ShouldIgnoreInputEvents() &&
++                     !self->GetPage()
++                          ->GetPointerLockController()
++                          .IsPointerLocked() &&
++                     !self->mouse_capture_element_;
++            };
++            // Alternate pointer/plugin capture and suppressed input are
++            // unsupported; they must not activate a different target or claim
++            // an applied click.
++            if (!can_dispatch_click()) {
++              return Result::kRefused;
++            }
++            auto* rect = action->GetBoundingClientRect();
++            const float x = rect->x() + rect->width() / 2,
++                        y = rect->y() + rect->height() / 2;
++            auto* hit = document->ElementFromPoint(x, y);
++            if (!hit || !action->contains(hit)) {
++              return Result::kRefused;
++            }
++            WebMouseEvent down(
++                WebInputEvent::Type::kMouseDown,
++                WebInputEvent::kFromDebugger | WebInputEvent::kLeftButtonDown,
++                base::TimeTicks::Now());
++            const gfx::PointF position(x * input_scale, y * input_scale);
++            const gfx::PointF screen(position.x() + screen_origin.x(),
++                                     position.y() + screen_origin.y());
++            down.SetPositionInWidget(position);
++            down.SetPositionInScreen(screen);
++            down.button = WebMouseEvent::Button::kLeft;
++            down.click_count = 1;
++            self->HandleInputEvent(
++                WebCoalescedInputEvent(down, ui::LatencyInfo()));
++            // A mousedown listener can replace recipient, root or action. Never
++            // release-click a substitute.
++            if (!AuxContextActions::DidDispatchActivePress() ||
++                !can_dispatch_click() ||
++                !AuxContextActions::ValidateActiveContext(*document, false)) {
++              if (document->GetFrame()) {
++                document->GetFrame()
++                    ->GetEventHandler()
++                    .ClearMouseEventManager();
++              }
++              return Result::kUncertain;
++            }
++            auto* next_hit = document->ElementFromPoint(x, y);
++            if (!next_hit || !action->contains(next_hit)) {
++              if (document->GetFrame()) {
++                document->GetFrame()
++                    ->GetEventHandler()
++                    .ClearMouseEventManager();
++              }
++              return Result::kUncertain;
++            }
++            WebMouseEvent up(WebInputEvent::Type::kMouseUp,
++                             WebInputEvent::kFromDebugger,
++                             base::TimeTicks::Now());
++            up.SetPositionInWidget(position);
++            up.SetPositionInScreen(screen);
++            up.button = WebMouseEvent::Button::kLeft;
++            up.click_count = 1;
++            self->HandleInputEvent(
++                WebCoalescedInputEvent(up, ui::LatencyInfo()));
++            return Result::kApplied;
++          },
++          WrapPersistent(this), WrapPersistent(document), input_scale,
++          screen_origin));
++}
++void WebFrameWidgetImpl::RetireAuxContextAction(const String& token,
++                                                const String& owner) {
++  if (aux_context_actions_) {
++    aux_context_actions_->Retire(token, owner);
++  }
++}
++
+ void WebFrameWidgetImpl::CommitText(
+     const String& text,
+     const Vector<ui::ImeTextSpan>& ime_text_spans,

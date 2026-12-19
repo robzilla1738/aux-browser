@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/extensions/extension_view_host.cc b/chrome/browser/extensions/extension_view_host.cc
+index fc24bfd229b58cc8d59cc4c8b383f815a0ab47d4..b9df66a840c97d16fbbe71e1b3b7e487625fe9df 100644
+--- a/chrome/browser/extensions/extension_view_host.cc
++++ b/chrome/browser/extensions/extension_view_host.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/extensions/extension_view_host.h"
+ 
++#include "chrome/browser/aux/aux_drag_region.h"
++
+ #include "chrome/browser/extensions/extension_view.h"
+ #include "chrome/browser/file_select_helper.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -31,11 +33,12 @@ ExtensionViewHost::ExtensionViewHost(
+     content::BrowserContext* browser_context_param,
+     const GURL& url,
+     mojom::ViewType host_type,
+-    std::unique_ptr<Delegate> delegate)
++    std::unique_ptr<Delegate> delegate,
++    const content::SessionStorageNamespaceHandleMap& session_storage)
+     : ExtensionHost(extension,
+                     browser_context_param,
+                     url,
+-                    host_type),
++                    host_type, session_storage),
+       delegate_(std::move(delegate)) {
+   // Not used for panels, see PanelHost.
+   CHECK(host_type == mojom::ViewType::kExtensionPopup ||
+@@ -229,4 +232,12 @@ bool ExtensionViewHost::IsEscapeInPopup(
+          event.windows_key_code == ui::VKEY_ESCAPE;
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void ExtensionViewHost::DraggableRegionsChanged(
++    const std::vector<blink::mojom::DraggableRegionPtr>& regions,
++    content::WebContents* contents) {
++  if (contents) aux::SetDragRegion(*contents, regions);
++}
++#endif
++
+ }  // namespace extensions

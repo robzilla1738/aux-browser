@@ -1,0 +1,45 @@
+diff --git a/content/browser/renderer_host/navigation_request.h b/content/browser/renderer_host/navigation_request.h
+index ece241396b429a463693af5f934f29a3716843e8..1b854fac5b7ee3477cab33b731e1fd5e6df2eb22 100644
+--- a/content/browser/renderer_host/navigation_request.h
++++ b/content/browser/renderer_host/navigation_request.h
+@@ -96,6 +96,7 @@
+ #include "url/gurl_debug.h"
+ #include "url/origin.h"
+ #include "url/origin_debug.h"
++#include "content/browser/renderer_host/aux_renderer_navigation_admission.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/scoped_java_ref.h"
+@@ -423,6 +424,7 @@ class CONTENT_EXPORT NavigationRequest
+ 
+   // NavigationHandle implementation:
+   int64_t GetNavigationId() const override;
++  std::optional<base::UnguessableToken> GetAuxInputContinuation() const override;
+   ukm::SourceId GetNextPageUkmSourceId() override;
+   const GURL& GetURL() override;
+   SiteInstanceImpl* GetStartingSiteInstance() override;
+@@ -2889,6 +2891,9 @@ class CONTENT_EXPORT NavigationRequest
+   // this protects against.
+   void ValidateCommitOrigin(const url::Origin& origin_to_commit);
+ 
++  // First member: its destructor marks the end of this request's teardown.
++  aux_migration::NavigationTeardownObservation aux_teardown_{this};
++
+   // Never null, and intended to outlive this NavigationRequest. Initially, this
+   // NavigationRequest instance is owned by this FrameTreeNode, until ownership
+   // is transferred to the committing RenderFrameHost.
+@@ -3849,6 +3854,14 @@ class CONTENT_EXPORT NavigationRequest
+   // value is available.
+   std::optional<url::Origin> tentative_data_origin_to_commit_;
+ 
++  // One opaque identity per original admitted non-network navigation. No
++  // authority is implied by this cached identity; final commit re-admits it.
++  std::optional<url::Origin> admitted_non_network_origin_;
++  GURL admitted_non_network_url_;
++  WeakDocumentPtr admitted_non_network_parent_;
++  bool admitted_non_network_refused_ = false;
++  bool RevalidateAdmittedNonNetworkOrigin();
++
+   // `pageswap` can be fired at different stages of the navigation lifecycle:
+   // - ready to commit if this navigation is associated with a ViewTransition.
+   // - unload old document if there is no ViewTransition opt-in.

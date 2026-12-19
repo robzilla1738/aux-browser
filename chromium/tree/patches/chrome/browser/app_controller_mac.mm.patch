@@ -1,0 +1,388 @@
+diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
+index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f289049d6f 100644
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -43,6 +43,12 @@
+ #include "chrome/browser/apps/app_shim/app_shim_termination_manager.h"
+ #include "chrome/browser/apps/platform_apps/app_window_registry_util.h"
+ #include "chrome/browser/browser_features.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/aux/routing/external_routing_ingress.h"
++#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/browser_process_platform_part.h"
+ #include "chrome/browser/command_updater_impl.h"
+@@ -76,6 +82,7 @@
+ #include "chrome/browser/task_manager/task_manager_metrics_recorder.h"
+ #include "chrome/browser/ui/browser_command_controller.h"
+ #include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_live_tab_context.h"
+ #include "chrome/browser/ui/browser_mac.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+@@ -97,6 +104,7 @@
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+ #include "chrome/browser/ui/extensions/application_launch.h"
+ #include "chrome/browser/ui/profiles/profile_picker.h"
++#include "chrome/browser/ui/views/frame/aux_setup_window.h"
+ #include "chrome/browser/ui/startup/first_run_service.h"
+ #include "chrome/browser/ui/startup/google_chrome_scheme_util.h"
+ #include "chrome/browser/ui/startup/startup_browser_creator.h"
+@@ -108,6 +116,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "base/logging.h"
+ #include "chrome/browser/ui/views/color_provider_browser_helper.h"
+ #include "chrome/browser/ui/webui/util/webui_util_desktop.h"
+ #include "chrome/browser/web_applications/web_app_helpers.h"
+@@ -137,6 +146,9 @@
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_system.h"
+ #include "extensions/buildflags/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_SPARKLE)
++#import "chrome/browser/aux_sparkle_updater.h"
++#endif
+ #include "net/base/apple/url_conversions.h"
+ #include "net/base/filename_util.h"
+ #include "ui/base/base_window.h"
+@@ -438,6 +450,14 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
+                                          Profile* profile);
+ 
+ void OpenStartupTabsInBrowser(StartupTabs tabs) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux::routing::MaybeResolveExternalShortcutBatch(tabs,
++      base::BindRepeating([](const StartupTab& tab, Profile* profile) {
++        OpenStartupTabsInBrowserWithProfile(StartupTabs{tab}, profile);
++      }), base::BindRepeating([](const StartupTab& tab) {
++        OpenStartupTabsInBrowser(StartupTabs{tab});
++      }))) return;
++#endif
+   StartupTabs regular_tabs;
+   std::vector<base::FilePath> shortcuts;
+ 
+@@ -542,6 +562,7 @@ Profile* GetLastProfileMac() {
+ - (void)initMenuState;
+ - (void)initProfileMenu;
+ - (void)updateConfirmToQuitPrefMenuItem:(NSMenuItem*)item;
++- (void)updateConfirmToQuitPrefMenuItemTitle:(NSMenuItem*)item;
+ - (void)cancelConfirmQuitPanel;
+ - (void)registerServicesMenuTypesTo:(NSApplication*)app;
+ - (void)checkForAnyKeyWindows;
+@@ -679,6 +700,9 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+ };
+ 
+ @implementation AppController {
++#if BUILDFLAG(ENABLE_AUX_SPARKLE)
++  AuxSparkleUpdater* __strong _auxSparkleUpdater;
++#endif
+   // Manages the state of the command menu items.
+   std::unique_ptr<CommandUpdater> _menuState;
+ 
+@@ -717,6 +741,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+   // |_startupTabs| so that they can go in the first browser window/tab.
+   StartupTabs _startupTabs;
+   BOOL _startupComplete;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  BOOL _browserStartupComplete;
++  BOOL _quitRequestedDuringStartup;
++#endif
+ 
+   // Outlets for testing close tab/window menu items.
+   NSMenuItem* __strong _cmdWMenuItemForTesting;
+@@ -918,6 +946,16 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+   // Set up the command updater for when there are no windows open
+   [self initMenuState];
+ 
++  // The builder leaves the Warn Before Quitting title's Quit shortcut as a
++  // placeholder. Menu validation refreshes it too, but a modal alert's menu
++  // skips validation, so fill it in as soon as the Quit item exists.
++  NSMenu* appMenu = [[NSApp.mainMenu itemAtIndex:0] submenu];
++  for (NSMenuItem* item in appMenu.itemArray) {
++    if (item.action == @selector(toggleConfirmToQuit:)) {
++      [self updateConfirmToQuitPrefMenuItemTitle:item];
++    }
++  }
++
+   // Initialize the Profile menu.
+   [self initProfileMenu];
+ }
+@@ -935,7 +973,40 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+   [self initShareMenu];
+ }
+ 
++- (void)finishBrowserStartup {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  _browserStartupComplete = YES;
++  [self resumePendingQuit];
++#endif
++}
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++- (void)resumePendingQuit {
++  if (!_startupComplete || !_browserStartupComplete ||
++      !_quitRequestedDuringStartup) {
++    return;
++  }
++  dispatch_async(dispatch_get_main_queue(), ^{
++    if (self->_quitRequestedDuringStartup) {
++      VLOG(1) << "Aux quit resumed after startup";
++      [self tryToTerminateApplication];
++    }
++  });
++}
++#endif
++
+ - (void)tryToTerminateApplication {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The sealed daemon bootstrap can dispatch AppKit launch and Quit events
++  // before Chromium creates its first profile and installs the quit callback.
++  if (!_startupComplete || !_browserStartupComplete) {
++    VLOG(1) << "Aux quit deferred (AppKit " << static_cast<bool>(_startupComplete)
++            << ", browser " << static_cast<bool>(_browserStartupComplete) << ")";
++    _quitRequestedDuringStartup = YES;
++    return;
++  }
++  _quitRequestedDuringStartup = NO;
++#endif
+   if ([self confirmQuitIfNeeded] == ConfirmQuitResultAborted) {
+     return;
+   }
+@@ -958,6 +1029,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+       freService->FinishFirstRunWithoutResumeTask();
+     }
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Quitting from setup quits; it comes back next launch.
++  aux::AbandonSetupWindow();
++#endif
+ 
+   // Check for in-process downloads, and prompt the user if they really want
+   // to quit (and thus cancel downloads).
+@@ -993,6 +1068,9 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+ }
+ 
+ - (void)stopTryingToTerminateApplication {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  _quitRequestedDuringStartup = NO;
++#endif
+   if (browser_shutdown::IsTryingToQuit()) {
+     // Reset the "trying to quit" state, so that closing all browser windows
+     // will no longer lead to termination.
+@@ -1302,6 +1380,9 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+   }
+ 
+   [self setUpdateCheckInterval];
++#if BUILDFLAG(ENABLE_AUX_SPARKLE)
++  _auxSparkleUpdater = [[AuxSparkleUpdater alloc] init];
++#endif
+ 
+   // If enabled, keep Chrome alive when apps are open instead of quitting all
+   // apps.
+@@ -1365,6 +1446,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+ 
+   [MenuControllerCocoa
+       initializeWithNewMenuIconScheme:features::IsMenuSimplificationEnabled()];
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  [self resumePendingQuit];
++#endif
+ }
+ 
+ - (void)observeValueForKeyPath:(NSString*)keyPath
+@@ -1581,10 +1666,52 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+   return [self safeProfileForNewWindows:unsafeLastProfile] ? YES : NO;
+ }
+ 
++// Aux updates are app-wide. Sparkle owns the update UI and its preference state.
++
++#if BUILDFLAG(ENABLE_AUX_SPARKLE)
++- (void)auxCheckForUpdates:(id)sender {
++  [_auxSparkleUpdater checkForUpdates:sender];
++}
++
++- (void)auxToggleAutomaticUpdateChecks:(id)sender {
++  [_auxSparkleUpdater toggleAutomaticChecks];
++}
++
++- (void)auxSelectStableUpdates:(id)sender {
++  [_auxSparkleUpdater setBetaChannelEnabled:NO];
++}
++
++- (void)auxSelectBetaUpdates:(id)sender {
++  [_auxSparkleUpdater setBetaChannelEnabled:YES];
++}
++#endif
++
+ // Validates menu items in the dock (always) and in the menu bar (if there is no
+ // browser).
+ - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+   SEL action = [item action];
++#if BUILDFLAG(ENABLE_AUX_SPARKLE)
++  if (action == @selector(auxCheckForUpdates:) ||
++      action == @selector(auxToggleAutomaticUpdateChecks:) ||
++      action == @selector(auxSelectStableUpdates:) ||
++      action == @selector(auxSelectBetaUpdates:)) {
++    if ([(id)item isKindOfClass:NSMenuItem.class]) {
++      NSMenuItem* menuItem = (NSMenuItem*)item;
++      if (action == @selector(auxToggleAutomaticUpdateChecks:)) {
++        menuItem.state = _auxSparkleUpdater.automaticallyChecksForUpdates
++                             ? NSControlStateValueOn
++                             : NSControlStateValueOff;
++      } else if (action == @selector(auxSelectStableUpdates:) ||
++                 action == @selector(auxSelectBetaUpdates:)) {
++        menuItem.state = (_auxSparkleUpdater.betaChannelEnabled ==
++                          (action == @selector(auxSelectBetaUpdates:)))
++                             ? NSControlStateValueOn
++                             : NSControlStateValueOff;
++      }
++    }
++    return _auxSparkleUpdater.available;
++  }
++#endif
+   BOOL enable = NO;
+   // Whether the profile is loaded and opening a new browser window is allowed.
+   BOOL canOpenNewBrowser = [self canOpenNewBrowser];
+@@ -1881,6 +2008,13 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Setup is the one window of a first run, minimized or not.
++  if (aux::ActivateSetupWindow()) {
++    return NO;
++  }
++#endif
++
+   base::FilePath lastProfilePath = GetStartupProfilePathMac();
+   CHECK_NE(lastProfilePath, ProfileManager::GetSystemProfilePath(),
+            base::NotFatalUntil::M163);
+@@ -1964,7 +2098,14 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+   NSMenu* mainMenu = [NSApp mainMenu];
+   NSMenuItem* profileMenu = [mainMenu itemWithTag:IDC_PROFILE_MAIN_MENU];
+ 
+-  if (!profiles::IsMultipleProfilesEnabled()) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Spaces replace visible profiles, and each Space's hidden profile would
++  // otherwise bring the menu back.
++  const bool keep_menu = false;
++#else
++  const bool keep_menu = profiles::IsMultipleProfilesEnabled();
++#endif
++  if (!keep_menu) {
+     [mainMenu removeItem:profileMenu];
+     return;
+   }
+@@ -1990,17 +2131,21 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+ // the app menu right above the Quit menu item. This method will refresh the
+ // display of that item depending on the preference state.
+ - (void)updateConfirmToQuitPrefMenuItem:(NSMenuItem*)item {
+-  // Format the string so that the correct key equivalent is displayed.
+-  NSString* acceleratorString = [ConfirmQuitPanelController keyCommandString];
+-  NSString* title = l10n_util::GetNSStringF(IDS_CONFIRM_TO_QUIT_OPTION,
+-      base::SysNSStringToUTF16(acceleratorString));
+-  [item setTitle:title];
++  [self updateConfirmToQuitPrefMenuItemTitle:item];
+ 
+   const PrefService* prefService = g_browser_process->local_state();
+   bool enabled = prefService->GetBoolean(prefs::kConfirmToQuitEnabled);
+   [item setState:enabled ? NSControlStateValueOn : NSControlStateValueOff];
+ }
+ 
++// Formats the title so that the Quit item's current key equivalent is shown.
++- (void)updateConfirmToQuitPrefMenuItemTitle:(NSMenuItem*)item {
++  NSString* acceleratorString = [ConfirmQuitPanelController keyCommandString];
++  NSString* title = l10n_util::GetNSStringF(IDS_CONFIRM_TO_QUIT_OPTION,
++      base::SysNSStringToUTF16(acceleratorString));
++  [item setTitle:title];
++}
++
+ - (BOOL)shouldEnableConfirmToQuitPrefMenuItem {
+   const PrefService* prefService = g_browser_process->local_state();
+   return !prefService->FindPreference(prefs::kConfirmToQuitEnabled)
+@@ -2061,6 +2206,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+ }
+ 
+ - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
++  NSAppleEventDescriptor* event = [[NSAppleEventManager sharedAppleEventManager] currentAppleEvent];
++  const pid_t sender_pid = [[event attributeDescriptorForKeyword:keySenderPIDAttr] int32Value];
++  NSString* sender_bundle = sender_pid > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:sender_pid].bundleIdentifier : nil;
++  const std::string sender_app = sender_bundle ? base::SysNSStringToUTF8(sender_bundle) : "";
+   StartupTabs startupTabs;
+   for (NSURL* url in urls) {
+     // Handle the google-chrome:// scheme (and chromium://).
+@@ -2076,11 +2225,27 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+         startupTabs.emplace_back(gurl, /*is_untrusted_launch=*/true);
+       }
+     } else {
+-      startupTabs.emplace_back(net::GURLWithNSURL(url),
+-                               /*is_untrusted_launch=*/false);
++      const GURL gurl = net::GURLWithNSURL(url);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      // aux://chat, aux://project and aux://continue open in Aux's app page.
++      // Only this native receipt and the address field reach them; web pages
++      // can't (external_protocol_handler.cc).
++      if (GURL page = aux::AgentLinkPage(gurl); page.is_valid()) {
++        startupTabs.emplace_back(std::move(page), /*is_untrusted_launch=*/false);
++        continue;
++      }
++#endif
++      startupTabs.emplace_back(gurl,
++                               /*is_untrusted_launch=*/gurl.SchemeIsHTTPOrHTTPS());
+     }
+   }
+ 
++  for (auto& tab : startupTabs) {
++    tab.sender_app = sender_app;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    tab.aux_native_external_receipt = true;
++#endif
++  }
+   if (!startupTabs.empty()) {
+     [self openStartupTabsReplacingNTP:std::move(startupTabs)];
+   }
+@@ -2644,8 +2809,9 @@ void UpdateProfileInUse(Profile* profile) {
+   [AppController.sharedController setLastProfile:profile];
+ }
+ 
+-void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
++void OpenStartupTabsInBrowserWithProfile(const StartupTabs& requested_tabs,
+                                          Profile* profile) {
++  StartupTabs tabs = requested_tabs;
+   if (!profile)
+     return;  // No suitable profile to open the URLs, do nothing.
+   // Prefer a regular (non-incognito) profile
+@@ -2653,6 +2819,30 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
+     profile = ProfileManager::MaybeForceOffTheRecordMode(
+         profile->GetOriginalProfile());
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // After native privacy/profile selection, before opening anything. Preserve
++  // ordered fallback through this exact native path with one-use receipt cleared.
++  if (aux::routing::MaybeRouteExternalTabs(profile, tabs, base::BindRepeating(
++      [](const StartupTab& tab, Profile* selected) {
++        OpenStartupTabsInBrowserWithProfile(StartupTabs{tab}, selected);
++      }))) return;
++  // A single link from another app opens in a compact Little Aux
++  // window, over the current one or on its own when no window is open; "Open
++  // in Aux" keeps it as a tab. Anything Little Aux cannot take opens as an
++  // ordinary tab below.
++  if (tabs.size() == 1 && tabs[0].url.SchemeIsHTTPOrHTTPS() &&
++      profile->GetPrefs()->FindPreference("aux.little_aux_links_enabled") &&
++      profile->GetPrefs()->GetBoolean("aux.little_aux_links_enabled")) {
++    BrowserWindowInterface* window =
++        ProfileBrowserCollection::GetForProfile(profile)->FindTabbedBrowser();
++    if (window ? aux::preview::CanOpenQuick(window) &&
++                     aux::preview::OpenQuick(window, tabs[0].url).browser
++               : aux::preview::OpenQuickForProfile(profile, tabs[0].url)
++                     .browser != nullptr) {
++      return;
++    }
++  }
++#endif
+   // Use FindTabbedBrowser() to ensure URLs open in a normal tabbed browser
+   // window, not in PWA/app windows which cannot accept new tabs.
+   BrowserWindowInterface* browser =

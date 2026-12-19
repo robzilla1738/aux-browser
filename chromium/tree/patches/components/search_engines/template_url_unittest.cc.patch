@@ -1,0 +1,74 @@
+diff --git a/components/search_engines/template_url_unittest.cc b/components/search_engines/template_url_unittest.cc
+index 8b576be7de3007f250db383fd2aca6ecd5283aeb..801f717a11320fa9dc8d67eac3c9cc5ead04b969 100644
+--- a/components/search_engines/template_url_unittest.cc
++++ b/components/search_engines/template_url_unittest.cc
+@@ -4301,13 +4301,69 @@ TEST_F(TemplateURLTest, CanBeUsedForKeywordMatching) {
+   EXPECT_TRUE(create_turl(TemplateURLData::ActiveStatus::kTrue)
+                   .CanBeUsedForKeywordMatching());
+ 
++#if defined(ENABLE_AUX_BROWSER)
++  // Aux offers Tab to search every site it found that the person hasn't
++  // turned off.
++  EXPECT_TRUE(create_turl(TemplateURLData::ActiveStatus::kUnspecified)
++                  .CanBeUsedForKeywordMatching());
++#else
+   // Custom engine with prepopulate_id == 0 and is_active == kUnspecified is
+   // not eligible.
+   EXPECT_FALSE(create_turl(TemplateURLData::ActiveStatus::kUnspecified)
+                    .CanBeUsedForKeywordMatching());
++#endif
+ 
+   // Custom engine with prepopulate_id == 0 and is_active == kFalse is not
+   // eligible.
+   EXPECT_FALSE(create_turl(TemplateURLData::ActiveStatus::kFalse)
+                    .CanBeUsedForKeywordMatching());
+ }
++
++#if defined(ENABLE_AUX_BROWSER)
++// A site Aux found names its own search (its OpenSearch ShortName), so until
++// the person turns it on, keyword UI names it by its host: a site visited once
++// can't label its Tab to search chip "Google".
++TEST_F(TemplateURLTest, UnconfirmedFoundSiteIsNamedByHost) {
++  auto create_turl = [](TemplateURLData::ActiveStatus active,
++                        int prepopulate_id = 0,
++                        TemplateURL::Type type = TemplateURL::NORMAL,
++                        int starter_pack_id = 0) {
++    TemplateURLData data;
++    data.SetShortName(u"Google");
++    data.SetKeyword(u"evil.example");
++    data.SetURL("https://evil.example/search?q={searchTerms}");
++    data.prepopulate_id = prepopulate_id;
++    data.starter_pack_id = starter_pack_id;
++    data.is_active = active;
++    return TemplateURL(data, type);
++  };
++
++  const TemplateURL found =
++      create_turl(TemplateURLData::ActiveStatus::kUnspecified);
++  EXPECT_EQ(u"evil.example", found.AdjustedShortNameForLocaleDirection());
++  EXPECT_NE(std::u16string::npos, found.GetFullName().find(u"evil.example"));
++  EXPECT_EQ(std::u16string::npos, found.GetFullName().find(u"Google"));
++  // Settings and sync keep the site's own name.
++  EXPECT_EQ(u"Google", found.short_name());
++
++  // Once the person turns it on, it goes by its name.
++  EXPECT_EQ(u"Google",
++            create_turl(TemplateURLData::ActiveStatus::kTrue)
++                .AdjustedShortNameForLocaleDirection());
++  // Built-in engines, starter packs and extensions name themselves.
++  EXPECT_EQ(u"Google",
++            create_turl(TemplateURLData::ActiveStatus::kUnspecified,
++                        /*prepopulate_id=*/1)
++                .AdjustedShortNameForLocaleDirection());
++  EXPECT_EQ(u"Google",
++            create_turl(TemplateURLData::ActiveStatus::kUnspecified,
++                        /*prepopulate_id=*/0, TemplateURL::NORMAL,
++                        /*starter_pack_id=*/1)
++                .AdjustedShortNameForLocaleDirection());
++  EXPECT_EQ(u"Google",
++            create_turl(TemplateURLData::ActiveStatus::kUnspecified,
++                        /*prepopulate_id=*/0,
++                        TemplateURL::OMNIBOX_API_EXTENSION)
++                .AdjustedShortNameForLocaleDirection());
++}
++#endif

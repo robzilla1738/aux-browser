@@ -1,0 +1,102 @@
+diff --git a/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.h b/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.h
+index de2fb5ff5f7f6fc249f729731fe9e2dd7038c2ae..64451ea2d30d451feae1f017344685008e0ab4fa 100644
+--- a/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.h
++++ b/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.h
+@@ -7,9 +7,13 @@
+ 
+ #include <optional>
+ 
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/memory/raw_ptr.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "components/prefs/pref_change_registrar.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/events/event_observer.h"
+ #include "ui/views/view.h"
+ 
+ class BrowserView;
+@@ -25,15 +29,19 @@ enum class TabAlert;
+ }
+ 
+ namespace views {
++class EventMonitor;
+ class ImageButton;
+ class ImageView;
+ class Label;
++class LabelButton;
+ class WebView;
++class Widget;
+ }  // namespace views
+ 
+ // MultiContentsViewMiniToolbar is shown for the inactive side of a split and
+ // displays the favicon, domain, tab alert state, and a close button.
+-class MultiContentsViewMiniToolbar : public views::View {
++class MultiContentsViewMiniToolbar : public views::View,
++                                     public ui::EventObserver {
+   METADATA_HEADER(MultiContentsViewMiniToolbar, views::View)
+ 
+  public:
+@@ -42,6 +50,15 @@ class MultiContentsViewMiniToolbar : public views::View {
+   ~MultiContentsViewMiniToolbar() override;
+ 
+   void UpdateState(bool is_active, bool is_highlighted);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The pane left its split: the pill hides and stops following the pointer.
++  void LeaveAuxSplit();
++#endif
++
++  // Reveal the floating controls near the top of the hovered pane.
++  static constexpr int kAuxPillTop = 8;
++  // Only the pill's own band, so it never sits over a site's controls unasked.
++  static constexpr int kAuxRevealHeight = 36;
+ 
+   // Trigger an update of the tab data used to populate the mini toolbar.
+   void UpdateContents();
+@@ -53,6 +70,26 @@ class MultiContentsViewMiniToolbar : public views::View {
+   // View:
+   void OnPaint(gfx::Canvas* canvas) override;
+   void OnThemeChanged() override;
++  void AddedToWidget() override;
++  void RemovedFromWidget() override;
++
++  // ui::EventObserver:
++  using views::View::OnEvent;
++  void OnEvent(const ui::Event& event) override;
++  bool OnMousePressed(const ui::MouseEvent& event) override;
++  bool OnMouseDragged(const ui::MouseEvent& event) override;
++  void OnMouseReleased(const ui::MouseEvent& event) override;
++  void OnMouseCaptureLost() override;
++  ui::Cursor GetCursor(const ui::MouseEvent& event) override;
++  void UpdatePaneDrop(const ui::MouseEvent& event, bool commit);
++  std::unique_ptr<views::Widget> aux_drop_preview_;
++  void UpdateAuxReveal(const ui::Event* event = nullptr);
++  // OC-07: Pick shows on a local page beside its chat (aux_element_pick.h).
++  void UpdateAuxPick();
++  // Split with Ghost: compact Ghost icon badge at rest; expands on hover with
++  // an "Open normally" promotion control.
++  void UpdateAuxGhostControls();
++  bool IsAuxGhostPane() const;
+ 
+   void UpdateWebContents(views::WebView* web_view);
+   void ClearWebContents(views::WebView*);
+@@ -75,6 +112,19 @@ class MultiContentsViewMiniToolbar : public views::View {
+   base::CallbackListSubscription web_contents_detached_subscription_;
+   std::optional<base::CallbackListSubscription> tab_alert_status_subscription_;
+   std::optional<base::CallbackListSubscription> tab_ui_updated_subscription_;
++  // Rebound on every actual WebContents attachment. Registrar also clears its
++  // service reference when that profile's PrefService is destroyed.
++  PrefChangeRegistrar full_url_preferences_;
++  std::unique_ptr<views::EventMonitor> aux_pointer_monitor_;
++  raw_ptr<views::ImageView> aux_ghost_badge_ = nullptr;
++  raw_ptr<views::LabelButton> aux_open_normally_button_ = nullptr;
++  raw_ptr<views::ImageButton> aux_pick_button_ = nullptr;
++  raw_ptr<views::ImageButton> aux_unsplit_button_ = nullptr;
++  bool aux_in_split_ = false;
++  bool aux_revealed_ = false;
++  bool aux_has_alert_ = false;
++  bool aux_pane_drag_ = false;
++  std::optional<gfx::Point> aux_press_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_FRAME_MULTI_CONTENTS_VIEW_MINI_TOOLBAR_H_

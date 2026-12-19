@@ -1,0 +1,65 @@
+// Copyright 2026 Aux Authors. BSD-3-Clause; see //LICENSE.
+#ifndef AUX_WEBKIT_LOADER_H_
+#define AUX_WEBKIT_LOADER_H_
+
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+#include <CommonCrypto/CommonDigest.h>
+#include <dlfcn.h>
+#include "AuxWebKit.h"
+
+// Called once per activation attempt on a worker. The app signature seals
+// the digest of the final signed bridge. No lookup in user-writable stores.
+static const AuxWKAPI* AuxLoadBundledWebKit(void) {
+  @autoreleasepool {
+    NSBundle* bundle = NSBundle.mainBundle;
+    NSData* expected = bundle.infoDictionary[@"AuxWebKitSHA256"];
+    NSURL* file = [bundle.privateFrameworksURL
+        URLByAppendingPathComponent:@"AuxWebKit.dylib"];
+    NSNumber* link = nil;
+    if (![expected isKindOfClass:NSData.class] ||
+        expected.length != CC_SHA256_DIGEST_LENGTH ||
+        ![file getResourceValue:&link forKey:NSURLIsSymbolicLinkKey error:nil] ||
+        link.boolValue) {
+      return NULL;
+    }
+    NSData* image = [NSData dataWithContentsOfURL:file];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    if (!image.length || image.length > UINT32_MAX ||
+        !CC_SHA256(image.bytes, (CC_LONG)image.length, digest) ||
+        ![expected isEqualToData:[NSData dataWithBytes:digest length:sizeof(digest)]]) {
+      return NULL;
+    }
+    SecStaticCodeRef code = NULL;
+    SecRequirementRef requirement = NULL;
+    OSStatus status = SecStaticCodeCreateWithPath(
+        (__bridge CFURLRef)file, kSecCSDefaultFlags, &code);
+    if (status == errSecSuccess) {
+      // A development build is signed locally; the digest above still pins it.
+      status = SecRequirementCreateWithString(
+#if defined(OFFICIAL_BUILD)
+          CFSTR("anchor apple generic and identifier "
+                "\"dev.aux.browser.webkit.v1\" and certificate "
+                "leaf[subject.OU] = \"@SIGNING_TEAM@\""),
+#else
+          CFSTR("identifier \"dev.aux.browser.webkit.v1\""),
+#endif
+          kSecCSDefaultFlags, &requirement);
+    }
+    if (status == errSecSuccess) {
+      status = SecStaticCodeCheckValidity(code, kSecCSStrictValidate, requirement);
+    }
+    if (requirement) CFRelease(requirement);
+    if (code) CFRelease(code);
+    if (status != errSecSuccess) return NULL;
+
+    // Keep Objective-C classes resident until exit. Creation and all other
+    // AppKit operations happen only after the result returns to the UI thread.
+    void* handle = dlopen(file.fileSystemRepresentation, RTLD_LOCAL | RTLD_NOW);
+    if (!handle) return NULL;
+    AuxWKEntryPoint entry = (AuxWKEntryPoint)dlsym(handle, "AuxWebKitV1");
+    const AuxWKAPI* api = entry ? entry() : NULL;
+    return api && api->version == AUX_WK_API_VERSION ? api : NULL;
+  }
+}
+#endif

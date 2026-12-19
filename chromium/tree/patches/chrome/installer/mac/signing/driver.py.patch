@@ -1,0 +1,82 @@
+diff --git a/chrome/installer/mac/signing/driver.py b/chrome/installer/mac/signing/driver.py
+index 8e8f0189ccb8d7224e450da99d9439a0e38b1cce..b2ba9f7d8a27dfdd6e267f8500e4e9af77796065 100644
+--- a/chrome/installer/mac/signing/driver.py
++++ b/chrome/installer/mac/signing/driver.py
+@@ -7,13 +7,16 @@ The driver module provides the command line interface to the signing module.
+ 
+ import argparse
+ import asyncio
++import os
++import re
+ import subprocess
+ 
+ from signing import config_factory, commands, invoker, logger, model, pipeline
+ 
+ 
+ def _create_config(
+-    config_args, development, embed_development_provisioning_profile
++    config_args, development, embed_development_provisioning_profile,
++    aux_passkey_profile=None
+ ):
+     """Creates the |model.CodeSignConfig| for the signing operations.
+ 
+@@ -73,6 +76,15 @@ def _create_config(
+ 
+         config_class = DevelopmentCodeSignConfig
+ 
++    if aux_passkey_profile:
++
++        class AuxPasskeyCodeSignConfig(config_class):
++            @property
++            def aux_passkey_profile(self):
++                return aux_passkey_profile
++
++        config_class = AuxPasskeyCodeSignConfig
++
+     return config_class(**config_args)
+ 
+ 
+@@ -176,6 +188,15 @@ def main(args):
+         'signing identity in the application bundle before signing. Only '
+         'applicable if --development is specified.',
+     )
++    parser.add_argument(
++        '--aux-passkey-profile',
++        help='Absolute path to an approved Aux passkey provisioning profile. '
++        'Only valid for a non-development Aux distribution.',
++    )
++    parser.add_argument(
++        '--aux-passkey-team-id',
++        help='Approved ten-character Team ID for the Aux passkey profile.',
++    )
+ 
+     parser.add_argument(
+         '--tag-tool',
+@@ -202,6 +223,16 @@ def main(args):
+             "without --development"
+         )
+ 
++    if bool(args.aux_passkey_profile) != bool(args.aux_passkey_team_id):
++        parser.error('Aux passkey profile and Team ID must be supplied together')
++    if args.aux_passkey_profile:
++        if args.development or args.identity == '-':
++            parser.error('Aux passkeys require a non-development signing identity')
++        if not os.path.isabs(args.aux_passkey_profile) or not os.path.isfile(args.aux_passkey_profile):
++            parser.error('Aux passkey profile must be an existing absolute file')
++        if not re.fullmatch(r'[A-Z0-9]{10}', args.aux_passkey_team_id):
++            parser.error('Aux passkey Team ID must be ten uppercase letters or digits')
++
+     config_args = model.pick(
+         args,
+         (
+@@ -222,7 +253,10 @@ def main(args):
+         config_args,
+         args.development,
+         args.embed_development_provisioning_profile,
++        args.aux_passkey_profile,
+     )
++    if args.aux_passkey_profile and config.base_bundle_id != 'dev.aux.browser':
++        parser.error('Aux passkey profile cannot sign another browser identity')
+     paths = model.Paths(args.input, args.output, None)
+ 
+     if not commands.file_exists(paths.output):

@@ -1,0 +1,145 @@
+diff --git a/chrome/browser/extensions/api/management/chrome_management_api_delegate.cc b/chrome/browser/extensions/api/management/chrome_management_api_delegate.cc
+index 11f8947534ced065d19838c67b91b4c85e9bb2c5..0bc72e485f4cb63790c6f23d8f720ca7c19b4301 100644
+--- a/chrome/browser/extensions/api/management/chrome_management_api_delegate.cc
++++ b/chrome/browser/extensions/api/management/chrome_management_api_delegate.cc
+@@ -8,19 +8,34 @@
+ #include <string>
+ #include <utility>
+ 
++#include "base/memory/weak_ptr.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/extensions/browser_window_util.h"
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+ #include "chrome/browser/extensions/extension_management.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/extensions/launch_util.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/extensions/extensions_container.h"
++#include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
+ #include "chrome/browser/ui/webui/extensions/extension_icon_source.h"
+ #include "chrome/common/extensions/manifest_handlers/app_launch_info.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
+ #include "extensions/browser/api/management/management_api.h"
+ #include "extensions/browser/extension_registrar.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/browser/launch_util.h"
+ #include "extensions/browser/supervised_user_extensions_delegate.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/extension_urls.h"
+ #include "extensions/common/mojom/context_type.mojom.h"
++#include "ui/base/base_window.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_tab_search_bubble.h"
++#endif
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+@@ -152,6 +167,105 @@ ChromeManagementAPIDelegate::ChromeManagementAPIDelegate() = default;
+ 
+ ChromeManagementAPIDelegate::~ChromeManagementAPIDelegate() = default;
+ 
++bool ChromeManagementAPIDelegate::LaunchExtensionFunctionDelegate(
++    const Extension* extension,
++    content::WebContents* sender,
++    content::BrowserContext* context,
++    std::string* error) const {
++  auto fail = [error](const char* message) {
++    if (error) {
++      *error = message;
++    }
++    return false;
++  };
++
++  Profile* const caller_profile = Profile::FromBrowserContext(context);
++  if (!extension || !caller_profile) {
++    return fail("Extension is unavailable in this browser mode");
++  }
++
++  BrowserWindowInterface* browser = nullptr;
++  Profile* target_profile = caller_profile;
++  bool close_search_sender = false;
++
++  if (sender && sender->GetBrowserContext() == caller_profile) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (BrowserWindowInterface* search_browser =
++            GetAuxProfileSearchBrowser(sender)) {
++      browser = search_browser;
++      close_search_sender = true;
++      // The Command Bar runs in the original profile even when opened over an
++      // Incognito window; adopt the window profile when it belongs to this
++      // caller profile so Incognito eligibility and actions resolve accurately.
++      if (Profile* search_profile = browser->GetProfile();
++          search_profile && search_profile->IsOffTheRecord() &&
++          search_profile->GetOriginalProfile() == caller_profile) {
++        target_profile = search_profile;
++      }
++    }
++#endif
++    if (!browser && sender->GetBrowserContext() == caller_profile) {
++      browser = browser_window_util::GetBrowserForTabContents(*sender);
++    }
++  }
++  if (!browser) {
++    browser = browser_window_util::GetLastActiveNormalBrowserWithProfile(
++        *caller_profile, /*include_incognito_or_parent=*/false);
++  }
++
++  if (target_profile->IsOffTheRecord() &&
++      !util::IsIncognitoEnabled(extension->id(), target_profile)) {
++    return fail("Extension is unavailable in this browser mode");
++  }
++
++  auto resolve_action =
++      [&](BrowserWindowInterface* target_browser) -> ToolbarActionViewModel* {
++    ExtensionsContainer* container = ExtensionsContainer::From(*target_browser);
++    ToolbarActionViewModel* action =
++        container ? container->GetActionForId(extension->id()) : nullptr;
++    tabs::TabInterface* active_tab = target_browser->GetActiveTabInterface();
++    content::WebContents* active_contents =
++        container ? container->GetActiveWebContents() : nullptr;
++    if (!active_contents && active_tab) {
++      active_contents = active_tab->GetContents();
++    }
++    if (!action || !active_contents ||
++        active_contents->GetBrowserContext() != target_profile ||
++        !action->IsEnabled(active_contents)) {
++      return nullptr;
++    }
++    return action;
++  };
++
++  if (!browser || browser->GetProfile() != target_profile ||
++      !browser->GetWindow()) {
++    return fail("No active browser exists for this profile");
++  }
++
++  ToolbarActionViewModel* action = resolve_action(browser);
++  if (!action) {
++    return fail("Extension has no available action in the active tab");
++  }
++
++  if (close_search_sender) {
++    base::WeakPtr<BrowserWindowInterface> weak_browser = browser->GetWeakPtr();
++    sender->Close();
++    if (!weak_browser || weak_browser->GetProfile() != target_profile ||
++        !weak_browser->GetWindow()) {
++      return fail("Search browser is no longer available");
++    }
++    browser = weak_browser.get();
++    action = resolve_action(browser);
++    if (!action) {
++      return fail("Extension has no available action in the active tab");
++    }
++  }
++
++  browser->GetWindow()->Activate();
++  action->ExecuteUserAction(ToolbarActionViewModel::InvocationSource::kApi);
++  return true;
++}
++
+ GURL ChromeManagementAPIDelegate::GetFullLaunchURL(
+     const Extension* extension) const {
+   return AppLaunchInfo::GetFullLaunchURL(extension);

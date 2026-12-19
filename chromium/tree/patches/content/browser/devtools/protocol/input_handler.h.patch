@@ -1,0 +1,123 @@
+diff --git a/content/browser/devtools/protocol/input_handler.h b/content/browser/devtools/protocol/input_handler.h
+index 4c25a8c1c26c32fdc91915e0395acb26ec597adb..01367e814b23d4f0a8977717a01979b85b4b07c8 100644
+--- a/content/browser/devtools/protocol/input_handler.h
++++ b/content/browser/devtools/protocol/input_handler.h
+@@ -6,6 +6,7 @@
+ #define CONTENT_BROWSER_DEVTOOLS_PROTOCOL_INPUT_HANDLER_H_
+ 
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <string>
+ #include <vector>
+@@ -15,14 +16,20 @@
+ #include "base/containers/unique_ptr_adapters.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
++#include "base/memory/read_only_shared_memory_region.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/timer/timer.h"
++#include "base/unguessable_token.h"
+ #include "content/browser/devtools/protocol/devtools_domain_handler.h"
+ #include "content/browser/devtools/protocol/input.h"
+ #include "content/browser/renderer_host/render_widget_host_view_base.h"
++#include "content/common/content_export.h"
+ #include "content/common/input/synthetic_gesture.h"
+ #include "content/common/input/synthetic_pointer_action_list_params.h"
+ #include "content/common/input/synthetic_smooth_scroll_gesture_params.h"
++#include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/render_widget_host.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/input/pointer_id.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
+@@ -50,7 +57,8 @@ class InputHandler : public DevToolsDomainHandler, public Input::Backend {
+ 
+   ~InputHandler() override;
+ 
+-  static std::vector<InputHandler*> ForAgentHost(DevToolsAgentHostImpl* host);
++  static CONTENT_EXPORT std::vector<InputHandler*> ForAgentHost(
++      DevToolsAgentHostImpl* host);
+ 
+   void Wire(UberDispatcher* dispatcher) override;
+   void SetRenderer(int process_host_id,
+@@ -76,6 +84,24 @@ class InputHandler : public DevToolsDomainHandler, public Input::Backend {
+   void DragEnded();
+ 
+   Response Disable() override;
++  // Native broker only: the protocol client cannot register its own region.
++  CONTENT_EXPORT void RegisterAuxContextOwner(
++      const std::string& owner,
++      base::ReadOnlySharedMemoryRegion authority,
++      base::TimeTicks deadline);
++  void SetAuxInputContinuation(std::optional<base::UnguessableToken> token) {
++    aux_input_continuation_ = token;
++  }
++  void PrepareAuxContextAction(
++      std::unique_ptr<Input::AuxContextAction> context,
++      const std::string& owner,
++      std::unique_ptr<PrepareAuxContextActionCallback> callback) override;
++  void ApplyAuxContextAction(
++      const std::string& token,
++      const std::string& owner,
++      std::unique_ptr<ApplyAuxContextActionCallback> callback) override;
++  Response RetireAuxContextAction(const std::string& token,
++                                  const std::string& owner) override;
+ 
+   void DispatchKeyEvent(
+       const std::string& type,
+@@ -188,6 +214,7 @@ class InputHandler : public DevToolsDomainHandler, public Input::Backend {
+       std::unique_ptr<SynthesizeTapGestureCallback> callback) override;
+ 
+  private:
++  std::optional<base::UnguessableToken> aux_input_continuation_;
+   class InputInjector;
+   class DragController {
+    public:
+@@ -320,12 +347,15 @@ class InputHandler : public DevToolsDomainHandler, public Input::Backend {
+       float rotation_angle = 0.f,
+       float force = 1.f);
+ 
++  // |frame| is the document the gesture began on: a repeat never scrolls
++  // another one (a navigation in between ends the gesture with a failure).
+   void SynthesizeRepeatingScroll(
+       SyntheticSmoothScrollGestureParams gesture_params,
+       int repeat_count,
+       base::TimeDelta repeat_delay,
+       std::string interaction_marker_name,
+       int id,
++      GlobalRenderFrameHostId frame,
+       std::unique_ptr<SynthesizeScrollGestureCallback> callback);
+ 
+   void OnScrollFinished(
+@@ -334,6 +364,7 @@ class InputHandler : public DevToolsDomainHandler, public Input::Backend {
+       base::TimeDelta repeat_delay,
+       std::string interaction_marker_name,
+       int id,
++      GlobalRenderFrameHostId frame,
+       std::unique_ptr<SynthesizeScrollGestureCallback> callback,
+       SyntheticGesture::Result result);
+ 
+@@ -348,6 +379,22 @@ class InputHandler : public DevToolsDomainHandler, public Input::Backend {
+ 
+   float ScaleFactor();
+ 
++  struct AuxContextOwner {
++    base::ReadOnlySharedMemoryRegion authority;
++    base::TimeTicks deadline;
++  };
++  base::flat_map<std::string, AuxContextOwner> aux_context_owners_;
++  struct AuxContextTicket {
++    std::string owner;
++    content::WeakDocumentPtr document;
++    base::WeakPtr<RenderWidgetHostImpl> widget;
++    base::TimeTicks deadline;
++    base::ReadOnlySharedMemoryMapping authority;
++  };
++  void ExpireAuxContextActions();
++  void RetireAuxContextActions();
++  base::flat_map<std::string, AuxContextTicket> aux_context_tickets_;
++  base::OneShotTimer aux_context_timer_;
+   raw_ptr<RenderFrameHostImpl> host_ = nullptr;
+   // WebContents associated with the |host_|.
+   raw_ptr<WebContentsImpl> web_contents_ = nullptr;

@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.h b/chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.h
+index f8ba048b0ea495031c07958160f7afeef001300b..a2836c1d128bded2aba7017c8709cd3fdc0a6924 100644
+--- a/chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.h
++++ b/chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.h
+@@ -7,6 +7,7 @@
+ 
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ref.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/search/background/ntp_custom_background_service.h"
+ #include "chrome/browser/ui/profiles/profile_customization_synced_theme_waiter.h"
+ #include "third_party/skia/include/core/SkColor.h"
+@@ -37,6 +38,14 @@ class ProfileCustomizationBubbleSyncController {
+   ProfileCustomizationBubbleSyncController(BrowserWindowInterface* bwi,
+                                            Profile* profile);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Cold readiness must pass before any actual window/profile effects.
++  bool CanPrepareForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  // Actual Browser/model identity has changed; no tab is inserted yet.
++  void RebindForAuxProfileSwitch(Profile& target);
++#endif
++
+   // Returns the controller for `bwi`'s window, or null if it does not have
+   // one.
+   static ProfileCustomizationBubbleSyncController* From(
+@@ -94,7 +103,8 @@ class ProfileCustomizationBubbleSyncController {
+   void MaybeInvokeCallback(Outcome outcome);
+ 
+   const raw_ref<BrowserWindowInterface> bwi_;
+-  const raw_ref<Profile> profile_;
++  // Mutated only by the internal Aux empty-model profile transaction.
++  raw_ref<Profile> profile_;
+   std::unique_ptr<ProfileCustomizationSyncedThemeWaiter> theme_waiter_;
+   ShowBubbleCallback show_bubble_callback_;
+ };

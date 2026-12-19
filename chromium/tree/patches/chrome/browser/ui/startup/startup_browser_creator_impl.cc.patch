@@ -1,0 +1,310 @@
+diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+index 76fae29e58107f66ffc0539387735647c212f336..917cbb423f5cd65bdc2db252e5005f9b1cc08c2a 100644
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -3,6 +3,13 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/startup/startup_browser_creator_impl.h"
++#include "chrome/browser/sessions/exit_type_service.h"
++#include "base/task/sequenced_task_runner.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/routing/external_routing_ingress.h"
++#endif
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -17,7 +24,9 @@
+ #include "base/feature_list.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/not_fatal_until.h"
++#include "base/supports_user_data.h"
+ #include "base/time/time.h"
+ #include "base/version.h"
+ #include "build/build_config.h"
+@@ -59,6 +68,22 @@
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
+ #include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "base/callback_list.h"
++#include "base/scoped_observation.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/aux/browser_platform.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_setup_window.h"
++#endif
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/navigation_entry.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/common/manifest.h"
++#endif
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/common/chrome_version.h"
+ #include "chrome/common/pref_names.h"
+@@ -254,6 +279,165 @@ void StartupBrowserCreatorImpl::MaybeToggleFullscreen(
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++namespace {
++// Tells its subscribers whenever an extension of the profile becomes ready,
++// until the profile's registry shuts down, so the first window's wait for the
++// Agent extension is woken by the registry rather than polled (NC-15).
++class ExtensionReadySignal final : public base::SupportsUserData::Data,
++                                   public extensions::ExtensionRegistryObserver {
++ public:
++  static base::CallbackListSubscription Observe(base::WeakPtr<Profile> profile,
++                                                base::RepeatingClosure ready) {
++    if (!profile) return {};
++    auto* signal = static_cast<ExtensionReadySignal*>(profile->GetUserData(kKey));
++    if (!signal) {
++      auto owned = std::make_unique<ExtensionReadySignal>(*profile);
++      signal = owned.get();
++      profile->SetUserData(kKey, std::move(owned));
++    }
++    return signal->ready_.Add(std::move(ready));
++  }
++  explicit ExtensionReadySignal(Profile& profile) {
++    if (auto* registry = extensions::ExtensionRegistry::Get(&profile)) observation_.Observe(registry);
++  }
++
++ private:
++  // A distinct string: the build merges equal constants (-fmerge-all-constants).
++  static constexpr char kKey[] = "aux.startup.extension_ready_signal";
++  void OnExtensionReady(content::BrowserContext*, const extensions::Extension*) override {
++    ready_.Notify();
++  }
++  void OnShutdown(extensions::ExtensionRegistry*) override { observation_.Reset(); }
++  base::RepeatingClosureList ready_;
++  base::ScopedObservation<extensions::ExtensionRegistry, extensions::ExtensionRegistryObserver>
++      observation_{this};
++};
++
++// Reconciles any early New Tab or Agent extension error tab opened before the
++// Agent extension finished loading, so normal launches show the window at once
++// instead of blocking up to 5 s on extension startup.
++class AgentExtensionReadyReloader final
++    : public base::SupportsUserData::Data,
++      public extensions::ExtensionRegistryObserver {
++ public:
++  static void Ensure(Profile& profile) {
++    if (profile.GetUserData(kKey)) return;
++    profile.SetUserData(kKey, std::make_unique<AgentExtensionReadyReloader>(profile));
++  }
++
++  explicit AgentExtensionReadyReloader(Profile& profile) : profile_(&profile) {
++    if (auto* registry = extensions::ExtensionRegistry::Get(&profile)) {
++      observation_.Observe(registry);
++    }
++  }
++
++ private:
++  static constexpr char kKey[] = "aux.startup.agent_extension_ready_reloader";
++
++  void OnExtensionReady(content::BrowserContext*,
++                        const extensions::Extension* extension) override {
++    if (!extension || extension->id() != aux::kAgentExtensionId ||
++        !extensions::Manifest::IsComponentLocation(extension->location())) {
++      return;
++    }
++    observation_.Reset();
++    if (!profile_ || profile_->ShutdownStarted()) return;
++    Profile* target_profile = profile_;
++    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++        [target_profile](BrowserWindowInterface* browser) {
++          if (!browser || browser->GetProfile() != target_profile) return true;
++          TabStripModel* strip = browser->GetTabStripModel();
++          if (!strip) return true;
++          for (int i = 0; i < strip->count(); ++i) {
++            content::WebContents* contents = strip->GetWebContentsAt(i);
++            if (!contents) continue;
++            const GURL& visible = contents->GetVisibleURL();
++            const GURL& committed = contents->GetLastCommittedURL();
++            const GURL& target_url = visible.is_empty() ? committed : visible;
++            const bool is_fallback_ntp =
++                !aux::IsAgentExtensionUrl(target_url) &&
++                (target_url == GURL(chrome::kChromeUINewTabURL) ||
++                 target_url == GURL(chrome::kChromeUINewTabPageURL));
++            if (is_fallback_ntp) {
++              content::NavigationController::LoadURLParams params(
++                  (GURL(chrome::kChromeUINewTabURL)));
++              params.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
++              params.should_replace_current_entry = true;
++              contents->GetController().LoadURLWithParams(params);
++              continue;
++            }
++            if (aux::IsAgentExtensionUrl(visible)) {
++              const content::NavigationEntry* entry =
++                  contents->GetController().GetVisibleEntry();
++              if (entry && entry->GetPageType() == content::PAGE_TYPE_ERROR) {
++                contents->GetController().Reload(content::ReloadType::NORMAL, false);
++              }
++            }
++          }
++          return true;
++        });
++  }
++
++  void OnShutdown(extensions::ExtensionRegistry*) override {
++    observation_.Reset();
++    profile_ = nullptr;
++  }
++
++  raw_ptr<Profile> profile_;
++  base::ScopedObservation<extensions::ExtensionRegistry,
++                          extensions::ExtensionRegistryObserver>
++      observation_{this};
++};
++}  // namespace
++
++// static
++bool StartupBrowserCreatorImpl::WaitForAgentExtension(Profile* profile) {
++  if (!profile || profile->ShutdownStarted()) {
++    return false;
++  }
++  const auto* registry = extensions::ExtensionRegistry::Get(profile);
++  const auto* agent =
++      registry ? registry->ready_extensions().GetByID(aux::kAgentExtensionId)
++               : nullptr;
++  if (agent && extensions::Manifest::IsComponentLocation(agent->location())) {
++    return true;
++  }
++  // Only block startup when the first-run onboarding window is actually due
++  // (it renders an Agent extension page before any browser window). Normal
++  // launches open the native browser window immediately and let the Agent
++  // extension hydrate any early New Tab or Agent tab as soon as it is ready.
++#if BUILDFLAG(IS_MAC)
++  const bool needs_blocking_wait =
++      aux::SetupWindowPending(*profile, *base::CommandLine::ForCurrentProcess());
++#else
++  const bool needs_blocking_wait = false;
++#endif
++  if (!needs_blocking_wait) {
++    AgentExtensionReadyReloader::Ensure(*profile);
++    return true;
++  }
++  auto weak_profile = profile->GetWeakPtr();
++  aux::BrowserPlatform::Get().WaitForStartupExtensions(
++      base::BindRepeating([](base::WeakPtr<Profile> target) {
++        if (!target || target->ShutdownStarted()) {
++          return true;
++        }
++        const auto* target_registry =
++            extensions::ExtensionRegistry::Get(target.get());
++        const auto* target_agent =
++            target_registry
++                ? target_registry->ready_extensions().GetByID(
++                      aux::kAgentExtensionId)
++                : nullptr;
++        return target_agent && extensions::Manifest::IsComponentLocation(
++                                   target_agent->location());
++      }, weak_profile),
++      base::BindOnce(&ExtensionReadySignal::Observe, weak_profile));
++  return weak_profile && !weak_profile->ShutdownStarted();
++}
++#endif
++
+ void StartupBrowserCreatorImpl::Launch(
+     Profile* profile,
+     chrome::startup::IsProcessStartup process_startup,
+@@ -261,6 +445,14 @@ void StartupBrowserCreatorImpl::Launch(
+   CHECK(profile, base::NotFatalUntil::M162);
+   profile_ = profile;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (process_startup == chrome::startup::IsProcessStartup::kYes &&
++      profile_->IsRegularProfile() && !WaitForAgentExtension(profile_)) {
++    profile_ = nullptr;
++    return;
++  }
++#endif
++
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+   // Check for DSE integrity if flag is enabled.
+   if (base::FeatureList::IsEnabled(features::kDseIntegrity)) {
+@@ -500,6 +692,39 @@ void StartupBrowserCreatorImpl::DetermineURLsAndLaunch(
+     bool restore_tabbed_browser) {
+   const bool is_incognito_or_guest = profile_->IsOffTheRecord();
+   bool is_post_crash_launch = HasPendingUncleanExit(profile_);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Restore windows and tabs automatically after a crash, with no question
++  // and no second set of windows from answering it. Only a crash within a
++  // minute of such a restore asks first, so a page that crashes Aux can't loop.
++  // The restore acknowledges the crash as this function returns, after a
++  // synchronous restore or once an asynchronous one has started, so the session
++  // saves again and a clean quit isn't recorded as a crash.
++  base::ScopedClosureRunner acknowledge_crash_restore;
++  if (is_post_crash_launch && !is_incognito_or_guest) {
++    PrefService* prefs = profile_->GetPrefs();
++    if (prefs->GetBoolean("aux.crash_restore_pending")) {
++      prefs->SetBoolean("aux.crash_restore_pending", false);
++    } else {
++      is_post_crash_launch = false;
++      prefs->SetBoolean("aux.crash_restore_pending", true);
++      acknowledge_crash_restore.ReplaceClosure(base::BindOnce(
++          [](Profile* profile) {
++            if (auto* exit_type = ExitTypeService::GetInstanceForProfile(profile))
++              exit_type->AcknowledgeAuxCrashRestore();
++          },
++          base::Unretained(profile_)));
++      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE,
++          base::BindOnce(
++              [](base::WeakPtr<Profile> profile) {
++                if (profile)
++                  profile->GetPrefs()->SetBoolean("aux.crash_restore_pending", false);
++              },
++              profile_->GetWeakPtr()),
++          base::Minutes(1));
++    }
++  }
++#endif
+ 
+   // Defer adding info bars until the browser window is ready. The observer
+   // will delete itself once the infobars are added.
+@@ -596,8 +821,20 @@ void StartupBrowserCreatorImpl::DetermineURLsAndLaunch(
+         restore_tabbed_browser);
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Behavior/options above use the original complete startup determination.
++  // Only native receipt argv is withheld; reset, pinned and restored session
++  // entries stay on their existing native path. No routed browser is fabricated.
++  auto aux_external_startup = aux::routing::PrepareColdStartupRouting(profile_, &tabs);
++  const bool aux_replace_placeholder = tabs.empty() &&
++      behavior != BrowserOpenBehavior::SYNCHRONOUS_RESTORE;
++#endif
+   BrowserWindowInterface* browser = RestoreOrCreateBrowser(
+       tabs, behavior, restore_options, process_startup, is_post_crash_launch);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_external_startup)
++    std::move(aux_external_startup).Run(browser, aux_replace_placeholder);
++#endif
+ 
+   tab_groups::MaybeShowSharedTabGroupVersionOutOfDateModal(browser);
+   tab_groups::MaybeShowSharedTabGroupVersionUpToDateToast(browser);
+@@ -635,6 +872,16 @@ StartupBrowserCreatorImpl::DetermineStartupTabs(
+     bool whats_new_enabled) {
+   StartupTabs tabs =
+       provider.GetCommandLineTabs(*command_line_, cur_dir_, profile_);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // This is the real initial command-line provider, before reset/pinned/pref
++  // tabs are combined. Restart/resume arguments are not new external intent.
++  if (process_startup == chrome::startup::IsProcessStartup::kYes &&
++      profile_ && profile_->IsRegularProfile() && !profile_->IsOffTheRecord() &&
++      !StartupBrowserCreator::WasRestarted() &&
++      !base::mac::WasLaunchedAsLoginOrResumeItem()) {
++    aux::routing::MarkColdStartupArguments(*command_line_, &tabs);
++  }
++#endif
+   LaunchResult launch_result =
+       tabs.empty() ? LaunchResult::kNormally : LaunchResult::kWithGivenUrls;
+ 

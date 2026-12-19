@@ -1,0 +1,32 @@
+diff --git a/chrome/renderer/actor/click_dispatcher.cc b/chrome/renderer/actor/click_dispatcher.cc
+index 4f525402623e3e7d633a74cbf345a3939da9e17e..b34ab4f17be59175f0535bfd164d1ce65b41c546 100644
+--- a/chrome/renderer/actor/click_dispatcher.cc
++++ b/chrome/renderer/actor/click_dispatcher.cc
+@@ -107,7 +107,7 @@ void ClickDispatcher::DoMouseDown() {
+   WebMouseEvent mouse_down(WebInputEvent::Type::kMouseDown,
+                            WebInputEvent::kNoModifiers, ui::EventTimeForNow());
+   mouse_down.button = button_;
+-  mouse_down.click_count = count_;
++  mouse_down.click_count = current_click_;
+   mouse_down.SetPositionInWidget(target_.widget_point);
+ 
+   gfx::PointF screen_point =
+@@ -146,7 +146,17 @@ void ClickDispatcher::DoMouseDown() {
+ void ClickDispatcher::DoMouseUp() {
+   base::WeakPtr<ClickDispatcher> weak_this = weak_ptr_factory_.GetWeakPtr();
+   DoMouseUpImpl();
+-  if (!weak_this) {
++  if (!weak_this || !on_complete_) {
++    return;
++  }
++  if (current_click_ < count_) {
++    ++current_click_;
++    const base::TimeDelta delay = kActorClickDelayParam.Get();
++    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(&ClickDispatcher::DoMouseDown,
++                       weak_ptr_factory_.GetWeakPtr()),
++        delay);
+     return;
+   }
+   Finish(MakeOkResult());

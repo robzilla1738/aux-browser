@@ -1,0 +1,193 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+index db75c304b2e5765446b5c11b83226a540b5287e9..2f8d52181a579549dd461e6f871ba4ba58765a41 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.cc
+@@ -53,6 +53,10 @@ DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(
+ // for an add, remove, or collection move animation. See AcquireViewLayer().
+ DEFINE_UI_CLASS_PROPERTY_KEY(bool, kHoldsLayoutAnimationLayer, false)
+ 
++// A second insertion can retarget a row while it is still fading. The next
++// interpolation must start at the opacity that was actually on screen.
++DEFINE_UI_CLASS_PROPERTY_KEY(float, kRowStartOpacity, 1.f)
++
+ // Acquires a layer reference for `view` on behalf of layout animations, if one
+ // is not already held. A view may be prepared for more than one animation
+ // before the first one completes (e.g. added and then removed), but layout
+@@ -67,6 +71,7 @@ void AcquireLayoutAnimationLayer(views::View* view) {
+ // Releases the layer reference taken by AcquireLayoutAnimationLayer(), if any.
+ void ReleaseLayoutAnimationLayer(views::View* view) {
+   if (view->GetProperty(kHoldsLayoutAnimationLayer)) {
++    view->ClearProperty(kRowStartOpacity);
+     view->ClearProperty(kHoldsLayoutAnimationLayer);
+     ReleaseViewLayer(view);
+   }
+@@ -125,6 +130,11 @@ bool TabCollectionAnimatingLayoutManager::Delegate::ShouldSnapToTarget(
+   return false;
+ }
+ 
++bool TabCollectionAnimatingLayoutManager::Delegate::IsSelfAnimatingChild(
++    const views::View& child_view) const {
++  return false;
++}
++
+ bool TabCollectionAnimatingLayoutManager::Delegate::
+     ShouldAnimateOpacityForAddAndRemove(const views::View& child_view) const {
+   return false;
+@@ -573,12 +583,26 @@ void TabCollectionAnimatingLayoutManager::SetStartingLayoutToCurrent() {
+         });
+   }
+   SetStartingLayout(current_layout_);
++  if (animation_axis_ == AnimationAxis::kVertical) {
++    // GetPreferredSize may be queried before the first compositor tick.
++    current_layout_content_size_ = current_layout_.host_size.height();
++    for (const auto& child : starting_layout_.child_layouts) {
++      if (auto* layer = GetLayoutAnimationLayer(child.child_view.get())) {
++        child.child_view->SetProperty(kRowStartOpacity, layer->opacity());
++      }
++    }
++  }
+ }
+ 
+ void TabCollectionAnimatingLayoutManager::UpdateCurrentLayout() {
+   const double percent =
+       is_animating_ ? animation_coordinator_->GetCurrentProgress() : 1.0;
+   current_layout_ = InterpolateLayout(percent);
++  // InterpolateLayout uses the final host bounds for child layout. When a
++  // vertical list is retargeted, use its *shown* height as the next origin.
++  if (animate_host_size_ && animation_axis_ == AnimationAxis::kVertical) {
++    current_layout_.host_size.set_height(current_layout_content_size_);
++  }
+ }
+ 
+ views::SizeBounds TabCollectionAnimatingLayoutManager::GetAvailableHostSize()
+@@ -685,7 +709,8 @@ bool TabCollectionAnimatingLayoutManager::RecalculateTarget() {
+       is_animating_ && animation_coordinator_->current_offset() ==
+                            animation_coordinator_->starting_offset();
+   if ((!delegate_->ShouldAnimateLayout() && !started_in_current_turn) ||
+-      cross_axis_changed) {
++      cross_axis_changed ||
++      (!is_animating_ && IsSelfAnimatingOnlyLayoutChange(new_target))) {
+     current_layout_ = new_target;
+     SetStartingLayout(new_target);
+     SetTargetLayout(new_target);
+@@ -727,9 +752,13 @@ void TabCollectionAnimatingLayoutManager::AnimateAndDestroyChildView(
+   child_view->SetProperty(kPendingDeletion, true);
+ 
+   if (delegate_->ShouldAnimateOpacityForAddAndRemove(*child_view)) {
+-    // Removed views should animate opacity from fully opaque to invisible.
++    // Closing a new row can interrupt its fade-in.
++    const bool continuing = animation_axis_ == AnimationAxis::kVertical &&
++                            GetLayoutAnimationLayer(child_view);
+     AcquireLayoutAnimationLayer(child_view);
+-    child_view->layer()->SetOpacity(1.0f);
++    if (!continuing) {
++      child_view->layer()->SetOpacity(1.0f);
++    }
+   }
+ 
+   InvalidateHost(/*mark_layouts_changed=*/true);
+@@ -809,6 +838,44 @@ TabCollectionAnimatingLayoutManager::GetHostAnimationOffsets(
+   };
+ }
+ 
++bool TabCollectionAnimatingLayoutManager::IsSelfAnimatingOnlyLayoutChange(
++    const views::ProposedLayout& new_target) const {
++  if (target_layout_.child_layouts.size() != new_target.child_layouts.size()) {
++    return false;
++  }
++  bool self_animating_changed = false;
++  for (const auto& next_child : new_target.child_layouts) {
++    const views::View* view = next_child.child_view;
++    if (!view || view->GetProperty(kPendingDeletion)) {
++      return false;
++    }
++    auto prev_it = target_view_layout_map_.find(view);
++    if (prev_it == target_view_layout_map_.end()) {
++      return false;
++    }
++    const views::ChildLayout& prev_child = prev_it->second;
++    if (delegate_->IsSelfAnimatingChild(*view)) {
++      if (prev_child.bounds != next_child.bounds ||
++          prev_child.visible != next_child.visible) {
++        self_animating_changed = true;
++      }
++      continue;
++    }
++    if (prev_child.visible != next_child.visible ||
++        prev_child.bounds.size() != next_child.bounds.size()) {
++      return false;
++    }
++    if (IsVerticalOrWrappingVertically()) {
++      if (prev_child.bounds.x() != next_child.bounds.x()) {
++        return false;
++      }
++    } else if (prev_child.bounds.y() != next_child.bounds.y()) {
++      return false;
++    }
++  }
++  return self_animating_changed;
++}
++
+ views::ProposedLayout TabCollectionAnimatingLayoutManager::InterpolateLayout(
+     double value) const {
+   views::ProposedLayout result;
+@@ -847,11 +914,12 @@ views::ProposedLayout TabCollectionAnimatingLayoutManager::InterpolateLayout(
+     if (target_it != target_view_layout_map_.end()) {
+       views::ChildLayout interpolated_child = target_it->second;
+ 
+-      if (delegate_->IsViewDragging(*child_view)) {
+-        // Always use the target bounds for dragging views. The drag target
+-        // should handle layout and animations as needed.
+-        // In the case a drag starts on a view mid-animation ensure it snaps to
+-        // being opaque.
++      if (delegate_->IsViewDragging(*child_view) ||
++          delegate_->IsSelfAnimatingChild(*child_view)) {
++        // Always use the target bounds for dragging or self-animating views
++        // (such as Aux AgentSessionTabsView) so the container never fights
++        // their own animation or lags their bounds.
++        interpolated_child.visible = target_it->second.visible;
+         if (ui::Layer* const layer = GetLayoutAnimationLayer(child_view);
+             layer && layer->opacity() != 1.0f) {
+           layer->SetOpacity(1.0f);
+@@ -864,12 +932,12 @@ views::ProposedLayout TabCollectionAnimatingLayoutManager::InterpolateLayout(
+             value, start_it->second.bounds, target_it->second.bounds);
+         // Snap visibility to target.
+         interpolated_child.visible = target_it->second.visible;
+-        // In the case layouts are updated mid-animation, ensure any previously
+-        // added views that are now treated as moved views are snapped to being
+-        // opaque.
+-        if (ui::Layer* const layer = GetLayoutAnimationLayer(child_view);
+-            layer && layer->opacity() != 1.0f) {
+-          layer->SetOpacity(1.0f);
++        if (ui::Layer* const layer = GetLayoutAnimationLayer(child_view)) {
++          const float from = child_view->GetProperty(kRowStartOpacity);
++          const float opacity = from + (1.f - from) * static_cast<float>(value);
++          if (layer->opacity() != opacity) {
++            layer->SetOpacity(opacity);
++          }
+         }
+       } else if (!delegate_->ShouldSnapToTarget(*child_view)) {
+         // Added child.
+@@ -885,6 +953,12 @@ views::ProposedLayout TabCollectionAnimatingLayoutManager::InterpolateLayout(
+         } else {
+           gfx::Rect initial_bounds = target_it->second.bounds;
+           if (animation_axis_ == AnimationAxis::kVertical) {
++            // Appending while the previous row is expanding must not leave
++            // an empty slot or force the scroll range to its final height.
++            if (animate_host_size_) {
++              initial_bounds.set_y(std::min(initial_bounds.y(),
++                                            starting_layout_.host_size.height()));
++            }
+             initial_bounds.set_height(0);
+           } else {
+             initial_bounds.set_width(0);
+@@ -941,7 +1015,8 @@ views::ProposedLayout TabCollectionAnimatingLayoutManager::InterpolateLayout(
+       interpolated_child.bounds = host_offsets.InterpolateChildBounds(
+           value, start_it->second.bounds, target_bounds);
+       if (ui::Layer* const layer = GetLayoutAnimationLayer(child_view)) {
+-        layer->SetOpacity(static_cast<float>(1.0 - value));
++        layer->SetOpacity(child_view->GetProperty(kRowStartOpacity) *
++                          static_cast<float>(1.0 - value));
+       }
+ 
+       if (!interpolated_child.bounds.IsEmpty()) {

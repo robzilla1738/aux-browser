@@ -1,0 +1,53 @@
+diff --git a/chrome/browser/ui/views/tabs/tab_container.h b/chrome/browser/ui/views/tabs/tab_container.h
+index 680123d02ab04507f134a1017829e6135e2d3b58..6f3225ecfee757748b821c7a2b4f287304f01921 100644
+--- a/chrome/browser/ui/views/tabs/tab_container.h
++++ b/chrome/browser/ui/views/tabs/tab_container.h
+@@ -117,6 +117,26 @@ class TabContainer : public views::View,
+                       ToggleTabGroupCollapsedStateOrigin origin);
+   void OnGroupClosed(const tab_groups::TabGroupId& group);
+   void UpdateTabGroupVisuals(tab_groups::TabGroupId group_id);
++
++  // Aux: what the strip shows that isn't a tab (a pin that isn't open, a
++  // folder of the Space) sits in a room between tabs: `view`, `width` wide,
++  // before the tab at model index `before` (past the last tab when beyond
++  // it). A pinned room is part of the pinned tray; a folder's room heads the
++  // tabs of `folder` (Tab::aux_folder), which a line runs under as under a
++  // tab group. Rooms are in strip order; their views are added here first.
++  struct AuxRoom {
++    raw_ptr<views::View> view = nullptr;
++    int before = 0;
++    int width = 0;
++    bool pinned = false;
++    int64_t folder = 0;
++  };
++  views::View* AddAuxRoomView(std::unique_ptr<views::View> view);
++  void RemoveAuxRoomView(views::View* view);
++  // Sets the rooms, or which tabs the strip shows changed (Tab::aux_hidden):
++  // lays the strip out afresh, sliding into place when `animate`.
++  void SetAuxRooms(std::vector<AuxRoom> rooms, bool animate = false);
++
+   void NotifyTabstripBubbleOpened();
+   void NotifyTabstripBubbleClosed();
+ 
+@@ -204,6 +224,7 @@ class TabContainer : public views::View,
+ 
+   // views::View
+   void Layout(PassKey) override;
++  void OnPaint(gfx::Canvas* canvas) override;
+   void PaintChildren(const views::PaintInfo& paint_info) override;
+   gfx::Size GetMinimumSize() const override;
+   gfx::Size CalculatePreferredSize(
+@@ -394,6 +415,13 @@ class TabContainer : public views::View,
+ 
+   void MarkZOrderCacheDirty() { z_order_cache_dirty_ = true; }
+ 
++  // Aux: where room `index`'s view goes, from the ideal layout; the lines
++  // under the folders' tabs.
++  gfx::Rect AuxRoomBounds(size_t index) const;
++  void PaintAuxFolderLines(gfx::Canvas* canvas);
++  std::vector<AuxRoom> aux_rooms_;
++  int aux_ideal_trailing_x_ = 0;
++
+   // Recalculates the zorder cache if dirty.
+   // (see implementation of PaintChildren)
+   void UpdateZOrderCacheIfDirty();

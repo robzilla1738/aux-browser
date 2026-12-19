@@ -1,0 +1,126 @@
+diff --git a/extensions/browser/renderer_startup_helper.cc b/extensions/browser/renderer_startup_helper.cc
+index 9ef3f2eaae2be090b181ac0570d317d66fa1e2ef..0534d376eff01d7ae5ed72d3f5b34b133da5494b 100644
+--- a/extensions/browser/renderer_startup_helper.cc
++++ b/extensions/browser/renderer_startup_helper.cc
+@@ -23,6 +23,7 @@
+ #include "base/values.h"
+ #include "components/guest_view/buildflags/buildflags.h"
+ #include "components/keyed_service/content/browser_context_dependency_manager.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "extensions/browser/bad_message.h"
+@@ -158,10 +159,17 @@ std::optional<base::UnguessableToken> GetActivationTokenForWorkerBasedExtension(
+ using ::content::BrowserContext;
+ 
+ // Returns the current activation sequence of |extension| if the extension is
+-// Service Worker-based, otherwise returns std::nullopt.
++// Service Worker-based, otherwise returns std::nullopt. A Ghost's renderer is
++// an Incognito one (see RendererUpdater), where a spanning extension's worker
++// never runs, so like Incognito it gets no token for one.
+ std::optional<base::UnguessableToken> GetWorkerActivationToken(
+-    BrowserContext* browser_context,
++    content::RenderProcessHost& process,
+     const Extension& extension) {
++  if (aux::ghost::IsGhost(&process) &&
++      IncognitoInfo::IsSpanningMode(&extension)) {
++    return std::nullopt;
++  }
++  BrowserContext* browser_context = process.GetBrowserContext();
+   if (BackgroundInfo::IsServiceWorkerBased(&extension)) {
+     return GetActivationTokenForWorkerBasedExtension(browser_context,
+                                                      extension);
+@@ -178,7 +186,8 @@ PermissionSet CreatePermissionSet(const PermissionSet& set) {
+ mojom::ExtensionLoadedParamsPtr CreateExtensionLoadedParams(
+     const Extension& extension,
+     bool include_tab_permissions,
+-    BrowserContext* browser_context) {
++    content::RenderProcessHost& process) {
++  BrowserContext* browser_context = process.GetBrowserContext();
+   const PermissionsData* permissions_data = extension.permissions_data();
+ 
+   base::flat_map<int, PermissionSet> tab_specific_permissions;
+@@ -216,9 +225,8 @@ mojom::ExtensionLoadedParamsPtr CreateExtensionLoadedParams(
+       permissions_data->policy_allowed_hosts(),
+       permissions_data->UsesDefaultPolicyHostRestrictions(),
+       user_scripts_allowed, extension.id(),
+-      GetWorkerActivationToken(browser_context, extension),
+-      extension.creation_flags(), extension.guid(),
+-      is_mojo_js_enabled_for_service_worker);
++      GetWorkerActivationToken(process, extension), extension.creation_flags(),
++      extension.guid(), is_mojo_js_enabled_for_service_worker);
+ }
+ 
+ base::flat_map<std::string, std::string> ToFlatMap(
+@@ -398,7 +406,7 @@ void RendererStartupHelper::InitializeProcess(
+     DCHECK(extension_process_map_.contains(ext->id()));
+     DCHECK(!extension_process_map_[ext->id()].contains(process));
+ 
+-    if (!util::IsExtensionVisibleToContext(*ext, renderer_context)) {
++    if (!util::IsExtensionVisibleToProcess(*ext, *process)) {
+       continue;
+     }
+ 
+@@ -407,7 +415,7 @@ void RendererStartupHelper::InitializeProcess(
+     // I am not sure this is possible to know this here, at such a low
+     // level of the stack. Perhaps site isolation can help.
+     loaded_extensions.push_back(CreateExtensionLoadedParams(
+-        *ext, true /* include tab permissions*/, renderer_context));
++        *ext, true /* include tab permissions*/, *process));
+     extension_process_map_[ext->id()].insert(process);
+ 
+     // Each extension needs to know its user script world configurations.
+@@ -458,9 +466,9 @@ void RendererStartupHelper::ActivateExtensionInProcess(
+     return;
+   }
+ 
+-  if (!util::IsExtensionVisibleToContext(extension,
+-                                         process->GetBrowserContext()))
++  if (!util::IsExtensionVisibleToProcess(extension, *process)) {
+     return;
++  }
+ 
+   // Populate NetworkContext's OriginAccessList for this extension.
+   //
+@@ -505,9 +513,9 @@ void RendererStartupHelper::OnExtensionLoaded(const Extension& extension) {
+ 
+   for (auto& process_entry : process_mojo_map_) {
+     content::RenderProcessHost* process = process_entry.first;
+-    if (!util::IsExtensionVisibleToContext(extension,
+-                                           process->GetBrowserContext()))
++    if (!util::IsExtensionVisibleToProcess(extension, *process)) {
+       continue;
++    }
+ 
+     // We don't need to include tab permissions here, since the extension
+     // was just loaded.
+@@ -515,8 +523,7 @@ void RendererStartupHelper::OnExtensionLoaded(const Extension& extension) {
+     // first batch of messages.
+     std::vector<mojom::ExtensionLoadedParamsPtr> params;
+     params.emplace_back(CreateExtensionLoadedParams(
+-        extension, /*include_tab_permissions=*/false,
+-        process->GetBrowserContext()));
++        extension, /*include_tab_permissions=*/false, *process));
+     mojom::Renderer* renderer = GetRenderer(process);
+     if (renderer) {
+       renderer->LoadExtensions(std::move(params));
+@@ -581,8 +588,7 @@ void RendererStartupHelper::SetUserScriptWorldProperties(
+       continue;
+     }
+ 
+-    if (!util::IsExtensionVisibleToContext(extension,
+-                                           process->GetBrowserContext())) {
++    if (!util::IsExtensionVisibleToProcess(extension, *process)) {
+       continue;
+     }
+ 
+@@ -602,8 +608,7 @@ void RendererStartupHelper::ClearUserScriptWorldProperties(
+       continue;
+     }
+ 
+-    if (!util::IsExtensionVisibleToContext(extension,
+-                                           process->GetBrowserContext())) {
++    if (!util::IsExtensionVisibleToProcess(extension, *process)) {
+       continue;
+     }
+ 

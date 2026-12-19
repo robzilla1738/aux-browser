@@ -1,0 +1,27 @@
+diff --git a/front_end/panels/network/NetworkLogView.ts b/front_end/panels/network/NetworkLogView.ts
+index a15b753db376a9a6110f048875318df81addf067..ca922cff8762a9fdcf68f17513bf44253d0a780a 100644
+--- a/front_end/panels/network/NetworkLogView.ts
++++ b/front_end/panels/network/NetworkLogView.ts
+@@ -1756,6 +1756,22 @@ export class NetworkLogView extends NetworkLogViewBase implements
+   handleContextMenuForRequest(contextMenu: UI.ContextMenu.ContextMenu, request: SDK.NetworkRequest.NetworkRequest):
+       void {
+     contextMenu.appendApplicableItems(request);
++    if (request) {
++      const summary = {
++        kind: 'network', url: request.url(), method: request.requestMethod, status: request.statusCode,
++        timing: request.timing, initiator: request.initiator(), mimeType: request.mimeType,
++      };
++      contextMenu.headerSection().appendAskAux(() => summary);
++      contextMenu.headerSection().appendAskAux(async () => {
++        const response = await request.requestContentData();
++        const body = 'error' in response ? {error: response.error} :
++            response.isTextContent ? {text: response.text} : {base64: response.base64};
++        return {
++          ...summary, requestHeaders: request.requestHeaders(), responseHeaders: request.responseHeaders,
++          requestBody: await request.requestFormData(), responseBody: body,
++        };
++      }, 'Ask Aux with headers and bodies');
++    }
+     const filtered = this.filterBar.hasActiveFilter();
+     const copyMenu = contextMenu.clipboardSection().appendSubMenuItem(i18nString(UIStrings.copy), false, 'copy');
+     if (request) {

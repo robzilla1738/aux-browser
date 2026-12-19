@@ -1,0 +1,44 @@
+diff --git a/chrome/browser/ui/lens/lens_overlay_entry_point_controller.h b/chrome/browser/ui/lens/lens_overlay_entry_point_controller.h
+index bf17982707dd87e399555af18a89ec1df876b09e..dc50f22edc6565d8eca7e98addc12ea978b2cb8a 100644
+--- a/chrome/browser/ui/lens/lens_overlay_entry_point_controller.h
++++ b/chrome/browser/ui/lens/lens_overlay_entry_point_controller.h
+@@ -7,7 +7,10 @@
+ 
+ #include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/location_bar/location_bar.h"
+ #include "components/prefs/pref_change_registrar.h"
+ #include "components/search_engines/template_url_service.h"
+@@ -50,6 +53,13 @@ class LensOverlayEntryPointController : public TemplateURLServiceObserver,
+       BrowserWindowInterface* browser_window_interface);
+   ~LensOverlayEntryPointController() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  bool CanRebindForAuxProfileSwitch() const;
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch(Profile* target_profile);
++  void AbortAuxProfileSwitch();
++#endif
++
+   // This class does nothing if not initialized. IsEnabled returns false.
+   void Initialize(BrowserWindowInterface* browser_window_interface,
+                   CommandUpdater* command_updater,
+@@ -128,6 +138,14 @@ class LensOverlayEntryPointController : public TemplateURLServiceObserver,
+ 
+   PrefChangeRegistrar pref_change_registrar_;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  void RestoreBindingsForAuxProfileSwitch();
++  base::WeakPtr<Profile> aux_source_profile_;
++  bool aux_profile_switch_prepared_ = false;
++  bool aux_was_initialized_ = false;
++  raw_ptr<LocationBar> aux_location_bar_ = nullptr;
++#endif
++
+   // Optimization guide decider used for determining EDU action chip
+   // eligibility.
+   raw_ptr<optimization_guide::OptimizationGuideDecider>

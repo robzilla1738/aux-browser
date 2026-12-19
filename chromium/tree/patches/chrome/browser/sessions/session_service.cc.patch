@@ -1,0 +1,80 @@
+diff --git a/chrome/browser/sessions/session_service.cc b/chrome/browser/sessions/session_service.cc
+index 79486349538ed02ce3204fab86c3542e3cfca89a..e8f6c68b90e798f49e6ef95beeddf53b9862640c 100644
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -22,6 +22,9 @@
+ #include "chrome/browser/apps/app_service/launch_utils.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/tabs/aux_bookmark_tab_representation.h"
++#endif
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
+@@ -119,6 +122,19 @@ class InstanceTracker : public base::SupportsUserData::Data {
+   int session_service_count_ = 0;
+ };
+ 
++// A profile transfer retains an empty cache for the active profile. That
++// placeholder is not another open workspace when deciding whether the last
++// real window/tab should be preserved for session restore.
++bool IsEmptyAuxProfileSwitchCache(BrowserWindowInterface* browser) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  const auto* state = BrowserInitState::From(browser);
++  return state && state->is_aux_profile_switch_cache() &&
++         browser->GetTabStripModel()->empty();
++#else
++  return false;
++#endif
++}
++
+ bool ShouldTriggerSessionRestoreForBrowser(BrowserWindowInterface* browser) {
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+   if (base::FeatureList::IsEnabled(
+@@ -417,7 +433,10 @@ void SessionService::TabClosed(SessionID window_id, SessionID tab_id) {
+ }
+ 
+ void SessionService::WindowOpened(BrowserWindowInterface* browser) {
+-  if (!ShouldTrackBrowser(browser)) {
++  // Empty cache construction must not advance an inactive profile's session,
++  // commit its pending closes or block a later ordinary restore. Nonempty
++  // workspace snapshots are registered by the completed-transfer rebuild.
++  if (IsEmptyAuxProfileSwitchCache(browser) || !ShouldTrackBrowser(browser)) {
+     return;
+   }
+ 
+@@ -672,6 +691,15 @@ void SessionService::BuildCommandsForTab(
+                                                        serialized_ua_override));
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  std::map<std::string, std::string> bookmark_extra_data;
++  aux::PopulateBookmarkTabRepresentationExtraData(tab, &bookmark_extra_data);
++  for (const auto& [key, value] : bookmark_extra_data) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(session_id, key, value));
++  }
++#endif
++
+   if (group.has_value()) {
+     command_storage_manager()->AppendRebuildCommand(
+         sessions::CreateTabGroupCommand(session_id, std::move(group)));
+@@ -727,6 +755,7 @@ bool SessionService::IsOnlyOneTabLeft() const {
+        &window_count](BrowserWindowInterface* browser) {
+         const SessionID window_id = browser->GetSessionID();
+         if (ShouldTrackBrowser(browser) &&
++            !IsEmptyAuxProfileSwitchCache(browser) &&
+             !window_closing_ids_.contains(window_id)) {
+           if (++window_count > 1) {
+             is_only_one_tab_left = false;
+@@ -755,7 +784,8 @@ bool SessionService::HasOpenTrackableBrowsers(SessionID window_id) const {
+         const SessionID browser_id = browser->GetSessionID();
+         if (browser_id != window_id &&
+             !window_closing_ids_.contains(browser_id)) {
+-          if (ShouldTrackBrowser(browser)) {
++          if (ShouldTrackBrowser(browser) &&
++              !IsEmptyAuxProfileSwitchCache(browser)) {
+             has_open_trackable = true;
+           }
+         }

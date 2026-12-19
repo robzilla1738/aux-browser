@@ -1,0 +1,688 @@
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
+index 031d41c19c84c4af95f701b56a6c1f4dd7dfa05b..2e2156af20602d133e7f8ad557ac14e8855e60f0 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
+@@ -20,6 +20,7 @@
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+ #include "base/mac/mac_util.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -30,6 +31,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #import "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
++#include "base/unguessable_token.h"
+ #include "components/device_event_log/device_event_log.h"
+ #include "components/input/cursor_manager.h"
+ #import "components/input/events_helper.h"
+@@ -53,7 +55,12 @@
+ #include "content/browser/renderer_host/unbounded_surface_window_mac.h"
+ #include "content/browser/renderer_host/visible_time_request_trigger.h"
+ #include "content/common/features.h"
++#include "content/browser/web_contents/web_contents_impl.h"
++#include "content/public/browser/web_contents_delegate.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/content_browser_client.h"
++#include "content/public/browser/native_platform_input_admission.h"
++#include "content/public/common/content_client.h"
+ #include "content/public/browser/browser_plugin_guest_manager.h"
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/web_contents.h"
+@@ -320,6 +327,7 @@ RenderWidgetHostViewMac::~RenderWidgetHostViewMac() {
+ void RenderWidgetHostViewMac::MigrateNSViewBridge(
+     remote_cocoa::mojom::Application* remote_cocoa_application,
+     uint64_t parent_ns_view_id) {
++  RetireNativeInputBinding();
+   // Destroy the previous remote accessibility element.
+   remote_window_accessible_ = nil;
+ 
+@@ -352,6 +360,7 @@ void RenderWidgetHostViewMac::MigrateNSViewBridge(
+     // TODO(crbug.com/40179941): Maybe recreate `in_process_ns_view_bridge_`?
+     display::Screen::Get()->RemoveObserver(in_process_ns_view_bridge_.get());
+     display::Screen::Get()->AddObserver(in_process_ns_view_bridge_.get());
++    PublishNativeInputBinding();
+     return;
+   }
+ 
+@@ -376,6 +385,7 @@ void RenderWidgetHostViewMac::MigrateNSViewBridge(
+       ns_view_id_, std::move(stub_client), std::move(stub_bridge_receiver));
+ 
+   ns_view_ = remote_ns_view_.get();
++  PublishNativeInputBinding();
+ 
+   // New remote NSViews start out as visible, make sure we hide it if it is
+   // supposed to be hidden already.
+@@ -479,6 +489,7 @@ RenderWidgetHostViewMac::GetTextSelection() {
+ 
+ void RenderWidgetHostViewMac::InitAsChild(gfx::NativeView parent_view) {
+   CHECK_EQ(widget_type_, WidgetType::kFrame, base::NotFatalUntil::M152);
++  PublishNativeInputBinding();
+ }
+ 
+ ui::Compositor* RenderWidgetHostViewMac::GetCompositor() {
+@@ -743,6 +754,7 @@ input::CursorManager* RenderWidgetHostViewMac::GetCursorManager() {
+ }
+ 
+ void RenderWidgetHostViewMac::OnOldViewDidNavigatePreCommit() {
++  RetireNativeInputBinding();
+   CHECK(browser_compositor_) << "Shouldn't be called during destruction!";
+   browser_compositor_->DidNavigateMainFramePreCommit();
+   gesture_provider_->ResetDetection();
+@@ -750,9 +762,11 @@ void RenderWidgetHostViewMac::OnOldViewDidNavigatePreCommit() {
+ 
+ void RenderWidgetHostViewMac::OnNewViewDidNavigatePostCommit() {
+   gesture_provider_->ResetDetection();
++  PublishNativeInputBinding();
+ }
+ 
+ void RenderWidgetHostViewMac::DidEnterBackForwardCache() {
++  RetireNativeInputBinding();
+   CHECK(browser_compositor_) << "Shouldn't be called during destruction!";
+   SetTextInputActive(false);
+   browser_compositor_->DidEnterBackForwardCache();
+@@ -774,6 +788,7 @@ void RenderWidgetHostViewMac::DidEnterBackForwardCache() {
+ 
+ void RenderWidgetHostViewMac::ActivatedOrEvictedFromBackForwardCache() {
+   browser_compositor_->ActivatedOrEvictedFromBackForwardCache();
++  PublishNativeInputBinding();
+ }
+ 
+ void RenderWidgetHostViewMac::SetIsLoading(bool is_loading) {
+@@ -956,6 +971,7 @@ void RenderWidgetHostViewMac::ShutdownAndDisconnect() {
+     return;
+   }
+   disconnected_ = true;
++  RetireNativeInputBinding();
+ 
+   weak_factory_.InvalidateWeakPtrs();
+ 
+@@ -987,9 +1003,10 @@ void RenderWidgetHostViewMac::ShutdownAndDisconnect() {
+   // it.
+   if (pointer_locked_) {
+     pointer_locked_ = false;
+-    if (ns_view_) {
++    if (ns_view_ && !pointer_lock_virtual_) {
+       ns_view_->SetCursorLocked(false);
+     }
++    pointer_lock_virtual_ = false;
+   }
+ 
+   // Destroy the local and remote bridges to the NSView.
+@@ -1081,6 +1098,7 @@ RenderWidgetHostViewMac::DidUpdateVisualProperties(
+ 
+ void RenderWidgetHostViewMac::DidNavigate() {
+   browser_compositor_->DidNavigate();
++  PublishNativeInputBinding();
+ }
+ 
+ gfx::Size RenderWidgetHostViewMac::GetRequestedRendererSize() {
+@@ -1205,6 +1223,13 @@ void RenderWidgetHostViewMac::SetSupportsAutoFill(bool supports) {
+   ns_view_->SetSupportsAutoFill(supports);
+ }
+ 
++viz::SurfaceId RenderWidgetHostViewMac::GetAuxPersonCaptureSurfaceId() const { return GetCurrentSurfaceId(); }
++void RenderWidgetHostViewMac::CopyAuxPersonCaptureSurface(const viz::SurfaceId& surface,
++      const std::vector<viz::SurfaceId>& required_surfaces, const std::vector<uint32_t>& required_tokens,
++    base::TimeDelta timeout, base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
++  browser_compositor_->GetDelegatedFrameHost()->CopyAuxPersonCaptureSurface(surface, required_surfaces, required_tokens, timeout, std::move(callback));
++}
++
+ void RenderWidgetHostViewMac::CopyFromSurfaceImpl(
+     const gfx::Rect& src_subrect,
+     const gfx::Size& dst_size,
+@@ -1575,6 +1600,10 @@ blink::mojom::PointerLockResult RenderWidgetHostViewMac::LockPointer(
+ 
+   pointer_locked_ = true;
+   pointer_lock_unadjusted_movement_ = request_unadjusted_movement;
++  pointer_lock_virtual_ = IsPointerLockVirtual();
++  if (pointer_lock_virtual_) {
++    return blink::mojom::PointerLockResult::kSuccess;
++  }
+ 
+   // Lock position of mouse cursor and hide it.
+   ns_view_->SetCursorLockedUnacceleratedMovement(request_unadjusted_movement);
+@@ -1589,7 +1618,9 @@ blink::mojom::PointerLockResult RenderWidgetHostViewMac::LockPointer(
+ blink::mojom::PointerLockResult RenderWidgetHostViewMac::ChangePointerLock(
+     bool request_unadjusted_movement) {
+   pointer_lock_unadjusted_movement_ = request_unadjusted_movement;
+-  ns_view_->SetCursorLockedUnacceleratedMovement(request_unadjusted_movement);
++  if (!pointer_lock_virtual_) {
++    ns_view_->SetCursorLockedUnacceleratedMovement(request_unadjusted_movement);
++  }
+   return blink::mojom::PointerLockResult::kSuccess;
+ }
+ 
+@@ -1599,8 +1630,11 @@ void RenderWidgetHostViewMac::UnlockPointer() {
+   }
+   pointer_locked_ = false;
+   pointer_lock_unadjusted_movement_ = false;
+-  ns_view_->SetCursorLocked(false);
+-  ns_view_->SetCursorLockedUnacceleratedMovement(false);
++  if (!pointer_lock_virtual_) {
++    ns_view_->SetCursorLocked(false);
++    ns_view_->SetCursorLockedUnacceleratedMovement(false);
++  }
++  pointer_lock_virtual_ = false;
+ 
+   if (host())
+     host()->LostPointerLock();
+@@ -1611,7 +1645,13 @@ bool RenderWidgetHostViewMac::GetIsPointerLockedUnadjustedMovementForTesting() {
+ }
+ 
+ bool RenderWidgetHostViewMac::CanBePointerLocked() {
+-  return HasFocus() && is_window_key_;
++  return (HasFocus() && is_window_key_) || IsPointerLockVirtual();
++}
++
++bool RenderWidgetHostViewMac::IsPointerLockVirtual() {
++  auto* contents = WebContentsImpl::FromRenderWidgetHostImpl(host());
++  return contents && contents->GetDelegate() &&
++         contents->GetDelegate()->IsPointerLockVirtual(contents);
+ }
+ 
+ bool RenderWidgetHostViewMac::AccessibilityHasFocus() {
+@@ -2168,7 +2208,8 @@ void RenderWidgetHostViewMac::ForwardKeyboardEventWithCommands(
+ }
+ 
+ void RenderWidgetHostViewMac::RouteOrProcessMouseEvent(
+-    const blink::WebMouseEvent& const_web_event) {
++    const blink::WebMouseEvent& const_web_event,
++    remote_cocoa::mojom::NativeInputEventPtr native_input) {
+   if (destroy_pending()) {
+     return;
+   }
+@@ -2177,8 +2218,16 @@ void RenderWidgetHostViewMac::RouteOrProcessMouseEvent(
+   latency_info.AddLatencyNumber(ui::INPUT_EVENT_LATENCY_UI_COMPONENT);
+   if (ShouldRouteEvents()) {
+     host()->GetInputEventRouter()->RouteMouseEvent(this, &web_event,
+-                                                   latency_info);
++                                                   latency_info,
++                                                   NativeInputDispatch(std::move(native_input)));
+   } else {
++    const auto weak = weak_factory_.GetWeakPtr();
++    if (native_input) {
++      AdmitNativeInputToWidget(host(), *native_input);
++    }
++    if (!weak) {
++      return;
++    }
+     ProcessMouseEvent(web_event, latency_info);
+   }
+ 
+@@ -2215,7 +2264,8 @@ void RenderWidgetHostViewMac::RouteOrProcessTouchEvent(
+ }
+ 
+ void RenderWidgetHostViewMac::RouteOrProcessWheelEvent(
+-    const blink::WebMouseWheelEvent& const_web_event) {
++    const blink::WebMouseWheelEvent& const_web_event,
++    remote_cocoa::mojom::NativeInputEventPtr native_input) {
+   if (destroy_pending()) {
+     return;
+   }
+@@ -2232,8 +2282,16 @@ void RenderWidgetHostViewMac::RouteOrProcessWheelEvent(
+   }
+   if (ShouldRouteEvents()) {
+     host()->GetInputEventRouter()->RouteMouseWheelEvent(this, &web_event,
+-                                                        latency_info);
++                                                        latency_info,
++        NativeInputDispatch(std::move(native_input)));
+   } else {
++    const auto weak = weak_factory_.GetWeakPtr();
++    if (native_input) {
++      AdmitNativeInputToWidget(host(), *native_input);
++    }
++    if (!weak) {
++      return;
++    }
+     ProcessMouseWheelEvent(web_event, latency_info);
+   }
+ }
+@@ -2635,6 +2693,407 @@ void RenderWidgetHostViewMac::SetRemoteAccessibilityWindowToken(
+ // mojom::RenderWidgetHostNSViewHost functions that translate events and
+ // forward them to the RenderWidgetHostNSViewHostHelper implementation:
+ 
++base::CallbackListSubscription
++RenderWidgetHostViewMac::ObserveNativeInputAdmissionRetirement(
++    const WeakDocumentPtr& document,
++    base::RepeatingClosure callback) {
++  if (!HasNativeInputAdmissionForDocument(document)) {
++    return {};
++  }
++  return native_input_retirement_observers_.Add(
++      base::OnceClosure(std::move(callback)));
++}
++void RenderWidgetHostViewMac::RetireNativeInputBinding() {
++  // Reentrant observers must see the old generation as retired. Consume each
++  // original subscription once, even across navigation, cache and destruction.
++  ++native_input_epoch_;
++  native_input_ready_ = false;
++  native_input_binding_.clear();
++  native_input_document_ = {};
++  FinishNativeInputAdmissionWaiters(false);
++  if (ns_view_) {
++    ns_view_->SetNativeInputDocumentBinding({}, base::DoNothing());
++  }
++  native_input_retirement_observers_.Notify();
++  RetireEmbeddedNativeInputAdmission(nullptr);
++}
++
++bool RenderWidgetHostViewMac::EmbeddedNativeInputDocumentCurrent(
++    RenderWidgetHostViewBase* child,
++    const WeakDocumentPtr& document) const {
++  auto* frame = document.AsRenderFrameHostIfValid();
++  auto* widget = child
++                     ? RenderWidgetHostImpl::From(child->GetRenderWidgetHost())
++                     : nullptr;
++  auto* contents =
++      widget ? WebContentsImpl::FromRenderWidgetHostImpl(widget) : nullptr;
++  return ns_view_ && child && child != this && child->GetRootView() == this &&
++         widget && widget->GetView() == child && frame && contents &&
++         frame->GetRenderWidgetHost() == widget &&
++         contents->GetPrimaryMainFrame() == frame && frame->IsActive() &&
++         frame->IsRenderFrameLive();
++}
++
++base::CallbackListSubscription
++RenderWidgetHostViewMac::ObserveEmbeddedNativeInputAdmissionRetirement(
++    RenderWidgetHostViewBase* child,
++    const WeakDocumentPtr& document,
++    base::RepeatingClosure callback) {
++  if (!HasEmbeddedNativeInputAdmission(child, document)) {
++    return {};
++  }
++  for (const auto& [binding, entry] : embedded_native_input_bindings_) {
++    if (entry->child.get() == child && entry->epoch == native_input_epoch_ &&
++        entry->ready &&
++        entry->document.AsRenderFrameHostIfValid() ==
++            document.AsRenderFrameHostIfValid()) {
++      return entry->retirement_observers.Add(std::move(callback));
++    }
++  }
++  return {};
++}
++bool RenderWidgetHostViewMac::HasEmbeddedNativeInputAdmission(
++    RenderWidgetHostViewBase* child,
++    const WeakDocumentPtr& document) const {
++  if (!EmbeddedNativeInputDocumentCurrent(child, document)) {
++    return false;
++  }
++  for (const auto& [binding, entry] : embedded_native_input_bindings_) {
++    if (entry->child.get() == child && entry->epoch == native_input_epoch_ &&
++        entry->ready &&
++        entry->document.AsRenderFrameHostIfValid() ==
++            document.AsRenderFrameHostIfValid()) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void RenderWidgetHostViewMac::RetireEmbeddedNativeInputBinding(
++    const std::string& binding) {
++  auto found = embedded_native_input_bindings_.find(binding);
++  if (found == embedded_native_input_bindings_.end()) {
++    return;
++  }
++  auto entry = std::move(found->second);
++  embedded_native_input_bindings_.erase(found);
++  entry->retirement_observers.Notify();
++  entry->timer.Stop();
++  if (ns_view_) {
++    ns_view_->SetEmbeddedNativeInputDocumentBinding(binding, false,
++                                                    base::DoNothing());
++  }
++  for (auto& callback : entry->callbacks) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(callback), false));
++  }
++}
++
++void RenderWidgetHostViewMac::RetireEmbeddedNativeInputAdmission(
++    RenderWidgetHostViewBase* child) {
++  std::vector<std::string> retired;
++  for (const auto& [binding, entry] : embedded_native_input_bindings_) {
++    if (!child || !entry->child || entry->child.get() == child) {
++      retired.push_back(binding);
++    }
++  }
++  for (const auto& binding : retired) {
++    RetireEmbeddedNativeInputBinding(binding);
++  }
++}
++
++void RenderWidgetHostViewMac::FinishEmbeddedNativeInputBinding(
++    const std::string& binding,
++    bool ready) {
++  auto found = embedded_native_input_bindings_.find(binding);
++  if (found == embedded_native_input_bindings_.end()) {
++    return;
++  }
++  auto& entry = *found->second;
++  if (!ready || entry.epoch != native_input_epoch_ ||
++      !EmbeddedNativeInputDocumentCurrent(entry.child.get(), entry.document)) {
++    RetireEmbeddedNativeInputBinding(binding);
++    return;
++  }
++  entry.ready = true;
++  entry.timer.Stop();
++  auto callbacks = std::move(entry.callbacks);
++  for (auto& callback : callbacks) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<RenderWidgetHostViewMac> root,
++               base::WeakPtr<RenderWidgetHostViewBase> child,
++               WeakDocumentPtr document, std::string binding,
++               base::OnceCallback<void(bool)> callback) {
++              std::move(callback).Run(
++                  root && child &&
++                  root->embedded_native_input_bindings_.contains(binding) &&
++                  root->HasEmbeddedNativeInputAdmission(child.get(), document));
++            },
++            weak_factory_.GetWeakPtr(), entry.child, entry.document, binding,
++            std::move(callback)));
++  }
++}
++
++void RenderWidgetHostViewMac::AwaitEmbeddedNativeInputAdmission(
++    RenderWidgetHostViewBase* child,
++    const WeakDocumentPtr& document,
++    base::OnceCallback<void(bool)> callback) {
++  if (!EmbeddedNativeInputDocumentCurrent(child, document)) {
++    std::move(callback).Run(false);
++    return;
++  }
++  if (HasEmbeddedNativeInputAdmission(child, document)) {
++    std::move(callback).Run(true);
++    return;
++  }
++  for (const auto& [binding, entry] : embedded_native_input_bindings_) {
++    if (entry->child.get() == child && entry->epoch == native_input_epoch_ &&
++        entry->document.AsRenderFrameHostIfValid() ==
++            document.AsRenderFrameHostIfValid()) {
++      if (entry->callbacks.size() < 8) {
++        entry->callbacks.push_back(std::move(callback));
++      } else {
++        std::move(callback).Run(false);
++      }
++      return;
++    }
++  }
++  RetireEmbeddedNativeInputAdmission(child);
++  const std::string binding = base::UnguessableToken::Create().ToString();
++  auto entry = std::make_unique<EmbeddedNativeInputBinding>();
++  entry->child = child->GetWeakPtr();
++  entry->document = document;
++  entry->epoch = native_input_epoch_;
++  entry->callbacks.push_back(std::move(callback));
++  entry->timer.Start(
++      FROM_HERE, base::Seconds(8),
++      base::BindOnce(&RenderWidgetHostViewMac::FinishEmbeddedNativeInputBinding,
++                     weak_factory_.GetWeakPtr(), binding, false));
++  embedded_native_input_bindings_.emplace(binding, std::move(entry));
++  // This independent token is acknowledged by the actual hosting NSView. It
++  // never admits a child using the Aux shell's primary-document token.
++  ns_view_->SetEmbeddedNativeInputDocumentBinding(
++      binding, true,
++      base::BindOnce(&RenderWidgetHostViewMac::FinishEmbeddedNativeInputBinding,
++                     weak_factory_.GetWeakPtr(), binding, true));
++}
++
++bool RenderWidgetHostViewMac::HasNativeInputAdmissionForDocument(
++    const content::WeakDocumentPtr& document) const {
++  auto* frame = document.AsRenderFrameHostIfValid();
++  return native_input_ready_ && ns_view_ && frame &&
++         native_input_document_.AsRenderFrameHostIfValid() == frame;
++}
++
++void RenderWidgetHostViewMac::AwaitNativeInputAdmissionForDocument(
++    const content::WeakDocumentPtr& document,
++    base::OnceCallback<void(bool)> callback) {
++  auto* frame = document.AsRenderFrameHostIfValid();
++  if (!frame || native_input_document_.AsRenderFrameHostIfValid() != frame ||
++      native_input_binding_.empty() || !ns_view_ ||
++      native_input_waiters_.size() >= 8) {
++    std::move(callback).Run(false);
++    return;
++  }
++  if (HasNativeInputAdmissionForDocument(document)) {
++    std::move(callback).Run(true);
++    return;
++  }
++  const auto id = base::UnguessableToken::Create().ToString();
++  auto waiter = std::make_unique<NativeInputAdmissionWaiter>();
++  waiter->binding = native_input_binding_;
++  waiter->document = document;
++  waiter->callback = std::move(callback);
++  waiter->timer.Start(FROM_HERE, base::Seconds(8), base::BindOnce(
++      &RenderWidgetHostViewMac::FinishNativeInputAdmissionWaiter,
++      weak_factory_.GetWeakPtr(), id));
++  native_input_waiters_.emplace(id, std::move(waiter));
++}
++
++void RenderWidgetHostViewMac::FinishNativeInputAdmissionWaiter(
++    const std::string& id) {
++  auto found = native_input_waiters_.find(id);
++  if (found == native_input_waiters_.end()) return;
++  auto waiter = std::move(found->second);
++  native_input_waiters_.erase(found);
++  waiter->timer.Stop();
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(std::move(waiter->callback), false));
++}
++
++void RenderWidgetHostViewMac::FinishNativeInputAdmissionWaiters(bool ready) {
++  auto waiters = std::move(native_input_waiters_);
++  native_input_waiters_.clear();
++  const auto weak = weak_factory_.GetWeakPtr();
++  for (auto& [id, waiter] : waiters) {
++    waiter->timer.Stop();
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(
++            [](base::WeakPtr<RenderWidgetHostViewMac> view, bool ready,
++               std::string binding, content::WeakDocumentPtr document,
++               base::OnceCallback<void(bool)> callback) {
++              const bool admitted = ready && view &&
++                  view->native_input_binding_ == binding &&
++                  view->HasNativeInputAdmissionForDocument(document);
++              std::move(callback).Run(admitted);
++            }, weak, ready, std::move(waiter->binding), waiter->document,
++            std::move(waiter->callback)));
++  }
++}
++
++void RenderWidgetHostViewMac::PublishNativeInputBinding() {
++  auto* contents = WebContentsImpl::FromRenderWidgetHostImpl(host());
++  auto* frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
++  // Both post-commit entrypoints report one genuine document. Do not replace
++  // its pending associated ACK. Navigation/BFCache/bridge retirement clears
++  // the original binding before any new document can reach this fast path.
++  if (ns_view_ && frame && frame->IsActive() && frame->IsRenderFrameLive() &&
++      !native_input_binding_.empty() &&
++      native_input_document_.AsRenderFrameHostIfValid() == frame)
++    return;
++  RetireNativeInputBinding();
++  if (!ns_view_ || !frame || !frame->IsActive() || !frame->IsRenderFrameLive())
++    return;
++  native_input_binding_ = base::UnguessableToken::Create().ToString();
++  native_input_document_ = frame->GetWeakDocumentPtr();
++  ns_view_->SetNativeInputDocumentBinding(
++      native_input_binding_, base::BindOnce(
++          [](base::WeakPtr<RenderWidgetHostViewMac> view, std::string binding,
++             content::WeakDocumentPtr document) {
++            auto* frame = document.AsRenderFrameHostIfValid();
++            if (!view || !frame || binding != view->native_input_binding_ ||
++                view->native_input_document_.AsRenderFrameHostIfValid() != frame)
++              return;
++            auto complete = base::BindOnce(
++                [](base::WeakPtr<RenderWidgetHostViewMac> original_view,
++                   std::string original_binding,
++                   content::WeakDocumentPtr original_document) {
++                  auto* original_frame =
++                      original_document.AsRenderFrameHostIfValid();
++                  if (!original_view || !original_frame ||
++                      original_view->native_input_binding_ != original_binding ||
++                      original_view->native_input_document_
++                              .AsRenderFrameHostIfValid() != original_frame)
++                    return;
++                  auto* contents = WebContentsImpl::FromRenderWidgetHostImpl(
++                      original_view->host());
++                  if (!contents ||
++                      contents->GetPrimaryMainFrame() != original_frame ||
++                      !original_frame->IsActive() ||
++                      !original_frame->IsRenderFrameLive())
++                    return;
++                  original_view->native_input_ready_ = true;
++                  original_view->FinishNativeInputAdmissionWaiters(true);
++                }, view, binding, document);
++            std::move(complete).Run();
++          }, weak_factory_.GetWeakPtr(), native_input_binding_, native_input_document_));
++}
++
++void RenderWidgetHostViewMac::AdmitNativeInputEvent(
++    remote_cocoa::mojom::NativeInputEventPtr native_input) {
++  if (!native_input || !in_keyboard_event_) {
++    return;
++  }
++  AdmitNativeInputToWidget(GetWidgetForKeyboardEvent(), *native_input);
++}
++
++base::OnceCallback<void(input::RenderWidgetHostViewInput*)>
++RenderWidgetHostViewMac::NativeInputDispatch(
++    remote_cocoa::mojom::NativeInputEventPtr native_input) {
++  if (!native_input) {
++    return {};
++  }
++  return base::BindOnce(
++      [](base::WeakPtr<RenderWidgetHostViewMac> root, uint64_t epoch,
++         remote_cocoa::mojom::NativeInputEventPtr native_input,
++         input::RenderWidgetHostViewInput* target) {
++        if (!root || root->native_input_epoch_ != epoch || !target ||
++            target->GetRootView() != root.get()) {
++          return;
++        }
++        auto* view = static_cast<RenderWidgetHostViewBase*>(target);
++        root->AdmitNativeInputToWidget(
++            RenderWidgetHostImpl::From(view->GetRenderWidgetHost()),
++            *native_input);
++      },
++      weak_factory_.GetWeakPtr(), native_input_epoch_, std::move(native_input));
++}
++
++void RenderWidgetHostViewMac::AdmitNativeInputToWidget(
++    RenderWidgetHostImpl* widget,
++    const remote_cocoa::mojom::NativeInputEvent& native_input) {
++  if (!widget || native_input.event_data.empty() ||
++      native_input.event_data.size() > 8192) {
++    return;
++  }
++  auto native_event =
++      base::apple::OwnedNSEvent(ui::EventFromData(native_input.event_data));
++  if (!native_event.Get()) {
++    return;
++  }
++  const auto type = [native_event.Get() type];
++  const bool keyboard = type == NSEventTypeKeyDown ||
++                        type == NSEventTypeKeyUp ||
++                        type == NSEventTypeFlagsChanged;
++  const bool mouse = type == NSEventTypeLeftMouseDown ||
++                     type == NSEventTypeRightMouseDown ||
++                     type == NSEventTypeOtherMouseDown ||
++                     type == NSEventTypeLeftMouseUp ||
++                     type == NSEventTypeRightMouseUp ||
++                     type == NSEventTypeOtherMouseUp ||
++                     type == NSEventTypeLeftMouseDragged ||
++                     type == NSEventTypeRightMouseDragged ||
++                     type == NSEventTypeOtherMouseDragged ||
++                     type == NSEventTypeScrollWheel;
++  if (!keyboard && !mouse) {
++    return;
++  }
++  auto* contents = WebContentsImpl::FromRenderWidgetHostImpl(widget);
++  auto* frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
++  auto* target_view = widget->GetView();
++  auto* primary_widget = frame ? frame->GetRenderWidgetHost() : nullptr;
++  auto* primary_view = primary_widget ? primary_widget->GetView() : nullptr;
++  if (!frame || !target_view || !primary_view ||
++      target_view->GetRootView() != this) {
++    return;
++  }
++  const auto document = frame->GetWeakDocumentPtr();
++  if (primary_view == this) {
++    if (native_input.binding.empty() ||
++        native_input.binding != native_input_binding_ ||
++        !HasNativeInputAdmissionForDocument(document)) {
++      return;
++    }
++  } else {
++    auto* child = static_cast<RenderWidgetHostViewBase*>(primary_view);
++    if (!HasEmbeddedNativeInputAdmission(child, document)) {
++      return;
++    }
++    bool admitted = false;
++    for (const auto& binding : native_input.embedded_bindings) {
++      auto found = embedded_native_input_bindings_.find(binding);
++      if (found != embedded_native_input_bindings_.end() &&
++          found->second->ready && found->second->epoch == native_input_epoch_ &&
++          found->second->child.get() == child &&
++          found->second->document.AsRenderFrameHostIfValid() == frame) {
++        admitted = true;
++        break;
++      }
++    }
++    if (!admitted) {
++      return;
++    }
++  }
++  // Retire only the actual queued/focused target's document, before forwarding.
++  // Generic WebInputEvent flags and synthetic helpers never create this
++  // evidence.
++  const NativePlatformInputAdmission admission(
++      contents->GetWeakPtr(), widget->GetWeakPtr(), document, native_event);
++  GetContentClient()->browser()->WillDispatchNativeInput(admission);
++}
++
+ void RenderWidgetHostViewMac::ForwardKeyboardEventWithCommands(
+     std::unique_ptr<blink::WebCoalescedInputEvent> input_event,
+     const std::vector<uint8_t>& native_event_data,
+@@ -2660,7 +3119,8 @@ void RenderWidgetHostViewMac::ForwardKeyboardEventWithCommands(
+ }
+ 
+ void RenderWidgetHostViewMac::RouteOrProcessMouseEvent(
+-    std::unique_ptr<blink::WebCoalescedInputEvent> input_event) {
++    std::unique_ptr<blink::WebCoalescedInputEvent> input_event,
++    remote_cocoa::mojom::NativeInputEventPtr native_input) {
+   if (!input_event ||
+       !blink::WebInputEvent::IsMouseEventType(input_event->Event().GetType())) {
+     DLOG(ERROR) << "Absent or non-MouseEventType event.";
+@@ -2668,7 +3128,7 @@ void RenderWidgetHostViewMac::RouteOrProcessMouseEvent(
+   }
+   const blink::WebMouseEvent& mouse_event =
+       static_cast<const blink::WebMouseEvent&>(input_event->Event());
+-  RouteOrProcessMouseEvent(mouse_event);
++  RouteOrProcessMouseEvent(mouse_event, std::move(native_input));
+ }
+ 
+ void RenderWidgetHostViewMac::RouteOrProcessTouchEvent(
+@@ -2684,7 +3144,8 @@ void RenderWidgetHostViewMac::RouteOrProcessTouchEvent(
+ }
+ 
+ void RenderWidgetHostViewMac::RouteOrProcessWheelEvent(
+-    std::unique_ptr<blink::WebCoalescedInputEvent> input_event) {
++    std::unique_ptr<blink::WebCoalescedInputEvent> input_event,
++    remote_cocoa::mojom::NativeInputEventPtr native_input) {
+   if (!input_event || input_event->Event().GetType() !=
+                           blink::WebInputEvent::Type::kMouseWheel) {
+     DLOG(ERROR) << "Absent or non-MouseWheel event.";
+@@ -2692,7 +3153,7 @@ void RenderWidgetHostViewMac::RouteOrProcessWheelEvent(
+   }
+   const blink::WebMouseWheelEvent& wheel_event =
+       static_cast<const blink::WebMouseWheelEvent&>(input_event->Event());
+-  RouteOrProcessWheelEvent(wheel_event);
++  RouteOrProcessWheelEvent(wheel_event, std::move(native_input));
+ }
+ 
+ void RenderWidgetHostViewMac::ForwardMouseEvent(

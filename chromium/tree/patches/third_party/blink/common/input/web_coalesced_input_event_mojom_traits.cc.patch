@@ -1,0 +1,53 @@
+diff --git a/third_party/blink/common/input/web_coalesced_input_event_mojom_traits.cc b/third_party/blink/common/input/web_coalesced_input_event_mojom_traits.cc
+index 0cd4983a6408e25043b37dffa16f0a9d9a132c96..e656ea57ca2dbb8021f66a86a6497c9a09713db3 100644
+--- a/third_party/blink/common/input/web_coalesced_input_event_mojom_traits.cc
++++ b/third_party/blink/common/input/web_coalesced_input_event_mojom_traits.cc
+@@ -5,6 +5,8 @@
+ #include "third_party/blink/public/common/input/web_coalesced_input_event_mojom_traits.h"
+ 
+ #include <algorithm>
++
++#include "mojo/public/cpp/base/unguessable_token_mojom_traits.h"
+ #include <memory>
+ 
+ #include "base/strings/string_util.h"
+@@ -350,6 +352,11 @@ bool StructTraits<blink::mojom::EventDataView,
+     PointerPropertiesFromPointerData(pointer_data, mouse_event);
+     if (pointer_data->mouse_data) {
+       mouse_event->click_count = pointer_data->mouse_data->click_count;
++      if (type == blink::WebInputEvent::Type::kMouseDown &&
++          pointer_data->mouse_data->native_mouse_down_nonce) {
++        mouse_event->native_mouse_down_nonce =
++            *pointer_data->mouse_data->native_mouse_down_nonce;
++      }
+ 
+       if (type == blink::WebInputEvent::Type::kMouseWheel &&
+           pointer_data->mouse_data->wheel_data) {
+@@ -382,6 +389,10 @@ bool StructTraits<blink::mojom::EventDataView,
+     return false;
+   }
+ 
++  std::optional<base::UnguessableToken> aux_input_continuation;
++  if (!event.ReadAuxInputContinuation(&aux_input_continuation))
++    return false;
++  input_event->SetAuxInputContinuation(aux_input_continuation);
+   ui::EventLatencyMetadata event_latency_metadata;
+   if (!event.ReadEventLatencyMetadata(&event_latency_metadata)) {
+     return false;
+@@ -448,8 +459,14 @@ StructTraits<blink::mojom::EventDataView,
+   }
+ 
+   return PointerDataFromPointerProperties(
+-      *mouse_event, blink::mojom::MouseData::New(mouse_event->click_count,
+-                                                 std::move(wheel_data)));
++      *mouse_event,
++      blink::mojom::MouseData::New(
++          mouse_event->click_count,
++          mouse_event->GetType() == blink::WebInputEvent::Type::kMouseDown &&
++                  !mouse_event->native_mouse_down_nonce.is_empty()
++              ? std::make_optional(mouse_event->native_mouse_down_nonce)
++              : std::nullopt,
++          std::move(wheel_data)));
+ }
+ 
+ // static

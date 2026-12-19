@@ -1,0 +1,67 @@
+diff --git a/chrome/browser/ui/webui/bookmarks/bookmarks_ui.cc b/chrome/browser/ui/webui/bookmarks/bookmarks_ui.cc
+index bdd0ef34455c71ae60644e8f86ac74aeb1793fd9..417545be1dd82525b940ff70ace0b41739501f77 100644
+--- a/chrome/browser/ui/webui/bookmarks/bookmarks_ui.cc
++++ b/chrome/browser/ui/webui/bookmarks/bookmarks_ui.cc
+@@ -10,8 +10,12 @@
+ #include <utility>
+ 
+ #include "base/feature_list.h"
++#include "base/functional/bind.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "components/prefs/pref_service.h"
+ #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/bookmarks/bookmarks_service_feature.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -43,6 +47,7 @@
+ 
+ namespace {
+ 
++
+ void AddLocalizedString(content::WebUIDataSource* source,
+                         const std::string& message,
+                         int id) {
+@@ -57,6 +62,9 @@ content::WebUIDataSource* CreateAndAddBookmarksUIHTMLSource(Profile* profile) {
+   webui::SetupWebUIDataSource(source, kBookmarksResources,
+                               IDR_BOOKMARKS_BOOKMARKS_HTML);
+ 
++  source->AddBoolean("isAux", false);
++  source->AddString("auxAttribute", "");
++
+   // Build an Accelerator to describe undo shortcut
+   // NOTE: the undo shortcut is also defined in bookmarks/command_manager.js
+   // TODO(crbug.com/40597071): de-duplicate shortcut by moving all shortcut
+@@ -150,8 +158,8 @@ content::WebUIDataSource* CreateAndAddBookmarksUIHTMLSource(Profile* profile) {
+     AddLocalizedString(source, str.name, str.id);
+   }
+ 
+-  source->AddBoolean("menuSimplification",
+-                     features::IsMenuSimplificationEnabled());
++
++  source->AddBoolean("menuSimplification", features::IsMenuSimplificationEnabled());
+   source->AddBoolean(
+       "isIsolatedModeEnabled",
+       enterprise_isolated_mode::IsolatedModeReplacesIncognito(profile));
+@@ -164,8 +172,7 @@ content::WebUIDataSource* CreateAndAddBookmarksUIHTMLSource(Profile* profile) {
+       IDR_BOOKMARKS_IMAGES_BATCH_UPLOAD_BOOKMARKS_PROMO_DARK_SVG);
+ 
+   source->AddString("webuiRefresh2026", features::IsWebuiRefresh2026Enabled()
+-                                            ? "webui-refresh-2026"
+-                                            : "");
++                                            ? "webui-refresh-2026" : "");
+ 
+   return source;
+ }
+@@ -177,6 +184,10 @@ BookmarksUIConfig::BookmarksUIConfig()
+ 
+ BookmarksUIConfig::~BookmarksUIConfig() = default;
+ 
++bool BookmarksUIConfig::IsWebUIEnabled(content::BrowserContext* browser_context) {
++  return true;
++}
++
+ std::unique_ptr<content::WebUIController>
+ BookmarksUIConfig::CreateWebUIController(content::WebUI* web_ui,
+                                          const GURL& url) {

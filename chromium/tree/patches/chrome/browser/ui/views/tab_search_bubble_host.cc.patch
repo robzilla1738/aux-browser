@@ -1,0 +1,67 @@
+diff --git a/chrome/browser/ui/views/tab_search_bubble_host.cc b/chrome/browser/ui/views/tab_search_bubble_host.cc
+index 350220b5877df1ab2db0ed12a9e5a58028ae9836..c204b76e89e3497ff0c345608b7feb0836c817c8 100644
+--- a/chrome/browser/ui/views/tab_search_bubble_host.cc
++++ b/chrome/browser/ui/views/tab_search_bubble_host.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/tab_search_bubble_host.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/views/frame/aux_tab_search_bubble.h"
++#endif
+ 
+ #include "base/functional/bind.h"
+ #include "base/i18n/rtl.h"
+@@ -87,6 +90,10 @@ TabSearchBubbleHost::TabSearchBubbleHost(
+ }
+ 
+ TabSearchBubbleHost::~TabSearchBubbleHost() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_search_widget_)
++    aux_search_widget_->Close();
++#endif
+   for (auto& observer : observers_) {
+     observer.OnHostDestroying();
+   }
+@@ -181,6 +188,24 @@ void TabSearchBubbleHost::RemoveObserver(
+ 
+ bool TabSearchBubbleHost::ShowTabSearchBubble(
+     bool triggered_by_keyboard_shortcut) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_search_widget_ && !aux_search_widget_->IsClosed()) {
++    aux_search_widget_->Activate();
++    return false;
++  }
++  aux_search_widget_ = ShowAuxTabSearchBubble(
++      browser_window_interface_, button_,
++      base::BindOnce([](base::WeakPtr<TabSearchBubbleHost> self) {
++        if (self) {
++          self->aux_search_widget_.reset();
++          self->pressed_lock_.reset();
++        }
++      }, weak_factory_.GetWeakPtr()))->GetWeakPtr();
++  pressed_lock_ =
++      static_cast<views::MenuButtonController*>(button_->button_controller())
++          ->TakeLock();
++  return true;
++#else
+   TRACE_EVENT0("ui", "TabSearchBubbleHost::ShowTabSearchBubble");
+   base::trace_event::EmitNamedTrigger("show-tab-search-bubble");
+ 
+@@ -229,10 +254,16 @@ bool TabSearchBubbleHost::ShowTabSearchBubble(
+           ->TakeLock();
+   // LINT.ThenChange(:menu_button_controller)
+   return true;
++#endif
+ }
+ 
+ void TabSearchBubbleHost::CloseTabSearchBubble() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux_search_widget_)
++    aux_search_widget_->Close();
++#else
+   webui_bubble_manager_->CloseBubble();
++#endif
+ }
+ 
+ BrowserWindowInterface* TabSearchBubbleHost::GetBrowser() {

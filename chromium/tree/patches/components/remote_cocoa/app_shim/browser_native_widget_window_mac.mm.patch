@@ -1,0 +1,545 @@
+diff --git a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
+index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65ce8237c6 100644
+--- a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
++++ b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
+@@ -6,16 +6,89 @@
+ 
+ #import <AppKit/AppKit.h>
+ 
++#include <cmath>
++
++#include "base/apple/foundation_util.h"
+ #include "base/mac/mac_util.h"
++#include "components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h"
+ #include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
+ #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
++#include "third_party/skia/include/core/SkPath.h"
++#include "ui/gfx/aux_continuous_corners.h"
++#include "ui/gfx/geometry/rect_f.h"
+ 
+ namespace {
+ // Workaround for https://crbug.com/1369643
+ const double kThinControllerHeight = 0.5;
++
++// AppKit masks the window's corners with a stretchable image whose caps hold
++// one corner each. Aux draws them as continuous corners, so the mask holds the
++// whole corner run: kAuxCornerExtent * radius along each edge.
++NSImage* AuxContinuousCornerMask(double radius) {
++  static NSMutableDictionary<NSNumber*, NSImage*>* masks =
++      [NSMutableDictionary dictionary];
++  NSNumber* key = @(radius);
++  if (NSImage* mask = masks[key]) {
++    return mask;
++  }
++
++  const CGFloat cap = std::ceil(radius * gfx::kAuxCornerExtent);
++  const CGFloat side = cap * 2 + 1;
++  const SkPath path =
++      gfx::ContinuousRoundRectPath(gfx::RectF(side, side), radius);
++  NSImage* mask = [NSImage imageWithSize:NSMakeSize(side, side)
++                                 flipped:NO
++                          drawingHandler:^BOOL(NSRect rect) {
++                            NSBezierPath* bezier = [NSBezierPath bezierPath];
++                            SkPath::Iter iter(path, false);
++                            SkPoint points[4];
++                            for (SkPath::Verb verb = iter.next(points);
++                                 verb != SkPath::kDone_Verb;
++                                 verb = iter.next(points)) {
++                              switch (verb) {
++                                case SkPath::kMove_Verb:
++                                  [bezier moveToPoint:NSMakePoint(
++                                                          points[0].x(),
++                                                          points[0].y())];
++                                  break;
++                                case SkPath::kLine_Verb:
++                                  [bezier lineToPoint:NSMakePoint(
++                                                          points[1].x(),
++                                                          points[1].y())];
++                                  break;
++                                case SkPath::kCubic_Verb:
++                                  [bezier
++                                       curveToPoint:NSMakePoint(points[3].x(),
++                                                                points[3].y())
++                                      controlPoint1:NSMakePoint(points[1].x(),
++                                                                points[1].y())
++                                      controlPoint2:NSMakePoint(
++                                                        points[2].x(),
++                                                        points[2].y())];
++                                  break;
++                                case SkPath::kClose_Verb:
++                                  [bezier closePath];
++                                  break;
++                                default:
++                                  break;
++                              }
++                            }
++                            [NSColor.blackColor set];
++                            [bezier fill];
++                            return YES;
++                          }];
++  mask.capInsets = NSEdgeInsetsMake(cap, cap, cap, cap);
++  mask.resizingMode = NSImageResizingModeStretch;
++  masks[key] = mask;
++  return mask;
++}
++
+ }  // namespace
++
+ @interface NSWindow (PrivateBrowserNativeWidgetAPI)
+ + (Class)frameViewClassForStyleMask:(NSUInteger)windowStyle;
++- (CGFloat)_cornerRadius;
++- (NSImage*)_cornerMask;
+ @end
+ 
+ @interface NSThemeFrame (PrivateBrowserNativeWidgetAPI)
+@@ -26,18 +99,35 @@ const double kThinControllerHeight = 0.5;
+ - (void)setButtonRevealAmount:(double)amount;
+ @end
+ 
+-// The base class of traffic light buttons.
+-WEAK_IMPORT_ATTRIBUTE
+-@interface _NSThemeWidget : NSButton
++// The base class of traffic light buttons. macOS 27 adds -setRevealAmount: to
++// control their visibility.
++@interface NSButton (PrivateBrowserNativeWidgetAPI)
+ - (void)setRevealAmount:(double)amount;
+ @end
+ 
+ @interface BrowserWindowFrame : NativeWidgetMacNSWindowTitledFrame
++- (BOOL)hidingTrafficLights;
++- (BOOL)closeButtonOnly;
++- (void)setAlwaysShowTrafficLights:(BOOL)alwaysShow;
++- (void)setCloseButtonOnly:(BOOL)closeOnly;
++- (void)setTrafficLightsHidden:(BOOL)hidden;
++- (void)setTrafficLightsHidden:(BOOL)hidden
++                  fadeDuration:(NSTimeInterval)duration;
++- (void)relayoutTrafficLights;
+ @end
+ 
+ @implementation BrowserWindowFrame {
+   BOOL _inFullScreen;
+   BOOL _alwaysShowTrafficLights;
++  BOOL _closeButtonOnly;
++  BOOL _trafficLightsHidden;
++  // Set once the traffic lights are placed by the setters below; until then
++  // they follow AppKit. A finished fade in hands them back.
++  BOOL _hasExplicitPopupTrafficLightState;
++  // Counts fades, so a fade that another one replaced doesn't finish.
++  uint64_t _trafficLightsFade;
++  // While a fade runs, layout leaves the buttons to the animation.
++  BOOL _trafficLightsFading;
+ }
+ 
+ // NSThemeFrame overrides.
+@@ -119,7 +209,92 @@ WEAK_IMPORT_ATTRIBUTE
+   [self maybeShowTrafficLights];
+ }
+ 
++- (void)setCloseButtonOnly:(BOOL)closeOnly {
++  _closeButtonOnly = closeOnly;
++  _hasExplicitPopupTrafficLightState = YES;
++  [self relayoutTrafficLights];
++}
++
++- (void)setTrafficLightsHidden:(BOOL)hidden {
++  _trafficLightsHidden = hidden;
++  _hasExplicitPopupTrafficLightState = YES;
++  [self relayoutTrafficLights];
++}
++
++- (void)setTrafficLightsHidden:(BOOL)hidden
++                  fadeDuration:(NSTimeInterval)duration {
++  if (_trafficLightsHidden == hidden) {
++    return;
++  }
++  _trafficLightsHidden = hidden;
++  _hasExplicitPopupTrafficLightState = YES;
++  const uint64_t fade = ++_trafficLightsFade;
++
++  NSWindow* window = self.window;
++  NSMutableArray<NSButton*>* buttons = [NSMutableArray array];
++  for (NSWindowButton type : {NSWindowCloseButton, NSWindowMiniaturizeButton,
++                              NSWindowZoomButton}) {
++    if (NSButton* button = [window standardWindowButton:type]) {
++      [buttons addObject:button];
++    }
++  }
++
++  // Coming in, the buttons take their place first and then rise from clear.
++  if (!hidden) {
++    [self relayoutTrafficLights];
++    for (NSButton* button in buttons) {
++      [button setAlphaValue:0.0];
++    }
++  }
++
++  _trafficLightsFading = YES;
++  [NSAnimationContext
++      runAnimationGroup:^(NSAnimationContext* context) {
++        context.duration = duration;
++        for (NSButton* button in buttons) {
++          [[button animator] setAlphaValue:hidden ? 0.0 : 1.0];
++        }
++      }
++      completionHandler:^{
++        if (fade != self->_trafficLightsFade) {
++          return;
++        }
++        self->_trafficLightsFading = NO;
++        if (!self->_trafficLightsHidden) {
++          self->_hasExplicitPopupTrafficLightState = NO;
++        }
++        [self updateTrafficLightButtons];
++      }];
++}
++
++- (void)relayoutTrafficLights {
++  [self setNeedsLayout:YES];
++  [self layoutSubtreeIfNeeded];
++  [self updateTrafficLightButtons];
++}
++
++// Still hidden for commands while they fade back in.
++- (BOOL)hidingTrafficLights {
++  return _trafficLightsHidden || _trafficLightsFading;
++}
++
++- (BOOL)closeButtonOnly {
++  return _closeButtonOnly;
++}
++
++// AppKit lays the buttons out again on many changes; keep the ones Aux placed.
++- (void)layout {
++  [super layout];
++  if (_hasExplicitPopupTrafficLightState && !_trafficLightsFading) {
++    [self updateTrafficLightButtons];
++  }
++}
++
+ - (void)maybeShowTrafficLights {
++  if (_hasExplicitPopupTrafficLightState) {
++    [self updateTrafficLightButtons];
++    return;
++  }
+   if (!_alwaysShowTrafficLights) {
+     return;
+   }
+@@ -131,23 +306,180 @@ WEAK_IMPORT_ATTRIBUTE
+   };
+   for (NSWindowButton type : kButtons) {
+     NSButton* button = [window standardWindowButton:type];
+-    CHECK(button);
+-    CHECK([button isKindOfClass:[_NSThemeWidget class]]);
+     [button setAlphaValue:1.0];
+-    // macOS 27 adds -[NSThemeWidget setRevealAmount:] to control the visibility
+-    // of the traffic lights.
+     if ([button respondsToSelector:@selector(setRevealAmount:)]) {
+-      [(_NSThemeWidget*)button setRevealAmount:1.0];
++      [button setRevealAmount:1.0];
+     }
+   }
+ }
+ 
++- (void)updateTrafficLightButtons {
++  static const NSWindowButton kButtons[] = {
++      NSWindowCloseButton,
++      NSWindowMiniaturizeButton,
++      NSWindowZoomButton,
++  };
++  NSWindow* window = [self window];
++  for (NSWindowButton type : kButtons) {
++    NSButton* button = [window standardWindowButton:type];
++    const BOOL visible = !_trafficLightsHidden &&
++                         (type == NSWindowCloseButton || !_closeButtonOnly);
++    [button setAlphaValue:visible ? 1.0 : 0.0];
++    [button setHidden:!visible];
++    [button setEnabled:visible];
++    if ([button respondsToSelector:@selector(setRevealAmount:)]) {
++      const double reveal = visible ? 1.0 : 0.0;
++      [button setRevealAmount:reveal];
++      // On macOS 27 AppKit can redraw the button through its cell's control
++      // view; keep that view's reveal amount in step with the button's.
++      if (@available(macOS 27, *)) {
++        id control = [button.cell controlView];
++        if ([control respondsToSelector:@selector(setRevealAmount:)]) {
++          [control setRevealAmount:reveal];
++        }
++      }
++    }
++  }
++}
++
++@end
++
++@interface BrowserNativeWidgetWindow ()
++- (BrowserWindowFrame*)browserWindowFrame;
+ @end
+ 
+ @implementation BrowserNativeWidgetWindow
+ 
++@synthesize auxFrameWindow = _auxFrameWindow;
++@synthesize auxPresentedWindow = _auxPresentedWindow;
+ @synthesize thinTitlebarViewController = _thinTitlebarViewController;
+ 
++// Accessibility. A frame window that presents another Space's window speaks
++// for it: clients see one window per frame, and act on the visible one.
++
++- (NSString*)accessibilityTitle {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    return [presented accessibilityTitle];
++  }
++  return [super accessibilityTitle];
++}
++
++- (id)accessibilityFocusedUIElement {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    return [presented accessibilityFocusedUIElement];
++  }
++  return [super accessibilityFocusedUIElement];
++}
++
++- (NSArray*)accessibilityChildren {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    return [presented accessibilityChildren];
++  }
++  return [super accessibilityChildren];
++}
++
++- (BOOL)isAccessibilityMain {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    return [presented isMainWindow];
++  }
++  return [super isAccessibilityMain];
++}
++
++- (void)setAccessibilityMain:(BOOL)main {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    [presented setAccessibilityMain:main];
++    return;
++  }
++  [super setAccessibilityMain:main];
++}
++
++- (BOOL)isAccessibilityFocused {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    return [presented isAccessibilityFocused];
++  }
++  return [super isAccessibilityFocused];
++}
++
++- (void)setAccessibilityFocused:(BOOL)focused {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    [presented setAccessibilityFocused:focused];
++    return;
++  }
++  [super setAccessibilityFocused:focused];
++}
++
++- (BOOL)isAccessibilityMinimized {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    return [presented isAccessibilityMinimized];
++  }
++  return [super isAccessibilityMinimized];
++}
++
++- (void)setAccessibilityMinimized:(BOOL)minimized {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    [presented setAccessibilityMinimized:minimized];
++    return;
++  }
++  [super setAccessibilityMinimized:minimized];
++}
++
++- (NSRect)accessibilityFrame {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    return [presented accessibilityFrame];
++  }
++  return [super accessibilityFrame];
++}
++
++- (void)setAccessibilityFrame:(NSRect)frame {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    [presented setAccessibilityFrame:frame];
++    return;
++  }
++  [super setAccessibilityFrame:frame];
++}
++
++- (BOOL)accessibilityPerformRaise {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    return [presented accessibilityPerformRaise];
++  }
++  return [super accessibilityPerformRaise];
++}
++
++- (id)accessibilityAttributeValue:(NSAccessibilityAttributeName)attribute {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    if ([attribute isEqualToString:NSAccessibilityMainAttribute]) {
++      return @([presented isMainWindow]);
++    }
++    return [presented accessibilityAttributeValue:attribute];
++  }
++  return [super accessibilityAttributeValue:attribute];
++}
++
++- (BOOL)accessibilityIsAttributeSettable:
++    (NSAccessibilityAttributeName)attribute {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    return [presented accessibilityIsAttributeSettable:attribute];
++  }
++  return [super accessibilityIsAttributeSettable:attribute];
++}
++
++- (void)accessibilitySetValue:(id)value
++                 forAttribute:(NSAccessibilityAttributeName)attribute {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    [presented accessibilitySetValue:value forAttribute:attribute];
++    return;
++  }
++  [super accessibilitySetValue:value forAttribute:attribute];
++}
++
++- (void)accessibilityPerformAction:(NSAccessibilityActionName)action {
++  if (BrowserNativeWidgetWindow* presented = self.auxPresentedWindow) {
++    [presented accessibilityPerformAction:action];
++    return;
++  }
++  [super accessibilityPerformAction:action];
++}
++
+ // NSWindow (PrivateAPI) overrides.
+ 
+ + (Class)frameViewClassForStyleMask:(NSUInteger)windowStyle {
+@@ -199,6 +531,20 @@ WEAK_IMPORT_ATTRIBUTE
+   }
+ }
+ 
++// The window's corners follow Aux's continuous corner rather than AppKit's
++// circular one.
++- (NSImage*)_cornerMask {
++  if (@available(macOS 26, *)) {
++    if (!(self.styleMask & NSWindowStyleMaskFullScreen)) {
++      const CGFloat radius = [self _cornerRadius];
++      if (radius > 0) {
++        return AuxContinuousCornerMask(radius);
++      }
++    }
++  }
++  return [super _cornerMask];
++}
++
+ // The base implementation returns YES if the window's frame view is a custom
+ // class, which causes undesirable changes in behavior. AppKit NSWindow
+ // subclasses are known to override it and return NO.
+@@ -215,9 +561,111 @@ WEAK_IMPORT_ATTRIBUTE
+     bridge->host()->OnFocusWindowToolbar();
+ }
+ 
++// The setters expect the browser frame; anything else is a bug.
+ - (void)setAlwaysShowTrafficLights:(BOOL)alwaysShow {
+   [base::apple::ObjCCastStrict<BrowserWindowFrame>(self.contentView.superview)
+       setAlwaysShowTrafficLights:alwaysShow];
+ }
+ 
++- (void)setCloseButtonOnly:(BOOL)closeOnly {
++  [base::apple::ObjCCastStrict<BrowserWindowFrame>(self.contentView.superview)
++      setCloseButtonOnly:closeOnly];
++}
++
++- (void)setTrafficLightsHidden:(BOOL)hidden {
++  [base::apple::ObjCCastStrict<BrowserWindowFrame>(self.contentView.superview)
++      setTrafficLightsHidden:hidden];
++}
++
++- (void)setTrafficLightsHidden:(BOOL)hidden
++                  fadeDuration:(NSTimeInterval)duration {
++  [base::apple::ObjCCastStrict<BrowserWindowFrame>(self.contentView.superview)
++      setTrafficLightsHidden:hidden
++                fadeDuration:duration];
++}
++
++- (void)relayoutTrafficLights {
++  [base::apple::ObjCCastStrict<BrowserWindowFrame>(self.contentView.superview)
++      relayoutTrafficLights];
++}
++
++// Nil when the frame view is not the browser frame.
++- (BrowserWindowFrame*)browserWindowFrame {
++  return base::apple::ObjCCast<BrowserWindowFrame>(self.contentView.superview);
++}
++
++// With the traffic lights hidden AppKit can't press them, so these act on the
++// window directly, as the buttons would.
++
++- (BOOL)defaultValidateUserInterfaceItem:
++    (id<NSValidatedUserInterfaceItem>)item {
++  BrowserWindowFrame* frame = self.browserWindowFrame;
++  if (!frame.hidingTrafficLights) {
++    return [super defaultValidateUserInterfaceItem:item];
++  }
++  const SEL action = item.action;
++  const BOOL hasSheet = self.sheets.count != 0;
++  const BOOL inFullScreen =
++      (self.styleMask & NSWindowStyleMaskFullScreen) != 0;
++  if (action == @selector(performClose:)) {
++    return (self.styleMask & NSWindowStyleMaskClosable) != 0 && !hasSheet;
++  }
++  if (action == @selector(performMiniaturize:) ||
++      action == @selector(performZoom:)) {
++    if (frame.closeButtonOnly) {
++      return NO;
++    }
++    const NSWindowStyleMask needed = action == @selector(performMiniaturize:)
++                                         ? NSWindowStyleMaskMiniaturizable
++                                         : NSWindowStyleMaskResizable;
++    return (self.styleMask & needed) != 0 && !inFullScreen && !hasSheet;
++  }
++  return [super defaultValidateUserInterfaceItem:item];
++}
++
++- (void)performClose:(id)sender {
++  if (self.browserWindowFrame.hidingTrafficLights &&
++      (self.styleMask & NSWindowStyleMaskClosable)) {
++    if (self.sheets.count) {
++      NSBeep();
++      return;
++    }
++    if ([self.delegate respondsToSelector:@selector(windowShouldClose:)] &&
++        ![self.delegate windowShouldClose:self]) {
++      return;
++    }
++    [self close];
++    return;
++  }
++  [super performClose:sender];
++}
++
++- (void)performMiniaturize:(id)sender {
++  BrowserWindowFrame* frame = self.browserWindowFrame;
++  if (!frame.hidingTrafficLights || frame.closeButtonOnly ||
++      !(self.styleMask & NSWindowStyleMaskMiniaturizable)) {
++    [super performMiniaturize:sender];
++    return;
++  }
++  if (self.sheets.count || (self.styleMask & NSWindowStyleMaskFullScreen)) {
++    NSBeep();
++    return;
++  }
++  [self miniaturize:sender];
++}
++
++- (void)performZoom:(id)sender {
++  BrowserWindowFrame* frame = self.browserWindowFrame;
++  if (!frame.hidingTrafficLights || frame.closeButtonOnly ||
++      !(self.styleMask & NSWindowStyleMaskResizable)) {
++    [super performZoom:sender];
++    return;
++  }
++  if (self.sheets.count || (self.styleMask & NSWindowStyleMaskFullScreen)) {
++    NSBeep();
++    return;
++  }
++  [self zoom:sender];
++}
++
+ @end

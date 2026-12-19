@@ -1,0 +1,53 @@
+diff --git a/components/remote_cocoa/common/native_widget_ns_window_host.mojom b/components/remote_cocoa/common/native_widget_ns_window_host.mojom
+index 3948bf0d5bfa1381a6565f0bbe61789e5dafa5f5..17358fdb6dd977d69f973e58d3753fa8f48a10da 100644
+--- a/components/remote_cocoa/common/native_widget_ns_window_host.mojom
++++ b/components/remote_cocoa/common/native_widget_ns_window_host.mojom
+@@ -37,6 +37,27 @@ struct ValidateUserInterfaceItemResult {
+   bool new_toggle_state;
+ };
+ 
++// Aux: a menu item's key equivalent, as -[NSMenuItem keyEquivalent] and
++// -keyEquivalentModifierMask hold it.
++struct AuxMenuKeyEquivalent {
++  mojo_base.mojom.String16 key;
++  uint64 modifier_mask;
++};
++
++// Aux: how the shortcut settings of the window's profile resolve a key chord
++// (chrome/browser/ui/aux_keyboard_shortcuts.h). Each command is unset for
++// normal Chromium dispatch, 0 to hand the key to the first responder, or the
++// command to run.
++struct AuxKeyboardShortcutResolution {
++  // For a browser-first chord, before the page or field sees the key.
++  int32? before_page;
++  // For a page-first chord the page or field left unhandled.
++  int32? after_page;
++  // Whether the settings own the command the chord runs by default, so the
++  // default chord mustn't run it.
++  bool owns_built_in_command;
++};
++
+ // The resulf of hit testing. Used for routing mouse event to the appropriate
+ // target.
+ enum HitTestResult {
+@@ -330,4 +351,20 @@ interface NativeWidgetNSWindowHost {
+   HandleAccelerator(ui.mojom.Accelerator accelerator,
+                     bool require_priority_handler) =>
+       (bool was_handled);
++
++  // Aux: the key equivalent the menu item for the chrome command |command|
++  // shows under the window's shortcut settings, given the one it was built
++  // with; null when the window has no settings. The settings live in the
++  // browser, and a web app's NSWindow lives in its shim, which has no browser
++  // state, so the NSWindow side always asks here.
++  [Sync]
++  GetAuxMenuKeyEquivalent(int32 command, AuxMenuKeyEquivalent built_in) =>
++      (AuxMenuKeyEquivalent? key_equivalent);
++
++  // Aux: resolves the key-down |accelerator| against the window's shortcut
++  // settings. |built_in_command| is the chrome command its default chord runs.
++  [Sync]
++  ResolveAuxKeyboardShortcut(ui.mojom.Accelerator accelerator,
++                             int32 built_in_command) =>
++      (AuxKeyboardShortcutResolution resolution);
+ };

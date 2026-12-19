@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/resources/extensions/toolbar.html.ts b/chrome/browser/resources/extensions/toolbar.html.ts
+index f2de5b086ddc9508c8cfac534482aa183e8a8359..910b548480abb5b1ba63ed452788837c30b90f6a 100644
+--- a/chrome/browser/resources/extensions/toolbar.html.ts
++++ b/chrome/browser/resources/extensions/toolbar.html.ts
+@@ -16,6 +16,13 @@ export function getHtml(this: ToolbarElement) {
+     @narrow-changed="${this.onNarrowChanged_}" narrow-threshold="1000"
+     ?show-menu="${this.narrow}">
+   <div class="more-actions">
++<if expr="is_macosx">
++    <cr-button id="importExtension" @click="${this.onOpenImportClick_}"
++        ?disabled="${this.importing_}" ?hidden="${this.isChildAccount}"
++        aria-label="Import extension" title="Import a Chrome, Firefox or Safari extension">
++      Import
++    </cr-button>
++</if>
+     <span id="devModeLabel">$i18n{toolbarDevMode}</span>
+     <cr-tooltip-icon ?hidden="${!this.shouldDisableDevMode_()}"
+         tooltip-text="${this.getTooltipText_()}" icon-class="${this.getIcon_()}"
+@@ -34,6 +41,35 @@ export function getHtml(this: ToolbarElement) {
+   </picture>
+ </if>
+ </cr-toolbar>
++<if expr="is_macosx">
++<cr-dialog id="importDialog" close-text="$i18n{close}" ?no-cancel="${this.importing_}">
++  <div slot="title">Import extension</div>
++  <div slot="body">
++    <div class="importFormats">
++      <strong>Chrome</strong><span>CRX or ZIP</span>
++      <strong>Firefox</strong><span>XPI</span>
++      <strong>Safari</strong><span>App or Web Extension bundle</span>
++    </div>
++    <p>Choose a file you trust. Aux installs a local copy. Updates to the original won’t carry over.</p>
++    <p>Compatible web extensions can also run on WebKit pages. Native Safari app features and browser-specific APIs may be unavailable.</p>
++    ${this.importChoices_.length ? html`
++      <div class="importChoices">
++        Choose a web extension
++        ${this.importChoices_.map((name, index) => html`
++          <cr-button data-index="${index}" @click="${this.onSelectImportClick_}">${name}</cr-button>
++        `)}
++      </div>
++    ` : ''}
++    <div role="alert" class="importError">${this.importError_}</div>
++  </div>
++  <div slot="button-container">
++    <cr-button class="cancel-button" @click="${this.onCloseImportClick_}"
++        ?disabled="${this.importing_}">$i18n{cancel}</cr-button>
++    <cr-button class="action-button" @click="${this.onPickImportClick_}"
++        ?disabled="${this.importing_}">${this.importing_ ? 'Importing…' : 'Choose file…'}</cr-button>
++  </div>
++</cr-dialog>
++</if>
+ ${this.showPackDialog_ ? html`
+   <extensions-pack-dialog .delegate="${this.delegate as ServiceInterface}"
+       @close="${this.onPackDialogClose_}">

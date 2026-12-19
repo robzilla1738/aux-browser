@@ -1,0 +1,98 @@
+diff --git a/chrome/browser/resources/bookmarks/command_manager.ts b/chrome/browser/resources/bookmarks/command_manager.ts
+index 593d16a8426d1ab96b05e084d86dee0ba1ccbb6d..38924fe5b0c8ea7683a21d69d7cf62192cd3754a 100644
+--- a/chrome/browser/resources/bookmarks/command_manager.ts
++++ b/chrome/browser/resources/bookmarks/command_manager.ts
+@@ -19,6 +19,7 @@ import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_
+ import type {CrLazyRenderLitElement} from 'chrome://resources/cr_elements/cr_lazy_render/cr_lazy_render_lit.js';
+ import {getToastManager} from 'chrome://resources/cr_elements/cr_toast/cr_toast_manager.js';
+ import {assert, assertNotReached, assertNotReachedCase} from 'chrome://resources/js/assert.js';
++import {addWebUiListener, removeWebUiListener, sendWithPromise} from 'chrome://resources/js/cr.js';
+ import {EventTracker} from 'chrome://resources/js/event_tracker.js';
+ import {KeyboardShortcutList} from 'chrome://resources/js/keyboard_shortcut_list.js';
+ import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
+@@ -94,10 +95,40 @@ export class BookmarksCommandManagerElement extends
+   private shortcuts_: Map<Command, KeyboardShortcutList> = new Map();
+   private eventTracker_: EventTracker = new EventTracker();
+ 
++  private auxFeatureListener_: ReturnType<typeof addWebUiListener>|null = null;
++  private auxFeatureRevision_ = 0;
++
++  private auxFeatureEnabled_(command: Command): boolean {
++    if (!loadTimeData.getBoolean('isAux')) return true;
++    const feature = command === Command.OPEN_NEW_GROUP ? 'folders' :
++        command === Command.OPEN_SPLIT_VIEW ? 'splitView' :
++        command === Command.OPEN_INCOGNITO ? 'privateWindows' : null;
++    return !feature || loadTimeData.getBoolean('auxFeature_' + feature);
++  }
++
+   override connectedCallback() {
+     super.connectedCallback();
+     assert(instance === null);
+     instance = this;
++    if (loadTimeData.getBoolean('isAux')) {
++      const apply = (features: Record<string, boolean>) => {
++        if (!this.isConnected) return;
++        for (const feature of ['folders', 'splitView', 'privateWindows']) {
++          loadTimeData.overrideValues({['auxFeature_' + feature]: features[feature] !== false});
++        }
++        if (this.menuSource_ !== MenuSource.NONE) this.closeCommandMenu();
++        this.requestUpdate();
++      };
++      const revision = this.auxFeatureRevision_;
++      this.auxFeatureListener_ = addWebUiListener('aux-library-features-changed',
++          (features: Record<string, boolean>) => {
++            this.auxFeatureRevision_++;
++            apply(features);
++          });
++      sendWithPromise<Record<string, boolean>>('getAuxLibraryFeatures').then(features => {
++        if (revision === this.auxFeatureRevision_) apply(features);
++      });
++    }
+ 
+     this.updateFromStore();
+ 
+@@ -149,6 +180,9 @@ export class BookmarksCommandManagerElement extends
+   override disconnectedCallback() {
+     super.disconnectedCallback();
+     instance = null;
++    this.auxFeatureRevision_++;
++    if (this.auxFeatureListener_) removeWebUiListener(this.auxFeatureListener_);
++    this.auxFeatureListener_ = null;
+     this.eventTracker_.removeAll();
+     this.menuIds_.clear();
+     this.shortcuts_.clear();
+@@ -242,6 +276,7 @@ export class BookmarksCommandManagerElement extends
+   }
+ 
+   protected isCommandVisible_(command: Command, itemIds: Set<string>): boolean {
++    if (!this.auxFeatureEnabled_(command)) return false;
+     switch (command) {
+       case Command.EDIT:
+         return itemIds.size === 1 && this.globalCanEdit_;
+@@ -270,8 +305,9 @@ export class BookmarksCommandManagerElement extends
+       case Command.SORT:
+       case Command.EXPORT:
+       case Command.IMPORT:
+-      case Command.HELP_CENTER:
+         return true;
++      case Command.HELP_CENTER:
++        return !loadTimeData.getBoolean('isAux');
+       case Command.COPY:
+       case Command.CUT:
+       case Command.DESELECT_ALL:
+@@ -290,6 +326,7 @@ export class BookmarksCommandManagerElement extends
+   }
+ 
+   protected isCommandEnabled_(command: Command, itemIds: Set<string>): boolean {
++    if (!this.auxFeatureEnabled_(command)) return false;
+     const state = this.getState();
+     switch (command) {
+       case Command.EDIT:
+@@ -577,6 +614,7 @@ export class BookmarksCommandManagerElement extends
+     }
+ 
+     const openBookmarkIdsCallback = () => {
++      if (!this.auxFeatureEnabled_(command)) return;
+       const state = this.getState();
+       const legacyIds = ids.map(id => getLegacyId(state.nodes[id]));
+       const incognito = command === Command.OPEN_INCOGNITO ||

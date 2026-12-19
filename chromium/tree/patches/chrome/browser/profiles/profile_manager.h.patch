@@ -1,0 +1,30 @@
+diff --git a/chrome/browser/profiles/profile_manager.h b/chrome/browser/profiles/profile_manager.h
+index b6939237e55a2751eae5f28d6f7a74d32ecbcbdd..d1f2c60be5abccfe60eb2b7e321938cd43f91688 100644
+--- a/chrome/browser/profiles/profile_manager.h
++++ b/chrome/browser/profiles/profile_manager.h
+@@ -116,6 +116,13 @@ class ProfileManager : public Profile::Delegate {
+   // like the System profile.
+   static std::vector<Profile*> GetLastOpenedProfiles();
+ 
++#if BUILDFLAG(IS_MAC)
++  // Refreshes `prefs::kProfilesLastActive` when Aux's deferred put-away set
++  // changes without a live browser close (e.g., closing a window with deferred
++  // put-away Spaces).
++  void RefreshSavedActiveProfiles();
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+   // Get the profile for the user which created the current session.
+   // Note that in case of a guest account this will return a 'suitable' profile.
+@@ -219,6 +226,11 @@ class ProfileManager : public Profile::Delegate {
+   bool LoadProfileByPath(const base::FilePath& profile_path,
+                          bool incognito,
+                          ProfileLoadedCallback callback);
++  // Allow an asynchronous preview to check that the profile manager still exists.
++  base::WeakPtr<ProfileManager> GetWeakPtrForAuxProfilePreview() {
++    return weak_factory_.GetWeakPtr();
++  }
++
+ 
+   // Creates or loads the profile located at |profile_path|.
+   // Should be called on the UI thread.

@@ -1,0 +1,44 @@
+diff --git a/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.h b/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.h
+index 671a9d9dd0035194483adc68fcb7c4d6d872478a..1af24e19b1653caa824a21e804f3d8a46ad74b66 100644
+--- a/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.h
++++ b/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.h
+@@ -5,6 +5,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_DOCUMENT_PICTURE_IN_PICTURE_PICTURE_IN_PICTURE_CONTROLLER_IMPL_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_DOCUMENT_PICTURE_IN_PICTURE_PICTURE_IN_PICTURE_CONTROLLER_IMPL_H_
+ 
++#include <optional>
++
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+@@ -101,6 +103,12 @@ class MODULES_EXPORT PictureInPictureControllerImpl
+   void EnterPictureInPicture(
+       HTMLVideoElement*,
+       ScriptPromiseResolver<PictureInPictureWindow>*) override;
++  void EnterAutomaticPictureInPicture(
++      HTMLVideoElement*, const base::UnguessableToken&,
++      ScriptPromiseResolver<PictureInPictureWindow>* = nullptr) override;
++  void SetAutomaticPictureInPictureContext(const base::UnguessableToken&) override;
++  void ClearAutomaticPictureInPictureContext() override;
++  std::optional<base::UnguessableToken> AutomaticPictureInPictureContext() const override;
+   void ExitPictureInPicture(HTMLVideoElement*,
+                             ScriptPromiseResolver<IDLUndefined>*) override;
+   void EnterPictureInPictureImmersive(HTMLVideoElement& video_element) override;
+@@ -133,13 +141,16 @@ class MODULES_EXPORT PictureInPictureControllerImpl
+   }
+ 
+  private:
++  std::optional<base::UnguessableToken> automatic_context_;
++  uint64_t automatic_activation_generation_ = 0;
+   Status IsElementAllowedInternal(const HTMLVideoElement&,
+                                   bool is_immersive,
+                                   bool report_failure) const;
+   void EnterPictureInPictureInternal(
+       HTMLVideoElement*,
+       bool request_immersive,
+-      ScriptPromiseResolver<PictureInPictureWindow>*);
++      ScriptPromiseResolver<PictureInPictureWindow>*,
++      std::optional<base::UnguessableToken> automatic_ticket = std::nullopt);
+   void OnEnteredPictureInPicture(
+       HTMLVideoElement*,
+       bool is_immersive,

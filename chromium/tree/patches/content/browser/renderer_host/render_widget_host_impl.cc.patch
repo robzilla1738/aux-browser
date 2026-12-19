@@ -1,0 +1,207 @@
+diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
+index 196fec77cac9e7acc65310f66d28850273f1282b..984fe955e454e568cb8a989feb6a4ea5015493a4 100644
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -113,6 +113,7 @@
+ #include "content/public/browser/render_widget_host_observer.h"
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/tracked_element_observer.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_constants.h"
+ #include "content/public/common/content_features.h"
+@@ -535,7 +536,51 @@ RenderWidgetHostImpl::RenderWidgetHostImpl(
+   }
+ }
+ 
++struct RenderWidgetHostImpl::NativeMouseDownReceipt {
++  std::vector<std::pair<WeakDocumentPtr, GURL>> documents;
++  std::optional<blink::NativeMouseLinkObservation> accepted;
++};
++
++bool RenderWidgetHostImpl::AcceptNativeMouseDownLink(
++    RenderFrameHost* frame,
++    const blink::NativeMouseLinkObservation& link) {
++  const auto pending = native_mouse_downs_.find(link.nonce);
++  if (pending == native_mouse_downs_.end() || !frame ||
++      frame->GetRenderWidgetHost() != this || !frame->IsActive() ||
++      !frame->IsRenderFrameLive() || link.href.size() > 65536 ||
++      static_cast<RenderFrameHostImpl*>(frame)->GetDocumentToken() !=
++          link.document) {
++    return false;
++  }
++  const GURL href(link.href);
++  if (!href.is_valid()) {
++    return false;
++  }
++  auto& receipt = *pending->second;
++  bool original = false;
++  for (const auto& [document, url] : receipt.documents) {
++    if (document.AsRenderFrameHostIfValid() == frame &&
++        frame->GetLastCommittedURL() == url) {
++      original = true;
++    }
++  }
++  if (!original) {
++    return false;
++  }
++  if (receipt.accepted) {
++    return receipt.accepted->document == link.document &&
++           receipt.accepted->href == link.href;
++  }
++  receipt.accepted = link;
++  GetContentClient()->browser()->OnNativeTrustedMouseDownLink(frame, href);
++  return true;
++}
++void RenderWidgetHostImpl::RetireNativeMouseDowns() {
++  native_mouse_downs_.clear();
++}
++
+ RenderWidgetHostImpl::~RenderWidgetHostImpl() {
++  RetireNativeMouseDowns();
+   base::ScopedUmaHistogramTimer histogram_timer(
+       "Navigation.RenderWidgetHostDestructor");
+   CHECK(!self_owned_);
+@@ -1567,9 +1612,23 @@ void RenderWidgetHostImpl::LostCapture() {
+     touch_emulator->CancelTouch();
+   }
+ 
++  held_mouse_press_.reset();
+   GetWidgetInputHandler()->MouseCaptureLost();
+ }
+ 
++void RenderWidgetHostImpl::CancelMousePress() {
++  // Under touch emulation the page saw the press as a touch.
++  if (auto* touch_emulator = GetTouchEmulator(/*create_if_necessary=*/false)) {
++    touch_emulator->CancelTouch();
++  }
++  held_mouse_press_.reset();
++  GetWidgetInputHandler()->CancelMousePress();
++}
++
++const blink::WebMouseEvent* RenderWidgetHostImpl::GetHeldMousePress() const {
++  return held_mouse_press_ ? &*held_mouse_press_ : nullptr;
++}
++
+ void RenderWidgetHostImpl::SetActive(bool active) {
+   is_active_ = active;
+   if (blink_frame_widget_) {
+@@ -1744,7 +1803,40 @@ void RenderWidgetHostImpl::ForwardMouseEventWithLatencyInfo(
+     return;
+   }
+ 
++  if (mouse_event.GetType() == WebInputEvent::Type::kMouseDown) {
++    if (mouse_event.button == blink::WebPointerProperties::Button::kLeft) {
++      held_mouse_press_ = mouse_event;
++    }
++  } else if ((mouse_event.GetType() == WebInputEvent::Type::kMouseUp &&
++              mouse_event.button ==
++                  blink::WebPointerProperties::Button::kLeft) ||
++             !(mouse_event.GetModifiers() & WebInputEvent::kLeftButtonDown)) {
++    held_mouse_press_.reset();
++  }
++
+   input::MouseEventWithLatencyInfo mouse_with_latency(mouse_event, latency);
++  // Caller-provided tokens are never trusted. MouseDown cannot coalesce.
++  mouse_with_latency.event.native_mouse_down_nonce = base::UnguessableToken();
++  if (mouse_event.GetType() == WebInputEvent::Type::kMouseDown &&
++      native_mouse_downs_.size() < 64 && frame_tree() &&
++      frame_tree()->GetMainFrame()) {
++    auto receipt = std::make_unique<NativeMouseDownReceipt>();
++    frame_tree()->GetMainFrame()->ForEachRenderFrameHost(
++        [&](RenderFrameHost* frame) {
++          if (receipt->documents.size() < 64 &&
++              frame->GetRenderWidgetHost() == this && frame->IsActive() &&
++              frame->IsRenderFrameLive()) {
++            receipt->documents.emplace_back(frame->GetWeakDocumentPtr(),
++                                            frame->GetLastCommittedURL());
++          }
++        });
++    if (!receipt->documents.empty()) {
++      const auto nonce = base::UnguessableToken::Create();
++      mouse_with_latency.event.native_mouse_down_nonce = nonce;
++      native_mouse_downs_.emplace(nonce, std::move(receipt));
++    }
++  }
++
+   GetRenderInputRouter()->DispatchInputEventWithLatencyInfo(
+       mouse_with_latency.event, &mouse_with_latency.latency,
+       &mouse_with_latency.event.GetModifiableEventLatencyMetadata());
+@@ -2261,6 +2353,14 @@ void RenderWidgetHostImpl::ShowContextMenuAtPoint(
+   }
+ }
+ 
++void RenderWidgetHostImpl::RequestAuxPersonCaptureFrame(base::OnceCallback<void(uint32_t)> callback) {
++  if (!blink_frame_widget_) { std::move(callback).Run(0); return; }
++  if (!widget_compositor_) {
++    blink_frame_widget_->BindWidgetCompositor(widget_compositor_.BindNewPipeAndPassReceiver(GetUIThreadTaskRunner({BrowserTaskType::kUserInput})));
++  }
++  widget_compositor_->AuxPersonCaptureVisualStateRequest(mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback), 0u));
++}
++
+ void RenderWidgetHostImpl::InsertVisualStateCallback(
+     VisualStateCallback callback) {
+   if (!blink_frame_widget_) {
+@@ -2434,6 +2534,7 @@ void RenderWidgetHostImpl::OnUpdateDragOperation(
+ }
+ 
+ void RenderWidgetHostImpl::RendererExited() {
++  RetireNativeMouseDowns();
+   if (!renderer_widget_created_) {
+     return;
+   }
+@@ -2656,6 +2757,35 @@ void RenderWidgetHostImpl::OnMouseEventAck(
+     blink::mojom::InputEventResultSource ack_source,
+     blink::mojom::InputEventResultState ack_result) {
+   const auto weak_this = weak_factory_.GetWeakPtr();
++  const auto nonce = mouse_event.event.native_mouse_down_nonce;
++  auto found = native_mouse_downs_.find(nonce);
++  std::unique_ptr<NativeMouseDownReceipt> receipt;
++  if (found != native_mouse_downs_.end()) {
++    receipt = std::move(found->second);
++    native_mouse_downs_.erase(
++        found);  // One-use before invoking any owner callback.
++  }
++  const auto& link = mouse_event.native_mouse_link;
++  if (receipt && !receipt->accepted && link && link->nonce == nonce &&
++      ack_source != blink::mojom::InputEventResultSource::kBrowser &&
++      mouse_event.event.GetType() == WebInputEvent::Type::kMouseDown) {
++    const GURL href(link->href);
++    for (const auto& [document, url] : receipt->documents) {
++      auto* frame = document.AsRenderFrameHostIfValid();
++      if (frame && frame->GetRenderWidgetHost() == this && frame->IsActive() &&
++          frame->IsRenderFrameLive() && frame->GetLastCommittedURL() == url &&
++          static_cast<RenderFrameHostImpl*>(frame)->GetDocumentToken() ==
++              link->document &&
++          href.is_valid() && href.spec().size() <= 65536) {
++        GetContentClient()->browser()->OnNativeTrustedMouseDownLink(frame,
++                                                                    href);
++        break;
++      }
++    }
++  }
++  if (!weak_this) {
++    return;
++  }
+   GetRenderInputRouter()->GetLatencyTracker()->OnInputEventAck(
+       mouse_event.event, &mouse_event.latency, ack_result);
+   NotifyObserversOfInputEventAcks(ack_source, ack_result, mouse_event.event);
+@@ -2759,6 +2889,7 @@ void RenderWidgetHostImpl::OnInputEventAckTimeout(
+     return;
+   }
+ 
++  RetireNativeMouseDowns();
+   RendererIsUnresponsive(
+       RendererIsUnresponsiveReason::kOnInputEventAckTimeout,
+       base::BindRepeating(
+@@ -4012,7 +4143,9 @@ bool RenderWidgetHostImpl::GotResponseToPointerLockRequest(
+     return false;
+   }
+ 
+-  if (!view_ || !view_->HasFocus()) {
++  // CanBePointerLocked: a page whose lock is its own (in no window) has no
++  // platform focus to hold.
++  if (!view_ || (!view_->HasFocus() && !view_->CanBePointerLocked())) {
+     std::move(request_pointer_lock_callback_)
+         .Run(blink::mojom::PointerLockResult::kWrongDocument,
+              /*context=*/mojo::NullRemote());

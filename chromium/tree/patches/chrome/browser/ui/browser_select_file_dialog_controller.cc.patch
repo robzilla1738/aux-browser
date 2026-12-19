@@ -1,0 +1,25 @@
+diff --git a/chrome/browser/ui/browser_select_file_dialog_controller.cc b/chrome/browser/ui/browser_select_file_dialog_controller.cc
+index c32ea5691936f1f959144a339716e524008a1511..06976f4a1880c0387a58f2304ef2c12cba86904a 100644
+--- a/chrome/browser/ui/browser_select_file_dialog_controller.cc
++++ b/chrome/browser/ui/browser_select_file_dialog_controller.cc
+@@ -118,3 +118,20 @@ void BrowserSelectFileDialogController::FileSelectionCanceled() {
+   fullscreen_block_.RunAndReset();
+   select_file_dialog_.reset();
+ }
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++bool BrowserSelectFileDialogController::CanRebindForAuxProfileSwitch() const {
++  return !select_file_dialog_;
++}
++
++void BrowserSelectFileDialogController::RebindForAuxProfileSwitch(
++    BrowserWindowInterface& browser) {
++  CHECK(CanRebindForAuxProfileSwitch());
++  CHECK_EQ(From(&browser), this);
++  CHECK_EQ(browser.GetType(), BrowserWindowInterface::TYPE_NORMAL);
++  CHECK(browser.GetProfile()->IsRegularProfile());
++  CHECK_EQ(browser.GetTabStripModel(), &tab_strip_model_.get());
++  CHECK(tab_strip_model_->empty());
++  profile_ = *browser.GetProfile();
++}
++#endif

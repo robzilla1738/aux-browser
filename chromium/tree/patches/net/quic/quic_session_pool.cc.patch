@@ -1,0 +1,93 @@
+diff --git a/net/quic/quic_session_pool.cc b/net/quic/quic_session_pool.cc
+index d956c233b0f960e293e33daa2605a2b89196a483..7a9dac2ba45d8aa01697dd3ad17de5cff831e646 100644
+--- a/net/quic/quic_session_pool.cc
++++ b/net/quic/quic_session_pool.cc
+@@ -910,14 +910,19 @@ QuicSessionPool::HasMatchingIpSessionForServiceEndpoint(
+     const base::flat_set<std::string>& dns_aliases,
+     bool use_dns_aliases,
+     bool log_negative_result) {
+-  if (QuicChromiumClientSession* session = HasMatchingIpSession(
+-          session_alias_key, service_endpoint.ipv6_endpoints, dns_aliases,
+-          use_dns_aliases, log_negative_result)) {
+-    return session;
++  auto* session =
++      HasMatchingIpSession(session_alias_key, service_endpoint.ipv6_endpoints,
++                           dns_aliases, use_dns_aliases, log_negative_result);
++  if (!session) {
++    session =
++        HasMatchingIpSession(session_alias_key, service_endpoint.ipv4_endpoints,
++                             dns_aliases, use_dns_aliases, log_negative_result);
++  }
++  if (session) {
++    RecordDnsCanonicalNameForSession(session_alias_key, session,
++                                     service_endpoint.metadata);
+   }
+-  return HasMatchingIpSession(session_alias_key,
+-                              service_endpoint.ipv4_endpoints, dns_aliases,
+-                              use_dns_aliases, log_negative_result);
++  return session;
+ }
+ 
+ int QuicSessionPool::RequestSession(
+@@ -1727,6 +1732,45 @@ const base::flat_set<std::string>& QuicSessionPool::GetDnsAliasesForSessionKey(
+   return it->second;
+ }
+ 
++std::optional<DnsCanonicalNameReceipt>
++QuicSessionPool::GetDnsCanonicalNameReceiptForSessionKey(
++    const QuicSessionKey& key) const {
++  const auto receipt = dns_canonical_names_by_session_key_.find(key);
++  const auto session = active_sessions_.find(key);
++  if (!key.proxy_chain().is_direct() ||
++      receipt == dns_canonical_names_by_session_key_.end() ||
++      session == active_sessions_.end()) {
++    return std::nullopt;
++  }
++  const auto peer = ToIPEndPoint(session->second->connection()->peer_address());
++  if (!DnsCanonicalReceiptMatches(receipt->second, key.server_id().host(),
++                                  peer.address())) {
++    return std::nullopt;
++  }
++  return receipt->second;
++}
++
++void QuicSessionPool::RecordDnsCanonicalNameForSession(
++    const QuicSessionAliasKey& key,
++    QuicChromiumClientSession* session,
++    const ConnectionEndpointMetadata& metadata) {
++  const auto active = active_sessions_.find(key.session_key());
++  if (active == active_sessions_.end() || active->second != session) {
++    return;
++  }
++  dns_canonical_names_by_session_key_.erase(key.session_key());
++  if (!key.session_key().proxy_chain().is_direct()) {
++    return;
++  }
++  const auto peer = ToIPEndPoint(session->connection()->peer_address());
++  const auto receipt = CaptureDnsCanonicalNameReceipt(
++      key.destination().host(), peer.address(), metadata.dns_canonical_names);
++  if (receipt) {
++    dns_canonical_names_by_session_key_.insert_or_assign(key.session_key(),
++                                                         *receipt);
++  }
++}
++
+ void QuicSessionPool::ActivateSessionForTesting(
+     std::unique_ptr<QuicChromiumClientSession> new_session) {
+   QuicChromiumClientSession* session = new_session.get();
+@@ -2981,6 +3025,7 @@ void QuicSessionPool::ActivateAndMapSessionToAliasKey(
+     QuicSessionAliasKey key,
+     base::flat_set<std::string> dns_aliases) {
+   active_sessions_[key.session_key()] = session;
++  dns_canonical_names_by_session_key_.erase(key.session_key());
+   dns_aliases_by_session_key_[key.session_key()] = std::move(dns_aliases);
+   session_aliases_[session].insert(std::move(key));
+ }
+@@ -2989,6 +3034,7 @@ void QuicSessionPool::UnmapSessionFromSessionAliases(
+     QuicChromiumClientSession* session) {
+   for (const auto& key : session_aliases_[session]) {
+     dns_aliases_by_session_key_.erase(key.session_key());
++    dns_canonical_names_by_session_key_.erase(key.session_key());
+   }
+   session_aliases_.erase(session);
+ }

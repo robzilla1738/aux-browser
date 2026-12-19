@@ -1,0 +1,663 @@
+# Copyright 2026 The Aux Authors. BSD-style license: see //LICENSE.
+#
+# Browser commands for the AuxActor protocol.
+# Registered only on the browser target of a session that passed Aux's CDP
+# authority; on any other session the domain doesn't exist. String fields that
+# take a fixed set of values are plain strings so the handler can answer an
+# unknown value with a typed `invalid-params` error.
+
+experimental domain AuxActor
+
+  # A surface the agent works in.
+  type Surface extends object
+    properties
+      # Opaque per-surface token.
+      string surfaceId
+      # "background-tab" or "headless".
+      string kind
+      string spaceId
+      string url
+      string origin
+      # "idle", "acting", "paused-approval" or "paused-user".
+      string state
+      # The page's DevTools target, so the daemon can list it as the chat's
+      # tab. Attaching to it is not part of the contract.
+      optional string targetId
+      # Split-with-Ghost pane metadata, when the surface is a Ghost or in a split.
+      optional boolean ghost
+      optional string splitId
+      # "left" or "right" when paired in a native Split View.
+      optional string pane
+
+  # createSurface's answer when no window can hold the surface (a background
+  # tab), or the Space's profile isn't loaded (headless). No window was opened
+  # and no profile was loaded.
+  type NeedsWindow extends object
+    properties
+      # Absent when no Space was named and no normal window exists.
+      optional string spaceId
+
+  # A ref ("<documentIdentifier>:<domNodeId>") or viewport CSS pixels. With a
+  # ref, role, name and optional enclosing scope (scopeRole/scopeText, as the
+  # daemon renders them) are checked against the live page when the action runs:
+  # a ref that no longer holds that control is remapped to the one control that
+  # does (within the same scope when given), else the action fails with
+  # target-moved. For wait "present"/"gone", role and name alone name what to
+  # wait for.
+  type Target extends object
+    properties
+      optional string ref
+      optional number x
+      optional number y
+      optional string role
+      optional string name
+      optional string scopeRole
+      optional string scopeText
+      # A direct ref's enclosing records, as role, discriminator and text triples.
+      optional array of string recordPath
+      # Originally indistinguishable siblings may not replace each other.
+      optional boolean exactRef
+
+  type Expect extends object
+    properties
+      optional string urlIncludes
+      optional boolean urlChanged
+      optional string titleIncludes
+      # Rendered page text across frames. Absence requires complete coverage.
+      optional string textIncludes
+      optional string textGone
+      # How long the expectation may take to hold after the action's settle;
+      # default 0 (checked once).
+      optional integer ms
+
+  type Action extends object
+    properties
+      # The daemon's id, 1-64 characters, returned on the result.
+      string id
+      # "click", "hover", "type", "select", "scroll", "key", "upload",
+      # "navigate", "back", "forward", "drag" or "wait".
+      string type
+      optional Target target
+      # click: "left", "right" or "middle".
+      optional string button
+      # click: 1, 2 or 3.
+      optional integer count
+      # type.
+      optional string text
+      # type: "replace", "append" or "prepend".
+      optional string mode
+      # type: press Enter afterwards.
+      optional boolean submit
+      # select: the option's value.
+      optional string value
+      # scroll: "up", "down", "left" or "right".
+      optional string direction
+      # scroll: CSS pixels.
+      optional number distance
+      # key: a chord such as "Enter", "Shift+Tab", "Meta+a", "Control+Shift+ArrowLeft",
+      # "F5" or one character. Modifiers: Shift, Control (Ctrl), Alt (Option),
+      # Meta (Cmd, Command), ControlOrMeta. count repeats the press.
+      optional string key
+      # key: hold Shift as well (older form of "Shift+<key>").
+      optional boolean shift
+      # upload: absolute paths of the files to choose. With a target, the target
+      # is clicked and the file chooser it opens takes these files; without one,
+      # the surface's waiting chooser (fileChooserOpened) does.
+      optional array of string files
+      # wait "present"/"gone": a CSS selector, checked in every frame.
+      optional string selector
+      # navigate.
+      optional string url
+      # drag.
+      optional Target from
+      optional Target to
+      # wait: "time", "settled", "navigation", "urlIncludes", "titleIncludes",
+      # "text", "present", "gone" or "networkIdle".
+      optional string until
+      # wait: timeout, or the duration for "time". No upper bound.
+      optional integer ms
+      # Checked after the action's settle; unmet fails it with
+      # expectation-unmet.
+      optional Expect expect
+
+  type Dialog extends object
+    properties
+      string dialogId
+      string kind
+      string message
+
+  # The element hit instead of the target when an action fails with `covered`.
+  type CoveringTarget extends object
+    properties
+      optional string ref
+      optional string role
+      optional string name
+      optional string tag
+
+  type ActionError extends object
+    properties
+      string code
+      optional string detail
+      # The upstream ActionResultCode, for logs only.
+      optional integer actorCode
+      optional Dialog dialog
+      optional CoveringTarget covering
+
+  type ReadBack extends object
+    properties
+      optional string value
+      optional boolean redacted
+      optional boolean checked
+      # click: the target's aria-pressed, aria-selected and aria-expanded
+      # (checked also reads aria-checked on an element that isn't a
+      # checkbox or radio).
+      optional boolean pressed
+      optional boolean selected
+      optional boolean expanded
+      # click: aria-checked or aria-pressed is "mixed" (that state is unset).
+      optional boolean mixed
+      optional boolean reachedTarget
+      # This evidence was captured before a subsequent batch action.
+      optional boolean perStep
+      # Compares the entire field against the live value plus this insertion.
+      optional boolean insertionMatched
+      # upload: the names of the files the page's chooser took.
+      optional array of string files
+
+  type ActionResult extends object
+    properties
+      string id
+      # "ok", "failed", "skipped" or "cancelled".
+      string status
+      boolean dispatched
+      number ms
+      optional ActionError error
+      optional ReadBack readBack
+      # "met" or "unmet", when the action had expect.
+      optional string expectation
+      # The main frame's URL once the action finished.
+      optional string url
+      # The ref the action used, when role and name remapped it.
+      optional string ref
+
+  type Timing extends object
+    properties
+      number actMs
+      number settleMs
+      # "stable" or "timeout".
+      string settleReason
+      number observeMs
+
+  type Viewport extends object
+    properties
+      integer width
+      integer height
+      number scrollX
+      number scrollY
+      number deviceScaleFactor
+
+  type Redaction extends object
+    properties
+      string ref
+      # "password", "payment" or "otp".
+      string reason
+
+  type Observation extends object
+    properties
+      integer observationId
+      string url
+      string title
+      string origin
+      boolean settled
+      Viewport viewport
+      # Serialized optimization_guide.proto.AnnotatedPageContent, redacted.
+      # Absent when unchanged is true.
+      optional binary apc
+      array of Redaction redactions
+      # True when the page content is byte for byte the observation named by
+      # `since`: observationId is that observation's, and refs stay valid.
+      optional boolean unchanged
+      # "page" (default) or "viewport": only nodes on screen and their
+      # ancestors.
+      optional string scope
+      # Lowercase SHA-256 hex digest of the scoped serialized APC, for
+      # `sinceHash` polls.
+      optional string contentHash
+      # Split-with-Ghost pane metadata, when observing a Ghost or split pane.
+      optional boolean ghost
+      optional string splitId
+      # "left" or "right" when paired in a native Split View.
+      optional string pane
+
+  # A control drawn on a capture: its ref and box in the picture's pixels.
+  type Mark extends object
+    properties
+      string ref
+      integer x
+      integer y
+      integer width
+      integer height
+
+  type DescribedTarget extends object
+    properties
+      boolean found
+      optional string ref
+      optional string role
+      optional string name
+      optional string tag
+      optional string formAction
+      optional boolean isSubmit
+      optional array of string autofillTypes
+      optional string origin
+      optional boolean editable
+      optional boolean disabled
+      optional boolean redacted
+
+  # A browser-side console message observed via WebContentsObserver without
+  # enabling V8 Runtime inspection.
+  type ConsoleMessage extends object
+    properties
+      integer id
+      # "debug", "info", "log", "warn" or "error".
+      string level
+      string text
+      number time
+      optional string url
+      optional integer line
+      optional string stack
+      optional string frame
+
+  command getVersion
+    returns
+      string contract
+      array of string methods
+      array of string kinds
+      array of string actions
+      array of string waitUntil
+      array of string events
+      # Optional behavior supported by this browser build.
+      optional array of string features
+
+  command createSurface
+    parameters
+      string chat
+      optional string spaceId
+      string kind
+      optional string url
+      optional array of string allowedOrigins
+      # "scoped" (default) or "any".
+      optional string navigation
+      # What the actor's confirmations for this surface do (a page action on a
+      # sensitive origin, localhost among them): "refuse" (default) refuses at
+      # once; "ask" raises confirmationRequested and waits for respond, with
+      # no time limit, until stop or the surface closes.
+      optional string confirmations
+      # What a page's alert, confirm or prompt does: "dismiss" (default)
+      # answers it as dismissed and reports interference "dialog-ui"; "hold"
+      # raises dialogOpened and waits for respond, with no time limit, until
+      # stop or the page navigates or closes.
+      optional string dialogs
+    returns
+      string contract
+      optional Surface surface
+      optional NeedsWindow needsWindow
+
+  command destroySurface
+    parameters
+      string chat
+      string surfaceId
+    returns
+      string contract
+      boolean destroyed
+
+  command listSurfaces
+    parameters
+      string chat
+    returns
+      string contract
+      array of Surface surfaces
+
+  command observe
+    parameters
+      string chat
+      string surfaceId
+      # An earlier observationId: when the page content hasn't changed since,
+      # the answer says unchanged and carries no apc.
+      optional integer since
+      # "page" (default) or "viewport".
+      optional string scope
+      # An earlier observation.contentHash: when the scoped APC matches this
+      # SHA-256 digest, the answer says unchanged and carries no apc.
+      optional string sinceHash
+    returns
+      string contract
+      Observation observation
+
+  # Read-only observation of any live web page target by its DevTools targetId,
+  # without attaching chrome.debugger or injecting page scripts. Redacted by
+  # apc_redaction before leaving the browser.
+  command observeTarget
+    parameters
+      string targetId
+      # "page" (default) or "viewport".
+      optional string scope
+      # An earlier observation.contentHash: when the scoped APC matches this
+      # SHA-256 digest, the answer says unchanged and carries no apc.
+      optional string sinceHash
+    returns
+      string contract
+      Observation observation
+
+  command act
+    parameters
+      string chat
+      string surfaceId
+      integer observationId
+      array of Action actions
+      optional boolean stopOnFailure
+      # A daemon-approved exact origin for one action against this observation.
+      optional string approvedOrigin
+      # The closing observation: "page" (default), "viewport" or "none".
+      optional string observe
+      # The closing observation says unchanged when it equals observationId's.
+      optional boolean since
+      # The settle after the last action: its cap (default 5000) and the quiet
+      # time with no DOM change or resource load that ends it (default 100; 0
+      # ends it once the document stops loading).
+      optional integer settleMs
+      optional integer settleQuietMs
+    returns
+      string contract
+      array of ActionResult results
+      Timing timing
+      optional Observation observation
+
+  command stop
+    parameters
+      string chat
+      optional string surfaceId
+    returns
+      string contract
+      array of string surfaceIds
+
+  # Pending: answers unsupported.
+  command describe
+    parameters
+      string chat
+      string surfaceId
+      integer observationId
+      array of Target targets
+    returns
+      string contract
+      array of DescribedTarget targets
+
+  # Captures the surface's viewport, or a region of it in viewport points, in
+  # this session's observed Space and document; a background tab or a headless
+  # page. The picture is at the display's device scale (the observation's
+  # deviceScaleFactor) times `scale`; width and height are its pixels.
+  # Passwords and one-time codes are painted over.
+  command capture
+    parameters
+      string chat
+      string surfaceId
+      string spaceId
+      integer observationId
+      # The region; all four or none (the whole viewport).
+      optional integer x
+      optional integer y
+      optional integer width
+      optional integer height
+      # "png" (default) or "jpeg".
+      optional string format
+      # jpeg: 1-100, default 80.
+      optional integer quality
+      # Multiplies the device scale, (0, 1]; default 1.
+      optional number scale
+      # Outlines every control on the picture and lists it in marks.
+      optional boolean marks
+      # The whole document from its origin, not the viewport. The region,
+      # marks and picture are then in the document's coordinates.
+      optional boolean fullPage
+    returns
+      string contract
+      string mime
+      binary data
+      integer width
+      integer height
+      Observation observation
+      optional array of Mark marks
+
+  # Answers a confirmationRequested, bound to its dialogId, to this
+  # session's surface and to the request's origin: a yes must name that
+  # origin, and a yes for another one refuses the request. False when the
+  # dialogId names nothing waiting (unknown, answered, stopped).
+  command respond
+    parameters
+      string chat
+      string surfaceId
+      string dialogId
+      boolean accept
+      # The text a held prompt dialog returns when accepted.
+      optional string promptText
+      # The request's origin, required for a yes.
+      optional string origin
+      # A held file chooser ("file-" ids): the absolute paths it takes.
+      optional array of string files
+      # A held sign-in prompt ("auth-" ids): the credentials it sends.
+      optional string username
+      optional string password
+    returns
+      string contract
+      boolean handled
+
+  # Replaces the surface's origin scope: where it may act and, when
+  # navigation is "scoped", where its main frame may go. navigation defaults to
+  # the surface's current mode. Returns the scope as it now stands.
+  command setOriginScope
+    parameters
+      string chat
+      string surfaceId
+      array of string allowedOrigins
+      optional string navigation
+    returns
+      string contract
+      array of string allowedOrigins
+      string navigation
+
+  # Holds the chat's surfaces (or one) at the dispatch boundary: the action in
+  # flight finishes, the rest come back cancelled with `paused`, and later acts
+  # fail with `paused` until resume. reason: "approval" or "user".
+  command pause
+    parameters
+      string chat
+      optional string surfaceId
+      string reason
+    returns
+      string contract
+      array of string surfaceIds
+
+  # Sets a headless surface's viewport, in DIPs.
+  command setViewport
+    parameters
+      string chat
+      string surfaceId
+      integer width
+      integer height
+    returns
+      string contract
+
+  # The surface's own clipboard, which its pages copy to and paste from
+  # (never the user's). Sets text or html when given; returns what it holds.
+  command clipboard
+    parameters
+      string chat
+      string surfaceId
+      optional string text
+      optional string html
+    returns
+      string contract
+      string text
+      string html
+
+  # Ends a pause the daemon or the user asked for.
+  command resume
+    parameters
+      string chat
+      optional string surfaceId
+    returns
+      string contract
+      array of string surfaceIds
+
+  # Starts or stops browser-side console capture on a live page target without
+  # attaching chrome.debugger or enabling V8 Runtime.
+  command watchConsole
+    parameters
+      string targetId
+      optional boolean enabled
+    returns
+      string contract
+      boolean enabled
+
+  # Reads buffered browser-side console messages captured for a watched target.
+  command getConsoleMessages
+    parameters
+      string targetId
+      optional integer since
+      optional boolean clear
+    returns
+      string contract
+      array of ConsoleMessage messages
+
+  event surfaceClosed
+    parameters
+      string surfaceId
+      # "destroyed", "user-closed", "window-closed", "page-closed" (the page
+      # closed itself), "crashed" or "profile-shutdown".
+      string reason
+
+  event navigated
+    parameters
+      string surfaceId
+      string url
+      string origin
+      boolean sameDocument
+
+  event navigationBlocked
+    parameters
+      string surfaceId
+      string url
+      string origin
+
+  event crashed
+    parameters
+      string surfaceId
+
+  # A surface paused or resumed. state: as Surface.state. reason:
+  # "user-activated" (the user selected the agent tab: a take-over), "paused"
+  # (pause) or "resumed" (resume).
+  event taskStateChanged
+    parameters
+      string surfaceId
+      string state
+      string reason
+
+  event interference
+    parameters
+      string surfaceId
+      string kind
+      boolean blocked
+
+  # A surface created with confirmations: "ask" needs a yes to act on a
+  # sensitive origin. Nothing is granted until respond answers it.
+  event confirmationRequested
+    parameters
+      string surfaceId
+      string dialogId
+      string origin
+      # "sensitive-origin".
+      string reason
+
+  # A page's alert, confirm, prompt or beforeunload, held for respond
+  # (createSurface dialogs: "hold"). dialogType is "alert", "confirm", "prompt"
+  # or "beforeunload" (accept leaves the page, dismiss stays). The message is
+  # the page's text. It waits for respond with no time limit; stop dismisses
+  # it.
+  event dialogOpened
+    parameters
+      string surfaceId
+      string dialogId
+      string dialogType
+      string message
+      string origin
+      optional string defaultPrompt
+
+  # A page on surfaceId opened a popup (window.open with an opener: a sign-in,
+  # payment or "open in a new window" page). The popup is now its own surface of
+  # the same chat, in the Agent Tabs group (headless when its opener is), with
+  # the opener's scope and dialog mode, and it stays linked to its opener
+  # (window.opener, postMessage), so the flow can return to the page. It ends
+  # with surfaceClosed like any surface: "page-closed" when it closed itself.
+  # url is the address the page asked for.
+  event popupOpened
+    parameters
+      string surfaceId
+      Surface popup
+      string url
+
+  # A page opened a file chooser the surface holds for respond (dialogId
+  # "file-N", files) or an upload action without a target. mode: "open",
+  # "open-multiple", "upload-folder" or "save".
+  event fileChooserOpened
+    parameters
+      string surfaceId
+      string dialogId
+      string mode
+      array of string accept
+
+  # A download the surface's page started, and where it is going.
+  event downloadStarted
+    parameters
+      string surfaceId
+      string guid
+      string url
+      string filename
+      string path
+      string mime
+      number totalBytes
+
+  # The download ended. state: "complete", "cancelled" or "interrupted".
+  event downloadDone
+    parameters
+      string surfaceId
+      string guid
+      string state
+      string path
+      number receivedBytes
+
+  # A server or proxy asked for HTTP credentials, held for respond (dialogId
+  # "auth-N", username and password; accept false cancels).
+  event authRequired
+    parameters
+      string surfaceId
+      string dialogId
+      string url
+      string origin
+      string realm
+      string scheme
+      boolean isProxy
+
+  # How a confirmation ended, with its origin, for the audit log.
+  event confirmationAnswered
+    parameters
+      string surfaceId
+      string dialogId
+      string origin
+      boolean granted
+      # "respond", "origin-mismatch", "stopped" or "closed".
+      string by
+
+  # Emitted live while watchConsole is active on targetId.
+  event consoleMessage
+    parameters
+      string targetId
+      ConsoleMessage message

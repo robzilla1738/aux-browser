@@ -1,0 +1,108 @@
+diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
+index a03063d07532d770e39bcf4b57b319d7f9b6f57d..3348d15ddea5097f61ddc99c85d5e3928cf9e2bd 100644
+--- a/services/network/url_loader.cc
++++ b/services/network/url_loader.cc
+@@ -41,6 +41,7 @@
+ #include "base/trace_event/typed_macros.h"
+ #include "base/unguessable_token.h"
+ #include "build/build_config.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "mojo/public/cpp/bindings/shared_remote.h"
+ #include "mojo/public/cpp/system/simple_watcher.h"
+ #include "net/base/auth.h"
+@@ -109,6 +110,7 @@
+ #include "services/network/public/cpp/sri_message_signatures.h"
+ #include "services/network/public/cpp/synthetic_response_util.h"
+ #include "services/network/public/cpp/trust_token_http_headers.h"
++#include "services/network/public/cpp/trusted_connection_info.h"
+ #include "services/network/public/mojom/client_security_state.mojom.h"
+ #include "services/network/public/mojom/cookie_access_observer.mojom.h"
+ #include "services/network/public/mojom/cookie_manager.mojom.h"
+@@ -871,7 +873,50 @@ int URLLoader::OnConnected(net::URLRequest* url_request,
+                            const net::TransportInfo& info,
+                            net::CompletionOnceCallback callback) {
+   DCHECK_EQ(url_request, url_request_.get());
++  if (header_client_) {
++    header_client_->OnConnected(
++        url_request_->url(),
++        CaptureTrustedConnectionInfo(info, url_request_->url()),
++        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++            base::BindOnce(&URLLoader::OnTrustedConnectionReviewed,
++                           weak_ptr_factory_.GetWeakPtr(), url_request_->url(),
++                           info, std::move(callback)),
++            net::ERR_FAILED, std::nullopt));
++    return net::ERR_IO_PENDING;
++  }
++  return ProcessLocalNetworkAccessOnConnected(info, std::move(callback));
++}
++
++void URLLoader::OnTrustedConnectionReviewed(
++    GURL original_url,
++    net::TransportInfo info,
++    net::CompletionOnceCallback callback,
++    int32_t result,
++    const std::optional<GURL>& native_policy_redirect) {
++  if (native_policy_redirect) {
++    const bool retained = result == net::ERR_BLOCKED_BY_CLIENT &&
++                          url_request_ &&
++                          url_request_->SetPendingConnectionPolicyRedirect(
++                              original_url, *native_policy_redirect);
++    std::move(callback).Run(retained ? net::ERR_BLOCKED_BY_CLIENT
++                                     : net::ERR_ABORTED);
++    return;
++  }
++  if (result != net::OK || !url_request_ ||
++      url_request_->url() != original_url) {
++    std::move(callback).Run(result == net::OK ? net::ERR_ABORTED : result);
++    return;
++  }
++  auto split = base::SplitOnceCallback(std::move(callback));
++  result = ProcessLocalNetworkAccessOnConnected(info, std::move(split.first));
++  if (result != net::ERR_IO_PENDING) {
++    std::move(split.second).Run(result);
++  }
++}
+ 
++int URLLoader::ProcessLocalNetworkAccessOnConnected(
++    const net::TransportInfo& info,
++    net::CompletionOnceCallback callback) {
+   // Delegate the LNA check to the interceptor.
+   net::Error net_error = local_network_access_interceptor_.OnConnected(
+       url_request_->url(), info,
+@@ -1854,7 +1899,8 @@ int URLLoader::OnBeforeStartTransaction(
+     header_client_->OnBeforeSendHeaders(
+         url_request_->url(), *used_headers,
+         base::BindOnce(&URLLoader::OnBeforeSendHeadersComplete,
+-                       weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
++                       weak_ptr_factory_.GetWeakPtr(), url_request_->url(),
++                       std::move(callback)));
+     return net::ERR_IO_PENDING;
+   }
+ 
+@@ -2398,10 +2444,25 @@ void URLLoader::ResumeStart() {
+ }
+ 
+ void URLLoader::OnBeforeSendHeadersComplete(
++    GURL original_url,
+     net::NetworkDelegate::OnBeforeStartTransactionCallback callback,
+     int result,
+     const std::optional<net::HttpRequestHeaders>& headers,
+-    std::optional<base::DictValue> extended_net_log_events) {
++    std::optional<base::DictValue> extended_net_log_events,
++    const std::optional<GURL>& native_policy_redirect) {
++  if (native_policy_redirect) {
++    const bool retained = result == net::ERR_BLOCKED_BY_CLIENT &&
++                          url_request_ &&
++                          url_request_->SetPendingConnectionPolicyRedirect(
++                              original_url, *native_policy_redirect);
++    std::move(callback).Run(
++        retained ? net::ERR_BLOCKED_BY_CLIENT : net::ERR_ABORTED, std::nullopt);
++    return;
++  }
++  if (!url_request_ || url_request_->url() != original_url) {
++    std::move(callback).Run(net::ERR_ABORTED, std::nullopt);
++    return;
++  }
+   CHECK(!on_before_send_headers_start_time_.is_null());
+   base::UmaHistogramTimes(
+       "Net.URLLoader.OnBeforeSendHeadersDuration",

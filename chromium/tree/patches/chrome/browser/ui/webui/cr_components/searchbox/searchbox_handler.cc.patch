@@ -1,0 +1,190 @@
+diff --git a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
+index 7e0b794dfe3e23ace79a315e520102e8672f5dfc..bc097406d2f2d3cc5eeb437636d28969af753d77 100644
+--- a/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.cc
+@@ -104,6 +104,7 @@
+ #include "ui/base/window_open_disposition_utils.h"
+ #include "ui/gfx/image/image.h"
+ #include "ui/gfx/vector_icon_types.h"
++#include "ui/strings/grit/ui_strings.h"
+ #include "ui/webui/resources/cr_components/composebox/composebox.mojom.h"
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+@@ -420,6 +421,7 @@ base::DictValue SearchboxHandler::GetProfileIndependentWebUIDataSourceDict(
+       {"lensSearchButtonLabel", IDS_TOOLTIP_LENS_SEARCH},
+       {"searchboxSeparator", IDS_AUTOCOMPLETE_MATCH_DESCRIPTION_SEPARATOR},
+       {"removeSuggestion", IDS_OMNIBOX_REMOVE_SUGGESTION},
++      {"searchboxTabKey", IDS_APP_TAB_KEY},
+       {"searchBoxHint", IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_MD},
+       {"searchBoxHintMultimodal", IDS_GOOGLE_SEARCH_BOX_EMPTY_HINT_MULTIMODAL},
+       {"searchboxThumbnailLabel",
+@@ -1302,8 +1304,7 @@ SearchboxHandler::SearchboxHandler(
+       client_(std::move(client)),
+       page_handler_(this, std::move(pending_page_handler)),
+       page_(std::move(pending_page)) {
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (!UsesModelController()) {
+     if (client_) {
+       AutocompleteControllerConfig autocomplete_controller_config{
+           .provider_types = AutocompleteClassifier::DefaultOmniboxProviders()};
+@@ -1481,8 +1482,7 @@ void SearchboxHandler::OnScreenshotMenuClosed() {
+ }
+ 
+ void SearchboxHandler::OnFocusChanged(bool focused) {
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (!UsesModelController()) {
+     metrics_tracker_.FocusChanged(focused);
+   } else {
+     if (focused) {
+@@ -1538,8 +1538,7 @@ void SearchboxHandler::QueryAutocomplete(
+     return;
+   }
+ 
+-  if (!base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (UsesModelController()) {
+     if (!is_on_focus) {
+       // For non-ZPS input, this will SetInputInProgress and consequently mark
+       // the input timer so that Omnibox.TypingDuration will be logged
+@@ -1617,8 +1616,7 @@ void SearchboxHandler::QueryAutocomplete(
+   autocomplete_input.set_has_auto_suggested_tab(
+       client()->HasAutoSuggestedTab());
+ 
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (!UsesModelController()) {
+     autocomplete_controller()->Start(autocomplete_input);
+   } else {
+     edit_model()->SetAutocompleteInput(autocomplete_input);
+@@ -1626,9 +1624,17 @@ void SearchboxHandler::QueryAutocomplete(
+   }
+ }
+ 
++void SearchboxHandler::GetAuxRetirementState(
++    GetAuxRetirementStateCallback callback) {
++  std::move(callback).Run(CanRetireForAuxProfileSwitch());
++}
++
++bool SearchboxHandler::CanRetireForAuxProfileSwitch() const {
++  return false;  // Only the actual contextual owner can attest settlement.
++}
++
+ void SearchboxHandler::StopAutocomplete(bool clear_result) {
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (!UsesModelController()) {
+     autocomplete_controller()->Stop(clear_result
+                                         ? AutocompleteStopReason::kClobbered
+                                         : AutocompleteStopReason::kInteraction);
+@@ -1683,8 +1689,7 @@ void SearchboxHandler::OpenAutocompleteMatch(
+   if (line == static_cast<uint8_t>(OmniboxPopupSelection::kNoMatch)) {
+     const OmniboxPopupSelection selection(OmniboxPopupSelection::kNoMatch);
+     // TODO(crbug.com/545723506): Use match from AutocompleteResult.
+-    if (base::FeatureList::IsEnabled(
+-            omnibox::kWebUISearchboxWithoutModelController)) {
++    if (!UsesModelController()) {
+       AutocompleteMatch verbatim_match;
+       searchbox::ClassifyString(
+           client(), autocomplete_controller()->input().text(),
+@@ -1731,8 +1736,7 @@ void SearchboxHandler::OpenAutocompleteMatch(
+       return;
+   }
+   const OmniboxPopupSelection selection(line);
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (!UsesModelController()) {
+     // Open the match against the input and result it was activated from.
+     if (snapshot) {
+       OpenMatch(selection, *match, disposition, timestamp, *snapshot);
+@@ -1797,8 +1801,7 @@ OmniboxPopupSelection ConvertSelection(
+ 
+ void SearchboxHandler::SetPopupSelection(
+     searchbox::mojom::OmniboxPopupSelectionPtr selection) {
+-  if (!base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (UsesModelController()) {
+     OmniboxPopupSelection popup_selection =
+         ConvertSelection(std::move(selection));
+     const AutocompleteResult& result = autocomplete_controller()->result();
+@@ -1839,8 +1842,7 @@ void SearchboxHandler::OpenPopupSelectionWithDisposition(
+       popup_selection.state == OmniboxPopupSelection::LineState::kCtrlEnter &&
+       popup_selection.line == OmniboxPopupSelection::kNoMatch;
+ 
+-  if (!base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (UsesModelController()) {
+     // OmniboxEditModel does not have a persistent `kCtrlEnter` state, so for
+     // Ctrl+Enter selections verify that the selected line matches.
+     const bool selection_matched =
+@@ -1956,8 +1958,7 @@ void SearchboxHandler::DeleteAutocompleteMatch(uint8_t line, const GURL& url) {
+     // the web UI is referencing a stale match.
+     return;
+   }
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (!UsesModelController()) {
+     autocomplete_controller()->Stop(AutocompleteStopReason::kInteraction);
+   } else {
+     omnibox_controller()->StopAutocomplete(/*clear_result=*/false);
+@@ -1996,8 +1997,7 @@ void SearchboxHandler::ExecuteAction(uint8_t line,
+   const ui::mojom::WindowOpenDisposition disposition = ui::DispositionFromClick(
+       /*middle_button=*/mouse_button == 1, alt_key, ctrl_key, meta_key,
+       shift_key);
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (!UsesModelController()) {
+     auto* action = match->actions[action_index].get();
+     if (action) {
+       client()->ExecuteAction(
+@@ -2100,8 +2100,7 @@ void SearchboxHandler::OnResultChanged(AutocompleteController* controller,
+   // If the AutocompleteController is owned by the handler, notify the prerender
+   // here to start preloading if the results are ready.
+   bool should_preload = false;
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (!UsesModelController()) {
+     should_preload = !!client_;
+   } else {
+     should_preload = !!owned_controller_;
+@@ -2269,13 +2268,17 @@ void SearchboxHandler::OnDriveUploadClicked(
+   std::move(callback).Run(searchbox::mojom::DriveUploadResponse::New());
+ }
+ 
++bool SearchboxHandler::UsesModelController() const {
++  return !base::FeatureList::IsEnabled(
++      omnibox::kWebUISearchboxWithoutModelController);
++}
++
+ OmniboxController* SearchboxHandler::omnibox_controller() const {
+   return controller_;
+ }
+ 
+ OmniboxClient* SearchboxHandler::client() const {
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController) &&
++  if (!UsesModelController() &&
+       client_) {
+     return client_.get();
+   }
+@@ -2283,8 +2286,7 @@ OmniboxClient* SearchboxHandler::client() const {
+ }
+ 
+ AutocompleteController* SearchboxHandler::autocomplete_controller() const {
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController) &&
++  if (!UsesModelController() &&
+       autocomplete_controller_) {
+     return autocomplete_controller_.get();
+   }
+@@ -2297,8 +2299,7 @@ OmniboxEditModel* SearchboxHandler::edit_model() const {
+ 
+ void SearchboxHandler::SetAutocompleteControllerForTesting(
+     std::unique_ptr<AutocompleteController> controller) {
+-  if (base::FeatureList::IsEnabled(
+-          omnibox::kWebUISearchboxWithoutModelController)) {
++  if (!UsesModelController()) {
+     autocomplete_controller_ = std::move(controller);
+   } else if (controller_) {
+     controller_->SetAutocompleteControllerForTesting(std::move(controller));

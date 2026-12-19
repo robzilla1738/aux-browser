@@ -1,0 +1,395 @@
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac10f51a7a 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -3,6 +3,18 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/aux_preview/aux_preview_ingress.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/aux/aux_drag_region.h"
++#include "chrome/browser/ui/views/frame/aux_dropped_session.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++#include "chrome/browser/ui/aux_feature_commands.h"
++#include "chrome/browser/ui/aux_ntp_url.h"
++#include "chrome/browser/aux/actor/agent_surface.h"
+ 
+ #include "base/check_deref.h"
+ #include "base/feature_list.h"
+@@ -15,6 +27,7 @@
+ #include "chrome/browser/background/background_contents.h"
+ #include "chrome/browser/background/background_contents_service.h"
+ #include "chrome/browser/background/background_contents_service_factory.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+ #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
+@@ -37,6 +50,7 @@
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+ #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+@@ -50,6 +64,7 @@
+ #include "chrome/browser/ui/tab_modal_confirm_dialog.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/tab_close_types_data.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+ #include "chrome/browser/ui/unload_controller.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -104,6 +119,7 @@
+ #include "third_party/blink/public/common/security/protocol_handler_security_level.h"
+ #include "third_party/blink/public/mojom/content_extraction/ai_page_content.mojom.h"
+ #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
++#include "third_party/blink/public/mojom/input/pointer_lock_result.mojom.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
+ #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
+ #include "ui/base/base_window.h"
+@@ -409,6 +425,13 @@ void BrowserWebContentsDelegate::RequestPointerLock(
+     content::WebContents* web_contents,
+     bool user_gesture,
+     bool last_unlocked_by_target) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux::actor::RefuseExclusiveAccess(web_contents)) {
++    web_contents->GotResponseToPointerLockRequest(
++        blink::mojom::PointerLockResult::kPermissionDenied);
++    return;
++  }
++#endif
+   exclusive_access_manager_->pointer_lock_controller()->RequestToLockPointer(
+       web_contents, user_gesture, last_unlocked_by_target);
+ }
+@@ -492,6 +515,11 @@ void BrowserWebContentsDelegate::SetFocusToLocationBar() {
+   // (2) This is called with |is_user_initiated| == false, because this is a
+   //     renderer initiated focus (this method is a WebContentsDelegate
+   //     override).
++  content::WebContents* active =
++      browser_->GetTabStripModel()->GetActiveWebContents();
++  if (active && IsAuxNtpUrl(active->GetVisibleURL())) {
++    return;
++  }
+   window_->SetFocusToLocationBar(false);
+ }
+ 
+@@ -603,6 +631,45 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+     const content::OpenURLParams& params,
+     base::OnceCallback<void(content::NavigationHandle&)>
+         navigation_handle_callback) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An agent surface opens no tab or window of its own: a link meant for a
++  // new tab or window opens in the surface itself, where its navigation is
++  // held to the surface's scope like any other. Anything else is refused.
++  if (source && aux::actor::IsAgentSurface(source) &&
++      (params.disposition ==
++           ui::mojom::WindowOpenDisposition::kNewForegroundTab ||
++       params.disposition ==
++           ui::mojom::WindowOpenDisposition::kNewBackgroundTab ||
++       params.disposition == ui::mojom::WindowOpenDisposition::kNewWindow ||
++       params.disposition == ui::mojom::WindowOpenDisposition::kNewPopup)) {
++    content::OpenURLParams in_place(params);
++    in_place.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
++    return OpenURLFromTab(source, in_place,
++                          std::move(navigation_handle_callback));
++  }
++  if (source &&
++      params.disposition != ui::mojom::WindowOpenDisposition::kCurrentTab &&
++      aux::actor::RefuseNewContents(source)) {
++    return nullptr;
++  }
++#endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // A session file dropped on a page that left the drop to the browser
++  // continues in Aux instead of opening as a page (aux_dropped_session.h).
++  if (aux::ContinueDroppedSession(browser_.get(), source, params)) {
++    return nullptr;
++  }
++  // Ghosts never join a split view; open the link as a Ghost tab in the same jar.
++  if (source && aux::ghost::IsGhost(source) &&
++      params.disposition == ui::mojom::WindowOpenDisposition::kNewSplitView) {
++    content::OpenURLParams as_tab(params);
++    as_tab.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
++    return OpenURLFromTab(source, as_tab,
++                          std::move(navigation_handle_callback));
++  }
++  if (aux::preview::MaybePeekOpenURL(source, params)) return nullptr;
++#endif
++
+   TRACE_EVENT1("navigation", "BrowserWebContentsDelegate::OpenURLFromTab",
+                "source", source);
+ #if DCHECK_IS_ON()
+@@ -658,6 +725,21 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+     return source;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A link Command-clicked or middle-clicked on a page opened behind it: say
++  // so in the window it opened in, since the page in front doesn't change.
++  if (source && navigated_or_inserted_contents &&
++      navigated_or_inserted_contents != source &&
++      popup_delegate->nav_params()->disposition ==
++          ui::mojom::WindowOpenDisposition::kNewBackgroundTab) {
++    if (auto* tab = tabs::TabInterface::MaybeGetFromContents(
++            navigated_or_inserted_contents)) {
++      if (auto* window = tab->GetBrowserWindowInterface()) {
++        aux::NoteOpenedInBackground(*window);
++      }
++    }
++  }
++#endif
+   if (is_popup && navigated_or_inserted_contents) {
+     auto* tracker = blocked_content::PopupTracker::CreateForWebContents(
+         navigated_or_inserted_contents, source,
+@@ -740,6 +822,18 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An agent surface's popup becomes another agent surface of its chat, in the
++  // Agent Tabs group, never a tab or window of the user's; one its session
++  // can't take is refused and reported.
++  if (std::optional<content::WebContents*> taken =
++          aux::actor::TakeNewContents(source, new_contents, target_url)) {
++    if (!*taken && was_blocked) {
++      *was_blocked = true;
++    }
++    return *taken;
++  }
++#endif
+   FullscreenController* fullscreen_controller =
+       exclusive_access_manager_->fullscreen_controller();
+ #if BUILDFLAG(IS_MAC)
+@@ -761,6 +855,13 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+     disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+   }
+ #endif
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Ghosts never join a split view; keep new contents as a tab in the same jar.
++  if (source && aux::ghost::IsGhost(source) &&
++      disposition == ui::mojom::WindowOpenDisposition::kNewSplitView) {
++    disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
++  }
++#endif
+ 
+   if (disposition == ui::mojom::WindowOpenDisposition::kNewSplitView &&
+       !user_gesture) {
+@@ -817,6 +918,11 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+ 
+ void BrowserWebContentsDelegate::ActivateContents(
+     content::WebContents* contents) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux::actor::RefuseActivation(contents)) {
++    return;
++  }
++#endif
+   // A WebContents can ask to activate after it's been removed from the
+   // TabStripModel. See https://crbug.com/40679349
+   int index = browser_->GetTabStripModel()->GetIndexOfWebContents(contents);
+@@ -841,7 +947,15 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
+       source, should_show_loading_ui);
+ }
+ 
++void BrowserWebContentsDelegate::CloseContentsWithEmbeddingInvocation(
++    content::WebContents* source, base::UnguessableToken invocation,
++    content::WeakDocumentPtr original_document) {
++}
++
+ void BrowserWebContentsDelegate::CloseContents(content::WebContents* source) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux::actor::CloseRequested(source);
++#endif
+   unload_controller_->CloseContents(source);
+ }
+ 
+@@ -946,6 +1060,13 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
+                                         proceed_to_fire_unload);
+ }
+ 
++void BrowserWebContentsDelegate::BeforeUnloadFiredWithEmbeddingInvocation(
++    content::WebContents* source, bool proceed, bool* proceed_to_fire_unload,
++    base::UnguessableToken invocation,
++    content::WeakDocumentPtr original_document) {
++  *proceed_to_fire_unload = false;
++}
++
+ bool BrowserWebContentsDelegate::ShouldFocusLocationBarByDefault(
+     content::WebContents* source) {
+   // Navigations in background tabs shouldn't change the focus state of the
+@@ -970,6 +1091,11 @@ bool BrowserWebContentsDelegate::ShouldFocusLocationBarByDefault(
+       return false;
+     }
+ 
++    // The agent manager's new tab page focuses its own search box.
++    if (IsAuxNtpUrl(url)) {
++      return false;
++    }
++
+     if (search::IsNewTabOrigin(url) || search::IsNewTabOrigin(virtual_url)) {
+       return true;
+     }
+@@ -1007,9 +1133,35 @@ bool BrowserWebContentsDelegate::ShouldUseInstancedSystemMediaControls() const {
+          (browser_->GetType() == BrowserWindowInterface::Type::TYPE_APP_POPUP);
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void BrowserWebContentsDelegate::AuxPopupTabMembershipChanged(
++    content::WebContents* contents, bool inserted) {
++  const auto& app_name = BrowserInitState::From(&*browser_)->create_params().app_name;
++  // The tab can navigate into and away from Aux pages without detaching.
++  // Only Aux documents may supply regions in a regular browser window.
++  if (browser_->GetType() != BrowserWindowInterface::TYPE_NORMAL &&
++      app_name != "aux-account-password-popup" &&
++      app_name != "aux-extension-popup") return;
++  contents->SetSupportsDraggableRegions(inserted);
++  if (!inserted) {
++    contents->RemoveUserData(aux::kDragRegionKey);
++    if (auto* view = BrowserView::GetBrowserViewForBrowser(&*browser_))
++      view->ClearAuxPopupDraggableRegions(contents);
++  }
++}
++#endif
++
+ void BrowserWebContentsDelegate::DraggableRegionsChanged(
+     const std::vector<blink::mojom::DraggableRegionPtr>& regions,
+     content::WebContents* contents) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (contents && browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++      aux::IsAgentExtensionUrl(contents->GetLastCommittedURL())) {
++    aux::SetDragRegion(*contents, regions);
++  }
++  if (auto* view = BrowserView::GetBrowserViewForBrowser(&*browser_))
++    view->AuxPopupDraggableRegionsChanged(regions, contents);
++#endif
+   if (app_browser_controller_) {
+     app_browser_controller_->DraggableRegionsChanged(regions, contents);
+   }
+@@ -1068,6 +1220,16 @@ bool BrowserWebContentsDelegate::IsWebContentsCreationOverridden(
+     const GURL& opener_url,
+     const std::string& frame_name,
+     const GURL& target_url) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An agent surface's window.open: content creates the popup, with its opener,
++  // and the surface's session adopts it (WebContentsCreated, AddNewContents).
++  // Upstream's actor would turn it into a navigation of the opener instead,
++  // which breaks sign-in and payment popups. Without a session, nothing is
++  // created: CreateCustomWebContents refuses it.
++  if (aux::actor::IsAgentSurface(content::WebContents::FromRenderFrameHost(opener))) {
++    return aux::actor::OverridesPopupCreation(opener);
++  }
++#endif
+   if (actor::HasActorTaskPreventingNewWebContents(opener)) {
+     // If an ExecutionEngine is acting on the opener, prevent it from creating a
+     // new WebContents. We'll instead force the navigation to happen in the same
+@@ -1104,6 +1266,13 @@ content::WebContents* BrowserWebContentsDelegate::CreateCustomWebContents(
+     const blink::mojom::WindowFeatures& window_features,
+     const content::StoragePartitionConfig& partition_config,
+     content::SessionStorageNamespaceHandle* session_storage_namespace) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An agent surface's window.open is refused and reported (interference "popup"), never turned
++  // into a navigation of the surface itself as upstream's actor does for its own tab.
++  if (aux::actor::RefuseNewContents(content::WebContents::FromRenderFrameHost(opener))) {
++    return nullptr;
++  }
++#endif
+   if (auto* opener_contents = content::WebContents::FromRenderFrameHost(opener);
+       actor::HasActorTaskPreventingNewWebContents(opener)) {
+     // If an ExecutionEngine is acting on the opener, we force the navigation
+@@ -1154,6 +1323,10 @@ void BrowserWebContentsDelegate::WebContentsCreated(
+   // to track `new_contents` after it is added to its TabModel this override can
+   // be removed.
+   CreateSessionServiceTabHelper(new_contents);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Before it loads: an agent surface's popup starts as an agent surface.
++  aux::actor::PopupCreated(source_contents, new_contents);
++#endif
+ }
+ 
+ void BrowserWebContentsDelegate::RendererUnresponsive(
+@@ -1182,6 +1355,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
+ content::JavaScriptDialogManager*
+ BrowserWebContentsDelegate::GetJavaScriptDialogManager(
+     content::WebContents* source) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Agent surfaces show no dialogs; each is answered as dismissed.
++  if (content::JavaScriptDialogManager* manager =
++          aux::actor::GetDialogManager(source)) {
++    return manager;
++  }
++#endif
+   if (content::JavaScriptDialogManager* interceptor =
+           actor::JavaScriptDialogInterceptor::MaybeGetForWebContents(source)) {
+     return interceptor;
+@@ -1200,6 +1380,13 @@ void BrowserWebContentsDelegate::RunFileChooser(
+     content::RenderFrameHost* render_frame_host,
+     scoped_refptr<content::FileSelectListener> listener,
+     const blink::mojom::FileChooserParams& params) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An agent surface's chooser never opens in the user's window: the agent
++  // answers it.
++  if (aux::actor::RunFileChooser(render_frame_host, listener, params)) {
++    return;
++  }
++#endif
+   FileSelectHelper::RunFileChooser(render_frame_host, std::move(listener),
+                                    params);
+ }
+@@ -1258,6 +1445,13 @@ ui::mojom::WindowShowState BrowserWebContentsDelegate::GetWindowShowState()
+ 
+ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
+     content::RenderFrameHost* requesting_frame) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An agent surface goes fullscreen inside itself, never in the window.
++  if (std::optional<bool> agent = aux::actor::CanEnterFullscreen(
++          content::WebContents::FromRenderFrameHost(requesting_frame))) {
++    return *agent;
++  }
++#endif
+   // If the tab strip isn't editable then a drag session is in progress, and it
+   // is not safe to enter fullscreen. https://crbug.com/40059349
+   if (!browser_->GetTabStripModel()->delegate()->IsTabStripEditable()) {
+@@ -1271,12 +1465,23 @@ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
+ void BrowserWebContentsDelegate::EnterFullscreenModeForTab(
+     content::RenderFrameHost* requesting_frame,
+     const blink::mojom::FullscreenOptions& options) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux::actor::EnterFullscreen(
++          content::WebContents::FromRenderFrameHost(requesting_frame))) {
++    return;
++  }
++#endif
+   exclusive_access_manager_->fullscreen_controller()->EnterFullscreenModeForTab(
+       requesting_frame, FullscreenTabParams{options.display_id});
+ }
+ 
+ void BrowserWebContentsDelegate::ExitFullscreenModeForTab(
+     content::WebContents* web_contents) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (aux::actor::ExitFullscreen(web_contents)) {
++    return;
++  }
++#endif
+   exclusive_access_manager_->fullscreen_controller()->ExitFullscreenModeForTab(
+       web_contents);
+ }
+@@ -1290,6 +1495,14 @@ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
+ 
+ content::FullscreenState BrowserWebContentsDelegate::GetFullscreenState(
+     const content::WebContents* web_contents) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (std::optional<bool> agent = aux::actor::IsFullscreen(web_contents)) {
++    content::FullscreenState state;
++    state.target_mode = *agent ? content::FullscreenMode::kContent
++                               : content::FullscreenMode::kWindowed;
++    return state;
++  }
++#endif
+   return exclusive_access_manager_->fullscreen_controller()->GetFullscreenState(
+       web_contents);
+ }

@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/ui/tabs/tab_utils.cc b/chrome/browser/ui/tabs/tab_utils.cc
+index fb9cc8b3e0c123ea251b3fd06a8fef5eddd2f76a..d0ac3a7d3c6c196b22633bc6c12c5a5291060ecd 100644
+--- a/chrome/browser/ui/tabs/tab_utils.cc
++++ b/chrome/browser/ui/tabs/tab_utils.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/tabs/tab_utils.h"
+ 
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+@@ -12,6 +13,9 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ 
+ bool IsSiteMuted(tabs::TabHandle tab_handle) {
+   tabs::TabInterface* tab = tab_handle.Get();
+@@ -25,6 +29,13 @@ bool IsSiteMuted(tabs::TabHandle tab_handle) {
+     return false;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost tab mutes only itself, never reading or writing Space sound rules.
++  if (aux::ghost::IsGhost(web_contents)) {
++    return web_contents->IsAudioMuted();
++  }
++#endif
++
+   GURL url = web_contents->GetLastCommittedURL();
+ 
+   // chrome:// URLs don't have content settings but can be muted, so just check

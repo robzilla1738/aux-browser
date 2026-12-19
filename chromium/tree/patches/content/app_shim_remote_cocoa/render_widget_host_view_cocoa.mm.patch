@@ -1,0 +1,173 @@
+diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+index 30860e09d2840d71fd4c60962c2167ec164e73f3..c5199850fd1a3d84afe6ddd0f9cd25a7f512e8a7 100644
+--- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+@@ -11,6 +11,7 @@
+ #include <algorithm>
+ #include <limits>
+ #include <optional>
++#include <set>
+ #include <tuple>
+ #include <utility>
+ 
+@@ -55,6 +56,7 @@
+ #include "ui/base/ui_base_features.h"
+ #include "ui/display/display.h"
+ #include "ui/display/screen.h"
++#include "ui/events/cocoa/cocoa_event_utils.h"
+ #include "ui/events/event_utils.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/events/keycodes/dom/keycode_converter.h"
+@@ -111,11 +113,13 @@ class DummyHostHelper : public RenderWidgetHostNSViewHostHelper {
+       const ui::LatencyInfo& latency_info,
+       const std::vector<blink::mojom::EditCommandPtr> commands) override {}
+   void RouteOrProcessMouseEvent(
+-      const blink::WebMouseEvent& web_event) override {}
++      const blink::WebMouseEvent& web_event,
++      remote_cocoa::mojom::NativeInputEventPtr native_input) override {}
+   void RouteOrProcessTouchEvent(
+       const blink::WebTouchEvent& web_event) override {}
+   void RouteOrProcessWheelEvent(
+-      const blink::WebMouseWheelEvent& web_event) override {}
++      const blink::WebMouseWheelEvent& web_event,
++      remote_cocoa::mojom::NativeInputEventPtr native_input) override {}
+   void ForwardMouseEvent(const blink::WebMouseEvent& web_event) override {}
+   void ForwardWheelEvent(const blink::WebMouseWheelEvent& web_event) override {}
+   void PinchEvent(blink::WebGestureEvent pinch_event,
+@@ -212,6 +216,8 @@ void ExtractUnderlines(NSAttributedString* string,
+ // deferred.
+ @property(weak, nonatomic, class) NSWindow* deferredResignKeyWindow;
+ 
++- (remote_cocoa::mojom::NativeInputEventPtr)nativeInputEventForEvent:
++    (NSEvent*)event;
+ - (void)keyEvent:(NSEvent*)theEvent wasKeyEquivalent:(BOOL)equiv;
+ - (void)windowDidChangeScreenOrBackingProperties:(NSNotification*)notification;
+ - (void)windowChangedGlobalFrame:(NSNotification*)notification;
+@@ -265,6 +271,8 @@ gfx::PointF GetSanitizedFlippedPoint(NSPoint point, CGFloat height) {
+   // information) and access to accessibility structures (only present in the
+   // browser process).
+   raw_ptr<remote_cocoa::RenderWidgetHostNSViewHostHelper> _hostHelper;
++  std::string _nativeInputDocumentBinding;
++  std::set<std::string> _embeddedNativeInputDocumentBindings;
+ 
+   // This ivar is the cocoa delegate of the NSResponder.
+   NSObject<RenderWidgetHostViewMacDelegate>* __strong _responderDelegate;
+@@ -706,17 +714,19 @@ static NSWindow* __weak _deferredResignKeyWindow;
+ }
+ 
+ - (NSTextCheckingType)allowedTextCheckingTypes {
+-  if (_textInputType == ui::TEXT_INPUT_TYPE_NONE) {
+-    return 0;
+-  }
+-  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD) {
+-    return 0;
+-  }
+-  if (_textInputFlags & ui::TEXT_INPUT_FLAG_AUTOCORRECT_OFF) {
++  if (_textInputType == ui::TEXT_INPUT_TYPE_NONE ||
++      _textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
++      (_textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD)) {
+     return 0;
+   }
++  // User-configured macOS Text Replacements (System Settings › Keyboard › Text
++  // Replacements) are explicit user expansions rather than automatic spelling
++  // correction. Keep them available even when a page sets autocorrect="off" or
++  // uses <input type="email|url">, while keeping smart quotes and smart dashes
++  // gated on autocorrect and spellcheck.
+   NSTextCheckingType checkingTypes = NSTextCheckingTypeReplacement;
+-  if (!(_textInputFlags & ui::TEXT_INPUT_FLAG_SPELLCHECK_OFF)) {
++  if (!(_textInputFlags & (ui::TEXT_INPUT_FLAG_AUTOCORRECT_OFF |
++                           ui::TEXT_INPUT_FLAG_SPELLCHECK_OFF))) {
+     checkingTypes |= NSTextCheckingTypeQuote | NSTextCheckingTypeDash;
+   }
+   return checkingTypes;
+@@ -967,6 +977,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
+ }
+ 
+ - (void)setHostDisconnected {
++  _nativeInputDocumentBinding.clear();
++  _embeddedNativeInputDocumentBindings.clear();
+   // Set the host to be an abandoned message pipe, and set the hostHelper
+   // to forward messages to that host.
+   std::ignore = _dummyHost.BindNewPipeAndPassReceiver();
+@@ -1361,7 +1373,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
+   }
+ 
+   _lastMouseScreenPosition = event.PositionInScreen();
+-  _hostHelper->RouteOrProcessMouseEvent(event);
++  _hostHelper->RouteOrProcessMouseEvent(
++      event, [self nativeInputEventForEvent:theEvent]);
+ }
+ 
+ - (void)tabletEvent:(NSEvent*)theEvent {
+@@ -1596,6 +1609,9 @@ static NSWindow* __weak _deferredResignKeyWindow;
+   // all event and Ime messages target the same RenderWidgetHost throughout this
+   // function call.
+   _host->BeginKeyboardEvent();
++  if (auto native_input = [self nativeInputEventForEvent:theEvent]) {
++    _host->AdmitNativeInputEvent(std::move(native_input));
++  }
+ 
+   bool shouldAutohideCursor = _textInputType != ui::TEXT_INPUT_TYPE_NONE &&
+                               eventType == NSEventTypeKeyDown &&
+@@ -1905,6 +1921,51 @@ static NSWindow* __weak _deferredResignKeyWindow;
+   _host->LookUpDictionaryOverlayAtPoint(rootPoint);
+ }
+ 
++- (remote_cocoa::mojom::NativeInputEventPtr)nativeInputEventForEvent:
++    (NSEvent*)event {
++  if (event != NSApp.currentEvent || !self.window ||
++      event.window != self.window) {
++    return nullptr;
++  }
++  const auto type = event.type;
++  if (type != NSEventTypeKeyDown && type != NSEventTypeKeyUp &&
++      type != NSEventTypeFlagsChanged && type != NSEventTypeLeftMouseDown &&
++      type != NSEventTypeRightMouseDown && type != NSEventTypeOtherMouseDown &&
++      type != NSEventTypeLeftMouseUp && type != NSEventTypeRightMouseUp &&
++      type != NSEventTypeOtherMouseUp && type != NSEventTypeLeftMouseDragged &&
++      type != NSEventTypeRightMouseDragged &&
++      type != NSEventTypeOtherMouseDragged && type != NSEventTypeScrollWheel) {
++    return nullptr;
++  }
++  if (_nativeInputDocumentBinding.empty() &&
++      _embeddedNativeInputDocumentBindings.empty()) {
++    return nullptr;
++  }
++  auto input = remote_cocoa::mojom::NativeInputEvent::New();
++  input->binding = _nativeInputDocumentBinding;
++  input->embedded_bindings.assign(_embeddedNativeInputDocumentBindings.begin(),
++                                  _embeddedNativeInputDocumentBindings.end());
++  input->event_data = ui::EventToData(event);
++  return input;
++}
++
++- (void)setEmbeddedNativeInputDocumentBinding:(const std::string&)binding
++                                      enabled:(BOOL)enabled {
++  if (binding.empty() || binding.size() > 64) {
++    return;
++  }
++  if (enabled) {
++    _embeddedNativeInputDocumentBindings.insert(binding);
++  } else {
++    _embeddedNativeInputDocumentBindings.erase(binding);
++  }
++}
++
++- (void)setNativeInputDocumentBinding:(const std::string&)binding {
++  _nativeInputDocumentBinding = binding.size() <= 64 ? binding : std::string();
++  _embeddedNativeInputDocumentBindings.clear();
++}
++
+ - (void)scrollWheel:(NSEvent*)event {
+   // Consult with the delegate to see if it wants to handle the event. If the
+   // delegate has handled the event, it takes priority over the page scrolling.
+@@ -1932,7 +1993,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
+   // build a mouse wheel event, and pass it on to the renderer for processing.
+   WebMouseWheelEvent webEvent = WebMouseWheelEventBuilder::Build(event, self);
+   webEvent.rails_mode = _mouseWheelFilter.UpdateRailsMode(webEvent);
+-  _hostHelper->RouteOrProcessWheelEvent(webEvent);
++  _hostHelper->RouteOrProcessWheelEvent(webEvent,
++                                        [self nativeInputEventForEvent:event]);
+ }
+ 
+ // Called repeatedly during a pinch gesture, with incremental change values.

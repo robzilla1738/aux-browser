@@ -1,0 +1,74 @@
+diff --git a/chrome/browser/ui/views/media_preview/media_coordinator.cc b/chrome/browser/ui/views/media_preview/media_coordinator.cc
+index 7ac8ce84579383202e686658d83286ff1ef1ae3b..5f13d7ea401d6c360cb7e050722a6c029042acc1 100644
+--- a/chrome/browser/ui/views/media_preview/media_coordinator.cc
++++ b/chrome/browser/ui/views/media_preview/media_coordinator.cc
+@@ -6,16 +6,32 @@
+ 
+ #include <memory>
+ 
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/media_preview/media_preview_metrics.h"
+ #include "chrome/browser/ui/views/media_preview/media_view.h"
+ #include "components/user_prefs/user_prefs.h"
+ #include "ui/color/color_id.h"
++#include "ui/gfx/geometry/insets.h"
+ #include "ui/views/background.h"
+ #include "ui/views/border.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_observer.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
++
++namespace {
++class DevicePreviewBackground final : public views::Background {
++ public:
++  void Paint(gfx::Canvas* canvas, views::View* view) const override {
++    aux::PaintPopupField(canvas, *view, aux::PopupControlRadius(),
++                         /*focused=*/false);
++  }
++};
++}  // namespace
++#endif
++
+ MediaCoordinator::EligibleDevices::EligibleDevices() = default;
+ MediaCoordinator::EligibleDevices::EligibleDevices(
+     std::vector<std::string> cameras,
+@@ -39,6 +55,16 @@ MediaCoordinator::MediaCoordinator(
+       ChromeLayoutProvider::Get()->GetDistanceMetric(
+           views::DISTANCE_RELATED_CONTROL_VERTICAL));
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // One well for both devices. Nested menu backgrounds would obscure the
++  // Space tint and take a second inset out of long device names.
++  constexpr bool device_borders = false;
++  if (!is_subsection) {
++    media_view_->SetInsideBorderInsets(gfx::Insets::VH(10, 12));
++    media_view_->SetBackground(std::make_unique<DevicePreviewBackground>());
++  }
++#else
++  const bool device_borders = !is_subsection;
+   if (!is_subsection) {
+     auto* provider = ChromeLayoutProvider::Get();
+     const int kRoundedRadius = provider->GetCornerRadiusMetric(
+@@ -51,16 +77,17 @@ MediaCoordinator::MediaCoordinator(
+     media_view_->SetBackground(views::CreateRoundedRectBackground(
+         ui::kColorSysSurface4, kRoundedRadius));
+   }
++#endif
+ 
+   if (view_type != ViewType::kMicOnly) {
+-    camera_coordinator_.emplace(*media_view_, /*needs_borders=*/!is_subsection,
++    camera_coordinator_.emplace(*media_view_, device_borders,
+                                 eligible_devices.cameras,
+                                 allow_device_selection, browser_context,
+                                 metrics_context);
+   }
+ 
+   if (view_type != ViewType::kCameraOnly) {
+-    mic_coordinator_.emplace(*media_view_, /*needs_borders=*/!is_subsection,
++    mic_coordinator_.emplace(*media_view_, device_borders,
+                              eligible_devices.mics,
+                              *user_prefs::UserPrefs::Get(browser_context.get()),
+                              allow_device_selection, metrics_context);

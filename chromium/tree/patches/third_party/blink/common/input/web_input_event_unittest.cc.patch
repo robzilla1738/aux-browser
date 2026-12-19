@@ -1,0 +1,26 @@
+diff --git a/third_party/blink/common/input/web_input_event_unittest.cc b/third_party/blink/common/input/web_input_event_unittest.cc
+index 113ac8f3e09baa437498d410ddb45bf563d64b5d..910c5f19ed4d7338ba479920c955461e704c23a3 100644
+--- a/third_party/blink/common/input/web_input_event_unittest.cc
++++ b/third_party/blink/common/input/web_input_event_unittest.cc
+@@ -291,4 +291,21 @@ TEST(WebInputEventTest, WebGestureEventMojoSerialization) {
+             ui::GestureScrollRailsMode::kHorizontal);
+ }
+ 
++TEST(WebInputEventTest, AuxReleaseTicketSurvivesMojoWithoutMintingPersonAuthority) {
++  for (bool attach_ticket : {false, true}) {
++    WebMouseEvent release(WebInputEvent::Type::kMouseUp,
++                          WebInputEvent::kNoModifiers,
++                          WebInputEvent::GetStaticTimeStampForTests());
++    const auto token = base::UnguessableToken::Create();
++    if (attach_ticket) release.SetAuxInputContinuation(token);
++    auto original = std::make_unique<WebCoalescedInputEvent>(release, ui::LatencyInfo());
++    std::unique_ptr<WebCoalescedInputEvent> decoded;
++    ASSERT_TRUE(mojo::test::SerializeAndDeserialize<blink::mojom::Event>(original, decoded));
++    ASSERT_TRUE(decoded);
++    EXPECT_EQ(decoded->Event().AuxInputContinuation(),
++              attach_ticket ? std::make_optional(token) : std::nullopt);
++    EXPECT_EQ(decoded->Event().GetType(), WebInputEvent::Type::kMouseUp);
++  }
++}
++
+ }  // namespace blink

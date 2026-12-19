@@ -1,0 +1,176 @@
+name: Release
+# Builds, signs, packages and publishes an Aux release on the release Mac, with the tools that Mac provides
+# (build.py check). Run by hand, one step at a time (docs/releasing.md): build signs a candidate for the guest
+# acceptance check, package notarizes it and writes the feed, publish uploads the downloads after a reviewer approves
+# the release environment.
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: Which step to run
+        type: choice
+        options: [build, package, publish]
+        required: true
+      build:
+        description: Build number of this release (the next after the last published one)
+        type: number
+        required: true
+      modules:
+        description: "build: a modules.py stage folder on the release Mac, for source-built fixed modules (optional)"
+        type: string
+        default: ''
+      notes:
+        description: "package: release notes in this checkout, e.g. release-notes/834.md"
+        type: string
+        default: ''
+      previous:
+        description: "package: earlier released builds to make deltas from, space separated"
+        type: string
+        default: ''
+      critical:
+        description: "package: offer the update to everyone at once as critical, without the phased rollout"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.build }}
+  cancel-in-progress: false
+
+env:
+  BUILD: ${{ inputs.build }}
+  # Persistent folders on the release Mac: builds/<build>, releases/<build> and the download cache.
+  RELEASE_ROOT: ${{ vars.AUX_RELEASE_ROOT }}
+
+jobs:
+  build:
+    # Only the maintainer starts or re-runs a release, and only from main (.github/settings/README.md).
+    if: github.actor == 'robzilla1738' && github.triggering_actor == 'robzilla1738' && github.ref == 'refs/heads/main' && inputs.step == 'build'
+    runs-on: [self-hosted, macOS, ARM64, aux-release]
+    timeout-minutes: 1440
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the official release app
+        env:
+          CHROMIUM_SRC: ${{ vars.AUX_CHROMIUM_SRC }}
+          MODULES: ${{ inputs.modules }}
+        run: |
+          test -n "$RELEASE_ROOT" && test -n "$CHROMIUM_SRC"
+          set -- all --release --sync --build "$BUILD" --chromium "$CHROMIUM_SRC" \
+            --output "$RELEASE_ROOT/builds/$BUILD" --downloads "$RELEASE_ROOT/downloads"
+          [ -z "$MODULES" ] || set -- "$@" --from-source-modules "$MODULES"
+          python3 -IB scripts/mac/build.py "$@"
+      - name: Stage the signing secrets
+        env:
+          AUX_DEVELOPER_ID_P12: ${{ secrets.AUX_DEVELOPER_ID_P12 }}
+          AUX_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.AUX_DEVELOPER_ID_P12_PASSWORD }}
+          AUX_DAEMON_PROFILE_BASE64: ${{ secrets.AUX_DAEMON_PROFILE }}
+          AUX_PQ_BROKER_PROFILE_BASE64: ${{ secrets.AUX_PQ_BROKER_PROFILE }}
+        run: sh scripts/release/ci-secrets.sh stage "$RUNNER_TEMP/aux-secrets" >> "$GITHUB_ENV"
+      - name: Sign with Developer ID
+        env:
+          AUX_CRASH_DSN: ${{ secrets.AUX_CRASH_DSN }}
+        run: |
+          python3 -IB scripts/release/sign.py --assembly "$RELEASE_ROOT/builds/$BUILD" --identity developer-id \
+            "$RELEASE_ROOT/releases/$BUILD"
+      - name: Remove the signing secrets
+        if: always()
+        run: sh scripts/release/ci-secrets.sh remove "$RUNNER_TEMP/aux-secrets"
+
+  package:
+    # Only the maintainer starts or re-runs a release, and only from main (.github/settings/README.md).
+    if: github.actor == 'robzilla1738' && github.triggering_actor == 'robzilla1738' && github.ref == 'refs/heads/main' && inputs.step == 'package'
+    runs-on: [self-hosted, macOS, ARM64, aux-release]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the feed signer's locked packages
+        run: cd apps/daemon && pnpm install --frozen-lockfile --ignore-scripts
+      - name: Stage the packaging secrets
+        env:
+          AUX_DEVELOPER_ID_P12: ${{ secrets.AUX_DEVELOPER_ID_P12 }}
+          AUX_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.AUX_DEVELOPER_ID_P12_PASSWORD }}
+          AUX_NOTARY_KEY: ${{ secrets.AUX_NOTARY_KEY }}
+          AUX_SPARKLE_ED_KEY: ${{ secrets.AUX_SPARKLE_ED_KEY }}
+          AUX_PQ_RELEASE_KEY: ${{ secrets.AUX_PQ_RELEASE_KEY }}
+        run: sh scripts/release/ci-secrets.sh stage "$RUNNER_TEMP/aux-secrets" >> "$GITHUB_ENV"
+      - name: Notarize and package
+        env:
+          NOTES: ${{ inputs.notes }}
+          PREVIOUS: ${{ inputs.previous }}
+          CRITICAL: ${{ inputs.critical }}
+          AUX_NOTARY_KEY_ID: ${{ secrets.AUX_NOTARY_KEY_ID }}
+          AUX_NOTARY_ISSUER: ${{ secrets.AUX_NOTARY_ISSUER }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+        run: |
+          test -f "$NOTES"
+          set -- --release "$RELEASE_ROOT/releases/$BUILD" --notes "$NOTES" \
+            --sparkle-archive "$RELEASE_ROOT/downloads/Sparkle-2.10.0.tar.xz" --upload-symbols
+          for build in $PREVIOUS; do set -- "$@" --previous "$RELEASE_ROOT/releases/$build"; done
+          [ "$CRITICAL" != true ] || set -- "$@" --critical
+          python3 -IB scripts/release/package.py "$@"
+      - name: Remove the packaging secrets
+        if: always()
+        run: sh scripts/release/ci-secrets.sh remove "$RUNNER_TEMP/aux-secrets"
+      - name: Keep the feed and download record for the website
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: website-${{ inputs.build }}
+          path: |
+            ${{ vars.AUX_RELEASE_ROOT }}/releases/${{ inputs.build }}/updates/appcast.xml
+            ${{ vars.AUX_RELEASE_ROOT }}/releases/${{ inputs.build }}/latest.json
+            ${{ vars.AUX_RELEASE_ROOT }}/releases/${{ inputs.build }}/package-receipt.json
+          if-no-files-found: error
+
+  publish:
+    # Only the maintainer starts or re-runs a release, and only from main (.github/settings/README.md).
+    if: github.actor == 'robzilla1738' && github.triggering_actor == 'robzilla1738' && github.ref == 'refs/heads/main' && inputs.step == 'publish'
+    runs-on: [self-hosted, macOS, ARM64, aux-release]
+    timeout-minutes: 120
+    # Required reviewers on this environment approve each publication.
+    environment: release
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Upload the downloads create-only and check each public copy
+        env:
+          AUX_R2_ACCOUNT_ID: ${{ secrets.AUX_R2_ACCOUNT_ID }}
+          AUX_R2_ACCESS_KEY_ID: ${{ secrets.AUX_R2_ACCESS_KEY_ID }}
+          AUX_R2_SECRET_ACCESS_KEY: ${{ secrets.AUX_R2_SECRET_ACCESS_KEY }}
+          AUX_R2_BUCKET: ${{ vars.AUX_R2_BUCKET }}
+        run: python3 -IB scripts/release/publish.py --release "$RELEASE_ROOT/releases/$BUILD"
+      - name: Create the GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release="$RELEASE_ROOT/releases/$BUILD"
+          version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$release/latest.json")
+          commit=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["assembly"]["commit"])' \
+            "$release/sign-receipt.json")
+          # Attach every file SHA256SUMS lists (DMG, update ZIP, deltas), the sums and the publication receipt.
+          set -- "$release/SHA256SUMS" "$release/package-receipt.json"
+          while read -r _ name; do set -- "$@" "$release/$name"; done < "$release/SHA256SUMS"
+          gh release create "v$version-$BUILD" --prerelease --target "$commit" --title "Aux $version ($BUILD)" \
+            --notes "Aux $version build $BUILD. Checksums are in SHA256SUMS." "$@"
+      - name: Propose the Homebrew cask update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch="release/cask-$BUILD"
+          node scripts/release/update-homebrew-cask.mjs "$RELEASE_ROOT/releases/$BUILD/latest.json"
+          git switch -c "$branch"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Point the Homebrew cask at Aux build $BUILD" -- packaging/homebrew/Casks/aux.rb
+          git push origin "$branch"
+          gh pr create --head "$branch" --title "Point the Homebrew cask at Aux build $BUILD" \
+            --body "The DMG and SHA-256 of the published build $BUILD."

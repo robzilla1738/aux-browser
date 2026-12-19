@@ -1,0 +1,159 @@
+diff --git a/chrome/browser/file_select_helper.cc b/chrome/browser/file_select_helper.cc
+index a4371ce077f7ad5f1d7b28d03720e22e27ab7983..36519d362f52143370f40aa793dc4ac38b246ae1 100644
+--- a/chrome/browser/file_select_helper.cc
++++ b/chrome/browser/file_select_helper.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/file_select_helper.h"
++#include "chrome/browser/ui/aux_chosen_files_service.h"
+ 
+ #include <stddef.h>
+ 
+@@ -314,7 +315,8 @@ std::unique_ptr<ui::DialogModel> FileSelectHelper::CreateConfirmationDialog(
+ }
+ 
+ void FileSelectHelper::OnListDone(int error) {
+-  if (!web_contents_) {
++  auto* dialog_owner = GetDialogOwner();
++  if (!dialog_owner) {
+     // Web contents was destroyed under us (probably by closing the tab). We
+     // must notify |listener_| and release our reference to
+     // ourself. RunFileChooserEnd() performs this.
+@@ -342,7 +344,7 @@ void FileSelectHelper::OnListDone(int error) {
+         entry->display_name_, std::move(chooser_files),
+         base::BindOnce(&FileSelectHelper::PerformContentAnalysisIfNeeded,
+                        this));
+-    chrome::ShowTabModal(std::move(model), web_contents_);
++    chrome::ShowTabModal(std::move(model), dialog_owner);
+   } else {
+     entry.reset();
+     listener_->FileSelected(std::move(chooser_files), base_dir_,
+@@ -538,6 +540,11 @@ void FileSelectHelper::ContentAnalysisCompletionCallback(
+ 
+ void FileSelectHelper::NotifyListenerAndEnd(
+     std::vector<blink::mojom::FileChooserFileInfoPtr> list) {
++  if (dialog_owner_ && !GetDialogOwner()) {
++    RunFileChooserEnd();
++    return;
++  }
++  aux::files::RegisterChosenFiles(aux_chooser_document_, dialog_mode_, list);
+   listener_->FileSelected(std::move(list), base_dir_, dialog_mode_);
+   listener_.reset();
+ 
+@@ -563,9 +570,22 @@ void FileSelectHelper::CleanUp() {
+   }
+ }
+ 
++content::WebContents* FileSelectHelper::GetDialogOwner() {
++  if (!web_contents_ || !dialog_owner_) {
++    return web_contents_;
++  }
++  auto* owner = dialog_owner_.Run();
++  if (!owner || owner->IsBeingDestroyed() ||
++      owner->GetBrowserContext() != web_contents_->GetBrowserContext()) {
++    return nullptr;
++  }
++  return owner;
++}
++
+ bool FileSelectHelper::AbortIfWebContentsDestroyed() {
+-  if (abort_on_missing_web_contents_in_tests_ &&
+-      (render_frame_host_ == nullptr || web_contents_ == nullptr)) {
++  if ((abort_on_missing_web_contents_in_tests_ &&
++       (render_frame_host_ == nullptr || web_contents_ == nullptr)) ||
++      (dialog_owner_ && !GetDialogOwner())) {
+     RunFileChooserEnd();
+     return true;
+   }
+@@ -655,14 +675,14 @@ FileSelectHelper::GetFileTypesFromAcceptType(
+ void FileSelectHelper::RunFileChooser(
+     content::RenderFrameHost* render_frame_host,
+     scoped_refptr<content::FileSelectListener> listener,
+-    const FileChooserParams& params) {
++    const FileChooserParams& params,
++    base::RepeatingCallback<content::WebContents*()> dialog_owner) {
+   // An actor task acting on this tab may have staged files for upload, in
+   // which case the request is answered with those files and no file picker is
+   // shown.
+   if (actor::MaybeInterceptFileChooser(*render_frame_host, listener, params)) {
+     return;
+   }
+-
+   Profile* profile = Profile::FromBrowserContext(
+       render_frame_host->GetProcess()->GetBrowserContext());
+ 
+@@ -670,6 +690,7 @@ void FileSelectHelper::RunFileChooser(
+   // message.
+   scoped_refptr<FileSelectHelper> file_select_helper(
+       new FileSelectHelper(profile));
++  file_select_helper->dialog_owner_ = std::move(dialog_owner);
+   file_select_helper->RunFileChooser(render_frame_host, std::move(listener),
+                                      params.Clone());
+ }
+@@ -703,6 +724,7 @@ void FileSelectHelper::RunFileChooser(
+       << "The default_file_name parameter should not contain path separators";
+ 
+   render_frame_host_ = render_frame_host;
++  aux_chooser_document_ = render_frame_host->GetWeakDocumentPtr();
+   web_contents_ = WebContents::FromRenderFrameHost(render_frame_host);
+   listener_ = std::move(listener);
+   InitLifecycleObserver(web_contents_);
+@@ -769,6 +791,11 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+   if (!web_contents_) {
+     return;
+   }
++  auto* dialog_owner = GetDialogOwner();
++  if (!dialog_owner) {
++    RunFileChooserEnd();
++    return;
++  }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+   // The dialog is parented to the browser window rather than to the tab, so
+@@ -778,7 +805,7 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+   // tabs during the asynchronous work above. Cancel the request instead; the
+   // page sees this as a `cancel` event on the input.
+   tabs::TabInterface* tab =
+-      tabs::TabInterface::MaybeGetFromContents(web_contents_);
++      tabs::TabInterface::MaybeGetFromContents(dialog_owner);
+   if (tab && !tab->IsActivated()) {
+     RunFileChooserEnd();
+     return;
+@@ -803,6 +830,14 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+       &FileSelectHelper::OnCancelledByWindowSize, base::Unretained(this)));
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
++  gfx::NativeWindow owning_window =
++      dialog_owner_ ? dialog_owner->GetTopLevelNativeWindow()
++                    : platform_util::GetTopLevel(web_contents_->GetNativeView());
++  if (dialog_owner_ && !owning_window) {
++    RunFileChooserEnd();
++    return;
++  }
++
+   select_file_dialog_ = ui::SelectFileDialog::Create(
+       this, std::make_unique<ChromeSelectFilePolicy>(web_contents_));
+   if (!select_file_dialog_)
+@@ -826,9 +861,6 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+       NOTREACHED();
+   }
+ 
+-  gfx::NativeWindow owning_window =
+-      platform_util::GetTopLevel(web_contents_->GetNativeView());
+-
+ #if BUILDFLAG(IS_ANDROID)
+   select_file_dialog_->SetAcceptTypes(params->accept_types);
+   select_file_dialog_->SetUseMediaCapture(params->use_media_capture);
+@@ -994,8 +1026,10 @@ void FileSelectHelper::InitLifecycleObserver(
+   CHECK(web_contents, base::NotFatalUntil::M162);
+   content::WebContentsObserver::Observe(web_contents);
+ 
++  auto* dialog_owner = GetDialogOwner();
+   tabs::TabInterface* tab_interface =
+-      tabs::TabInterface::MaybeGetFromContents(web_contents);
++      dialog_owner ? tabs::TabInterface::MaybeGetFromContents(dialog_owner)
++                   : nullptr;
+   if (tab_interface) {
+     tab_deactivated_subscription_ =
+         tab_interface->RegisterWillDeactivate(base::BindRepeating(

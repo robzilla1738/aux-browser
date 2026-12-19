@@ -1,0 +1,25 @@
+diff --git a/net/http/http_cache_transaction.cc b/net/http/http_cache_transaction.cc
+index f251f99febfdad75db73af184b0e8929f021be39..475472fbf53934796e587de1984732e17aea03a3 100644
+--- a/net/http/http_cache_transaction.cc
++++ b/net/http/http_cache_transaction.cc
+@@ -3647,11 +3647,15 @@ int HttpCache::Transaction::DoConnectedCallback() {
+ 
+   auto type = response_.WasFetchedViaProxy() ? TransportType::kCachedFromProxy
+                                              : TransportType::kCached;
+-  return connected_callback_.Run(
+-      TransportInfo(type, response_.remote_endpoint, /*accept_ch_frame_arg=*/"",
+-                    /*cert_is_issued_by_known_root=*/false,
+-                    NextProto::kProtoUnknown),
+-      io_callback_);
++  TransportInfo info(type, response_.remote_endpoint, "", false,
++                     NextProto::kProtoUnknown);
++  if (type == TransportType::kCached && response_.dns_canonical_name_receipt &&
++      DnsCanonicalReceiptMatches(*response_.dns_canonical_name_receipt,
++                                 request_->url.host(),
++                                 response_.remote_endpoint.address())) {
++    info.dns_canonical_name_receipt = response_.dns_canonical_name_receipt;
++  }
++  return connected_callback_.Run(info, io_callback_);
+ }
+ 
+ int HttpCache::Transaction::DoConnectedCallbackComplete(int result) {

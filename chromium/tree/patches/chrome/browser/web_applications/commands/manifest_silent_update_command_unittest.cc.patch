@@ -1,0 +1,106 @@
+diff --git a/chrome/browser/web_applications/commands/manifest_silent_update_command_unittest.cc b/chrome/browser/web_applications/commands/manifest_silent_update_command_unittest.cc
+index 8038e85df1c7ae75dbc280338e05282c7163dbbb..9c69ca3b608f14864fe6f5ae2fc9134e5837cde2 100644
+--- a/chrome/browser/web_applications/commands/manifest_silent_update_command_unittest.cc
++++ b/chrome/browser/web_applications/commands/manifest_silent_update_command_unittest.cc
+@@ -21,6 +21,7 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/global_features.h"
+ #include "chrome/browser/web_applications/external_install_options.h"
++#include "chrome/browser/web_applications/generated_icon_fix_util.h"
+ #include "chrome/browser/web_applications/externally_managed_app_manager.h"
+ #include "chrome/browser/web_applications/mojom/user_display_mode.mojom-shared.h"
+ #include "chrome/browser/web_applications/proto/web_app.pb.h"
+@@ -49,6 +50,7 @@
+ #include "components/sync/protocol/web_app_specifics.pb.h"
+ #include "components/webapps/common/web_app_id.h"
+ #include "content/public/browser/web_contents.h"
++#include "net/http/http_status_code.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -922,6 +924,85 @@ TEST_F(ManifestSilentUpdateCommandTest,
+           /*count=*/1)));
+ }
+ 
++// Aux: a name and icon the person chose at install stay theirs. The site's
++// new name and icon neither replace them nor come back as an identity update,
++// and the rest of the manifest still updates silently.
++TEST_F(ManifestSilentUpdateCommandTest,
++       UserChosenNameAndIconKeptThroughManifestUpdate) {
++  SetupBasicInstallablePageState();
++  webapps::AppId app_id = test::InstallForWebContents(
++      profile(), web_contents(),
++      webapps::WebappInstallSource::OMNIBOX_INSTALL_ICON);
++  {
++    ScopedRegistryUpdate update =
++        provider().sync_bridge_unsafe().BeginUpdate();
++    WebApp* app = update->UpdateApp(app_id);
++    app->SetUserChosenName(true);
++    app->SetUserChosenIcon(true);
++  }
++
++  auto& new_manifest = GetPageManifest();
++  new_manifest->name = u"New Name";
++  new_manifest->theme_color = SK_ColorYELLOW;
++  blink::Manifest::ImageResource new_icon;
++  new_icon.src = GURL("https://example2.com/path/def_icon.png");
++  new_icon.sizes = {{96, 96}};
++  new_icon.purpose = {blink::mojom::ManifestImageResource_Purpose::ANY};
++  new_manifest->icons = {new_icon};
++  web_contents_manager()
++      .GetOrCreateIconState(GURL("https://example2.com/path/def_icon.png"))
++      .bitmaps = {gfx::test::CreateBitmap(96, SK_ColorYELLOW)};
++
++  EXPECT_EQ(RunManifestUpdateAndGetResult(),
++            ManifestSilentUpdateCheckResult::kAppSilentlyUpdated);
++  EXPECT_FALSE(AppHasPendingUpdateInfo(app_id));
++  const WebApp* app = provider().registrar_unsafe().GetAppById(app_id);
++  EXPECT_EQ(app->untranslated_name(), "Foo App");
++  EXPECT_TRUE(app->user_chosen_name());
++  EXPECT_TRUE(app->user_chosen_icon());
++  EXPECT_EQ(provider().registrar_unsafe().GetAppIconInfos(app_id).begin()->url,
++            kDefaultIconUrl);
++  EXPECT_EQ(provider().registrar_unsafe().GetAppThemeColor(app_id),
++            SK_ColorYELLOW);
++}
++
++// Aux: an app left with a generated icon because its manifest icons failed to
++// download at install gets the site's icons on the next update check, even
++// though it was installed by the person, not sync, and the manifest is
++// unchanged.
++TEST_F(ManifestSilentUpdateCommandTest,
++       GeneratedIconReplacedBySiteIconsWithUnchangedManifest) {
++  SetupBasicInstallablePageState();
++  {
++    auto& icon_state =
++        web_contents_manager().GetOrCreateIconState(kDefaultIconUrl);
++    icon_state.bitmaps = {};
++    icon_state.http_status_code = net::HTTP_NOT_FOUND;
++  }
++  webapps::AppId app_id = test::InstallForWebContents(
++      profile(), web_contents(),
++      webapps::WebappInstallSource::OMNIBOX_INSTALL_ICON);
++  ASSERT_TRUE(
++      provider().registrar_unsafe().GetAppById(app_id)->is_generated_icon());
++
++  {
++    auto& icon_state =
++        web_contents_manager().GetOrCreateIconState(kDefaultIconUrl);
++    icon_state.bitmaps = {
++        gfx::test::CreateBitmap(kManifestIconSize, kManifestIconColor)};
++    icon_state.http_status_code = net::HTTP_OK;
++  }
++
++  EXPECT_EQ(RunManifestUpdateAndGetResult(),
++            ManifestSilentUpdateCheckResult::kAppSilentlyUpdated);
++  EXPECT_FALSE(AppHasPendingUpdateInfo(app_id));
++  const WebApp* app = provider().registrar_unsafe().GetAppById(app_id);
++  EXPECT_FALSE(app->is_generated_icon());
++  EXPECT_FALSE(generated_icon_fix_util::NeedsSiteIcons(*app));
++  EXPECT_THAT(app->stored_trusted_icon_sizes(IconPurpose::ANY),
++              testing::Contains(kManifestIconSize));
++}
++
+ TEST_F(ManifestSilentUpdateCommandTest,
+        IconLessThanTenPercentChangedDiffUpdatedSilently) {
+   SetupBasicInstallablePageState();

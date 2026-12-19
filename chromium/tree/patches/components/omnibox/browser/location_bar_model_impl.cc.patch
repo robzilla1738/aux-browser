@@ -1,0 +1,55 @@
+diff --git a/components/omnibox/browser/location_bar_model_impl.cc b/components/omnibox/browser/location_bar_model_impl.cc
+index 2222edd64594af45c5b21048018d30b9ac54e767..4f724d1f884d48bb3a44d34e457f7edd0aed8ca6 100644
+--- a/components/omnibox/browser/location_bar_model_impl.cc
++++ b/components/omnibox/browser/location_bar_model_impl.cc
+@@ -5,11 +5,13 @@
+ #include "components/omnibox/browser/location_bar_model_impl.h"
+ 
+ #include <string>
++#include <string_view>
+ 
+ #include "base/check.h"
+ #include "base/feature_list.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/notreached.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+@@ -65,6 +67,11 @@ std::u16string LocationBarModelImpl::GetFormattedFullURL() const {
+ }
+ 
+ std::u16string LocationBarModelImpl::GetURLForDisplay() const {
++  if (std::u16string title = delegate_->GetDisplayTitleOverride();
++      !title.empty()) {
++    return title;
++  }
++
+   // For the contextual tasks page, apply "origin-swapping" logic in order to
+   // display the proper URL in the Omnibox.
+   if (IsContextualTasksPage()) {
+@@ -147,12 +154,23 @@ std::u16string LocationBarModelImpl::GetFormattedURL(
+   // Note that we can't unescape spaces here, because if the user copies this
+   // and pastes it into another program, that program may think the URL ends at
+   // the space.
+-  const std::u16string formatted_text =
++  std::u16string formatted_text =
+       delegate_->FormattedStringWithEquivalentMeaning(
+           url, url_formatter::FormatUrl(url, format_types,
+                                         base::UnescapeRule::NORMAL, nullptr,
+                                         nullptr, nullptr));
+ 
++  // Aux presents chrome:// pages as aux://. url_formatter::FixupURL maps the
++  // aux: scheme back to chrome: when the user edits and navigates, so this is
++  // display-only. Applied here so the steady-state, focused and copied text
++  // all agree.
++  constexpr std::u16string_view kChromeSchemePrefix = u"chrome://";
++  if (url.SchemeIs("chrome") &&
++      base::StartsWith(formatted_text, kChromeSchemePrefix,
++                       base::CompareCase::INSENSITIVE_ASCII)) {
++    formatted_text.replace(0, kChromeSchemePrefix.size(), u"aux://");
++  }
++
+   // Truncating the URL breaks editing and then pressing enter, but hopefully
+   // people won't try to do much with such enormous URLs anyway. If this becomes
+   // a real problem, we could perhaps try to keep some sort of different "elided

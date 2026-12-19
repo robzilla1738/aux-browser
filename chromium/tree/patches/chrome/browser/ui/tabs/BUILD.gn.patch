@@ -1,0 +1,145 @@
+diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
+index ef685bab09e4f8d58a5fba3470a1a72184e38689..5a88175824f6b6b4784b17978ae092003ce57d43 100644
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -4,6 +4,7 @@
+ 
+ assert(is_win || is_mac || is_linux || is_chromeos || is_android)
+ 
++import("//chrome/browser/buildflags.gni")
+ import("//chrome/common/features.gni")
+ import("//components/captive_portal/core/features.gni")
+ import("//components/compose/features.gni")
+@@ -14,6 +15,72 @@ import("//extensions/buildflags/buildflags.gni")
+ import("//printing/buildflags/buildflags.gni")
+ import("//rlz/buildflags/buildflags.gni")
+ 
++# Shared preference model and one actual WebContents saved identity.
++# Keep this below profile services and Views to avoid a prefs/tabs/UI cycle.
++if (enable_aux_browser && is_mac) {
++  # Actual bookmark identity payload used below Views by sessions and UI.
++  source_set("aux_bookmark_tab_representation") {
++    public = [ "aux_bookmark_tab_representation.h" ]
++    sources = [ "aux_bookmark_tab_representation.cc" ]
++    deps = [
++      "//base",
++      "//content/public/browser",
++    ]
++  }
++
++  source_set("aux_pinned_tab_entries") {
++    sources = [
++      "aux_pinned_tab_entries.cc",
++      "aux_pinned_tab_entries.h",
++      "aux_pinned_tab_entry_identity.cc",
++      "aux_pinned_tab_entry_identity.h",
++      "aux_reopened_tab.cc",
++      "aux_reopened_tab.h",
++    ]
++    deps = [
++      "//base",
++      "//components/pref_registry",
++      "//components/prefs",
++      "//content/public/browser",
++      "//net",
++      "//url",
++    ]
++  }
++
++  # Aux: which page shows a chat in a tab, and which shows its title in the
++  # address field.
++  executable("aux_chat_url_test") {
++    testonly = true
++    sources = [
++      "aux_chat_tab_association.h",
++      "aux_chat_url.cc",
++      "aux_chat_url_unittest.cc",
++    ]
++    deps = [
++      "//base",
++      "//base/test:run_all_unittests",
++      "//chrome/browser/aux:agent_extension_pages",
++      "//testing/gtest",
++      "//url",
++    ]
++  }
++
++  # Aux: where Cmd+Shift+T puts a closed tab back in the sidebar.
++  executable("aux_reopened_tab_test") {
++    testonly = true
++    sources = [
++      "aux_reopened_tab.cc",
++      "aux_reopened_tab.h",
++      "aux_reopened_tab_unittest.cc",
++    ]
++    deps = [
++      "//base",
++      "//base/test:run_all_unittests",
++      "//testing/gtest",
++    ]
++  }
++}
++
+ # This is the public interface for tabs in a desktop browser. Most features in
+ # //chrome/browser depend on this interface, and thus to prevent circular
+ # dependencies this interface should not depend on anything else in //chrome.
+@@ -198,6 +265,14 @@ if (!is_android) {
+       "//components/feed:feature_list",
+       "//third_party/omnibox_proto",
+     ]
++
++    if (enable_aux_browser && is_mac) {
++      deps += [
++        "//chrome/browser:buildflags",
++        "//chrome/browser/ui:aux_browser_ui",
++        "//content/public/browser",
++      ]
++    }
+   }
+ 
+   source_set("tab_group") {
+@@ -215,6 +290,7 @@ if (!is_android) {
+     deps = [ "//ui/views" ]
+ 
+     public_deps = [
++      "//chrome/browser:buildflags",
+       ":tab_strip_model_observer",
+       "//base",
+       "//components/tab_groups",
+@@ -366,6 +442,7 @@ if (!is_android) {
+       ":tabs",
+       "//base",
+       "//chrome/browser/tab_list",
++      "//components/prefs",
+       "//components/sessions:session_id",
+       "//components/tab_groups",
+       "//ui/base",
+@@ -463,6 +540,7 @@ if (!is_android) {
+     }
+ 
+     public_deps = [
++      "//chrome/browser:buildflags",
+       ":features",
+       ":page_context_eligibility_helper",
+       ":tab_enums",
+@@ -754,6 +832,9 @@ if (!is_android) {
+       "//ui/base/unowned_user_data",
+       "//ui/webui",
+     ]
++    if (is_mac && enable_aux_browser) {
++      deps += [ "//chrome/browser/aux:keyboard_shortcuts" ]
++    }
+ 
+     if (use_ozone) {
+       deps += [ "//ui/ozone" ]
+@@ -854,6 +935,10 @@ if (!is_android) {
+     if (enable_printing) {
+       deps += [ "//chrome/browser/printing" ]
+     }
++    if (enable_aux_browser && is_mac) {
++      deps += [ ":aux_pinned_tab_entries" ]
++    }
++
+   }
+ 
+   # This is a separate component to avoid possible circular deps.

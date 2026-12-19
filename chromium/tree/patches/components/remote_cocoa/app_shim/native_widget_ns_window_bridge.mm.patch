@@ -1,0 +1,1010 @@
+diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+index bf4c9024d095ec9d46fbe87e20f2d76e3beacc4f..343960d7ef90fe6e7f6a29a55ccc46ae9d1ea9af 100644
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+@@ -5,16 +5,21 @@
+ #import "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
+ 
+ #import <AppKit/AppKit.h>
++#import <QuartzCore/QuartzCore.h>
+ #include <Foundation/Foundation.h>
+ #include <Security/Security.h>
+ #import <SecurityInterface/SecurityInterface.h>
++#import <objc/message.h>
+ #import <objc/runtime.h>
++#include <dlfcn.h>
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+ #include <algorithm>
+ #include <cmath>
+ #include <memory>
++#include <optional>
++#include <vector>
+ 
+ #include "base/apple/bridging.h"
+ #import "base/apple/foundation_util.h"
+@@ -132,6 +137,165 @@ bool IsBackgroundEffectView(NSView* view) {
+   return false;
+ }
+ 
++// The preferences domain Appearance › Transparency writes to. A change is
++// announced with a Darwin notification of the same name.
++CFStringRef WindowPreferencesDomain() {
++  return CFSTR("dev.aux.browser");
++}
++
++// A material chosen in the theme picker and not yet saved. While the
++// transparency preview is set, both values come from the preview.
++std::optional<bool> g_preview_vibrancy_enabled;
++std::optional<bool> g_preview_frosted;
++
++// Variants past this are not drawn by NSGlassEffectView.
++constexpr int kMaxGlassVariant = 20;
++
++base::apple::ScopedCFTypeRef<CFPropertyListRef> CopyWindowPreference(
++    CFStringRef key) {
++  return base::apple::ScopedCFTypeRef<CFPropertyListRef>(
++      CFPreferencesCopyAppValue(key, WindowPreferencesDomain()));
++}
++
++// Tinted turns the material off. Unset, Liquid Glass is on where macOS has it.
++bool ReadWindowVibrancyDisabled() {
++  if (g_preview_vibrancy_enabled.has_value()) {
++    return !*g_preview_vibrancy_enabled;
++  }
++  base::apple::ScopedCFTypeRef<CFPropertyListRef> disabled =
++      CopyWindowPreference(CFSTR("windowBackgroundVibrancyDisabled"));
++  if (disabled && CFGetTypeID(disabled.get()) == CFBooleanGetTypeID()) {
++    return CFBooleanGetValue(static_cast<CFBooleanRef>(disabled.get()));
++  }
++  if (@available(macOS 26, *)) {
++    return false;
++  }
++  return true;
++}
++
++bool ReadWindowFrosted() {
++  if (g_preview_vibrancy_enabled.has_value()) {
++    return *g_preview_vibrancy_enabled && g_preview_frosted.value_or(false);
++  }
++  base::apple::ScopedCFTypeRef<CFPropertyListRef> frosted =
++      CopyWindowPreference(CFSTR("windowBackgroundFrosted"));
++  return frosted && CFGetTypeID(frosted.get()) == CFBooleanGetTypeID() &&
++         CFBooleanGetValue(static_cast<CFBooleanRef>(frosted.get()));
++}
++
++int ReadWindowBlurRadius() {
++  base::apple::ScopedCFTypeRef<CFPropertyListRef> value =
++      CopyWindowPreference(CFSTR("windowBackgroundBlur"));
++  int radius = remote_cocoa::kDefaultFrostedBlurRadius;
++  if (value && CFGetTypeID(value.get()) == CFNumberGetTypeID()) {
++    CFNumberGetValue(static_cast<CFNumberRef>(value.get()), kCFNumberIntType,
++                     &radius);
++  }
++  return std::clamp(radius, 0, remote_cocoa::kMaxFrostedBlurRadius);
++}
++
++// The Liquid Glass variant chosen in Appearance, if it is one macOS draws.
++// Before macOS 26 there is no glass, so no variant.
++std::optional<int> ReadWindowGlassVariant() {
++  if (@available(macOS 26, *)) {
++    base::apple::ScopedCFTypeRef<CFPropertyListRef> value =
++        CopyWindowPreference(CFSTR("liquidGlassVariant"));
++    int variant = 0;
++    if (value && CFGetTypeID(value.get()) == CFNumberGetTypeID() &&
++        CFNumberGetValue(static_cast<CFNumberRef>(value.get()),
++                         kCFNumberIntType, &variant) &&
++        variant >= 1 && variant <= kMaxGlassVariant) {
++      return variant;
++    }
++  }
++  return std::nullopt;
++}
++
++bool ReduceTransparency() {
++  return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency;
++}
++
++bool ReduceMotion() {
++  return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
++}
++
++// Sets how far the window server blurs what lies behind `window`. The call is
++// private, so it is looked up at run time; without it the window is unchanged.
++void SetWindowBackgroundBlurRadius(NSWindow* window, int radius) {
++  using ConnectionForThread = CGSConnectionID (*)();
++  using SetBlurRadius = CGError (*)(CGSConnectionID, CGSWindowID, int);
++  static ConnectionForThread connection = reinterpret_cast<ConnectionForThread>(
++      dlsym(RTLD_DEFAULT, "CGSDefaultConnectionForThread"));
++  static SetBlurRadius set_blur = reinterpret_cast<SetBlurRadius>(
++      dlsym(RTLD_DEFAULT, "CGSSetWindowBackgroundBlurRadius"));
++  if (!connection || !set_blur || window.windowNumber <= 0) {
++    return;
++  }
++  set_blur(connection(), window.windowNumber, radius);
++}
++
++// Lets the views above the glass blend with it the way AppKit's own glass
++// surfaces do.
++void SetVibrantBlending(NSView* view) {
++  SEL selector = NSSelectorFromString(@"_setVibrantBlendingStyleForSubtree:");
++  if ([view respondsToSelector:selector]) {
++    reinterpret_cast<void (*)(id, SEL, NSUInteger)>(objc_msgSend)(view, selector,
++                                                                  0);
++  }
++}
++
++// The background of a translucent browser window: all but clear while its
++// glass shows on macOS 26, AppKit's own window background otherwise.
++NSColor* WindowBackgroundColor(bool material_shows) {
++  if (@available(macOS 26, *)) {
++    if (material_shows) {
++      return [NSColor.windowBackgroundColor colorWithAlphaComponent:0.001];
++    }
++  }
++  return NSColor.windowBackgroundColor;
++}
++
++NSView* MakeGlassView(NSRect frame) {
++  return [[NSClassFromString(@"NSGlassEffectView") alloc] initWithFrame:frame];
++}
++
++// A popup's material: Liquid Glass where macOS has it, with the compositor's
++// view to go inside the glass's content view; the system's popover material
++// behind the window before that.
++NSView* MakePopupEffectView(NSRect frame, std::optional<int> corner_radius) {
++  NSView* effect = nil;
++  if (@available(macOS 26, *)) {
++    NSGlassEffectView* glass =
++        static_cast<NSGlassEffectView*>(MakeGlassView(frame));
++    glass.style = NSGlassEffectViewStyleRegular;
++    if (corner_radius) {
++      glass.cornerRadius = *corner_radius;
++    }
++    glass.contentView = [[NSView alloc] initWithFrame:glass.bounds];
++    SetVibrantBlending(glass);
++    SEL above = NSSelectorFromString(@"set_placesContentAboveGlass:");
++    if ([glass respondsToSelector:above]) {
++      reinterpret_cast<void (*)(id, SEL, BOOL)>(objc_msgSend)(glass, above,
++                                                              YES);
++    }
++    effect = glass;
++  } else {
++    NSVisualEffectView* visual = [[NSVisualEffectView alloc] initWithFrame:frame];
++    visual.material = NSVisualEffectMaterialPopover;
++    visual.blendingMode = NSVisualEffectBlendingModeBehindWindow;
++    visual.state = NSVisualEffectStateActive;
++    visual.wantsLayer = YES;
++    if (corner_radius && *corner_radius > 0) {
++      visual.layer.cornerRadius = *corner_radius;
++      visual.layer.cornerCurve = kCACornerCurveContinuous;
++      visual.layer.masksToBounds = YES;
++    }
++    effect = visual;
++  }
++  effect.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
++  return effect;
++}
++
+ }  // namespace
+ 
+ @class NSWindowRestorationOptions;
+@@ -273,6 +437,73 @@ bool IsBackgroundEffectView(NSView* view) {
+ }
+ @end
+ 
++namespace {
++
++bool IsGlassEffectView(NSView* view) {
++  if (@available(macOS 26, *)) {
++    Class glass_class = NSClassFromString(@"NSGlassEffectView");
++    return glass_class && [view isKindOfClass:glass_class];
++  }
++  return false;
++}
++
++// Browser windows wear Liquid Glass where macOS has it, except in full screen,
++// which keeps the system's window material.
++bool UsesGlassEffectView(bool fullscreen) {
++  if (@available(macOS 26, *)) {
++    return !fullscreen && NSClassFromString(@"NSGlassEffectView");
++  }
++  return false;
++}
++
++// The material view behind a window's content, if it has one.
++NSView* FindWindowBackgroundEffectView(NSView* content_view) {
++  for (NSView* view in content_view.subviews) {
++    if ([view isKindOfClass:[NSVisualEffectView class]] ||
++        IsGlassEffectView(view)) {
++      return view;
++    }
++  }
++  return nil;
++}
++
++NSView* FindCompositorSuperview(NSView* view) {
++  for (NSView* subview in view.subviews) {
++    if ([subview isKindOfClass:[ViewsCompositorSuperview class]]) {
++      return subview;
++    }
++    if (NSView* found = FindCompositorSuperview(subview)) {
++      return found;
++    }
++  }
++  return nil;
++}
++
++// Puts the compositor's view above `effect_view`: inside it when the material
++// carries its own content view, otherwise beside it in `content_view`.
++void AttachCompositorToWindowBackground(NSView* content_view,
++                                        NSView* effect_view,
++                                        NSView* compositor_view) {
++  NSView* container = content_view;
++  if (@available(macOS 26, *)) {
++    if ([effect_view isKindOfClass:[NSGlassEffectView class]] &&
++        [effect_view respondsToSelector:@selector(contentView)]) {
++      NSView* glass_content =
++          static_cast<NSGlassEffectView*>(effect_view).contentView;
++      if (glass_content) {
++        container = glass_content;
++      }
++    }
++  }
++  [compositor_view removeFromSuperview];
++  [compositor_view setFrame:container.bounds];
++  [compositor_view
++      setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
++  [container addSubview:compositor_view];
++}
++
++}  // namespace
++
+ namespace remote_cocoa {
+ 
+ namespace {
+@@ -351,8 +582,144 @@ std::map<NSWindow*, std::u16string>& GetPendingWindowTitleMap() {
+   return *map;
+ }
+ 
++// How long a popover takes to fade and slide in, and to leave.
++constexpr base::TimeDelta kPopoverOpenDuration = base::Milliseconds(180);
++constexpr base::TimeDelta kPopoverCloseDuration = base::Milliseconds(120);
++
++// The shortest slide a popover resized while it opens is given.
++constexpr base::TimeDelta kOneDisplayFrame = base::Hertz(60);
++
++// How long a panel takes to leave, and how far it shrinks toward its control.
++constexpr double kPanelDismissDuration = 0.15;
++constexpr double kPanelDismissReducedDuration = 0.08;
++constexpr double kPanelDismissScale = 0.96;
++
++// The opening fade the panel's owner puts on its content layer
++// (aux::RevealFromAnchor).
++NSString* const kPanelOpenFadeKey = @"aux.menu.fade";
++
++// The transform that scales `view`'s layer by `scale` about `pivot`, a point
++// in the window measured from its top left. Each view's own bounds and
++// flipping place the pivot, so views with opposite coordinate systems still
++// scale about the same spot.
++CATransform3D PanelTransform(NSView* view, gfx::Point pivot, double scale) {
++  CALayer* layer = view.layer;
++  const CGSize size = layer.bounds.size;
++  const double dx = pivot.x() - size.width * layer.anchorPoint.x;
++  const double dy = (view.isFlipped ? pivot.y() : size.height - pivot.y()) -
++                    size.height * layer.anchorPoint.y;
++  CATransform3D scaled = CATransform3DMakeScale(scale, scale, 1);
++  scaled.m41 = dx * (1 - scale);
++  scaled.m42 = dy * (1 - scale);
++  return scaled;
++}
++
++// Animates `layer` from `scaled` to its own transform as a panel opens, or
++// from where it is now to `scaled` as the panel leaves.
++void AnimatePanelTransform(CALayer* layer,
++                           CATransform3D scaled,
++                           double duration,
++                           bool dismiss) {
++  CABasicAnimation* grow = [CABasicAnimation animationWithKeyPath:@"transform"];
++  if (dismiss) {
++    CALayer* shown = layer.presentationLayer ?: layer;
++    grow.fromValue = [NSValue valueWithCATransform3D:shown.transform];
++    grow.toValue = [NSValue valueWithCATransform3D:scaled];
++    grow.duration = duration;
++    grow.fillMode = kCAFillModeForwards;
++    grow.removedOnCompletion = NO;
++    grow.timingFunction =
++        [CAMediaTimingFunction functionWithControlPoints:0.32:0:0.54:1];
++  } else {
++    grow.fromValue = [NSValue valueWithCATransform3D:scaled];
++    grow.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
++    grow.duration = duration;
++    grow.timingFunction =
++        [CAMediaTimingFunction functionWithControlPoints:0.16:0.84:0.26:1];
++  }
++  [layer addAnimation:grow forKey:@"aux.menu.grow"];
++}
++
++// Scales `view`'s layer about `pivot`: up from `scale` as its panel opens,
++// down to it as the panel leaves.
++void AnimatePanelLayer(NSView* view,
++                       gfx::Point pivot,
++                       double duration,
++                       double scale,
++                       bool dismiss) {
++  if (!view.layer) {
++    return;
++  }
++  AnimatePanelTransform(view.layer, PanelTransform(view, pivot, scale),
++                        duration, dismiss);
++}
++
++// Scales the window's content view, and its glass with it, about `origin`, a
++// screen point on the control that opened the panel; points outside the
++// window are taken from its nearest edge. For a panel opened from a control
++// inside it, the compositor's view scales the opposite way, so the content
++// holds still while the panel grows or shrinks around it.
++void AnimatePanelGlass(NSWindow* window,
++                       NSView* compositor_view,
++                       gfx::Point origin,
++                       double duration,
++                       double scale,
++                       bool dismiss) {
++  const gfx::Rect frame = gfx::ScreenRectFromNSRect(window.frame);
++  if (frame.IsEmpty()) {
++    return;
++  }
++  const gfx::Point pivot(std::clamp(origin.x() - frame.x(), 0, frame.width()),
++                         std::clamp(origin.y() - frame.y(), 0, frame.height()));
++  AnimatePanelLayer(window.contentView, pivot, duration, scale, dismiss);
++  if (frame.Contains(origin) && compositor_view &&
++      compositor_view != window.contentView) {
++    AnimatePanelLayer(compositor_view, pivot, duration, 1 / scale, dismiss);
++  }
++}
++
++// Whether a panel opened from a control inside its own frame, so it grows and
++// shrinks around its content rather than out of the control.
++bool PanelOpensFromInside(NSWindow* window, gfx::Point origin) {
++  return gfx::ScreenRectFromNSRect(window.frame).Contains(origin.x(),
++                                                          origin.y());
++}
++
++// How far a panel's content still shows as a panel opened from inside itself
++// leaves: it stays in place while its glass shrinks around it.
++constexpr double kPanelDismissInPlaceOpacity = 0.45;
++
++// `frame` moved back toward the popover's anchor, or left in place with
++// Reduce Motion.
++NSRect TowardAnchor(NSRect frame, const gfx::Vector2d& travel) {
++  return ReduceMotion() ? frame
++                        : NSOffsetRect(frame, -travel.x(), travel.y());
++}
++
+ }  // namespace
+ 
++bool FrostedWindowEffect() {
++  return ReadWindowFrosted() && !ReduceTransparency() &&
++         !ReadWindowVibrancyDisabled();
++}
++
++bool GlassWindowEffect() {
++  return !ReduceTransparency() && !ReadWindowVibrancyDisabled();
++}
++
++bool PopupGlassEffect() {
++  NSWorkspace* workspace = NSWorkspace.sharedWorkspace;
++  return !workspace.accessibilityDisplayShouldReduceTransparency &&
++         !workspace.accessibilityDisplayShouldIncreaseContrast;
++}
++
++void SetWindowMaterialPreview(std::optional<bool> vibrancy_enabled,
++                              std::optional<bool> frosted) {
++  g_preview_vibrancy_enabled = vibrancy_enabled;
++  g_preview_frosted = frosted;
++  NativeWidgetNSWindowBridge::RefreshAllWindowEffectPreferences();
++}
++
+ // static
+ gfx::Size NativeWidgetNSWindowBridge::GetWindowSizeForClientSize(
+     NSWindow* window,
+@@ -417,6 +784,8 @@ NativeWidgetMacNSWindow* NativeWidgetNSWindowBridge::CreateNSWindow(
+       break;
+   }
+   ns_window.releasedWhenClosed = NO;
++  ns_window.usePermissionPromptVisualEffect =
++      params->use_permission_prompt_visual_effect;
+ 
+   if (params->titlebar_appears_transparent) {
+     ns_window.titlebarAppearsTransparent = YES;
+@@ -454,6 +823,15 @@ NativeWidgetNSWindowBridge::~NativeWidgetNSWindowBridge() {
+   DCHECK(![window_ delegate]);
+   DCHECK(!is_tracked_by_occlusion_checker_);
+   DCHECK(child_windows_.empty());
++  if (window_effect_preferences_observed_) {
++    CFNotificationCenterRemoveObserver(
++        CFNotificationCenterGetDarwinNotifyCenter(), this,
++        WindowPreferencesDomain(), nullptr);
++    [NSWorkspace.sharedWorkspace.notificationCenter
++        removeObserver:accessibility_display_observer_];
++    accessibility_display_observer_ = nil;
++    window_effect_preferences_observed_ = false;
++  }
+   DestroyContentView();
+ }
+ 
+@@ -683,9 +1061,8 @@ void NativeWidgetNSWindowBridge::SetBounds(
+       origin.value_or(gfx::ScreenRectFromNSRect([window_ frame]).origin()),
+       size);
+ 
+-  // Discard any pending live resizes.
+-  live_resize_.pending_window_frame = std::nullopt;
+-  live_resize_.queued_pending_window_frame = std::nullopt;
++  // Discard any pending live resizes, and re-anchor the next live-resize step.
++  DiscardLiveResizeFrames();
+ 
+   // -[NSWindow contentMinSize] and [NSWindow contentMaxSize] are only checked
+   // by Cocoa for user-initiated resizes. This is not what toolkit-views
+@@ -716,9 +1093,16 @@ void NativeWidgetNSWindowBridge::SetBounds(
+ 
+   NSScreen* previous_screen = [window_ screen];
+ 
+-  [window_ setFrame:gfx::ScreenRectToNSRect(actual_new_bounds)
+-            display:YES
+-            animate:NO];
++  // A popover resized while it slides in keeps sliding, now toward the new
++  // frame, for what is left of its opening and at least one frame.
++  const NSRect frame = gfx::ScreenRectToNSRect(actual_new_bounds);
++  if (popover_frame_animating_ && [window_ isVisible]) {
++    AnimatePopoverFrame(
++        frame, std::max(popover_opening_until_ - base::TimeTicks::Now(),
++                        kOneDisplayFrame));
++  } else {
++    [window_ setFrame:frame display:YES animate:NO];
++  }
+ 
+   if (window_move_loop_) {
+     // If the window bounds are updated programmatically during an active move
+@@ -766,6 +1150,17 @@ void NativeWidgetNSWindowBridge::CreateContentView(
+       ui::RemoteAccessibility::GetTokenForLocalElement(window_),
+       ui::RemoteAccessibility::GetTokenForLocalElement(bridged_view_));
+ 
++  // Permission prompts and other popups sit on the system's material. Browser
++  // windows have their own, set up below.
++  const bool browser_window =
++      [window_ isKindOfClass:[BrowserNativeWidgetWindow class]];
++  NSView* popup_effect = nil;
++  if (!browser_window && window_.usePermissionPromptVisualEffect) {
++    popup_effect = MakePopupEffectView(bridged_view_.bounds, corner_radius);
++    [bridged_view_ addSubview:popup_effect];
++    popup_blurs_background_ = FrostedWindowEffect();
++  }
++
+   // Beware: This view was briefly removed (in favor of a bare CALayer) in
+   // https://crrev.com/c/1236675. The ordering of unassociated layers relative
+   // to NSView layers is undefined on macOS 10.12 and earlier, so the compositor
+@@ -779,15 +1174,34 @@ void NativeWidgetNSWindowBridge::CreateContentView(
+       std::make_unique<ui::DisplayCALayerTree>(background_layer);
+   [compositor_view setLayer:background_layer];
+   [compositor_view setWantsLayer:YES];
+-  [bridged_view_ addSubview:compositor_view];
++  if (popup_effect) {
++    AttachCompositorToWindowBackground(bridged_view_, popup_effect,
++                                       compositor_view);
++  } else {
++    [bridged_view_ addSubview:compositor_view];
++  }
+ 
+   [bridged_view_ setWantsLayer:YES];
++  content_corner_radius_ = corner_radius;
++  has_popup_effect_ = corner_radius && popup_effect;
+   if (corner_radius) {
+-    bridged_view_.layer.cornerRadius = *corner_radius;
++    if (*corner_radius > 0) {
++      bridged_view_.layer.cornerCurve = kCACornerCurveContinuous;
++    }
+     bridged_view_.layer.masksToBounds = YES;
+   }
+ 
+   [window_ setContentView:bridged_view_];
++  ApplyContentCornerRadius();
++
++#if defined(ENABLE_AUX_BROWSER)
++  if (browser_window) {
++    window_material_fullscreen_ =
++        (window_.styleMask & NSWindowStyleMaskFullScreen) != 0;
++    StartWindowEffectPreferencesObserver();
++    ReplaceWindowBackgroundEffectView();
++  }
++#endif
+ }
+ 
+ void NativeWidgetNSWindowBridge::CloseWindow() {
+@@ -812,6 +1226,95 @@ void NativeWidgetNSWindowBridge::CloseWindow() {
+     return;
+   }
+ 
++  // A panel shrinks back toward its control as it fades out, then closes. It
++  // gives up input at once; only its presentation recedes, as moving the
++  // window would lay out its glass and web content again.
++  if (panel_origin_ && window.visible) {
++    wants_to_be_visible_ = false;
++    [window setIgnoresMouseEvents:YES];
++    const bool reduce_motion = ReduceMotion();
++    // A frame drawn after a quick close must not bring back the opening
++    // opacity or start the popover's opening.
++    pending_alpha_value_.reset();
++    const double duration =
++        reduce_motion ? kPanelDismissReducedDuration : kPanelDismissDuration;
++    window.animationBehavior = NSWindowAnimationBehaviorNone;
++    CALayer* content_layer = window.contentView.layer;
++    NSView* compositor_view = FindCompositorSuperview(bridged_view_);
++    CALayer* compositor_layer = compositor_view.layer;
++    if (compositor_layer && compositor_layer != content_layer) {
++      CABasicAnimation* fade =
++          [CABasicAnimation animationWithKeyPath:@"opacity"];
++      fade.fromValue =
++          @((compositor_layer.presentationLayer ?: compositor_layer).opacity);
++      fade.toValue = PanelOpensFromInside(window, *panel_origin_)
++                         ? @(kPanelDismissInPlaceOpacity)
++                         : @0;
++      fade.duration = duration * 0.65;
++      fade.fillMode = kCAFillModeForwards;
++      fade.removedOnCompletion = NO;
++      fade.timingFunction = [CAMediaTimingFunction
++          functionWithName:kCAMediaTimingFunctionEaseOut];
++      [compositor_layer addAnimation:fade forKey:@"aux.menu.dismiss"];
++    }
++    if (content_layer && !reduce_motion) {
++      AnimatePanelGlass(window, compositor_view, *panel_origin_, duration,
++                        kPanelDismissScale, /*dismiss=*/true);
++    }
++    // A panel closed while its opening fade still runs leaves from the
++    // opacity it has reached rather than jumping back to full.
++    if ([content_layer animationForKey:kPanelOpenFadeKey]) {
++      const float opacity = content_layer.presentationLayer.opacity;
++      [content_layer removeAnimationForKey:kPanelOpenFadeKey];
++      window.alphaValue = window.alphaValue * opacity;
++    }
++    // Focus goes back to the parent at once, not when the fade ends. That can
++    // close this window and destroy the bridge.
++    base::WeakPtr<NativeWidgetNSWindowBridge> weak = factory_.GetWeakPtr();
++    if (window.keyWindow) {
++      [window.parentWindow makeKeyWindow];
++    }
++    if (!weak) {
++      return;
++    }
++    [NSAnimationContext
++        runAnimationGroup:^(NSAnimationContext* context) {
++          context.duration = duration;
++          context.timingFunction =
++              [CAMediaTimingFunction functionWithControlPoints:0.45:0:0.55:1];
++          window.animator.alphaValue = 0;
++        }
++        completionHandler:^{
++          // A panel shown again while it faded stays open; its next close
++          // runs its own.
++          if (weak && !weak->wants_to_be_visible_) {
++            [window close];
++          }
++        }];
++    return;
++  }
++
++  // A popover fades and slides back toward its anchor, then closes.
++  if (popover_travel_ && window.visible) {
++    [window setIgnoresMouseEvents:YES];
++    // It leaves from wherever its opening slide had reached; a new frame
++    // asked for now doesn't take the closing over.
++    PopoverFrameSettled(popover_frame_generation_);
++    const NSRect frame = TowardAnchor(window.frame, *popover_travel_);
++    [NSAnimationContext
++        runAnimationGroup:^(NSAnimationContext* context) {
++          context.duration = kPopoverCloseDuration.InSecondsF();
++          context.timingFunction = [CAMediaTimingFunction
++              functionWithName:kCAMediaTimingFunctionEaseIn];
++          window.animator.alphaValue = 0;
++          [window.animator setFrame:frame display:YES];
++        }
++        completionHandler:^{
++          [window close];
++        }];
++    return;
++  }
++
+   // For other modal types, animate the close.
+   if (ShouldRunCustomAnimationFor(VisibilityTransition::kHide) &&
+       [ns_window() isVisible]) {
+@@ -958,6 +1461,9 @@ void NativeWidgetNSWindowBridge::SetVisibilityState(
+ 
+   DCHECK(wants_to_be_visible_);
+ 
++  // A popover that isn't on screen yet slides in once it is shown.
++  const bool popover_opening = popover_travel_ && !window_.visible;
++
+   if (!ca_transaction_sync_suppressed_) {
+     if (base::FeatureList::IsEnabled(
+             ::features::kAlphaInsteadOfCATransaction)) {
+@@ -1047,6 +1553,10 @@ void NativeWidgetNSWindowBridge::SetVisibilityState(
+     [show_animation_ setAnimationBlockingMode:NSAnimationNonblocking];
+     [show_animation_ startAnimation];
+   }
++
++  if (popover_opening) {
++    AnimatePopoverIn();
++  }
+ }
+ 
+ void NativeWidgetNSWindowBridge::SetTransitionsToAnimate(
+@@ -1505,6 +2015,7 @@ void NativeWidgetNSWindowBridge::OnWindowWillClose() {
+ 
+ void NativeWidgetNSWindowBridge::OnSizeChanged() {
+   UpdateWindowGeometry();
++  ApplyContentCornerRadius();
+   // The capture exclusion shape is expressed in window coordinates, so it has
+   // to be re-applied to match the new window size.
+   if (!ShouldAllowScreenshots()) {
+@@ -1543,6 +2054,11 @@ void NativeWidgetNSWindowBridge::OnVisibilityChanged() {
+   // If made visible externally (e.g. Cmd+H), just roll with it. Don't try (yet)
+   // to distinguish being *hidden* externally from being hidden by a parent
+   // window - we might not need that.
++  if (window_visible_) {
++    // The window server forgets a window's background blur while it is
++    // hidden.
++    ApplyWindowBackgroundBlur();
++  }
+   if (window_visible_) {
+     wants_to_be_visible_ = true;
+     if (parent_ && !window_visible_)
+@@ -1639,13 +2155,20 @@ void NativeWidgetNSWindowBridge::InitCompositorView(
+   // for the composited NonClientFrameView, which should be the case since the
+   // native shape is what's most appropriate for displaying sheets on Mac.
+   if (is_translucent_window_ && !IsWindowModalSheet()) {
+-    [window_ setOpaque:NO];
++    // A browser window whose material is off (Tinted, Reduce Transparency, or
++    // full screen) paints an opaque window background instead.
+     // A completely transparent background ([NSColor clearColor]) causes AppKit
+     // to continuously invalidate the window surface, resulting in high CPU
+     // and energy usage. Using an almost-transparent color (alpha 0.001) avoids
+     // this performance issue while remaining visually indistinguishable.
+-    [window_ setBackgroundColor:[[NSColor windowBackgroundColor]
+-                                    colorWithAlphaComponent:0.001]];
++    if (window_effect_preferences_observed_) {
++      [window_ setOpaque:!WindowMaterialShows()];
++      [window_ setBackgroundColor:WindowBackgroundColor(WindowMaterialShows())];
++    } else {
++      [window_ setOpaque:NO];
++      [window_ setBackgroundColor:[NSColor.windowBackgroundColor
++                                      colorWithAlphaComponent:0.001]];
++    }
+ 
+     // Don't block waiting for the initial frame of completely transparent
+     // windows. This allows us to avoid blocking on the UI thread e.g, while
+@@ -1765,6 +2288,7 @@ void NativeWidgetNSWindowBridge::FullscreenControllerTransitionStart(
+ void NativeWidgetNSWindowBridge::FullscreenControllerTransitionComplete(
+     bool is_fullscreen) {
+   DCHECK(!fullscreen_controller_.IsInFullscreenTransition());
++
+   // The titlebar transparency must be reset before the window enters
+   // fullscreen again, see ImmersiveModeTransparentTitlebarControllerCocoa.
+   // Reset it only once the window has left fullscreen, so that the titlebar
+@@ -1780,6 +2304,12 @@ void NativeWidgetNSWindowBridge::FullscreenControllerTransitionComplete(
+   // Add any children that were skipped during the fullscreen transition.
+   OrderChildren();
+ 
++  // A full screen window has nothing behind it to show through.
++  if (window_effect_preferences_observed_ && bridged_view_) {
++    window_material_fullscreen_ = is_fullscreen;
++    UpdateWindowMaterial();
++  }
++
+   host_->OnWindowFullscreenTransitionComplete(is_fullscreen);
+   if (is_fullscreen && immersive_mode_controller_) {
+     immersive_mode_controller_->FullscreenTransitionCompleted();
+@@ -2098,6 +2628,11 @@ void NativeWidgetNSWindowBridge::SetCALayerParams(
+   if (pending_alpha_value_.has_value()) {
+     window_.alphaValue = pending_alpha_value_.value();
+     pending_alpha_value_ = std::nullopt;
++    // A popover waiting on this frame to be seen slides in now.
++    if (popover_opens_on_frame_) {
++      popover_opens_on_frame_ = false;
++      AnimatePopoverIn();
++    }
+ 
+     // Now that the window has visually transitioned from invisible to visible,
+     // inform observers that the window's occlusion state has changed. AppKit
+@@ -2448,4 +2983,292 @@ void NativeWidgetNSWindowBridge::ShowAsModalSheet() {
+       }));
+ }
+ 
++void NativeWidgetNSWindowBridge::SetPopoverMotion(const gfx::Vector2d& travel) {
++  popover_travel_ = travel;
++}
++
++void NativeWidgetNSWindowBridge::RevealPanel(gfx::Point origin,
++                                             double duration,
++                                             double scale) {
++  panel_origin_ = origin;
++  if (scale != 1) {
++    AnimatePanelGlass(window_, FindCompositorSuperview(bridged_view_), origin,
++                      duration, scale, /*dismiss=*/false);
++  }
++}
++
++NSRect NativeWidgetNSWindowBridge::LiveResizeTargetFrame() const {
++  if (live_resize_.queued_pending_window_frame) {
++    return *live_resize_.queued_pending_window_frame;
++  }
++  if (live_resize_.pending_window_frame) {
++    return *live_resize_.pending_window_frame;
++  }
++  return window_.frame;
++}
++
++void NativeWidgetNSWindowBridge::DiscardLiveResizeFrames() {
++  live_resize_.pending_window_frame = std::nullopt;
++  live_resize_.queued_pending_window_frame = std::nullopt;
++  [window_delegate_ resetLiveResizeAnchor];
++}
++
++// static
++void NativeWidgetNSWindowBridge::RefreshAllWindowEffectPreferences() {
++  // A refresh can open or close windows, so walk a snapshot of the windows
++  // that follow the preferences.
++  std::vector<base::WeakPtr<NativeWidgetNSWindowBridge>> bridges;
++  bridges.reserve(GetIdToWidgetImplMap().size());
++  for (const auto& [id, bridge] : GetIdToWidgetImplMap()) {
++    if (bridge->window_effect_preferences_observed_) {
++      bridges.push_back(bridge->factory_.GetWeakPtr());
++    }
++  }
++  for (const auto& bridge : bridges) {
++    if (bridge) {
++      bridge->UpdateWindowEffectPreferences();
++    }
++  }
++}
++
++void NativeWidgetNSWindowBridge::StartWindowEffectPreferencesObserver() {
++  window_vibrancy_disabled_ =
++      ReduceTransparency() || ReadWindowVibrancyDisabled();
++  window_frosted_ = ReadWindowFrosted();
++  window_glass_variant_ = ReadWindowGlassVariant();
++  // A new content view reads the preferences again but keeps its observers.
++  if (window_effect_preferences_observed_) {
++    return;
++  }
++
++  // Appearance settings announce a change with a Darwin notification named
++  // after their preferences domain.
++  CFNotificationCenterAddObserver(
++      CFNotificationCenterGetDarwinNotifyCenter(), this,
++      [](CFNotificationCenterRef center, void* observer, CFStringRef name,
++         const void* object, CFDictionaryRef user_info) {
++        if (name && CFEqual(name, WindowPreferencesDomain())) {
++          static_cast<NativeWidgetNSWindowBridge*>(observer)
++              ->UpdateWindowEffectPreferences();
++        }
++      },
++      WindowPreferencesDomain(), nullptr,
++      CFNotificationSuspensionBehaviorDeliverImmediately);
++
++  base::WeakPtr<NativeWidgetNSWindowBridge> weak = factory_.GetWeakPtr();
++  accessibility_display_observer_ =
++      [NSWorkspace.sharedWorkspace.notificationCenter
++          addObserverForName:
++              NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
++                      object:nil
++                       queue:NSOperationQueue.mainQueue
++                  usingBlock:^(NSNotification* notification) {
++                    if (weak) {
++                      weak->UpdateWindowEffectPreferences();
++                    }
++                  }];
++  window_effect_preferences_observed_ = true;
++}
++
++void NativeWidgetNSWindowBridge::UpdateWindowEffectPreferences() {
++  if (!window_effect_preferences_observed_) {
++    return;
++  }
++  const bool vibrancy_disabled =
++      ReduceTransparency() || ReadWindowVibrancyDisabled();
++  const std::optional<int> glass_variant = ReadWindowGlassVariant();
++  const bool frosted = ReadWindowFrosted();
++
++  const bool vibrancy_changed = vibrancy_disabled != window_vibrancy_disabled_;
++  const bool frosted_changed = frosted != window_frosted_;
++  const bool variant_changed = glass_variant != window_glass_variant_;
++  window_vibrancy_disabled_ = vibrancy_disabled;
++  window_frosted_ = frosted;
++  window_glass_variant_ = glass_variant;
++
++  NSView* effect_view = FindWindowBackgroundEffectView(bridged_view_);
++  if (!effect_view) {
++    return;
++  }
++  if (!vibrancy_changed && !frosted_changed && !variant_changed) {
++    ApplyWindowBackgroundBlur();
++    return;
++  }
++  // Frosted glass is tinted rather than varied, and a variant can't be taken
++  // back off a glass view, so those changes need a new one.
++  bool rebuild = frosted_changed;
++  if (variant_changed && IsGlassEffectView(effect_view)) {
++    if (glass_variant) {
++      [effect_view setValue:@(*glass_variant) forKey:@"variant"];
++    } else {
++      rebuild = true;
++    }
++  }
++  UpdateWindowMaterial(rebuild);
++}
++
++void NativeWidgetNSWindowBridge::ReplaceWindowBackgroundEffectView() {
++  if (!bridged_view_) {
++    return;
++  }
++  // Find the compositor's view first: on macOS 26 it lives inside the old
++  // glass view and would go with it.
++  NSView* compositor_view = FindCompositorSuperview(bridged_view_);
++  [FindWindowBackgroundEffectView(bridged_view_) removeFromSuperview];
++
++  NSView* effect_view = nil;
++  if (UsesGlassEffectView(window_material_fullscreen_)) {
++    effect_view = MakeGlassView(bridged_view_.bounds);
++    if (window_frosted_) {
++      if ([effect_view
++              respondsToSelector:NSSelectorFromString(@"setTintColor:")]) {
++        [effect_view setValue:[NSColor.windowBackgroundColor
++                                  colorWithAlphaComponent:0.35]
++                       forKey:@"tintColor"];
++      }
++    } else if (window_glass_variant_) {
++      if ([effect_view
++              respondsToSelector:NSSelectorFromString(@"setVariant:")]) {
++        [effect_view setValue:@(*window_glass_variant_) forKey:@"variant"];
++      }
++    }
++    SetVibrantBlending(effect_view);
++  }
++  if (!effect_view) {
++    NSVisualEffectView* view =
++        [[NSVisualEffectView alloc] initWithFrame:bridged_view_.bounds];
++    view.material = NSVisualEffectMaterialUnderWindowBackground;
++    view.blendingMode = NSVisualEffectBlendingModeBehindWindow;
++    // Frosted stays lit when the window loses focus.
++    view.state = window_frosted_
++                     ? NSVisualEffectStateActive
++                     : NSVisualEffectStateFollowsWindowActiveState;
++    effect_view = view;
++  }
++  effect_view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
++  effect_view.hidden = !WindowMaterialShows();
++  [bridged_view_ addSubview:effect_view positioned:NSWindowBelow relativeTo:nil];
++
++  if (compositor_view) {
++    AttachCompositorToWindowBackground(bridged_view_, effect_view,
++                                       compositor_view);
++  }
++  ApplyWindowBackgroundBlur();
++}
++
++void NativeWidgetNSWindowBridge::UpdateWindowMaterial(bool rebuild) {
++  NSView* effect_view = FindWindowBackgroundEffectView(bridged_view_);
++  if (!effect_view) {
++    return;
++  }
++  // Entering or leaving full screen swaps glass for the window material.
++  if (rebuild || UsesGlassEffectView(window_material_fullscreen_) !=
++                     IsGlassEffectView(effect_view)) {
++    ReplaceWindowBackgroundEffectView();
++  } else {
++    effect_view.hidden = !WindowMaterialShows();
++    ApplyWindowBackgroundBlur();
++  }
++  if (is_translucent_window_ && !IsWindowModalSheet()) {
++    const bool shows = WindowMaterialShows();
++    [window_ setOpaque:!shows];
++    [window_ setBackgroundColor:WindowBackgroundColor(shows)];
++  }
++}
++
++bool NativeWidgetNSWindowBridge::WindowMaterialShows() const {
++  return !window_vibrancy_disabled_ && !window_material_fullscreen_;
++}
++
++void NativeWidgetNSWindowBridge::ApplyContentCornerRadius() {
++  if (!content_corner_radius_ || !bridged_view_) {
++    return;
++  }
++  // Rounder than half the shorter side would pinch the corners together.
++  const NSSize size = bridged_view_.bounds.size;
++  const CGFloat radius = std::max<CGFloat>(
++      0, std::min<CGFloat>(*content_corner_radius_,
++                           std::min(size.width, size.height) / 2));
++  bridged_view_.layer.cornerRadius = radius;
++  if (!has_popup_effect_) {
++    return;
++  }
++  // The material rounds itself to the same radius.
++  NSView* effect = FindWindowBackgroundEffectView(bridged_view_);
++  if (IsGlassEffectView(effect)) {
++    [effect setValue:@(radius) forKey:@"cornerRadius"];
++  } else if ([effect isKindOfClass:[NSVisualEffectView class]]) {
++    effect.layer.cornerRadius = radius;
++    effect.layer.cornerCurve = kCACornerCurveContinuous;
++  }
++}
++
++void NativeWidgetNSWindowBridge::ApplyWindowBackgroundBlur() {
++  if (popup_blurs_background_) {
++    SetWindowBackgroundBlurRadius(window_, ReadWindowBlurRadius());
++    return;
++  }
++  // Windows that don't follow the preferences keep the window server's blur.
++  if (!window_effect_preferences_observed_) {
++    return;
++  }
++  const bool blurs = window_frosted_ && WindowMaterialShows();
++  SetWindowBackgroundBlurRadius(window_, blurs ? ReadWindowBlurRadius() : 0);
++}
++
++void NativeWidgetNSWindowBridge::AnimatePopoverIn() {
++  if (!popover_travel_) {
++    return;
++  }
++  // A window kept invisible until its first frame opens once that arrives.
++  if (pending_alpha_value_.has_value()) {
++    popover_opens_on_frame_ = true;
++    return;
++  }
++  NSWindow* window = window_;
++  const CGFloat alpha = window.alphaValue;
++  window.alphaValue = 0;
++  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context) {
++    context.duration = kPopoverOpenDuration.InSecondsF();
++    context.timingFunction =
++        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
++    window.animator.alphaValue = alpha;
++  }];
++  if (ReduceMotion()) {
++    return;
++  }
++  popover_opening_until_ = base::TimeTicks::Now() + kPopoverOpenDuration;
++  const NSRect frame = window.frame;
++  [window setFrame:TowardAnchor(frame, *popover_travel_) display:NO];
++  AnimatePopoverFrame(frame, kPopoverOpenDuration);
++}
++
++void NativeWidgetNSWindowBridge::AnimatePopoverFrame(NSRect frame,
++                                                     base::TimeDelta duration) {
++  popover_frame_animating_ = true;
++  const uint64_t generation = ++popover_frame_generation_;
++  NSWindow* window = window_;
++  base::WeakPtr<NativeWidgetNSWindowBridge> weak = factory_.GetWeakPtr();
++  [NSAnimationContext
++      runAnimationGroup:^(NSAnimationContext* context) {
++        context.duration = duration.InSecondsF();
++        context.timingFunction = [CAMediaTimingFunction
++            functionWithName:kCAMediaTimingFunctionEaseOut];
++        [window.animator setFrame:frame display:YES];
++      }
++      completionHandler:^{
++        if (weak) {
++          weak->PopoverFrameSettled(generation);
++        }
++      }];
++}
++
++void NativeWidgetNSWindowBridge::PopoverFrameSettled(uint64_t generation) {
++  // A later resize restarted the slide; that one reports when it settles.
++  if (generation != popover_frame_generation_) {
++    return;
++  }
++  popover_frame_animating_ = false;
++}
++
+ }  // namespace remote_cocoa

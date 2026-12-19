@@ -1,0 +1,112 @@
+diff --git a/components/input/input_router_impl.cc b/components/input/input_router_impl.cc
+index c34d2c949bce55041214366ef4c0ce443c740592..3cdc6f515721226a16b42af019877b82f64ecaf6 100644
+--- a/components/input/input_router_impl.cc
++++ b/components/input/input_router_impl.cc
+@@ -730,7 +730,8 @@ void InputRouterImpl::FilterAndSendWebInputEvent(
+     }
+     if (filtered_state != blink::mojom::InputEventResultState::kUnknown) {
+       std::move(callback).Run(blink::mojom::InputEventResultSource::kBrowser,
+-                              latency_info, filtered_state, nullptr, nullptr);
++                              latency_info, filtered_state, nullptr, nullptr,
++                              nullptr);
+     }
+     return;
+   }
+@@ -754,7 +755,8 @@ void InputRouterImpl::FilterAndSendWebInputEvent(
+                const ui::LatencyInfo& latency,
+                blink::mojom::InputEventResultState state,
+                blink::mojom::DidOverscrollParamsPtr overscroll,
+-               blink::mojom::TouchActionOptionalPtr touch_action) {
++               blink::mojom::TouchActionOptionalPtr touch_action,
++               blink::mojom::NativeMouseDownLinkPtr native_mouse_link) {
+               // Filter source to ensure only valid values are sent from the
+               // renderer.
+               if (source == blink::mojom::InputEventResultSource::kBrowser) {
+@@ -763,9 +765,9 @@ void InputRouterImpl::FilterAndSendWebInputEvent(
+                 return;
+               }
+ 
+-              std::move(callback).Run(source, latency, state,
+-                                      std::move(overscroll),
+-                                      std::move(touch_action));
++              std::move(callback).Run(
++                  source, latency, state, std::move(overscroll),
++                  std::move(touch_action), std::move(native_mouse_link));
+             },
+             std::move(callback), weak_this_);
+     {
+@@ -810,9 +812,10 @@ void InputRouterImpl::FilterAndSendWebInputEvent(
+       last_touch_move_event_ = std::move(event);
+     }
+ 
+-    std::move(callback).Run(
+-        blink::mojom::InputEventResultSource::kBrowser, latency_info,
+-        blink::mojom::InputEventResultState::kIgnored, nullptr, nullptr);
++    std::move(callback).Run(blink::mojom::InputEventResultSource::kBrowser,
++                            latency_info,
++                            blink::mojom::InputEventResultState::kIgnored,
++                            nullptr, nullptr, nullptr);
+   }
+   // Ensure that the associated PendingTask for the WidgetInputHandler is
+   // recorded when tasking long-running chrome tasks. This is needed to
+@@ -837,7 +840,8 @@ void InputRouterImpl::KeyboardEventHandled(
+     const ui::LatencyInfo& latency,
+     blink::mojom::InputEventResultState state,
+     blink::mojom::DidOverscrollParamsPtr overscroll,
+-    blink::mojom::TouchActionOptionalPtr touch_action) {
++    blink::mojom::TouchActionOptionalPtr touch_action,
++    blink::mojom::NativeMouseDownLinkPtr native_mouse_link) {
+   TRACE_EVENT2("input", "InputRouterImpl::KeyboardEventHandled", "type",
+                WebInputEvent::GetName(event.event.GetType()), "ack",
+                InputEventResultStateToString(state));
+@@ -861,7 +865,19 @@ void InputRouterImpl::MouseEventHandled(
+     const ui::LatencyInfo& latency,
+     blink::mojom::InputEventResultState state,
+     blink::mojom::DidOverscrollParamsPtr overscroll,
+-    blink::mojom::TouchActionOptionalPtr touch_action) {
++    blink::mojom::TouchActionOptionalPtr touch_action,
++    blink::mojom::NativeMouseDownLinkPtr native_mouse_link) {
++  // Only the ACK of this original MouseDown may carry its hit-tested link.
++  if (native_mouse_link &&
++      source != blink::mojom::InputEventResultSource::kBrowser &&
++      event.event.GetType() == WebInputEvent::Type::kMouseDown &&
++      !event.event.native_mouse_down_nonce.is_empty() &&
++      native_mouse_link->nonce == event.event.native_mouse_down_nonce &&
++      native_mouse_link->href.size() <= 65536) {
++    event.native_mouse_link.emplace(native_mouse_link->nonce,
++                                    native_mouse_link->document,
++                                    native_mouse_link->href);
++  }
+   TRACE_EVENT2("input", "InputRouterImpl::MouseEventHandled", "type",
+                WebInputEvent::GetName(event.event.GetType()), "ack",
+                InputEventResultStateToString(state));
+@@ -879,7 +895,8 @@ void InputRouterImpl::TouchEventHandled(
+     const ui::LatencyInfo& latency,
+     blink::mojom::InputEventResultState state,
+     blink::mojom::DidOverscrollParamsPtr overscroll,
+-    blink::mojom::TouchActionOptionalPtr touch_action) {
++    blink::mojom::TouchActionOptionalPtr touch_action,
++    blink::mojom::NativeMouseDownLinkPtr native_mouse_link) {
+   int64_t trace_id = latency.trace_id();
+   TRACE_EVENT("input,benchmark,latencyInfo", "LatencyInfo.Flow",
+               [&](perfetto::EventContext ctx) {
+@@ -924,7 +941,8 @@ void InputRouterImpl::GestureEventHandled(
+     const ui::LatencyInfo& latency,
+     blink::mojom::InputEventResultState state,
+     blink::mojom::DidOverscrollParamsPtr overscroll,
+-    blink::mojom::TouchActionOptionalPtr touch_action) {
++    blink::mojom::TouchActionOptionalPtr touch_action,
++    blink::mojom::NativeMouseDownLinkPtr native_mouse_link) {
+   int64_t trace_id = latency.trace_id();
+   TRACE_EVENT("input,benchmark,latencyInfo", "LatencyInfo.Flow",
+               [&](perfetto::EventContext ctx) {
+@@ -962,7 +980,8 @@ void InputRouterImpl::MouseWheelEventHandled(
+     const ui::LatencyInfo& latency,
+     blink::mojom::InputEventResultState state,
+     blink::mojom::DidOverscrollParamsPtr overscroll,
+-    blink::mojom::TouchActionOptionalPtr touch_action) {
++    blink::mojom::TouchActionOptionalPtr touch_action,
++    blink::mojom::NativeMouseDownLinkPtr native_mouse_link) {
+   TRACE_EVENT2("input", "InputRouterImpl::MouseWheelEventHandled", "type",
+                WebInputEvent::GetName(event.event.GetType()), "ack",
+                InputEventResultStateToString(state));

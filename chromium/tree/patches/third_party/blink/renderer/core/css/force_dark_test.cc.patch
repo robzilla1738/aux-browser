@@ -1,0 +1,222 @@
+diff --git a/third_party/blink/renderer/core/css/force_dark_test.cc b/third_party/blink/renderer/core/css/force_dark_test.cc
+index 6f48444395ec2d347e81ffa0d199d7753fdda5db..11275e9925dbd2f118129172bf3252395f261c3b 100644
+--- a/third_party/blink/renderer/core/css/force_dark_test.cc
++++ b/third_party/blink/renderer/core/css/force_dark_test.cc
+@@ -2,11 +2,23 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "third_party/blink/renderer/core/css/css_computed_style_declaration.h"
++#include "third_party/blink/renderer/core/css/properties/longhands.h"
++#include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
++#include "third_party/blink/renderer/core/html/html_element.h"
+ #include "third_party/blink/renderer/core/layout/layout_object.h"
++#include "third_party/blink/renderer/core/layout/svg/layout_svg_resource_masker.h"
++#include "third_party/blink/renderer/core/paint/object_paint_properties.h"
++#include "third_party/blink/renderer/core/paint/paint_flags.h"
+ #include "third_party/blink/renderer/core/style/computed_style.h"
+ #include "third_party/blink/renderer/core/testing/page_test_base.h"
++#include "third_party/blink/renderer/platform/graphics/paint/paint_record.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkCanvas.h"
++#include "third_party/skia/include/core/SkColor.h"
+ 
+ namespace blink {
+ 
+@@ -149,4 +161,193 @@ TEST_F(ForceDarkTest, ForcedColorSchemeInvalidation) {
+   }
+ }
+ 
++TEST_F(ForceDarkTest, AlreadyDarkPageAutoSkipsAndReenablesOnLightSwitch) {
++  SetBodyInnerHTML(R"HTML(
++    <style>
++      body { background: #0d1117; color: #e6edf3; }
++    </style>
++    <div id="content">Hello</div>
++  )HTML");
++
++  StyleEngine& style_engine = GetDocument().GetStyleEngine();
++  EXPECT_TRUE(style_engine.IsForceDarkModeSettingEnabled());
++  EXPECT_FALSE(style_engine.GetForceDarkModeEnabled());
++  EXPECT_FALSE(GetDocument().body()->GetComputedStyle()->ColorSchemeForced());
++  EXPECT_FALSE(
++      GetElementById("content")->GetComputedStyle()->ColorSchemeForced());
++
++  // Dynamically switching the page to a light palette must re-enable forced
++  // dark mode immediately.
++  GetDocument().body()->SetInlineStyleProperty(CSSPropertyID::kBackgroundColor,
++                                               "#ffffff");
++  GetDocument().body()->SetInlineStyleProperty(CSSPropertyID::kColor,
++                                               "#111111");
++  UpdateAllLifecyclePhasesForTest();
++
++  EXPECT_TRUE(style_engine.IsForceDarkModeSettingEnabled());
++  EXPECT_TRUE(style_engine.GetForceDarkModeEnabled());
++  EXPECT_TRUE(GetDocument().body()->GetComputedStyle()->ColorSchemeForced());
++  EXPECT_TRUE(
++      GetElementById("content")->GetComputedStyle()->ColorSchemeForced());
++
++  // Switching back to a dark background without an explicit body color must
++  // auto-skip without oscillating across subsequent lifecycle updates.
++  GetDocument().body()->SetInlineStyleProperty(CSSPropertyID::kBackgroundColor,
++                                               "#101418");
++  GetDocument().body()->RemoveInlineStyleProperty(CSSPropertyID::kColor);
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_FALSE(style_engine.GetForceDarkModeEnabled());
++  EXPECT_FALSE(GetDocument().body()->GetComputedStyle()->ColorSchemeForced());
++
++  GetElementById("content")->SetInlineStyleProperty(CSSPropertyID::kPadding,
++                                                    "4px");
++  UpdateAllLifecyclePhasesForTest();
++  EXPECT_FALSE(style_engine.GetForceDarkModeEnabled());
++  EXPECT_FALSE(GetDocument().body()->GetComputedStyle()->ColorSchemeForced());
++}
++
++TEST_F(ForceDarkTest, ComputedStyleFingerprintSafeUnderForcedDark) {
++  SetBodyInnerHTML(R"HTML(
++    <div id="unstyled">Unstyled</div>
++    <div id="sys" style="background-color: Canvas; color: CanvasText;
++                         border: 1px solid currentcolor;">System</div>
++    <div id="authored-white" style="color: rgb(255, 255, 255);">Authored</div>
++    <div id="native-dark"
++         style="color-scheme: dark; background-color: Canvas;
++                color: CanvasText;">Native Dark</div>
++  )HTML");
++
++  auto get_computed = [](Element* element, CSSPropertyID property) {
++    return MakeGarbageCollected<CSSComputedStyleDeclaration>(element)
++        ->GetPropertyValue(property);
++  };
++
++  Element* unstyled = GetElementById("unstyled");
++  ASSERT_TRUE(unstyled->GetComputedStyle()->ColorSchemeForced());
++  // Painting still uses light text, while getComputedStyle() reports light-mode
++  // default black so scripts cannot fingerprint forced dark mode.
++  EXPECT_EQ(Color::kWhite, unstyled->GetComputedStyle()->VisitedDependentColor(
++                               GetCSSPropertyColor()));
++  EXPECT_EQ("rgb(0, 0, 0)", get_computed(unstyled, CSSPropertyID::kColor));
++
++  Element* sys = GetElementById("sys");
++  ASSERT_TRUE(sys->GetComputedStyle()->ColorSchemeForced());
++  EXPECT_EQ("rgb(255, 255, 255)",
++            get_computed(sys, CSSPropertyID::kBackgroundColor));
++  EXPECT_EQ("rgb(0, 0, 0)", get_computed(sys, CSSPropertyID::kColor));
++  EXPECT_EQ("rgb(0, 0, 0)",
++            get_computed(sys, CSSPropertyID::kBorderTopColor));
++
++  // Explicit author colors are preserved verbatim.
++  Element* authored_white = GetElementById("authored-white");
++  ASSERT_TRUE(authored_white->GetComputedStyle()->ColorSchemeForced());
++  EXPECT_EQ("rgb(255, 255, 255)",
++            get_computed(authored_white, CSSPropertyID::kColor));
++
++  // Elements opting into native color-scheme: dark (not forced) keep dark
++  // resolved system colors.
++  Element* native_dark = GetElementById("native-dark");
++  ASSERT_FALSE(native_dark->GetComputedStyle()->ColorSchemeForced());
++  EXPECT_EQ("rgb(18, 18, 18)",
++            get_computed(native_dark, CSSPropertyID::kBackgroundColor));
++  EXPECT_EQ("rgb(255, 255, 255)",
++            get_computed(native_dark, CSSPropertyID::kColor));
++}
++
++TEST_F(ForceDarkTest, DarkeningMixBlendModeNeutralizedInEffectNode) {
++  SetBodyInnerHTML(R"HTML(
++    <div id="multiply"
++         style="width: 100px; height: 100px; mix-blend-mode: multiply;"></div>
++    <div id="screen"
++         style="width: 100px; height: 100px; mix-blend-mode: screen;"></div>
++    <div id="opt-out"
++         style="color-scheme: only light; width: 100px; height: 100px;
++                mix-blend-mode: multiply;"></div>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  Element* multiply = GetElementById("multiply");
++  ASSERT_TRUE(multiply->GetComputedStyle()->ForceDark());
++  EXPECT_EQ("multiply",
++            MakeGarbageCollected<CSSComputedStyleDeclaration>(multiply)
++                ->GetPropertyValue(CSSPropertyID::kMixBlendMode));
++  const auto* multiply_props =
++      multiply->GetLayoutObject()->FirstFragment().PaintProperties();
++  ASSERT_TRUE(multiply_props);
++  ASSERT_TRUE(multiply_props->Effect());
++  EXPECT_EQ(SkBlendMode::kSrcOver, multiply_props->Effect()->BlendMode());
++
++  Element* screen = GetElementById("screen");
++  ASSERT_TRUE(screen->GetComputedStyle()->ForceDark());
++  const auto* screen_props =
++      screen->GetLayoutObject()->FirstFragment().PaintProperties();
++  ASSERT_TRUE(screen_props);
++  ASSERT_TRUE(screen_props->Effect());
++  EXPECT_EQ(SkBlendMode::kScreen, screen_props->Effect()->BlendMode());
++
++  Element* opt_out = GetElementById("opt-out");
++  ASSERT_FALSE(opt_out->GetComputedStyle()->ForceDark());
++  const auto* opt_out_props =
++      opt_out->GetLayoutObject()->FirstFragment().PaintProperties();
++  ASSERT_TRUE(opt_out_props);
++  ASSERT_TRUE(opt_out_props->Effect());
++  EXPECT_EQ(SkBlendMode::kMultiply, opt_out_props->Effect()->BlendMode());
++}
++
++TEST_F(ForceDarkTest, MasksDoNotInvertUnderForceDark) {
++  SetBodyInnerHTML(R"HTML(
++    <style>
++      html, body { margin: 0; padding: 0; background: #ffffff; }
++      #css-masked {
++        width: 40px;
++        height: 40px;
++        background: rgb(0, 100, 0);
++        mask-image: linear-gradient(rgb(255, 255, 255), rgb(255, 255, 255));
++        mask-mode: luminance;
++      }
++    </style>
++    <div id="css-masked"></div>
++    <svg width="40" height="40">
++      <defs>
++        <mask id="svg-mask" mask-type="luminance">
++          <rect x="0" y="0" width="40" height="40" fill="#ffffff"></rect>
++        </mask>
++      </defs>
++      <rect x="0" y="0" width="40" height="40" fill="#00ff00"
++            mask="url(#svg-mask)"></rect>
++    </svg>
++  )HTML");
++  UpdateAllLifecyclePhasesForTest();
++
++  // Verify SVG <mask> paint record preserves white fill instead of inverting
++  // it to #121212.
++  Element* svg_mask = GetElementById("svg-mask");
++  ASSERT_TRUE(svg_mask);
++  ASSERT_TRUE(svg_mask->GetComputedStyle()->ForceDark());
++  auto* masker = To<LayoutSVGResourceMasker>(
++      To<LayoutSVGResourceContainer>(svg_mask->GetLayoutObject()));
++  ASSERT_TRUE(masker);
++  PaintRecord mask_record = masker->CreatePaintRecord(PaintFlag::kNoFlag);
++  SkBitmap mask_bitmap;
++  mask_bitmap.allocN32Pixels(40, 40);
++  mask_bitmap.eraseColor(SK_ColorTRANSPARENT);
++  SkCanvas mask_canvas(mask_bitmap);
++  mask_record.Playback(&mask_canvas);
++  EXPECT_EQ(SK_ColorWHITE, mask_bitmap.getColor(20, 20));
++
++  // Verify CSS mask-image gradient with mask-mode: luminance stays white so
++  // the masked element remains visible instead of collapsing to ~7% opacity.
++  Element* css_masked = GetElementById("css-masked");
++  ASSERT_TRUE(css_masked->GetComputedStyle()->ForceDark());
++  PaintRecord page_record = GetDocument().View()->GetPaintRecord();
++  SkBitmap page_bitmap;
++  page_bitmap.allocN32Pixels(40, 40);
++  page_bitmap.eraseColor(SK_ColorBLACK);
++  SkCanvas page_canvas(page_bitmap);
++  page_record.Playback(&page_canvas);
++  const SkColor pixel = page_bitmap.getColor(20, 20);
++  EXPECT_GT(SkColorGetG(pixel), 90u);
++  EXPECT_GT(SkColorGetG(pixel), SkColorGetR(pixel) + 40u);
++}
++
+ }  // namespace blink

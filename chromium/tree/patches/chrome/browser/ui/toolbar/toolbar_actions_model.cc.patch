@@ -1,0 +1,62 @@
+diff --git a/chrome/browser/ui/toolbar/toolbar_actions_model.cc b/chrome/browser/ui/toolbar/toolbar_actions_model.cc
+index f35b42be33952f9d4b01728c82ce064830bda1e4..7aac5f71e52f29cf777cf613687aef6a1adf16d5 100644
+--- a/chrome/browser/ui/toolbar/toolbar_actions_model.cc
++++ b/chrome/browser/ui/toolbar/toolbar_actions_model.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+ 
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/aux/component_bootstrap.h"
++#endif
++
+ #include <algorithm>
+ #include <memory>
+ #include <string>
+@@ -54,6 +59,21 @@
+ 
+ namespace {
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void PinSuppliedAgentAction(Profile* profile,
++                            extensions::ExtensionPrefs* prefs,
++                            bool has_action) {
++  if (profile->IsOffTheRecord() || !has_action) {
++    return;
++  }
++  auto pinned = prefs->GetPinnedExtensions();
++  if (!std::ranges::contains(pinned, aux::kAgentExtensionId)) {
++    pinned.push_back(aux::kAgentExtensionId);
++    prefs->SetPinnedExtensions(pinned);
++  }
++}
++#endif
++
+ // These values are persisted to logs. Entries should not be renumbered and
+ // numeric values should never be reused.
+ enum class DefaultPinnedExtensionState {
+@@ -213,6 +233,12 @@ void ToolbarActionsModel::OnExtensionLoaded(
+   if (!HasAction(extension->id()) && ShouldAddExtension(extension)) {
+     AddAction(extension->id());
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (extension->id() == aux::kAgentExtensionId) {
++    PinSuppliedAgentAction(profile_, extension_prefs_,
++                           HasAction(aux::kAgentExtensionId));
++  }
++#endif
+ }
+ 
+ void ToolbarActionsModel::OnExtensionUnloaded(
+@@ -639,6 +665,10 @@ void ToolbarActionsModel::InitializeActionList() {
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  PinSuppliedAgentAction(profile_, extension_prefs_,
++                         HasAction(aux::kAgentExtensionId));
++#endif
+   // Set |pinned_action_ids_| directly to avoid notifying observers that they
+   // have changed even though they haven't.
+   pinned_action_ids_ = GetFilteredPinnedActionIds();

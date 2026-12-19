@@ -1,0 +1,475 @@
+/* The Files editor (CodeEditor.tsx): the viewer's look (code.css, .code-file*) with what editing adds. CodeMirror's own
+   rules for its parts are in the editor's theme; these are the editor's own pieces. */
+
+.code-editor .code-file__bar {
+  height: 32px;
+  padding-inline: 2px;
+}
+
+.code-editor__well {
+  display: flex;
+  overflow: hidden;
+  padding-block: 0;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: var(--aux-surface-1);
+}
+
+.code-editor__well > .cm-editor {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.code-editor .cm-scroller {
+  padding-block: 8px;
+}
+
+.code-editor .cm-lineWrapping {
+  padding-inline-end: 14px;
+}
+
+.code-editor .cm-line[data-selected] {
+  background: var(--aux-accent);
+}
+
+.code-editor .cm-line[data-target] {
+  background: color-mix(in oklab, var(--aux-brand) 16%, transparent);
+}
+
+.code-editor .chat-token {
+  color: light-dark(var(--sdm-c, currentColor), var(--shiki-dark, var(--sdm-c, currentColor)));
+}
+
+/* The line numbers, a button each. A line with an error or a warning carries a dot before its number. */
+.code-editor__numbers .cm-gutterElement {
+  padding: 0;
+}
+
+.code-editor .code-file__number {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 20px;
+  padding: 0 12px 0 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+  cursor: default;
+}
+
+.code-editor .code-file__number[aria-pressed='true'] {
+  background: var(--aux-accent);
+  color: var(--aux-text);
+}
+
+.code-editor .code-file__number[data-mark]::before {
+  position: absolute;
+  top: 7px;
+  left: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: color-mix(in oklab, var(--aux-text) 55%, transparent);
+  content: '';
+}
+
+.code-editor .code-file__number[data-mark='error']::before {
+  background: var(--aux-destructive);
+}
+
+/* Diagnostics: a dotted underline in ink, quieter the less it matters; red only for errors. */
+.code-editor__problem {
+  text-decoration: underline dotted 1.5px;
+  text-decoration-color: color-mix(in oklab, var(--aux-text) 30%, transparent);
+  text-underline-offset: 3px;
+}
+
+.code-editor__problem--warning {
+  text-decoration-color: color-mix(in oklab, var(--aux-text) 60%, transparent);
+}
+
+.code-editor__problem--hint {
+  text-decoration-color: color-mix(in oklab, var(--aux-text) 22%, transparent);
+}
+
+.code-editor__problem--error {
+  text-decoration-color: var(--aux-destructive);
+}
+
+/* The bar: the path, a dot while it has unsaved changes, and Save beside it. */
+.code-editor__path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.code-editor__name {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-editor__dirty {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--aux-muted-text);
+}
+
+.code-editor__read-only {
+  flex: none;
+  font: 12px / 16px var(--aux-font);
+}
+
+.code-editor__save {
+  display: inline-grid;
+  flex: none;
+}
+
+.code-editor__save > span {
+  grid-area: 1 / 1;
+}
+
+.code-editor__save > span:not([data-shown]) {
+  visibility: hidden;
+}
+
+/* A change made outside the editor while it has edits: reload or keep them. */
+.code-editor__prompt {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 10px;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: var(--aux-surface-1);
+  font: 12px / 16px var(--aux-font);
+}
+
+.code-editor__prompt-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.code-editor__notice {
+  flex: none;
+  margin: 0;
+  padding-inline: 4px;
+  color: var(--aux-muted-text);
+  font: 12px / 16px var(--aux-font);
+  overflow-wrap: anywhere;
+  animation: code-editor-appear var(--aux-duration, 160ms) var(--aux-ease, ease-out);
+}
+
+/* A path in a notice: one line, its start cut, so the file's name stays. */
+.code-editor__notice-path {
+  display: block;
+  overflow: hidden;
+  font-family: var(--aux-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+@keyframes code-editor-appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* What's under the pointer: a pane, as every hover card in Aux. */
+.code-editor__hover {
+  overflow: auto;
+  box-sizing: border-box;
+  /* Its own width wherever it opens, so near the panel's edge it moves left rather than squeezing. */
+  width: max-content;
+  max-width: min(440px, calc(100vw - 24px));
+  max-height: 280px;
+  margin-block: 4px;
+  padding: 6px 10px;
+  border: var(--aux-hairline) solid var(--aux-pane-edge);
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: var(--aux-pane-background-solid);
+  box-shadow: var(--aux-pane-shadow);
+  color: var(--aux-pane-ink);
+  font: 12px / 18px var(--aux-font);
+}
+
+.code-editor__hover-problem {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding-block: 2px;
+}
+
+.code-editor__hover-mark {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: color-mix(in oklab, var(--aux-text) 55%, transparent);
+}
+
+.code-editor__hover-problem[data-severity='error'] .code-editor__hover-mark {
+  background: var(--aux-destructive);
+}
+
+.code-editor__hover-problem[data-severity='hint'] .code-editor__hover-mark,
+.code-editor__hover-problem[data-severity='info'] .code-editor__hover-mark {
+  background: color-mix(in oklab, var(--aux-text) 28%, transparent);
+}
+
+.code-editor__hover-problem + .code-editor__hover-docs {
+  margin-top: 4px;
+}
+
+.code-editor__hover-docs .chat-markdown {
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.code-editor__hover-docs .chat-markdown > :first-child {
+  margin-top: 0;
+}
+
+.code-editor__hover-docs .chat-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+/* A signature in the docs is text on the pane, as the rest is: nothing inside a pane has a fill or frame of its own, and
+   a hover has no copy or download. */
+.code-editor__hover-docs .chat-markdown [data-streamdown='code-block'] {
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+
+.code-editor__hover-docs .chat-markdown [data-streamdown='code-block']:not(:last-child) {
+  margin-bottom: 6px;
+}
+
+.code-editor__hover-docs .chat-markdown [data-streamdown='code-block'] > :has(> [data-streamdown='code-block-actions']) {
+  display: none;
+}
+
+.code-editor__hover-docs .chat-markdown [data-streamdown='code-block-body'] {
+  padding: 0;
+}
+
+.code-editor__hover-docs .chat-markdown [data-streamdown='code-block-body'] :is(pre, code) {
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Definitions and references: a compact list above the text. */
+.code-editor__refs {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  max-height: 40%;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: var(--aux-surface-1);
+}
+
+.code-editor__refs-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 28px;
+  padding-inline: 10px 2px;
+}
+
+.code-editor__refs-title {
+  flex: 1;
+  font: var(--aux-weight-medium) 12px / 16px var(--aux-font);
+}
+
+.code-editor__refs-list {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  align-content: start;
+  column-gap: 10px;
+  overflow: auto;
+  margin: 0;
+  padding: 0 4px 4px;
+  list-style: none;
+}
+
+.code-editor__refs-list:focus-visible {
+  outline: none;
+}
+
+.code-editor__ref {
+  /* Every row on the list's two columns, so the lines' text starts at one edge whatever the file's name. */
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  height: 24px;
+  padding-inline: 6px;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  font: 12px / 16px var(--aux-font);
+  cursor: default;
+}
+
+.code-editor__ref[aria-selected='true'] {
+  background: var(--aux-accent);
+}
+
+.code-editor__refs-list:focus-visible .code-editor__ref[aria-selected='true'] {
+  outline: var(--aux-focus-outline, 2px solid var(--aux-ring));
+  outline-offset: -2px;
+}
+
+.code-editor__ref-where {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  max-width: 160px;
+}
+
+.code-editor__ref-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-editor__ref-text {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--aux-muted-text);
+  font: 12px / 16px var(--aux-font-mono);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .code-editor__notice {
+    animation: none;
+  }
+}
+
+/* Reserve the editor line boxes while the file loads. */
+.code-file-skeleton {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 6px 12px 6px 40px;
+}
+
+.code-file-skeleton__row {
+  /* Each row's own length, set on it, so the skeleton reads as lines of code. */
+  --aux-skeleton-width: 60%;
+  flex: none;
+  width: var(--aux-skeleton-width);
+  height: 8px;
+  margin-block: 6px;
+  border-radius: calc(var(--aux-radius-xs) * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-text) 8%, transparent);
+}
+
+/* Problems a turn introduced (TurnProblems.tsx), under the changed files: per file a quiet count, then a row each. */
+.code-problems {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block: 4px;
+}
+
+.code-problems--loading {
+  gap: 0;
+  padding-inline: 8px;
+}
+
+.code-problems__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding-inline: 12px;
+  font: 12px / 20px var(--aux-font);
+}
+
+.code-problems__path {
+  overflow: hidden;
+  min-width: 0;
+  font: 12px / 20px var(--aux-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.code-problems__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-problems__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 24px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+  background: transparent;
+  color: var(--aux-text);
+  font: 12px / 16px var(--aux-font);
+  text-align: start;
+}
+
+.code-problems__row:hover {
+  background: var(--aux-accent);
+}
+
+.code-problems__row:focus-visible {
+  outline-offset: -2px;
+}
+
+.code-problems__mark {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline: 4px 0;
+  border-radius: 50%;
+  corner-shape: round;
+  background: color-mix(in oklab, var(--aux-text) 55%, transparent);
+}
+
+.code-problems__mark[data-severity='error'] {
+  background: var(--aux-destructive);
+}
+
+.code-problems__line {
+  flex: none;
+  min-width: 3ch;
+  font: 12px / 16px var(--aux-font-mono);
+  text-align: right;
+}
+
+.code-problems__message {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Edit beside Open in…, in a changed file's diff. */
+.code-diff__open {
+  gap: 12px;
+}

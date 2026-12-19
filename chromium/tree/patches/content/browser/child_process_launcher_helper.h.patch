@@ -1,0 +1,42 @@
+diff --git a/content/browser/child_process_launcher_helper.h b/content/browser/child_process_launcher_helper.h
+index a6249f828d39b08e73ac1628eb77df72271aab2e..5d0baf95ef677bebf523d68a19076130f4eb12bd 100644
+--- a/content/browser/child_process_launcher_helper.h
++++ b/content/browser/child_process_launcher_helper.h
+@@ -43,6 +43,7 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "sandbox/mac/seatbelt_exec.h"
++#include "content/public/browser/aux_sandbox_launch_binding.h"
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ #if BUILDFLAG(IS_FUCHSIA)
+@@ -76,6 +77,10 @@ class PosixFileDescriptorInfo;
+ 
+ namespace internal {
+ 
++#if BUILDFLAG(IS_MAC)
++struct AuxChildLifetime;
++#endif
++
+ #if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+ using FileMappedForLaunch = PosixFileDescriptorInfo;
+ #else
+@@ -108,6 +113,9 @@ class ChildProcessLauncherHelper
+     Process& operator=(Process&& other);
+ 
+     base::Process process;
++#if BUILDFLAG(IS_MAC)
++    std::shared_ptr<AuxChildLifetime> aux_child_lifetime;
++#endif
+ 
+ #if BUILDFLAG(USE_ZYGOTE)
+     raw_ptr<ZygoteCommunication> zygote = nullptr;
+@@ -363,6 +371,8 @@ class ChildProcessLauncherHelper
+ #if BUILDFLAG(IS_MAC)
+   std::unique_ptr<sandbox::SeatbeltExecClient> seatbelt_exec_client_;
+   std::string serialized_policy_;
++  std::shared_ptr<const content::AuxSandboxLaunchBinding> aux_policy_binding_;
++  bool aux_renderer_no_fork_ = false;
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ #if BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_IOS_TVOS)

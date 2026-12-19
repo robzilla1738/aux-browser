@@ -1,0 +1,202 @@
+diff --git a/chrome/browser/sessions/session_service_base.cc b/chrome/browser/sessions/session_service_base.cc
+index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..b592edbaf352650c9f72011907fd58ef9243d066 100644
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/sessions/session_service_base.h"
++#include "base/task/bind_post_task.h"
+ 
+ #include <stddef.h>
+ 
+@@ -21,6 +22,12 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/aux/page_identity.h"
++#include "chrome/browser/ui/tabs/aux_pinned_tab_entry_identity.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/session_service_base_observer.h"
+ #include "chrome/browser/sessions/session_service_log.h"
+@@ -232,6 +239,59 @@ void SessionServiceBase::ResetFromCurrentBrowsers() {
+   }
+ }
+ 
++void SessionServiceBase::ResetFromCurrentBrowsersWithWriteCompletion(
++    base::OnceCallback<void(sessions::SessionWriteCompletion)> done) {
++  auto report = base::BindPostTaskToCurrentDefault(std::move(done));
++  if (!is_saving_enabled_) {
++    sessions::SessionWriteCompletion result;
++    result.backend_outcomes.push_back(
++        sessions::SessionBackendWriteOutcome::kSavingDisabled);
++    std::move(report).Run(std::move(result));
++    return;
++  }
++  auto weak = weak_factory_.GetWeakPtr();
++  ResetFromCurrentBrowsers();
++  if (!weak) {
++    sessions::SessionWriteCompletion result;
++    result.backend_outcomes.push_back(
++        sessions::SessionBackendWriteOutcome::kOwnerLost);
++    std::move(report).Run(std::move(result));
++    return;
++  }
++  command_storage_manager_->SaveWithCompletion(std::move(report));
++}
++
++void SessionServiceBase::FlushPendingCommandsWithWriteCompletion(
++    base::OnceCallback<void(sessions::SessionWriteCompletion)> done) {
++  auto report = base::BindPostTaskToCurrentDefault(std::move(done));
++  if (!is_saving_enabled_ || !command_storage_manager_) {
++    sessions::SessionWriteCompletion result;
++    result.backend_outcomes.push_back(!is_saving_enabled_
++        ? sessions::SessionBackendWriteOutcome::kSavingDisabled
++        : sessions::SessionBackendWriteOutcome::kBackendUnavailable);
++    std::move(report).Run(std::move(result));
++    return;
++  }
++  command_storage_manager_->SaveWithCompletion(std::move(report));
++}
++
++base::WeakPtr<SessionServiceBase>
++SessionServiceBase::GetWeakPtrForNativeSessionWriterParticipant() {
++  return weak_factory_.GetWeakPtr();
++}
++
++void SessionServiceBase::CloseCommandWriterAdmissionAndObserve(
++    base::OnceCallback<void(sessions::SessionManagerCloseObservation)> done) {
++  if (!command_storage_manager_) {
++    sessions::SessionManagerCloseObservation result;
++    result.manager_unavailable = true;
++    auto report = base::BindPostTaskToCurrentDefault(std::move(done));
++    std::move(report).Run(std::move(result));
++    return;
++  }
++  command_storage_manager_->CloseWriterAdmissionAndObserve(std::move(done));
++}
++
+ void SessionServiceBase::SetTabWindow(SessionID window_id, SessionID tab_id) {
+   if (!ShouldTrackChangesToWindow(window_id)) {
+     return;
+@@ -279,8 +339,24 @@ void SessionServiceBase::TabInserted(WebContents* contents) {
+   if (!ShouldTrackChangesToWindow(session_tab_helper->window_id())) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is never written to session restore: brought back, it would open
++  // on its Space's own partition, signed in.
++  if (aux::ghost::IsGhost(contents)) {
++    return;
++  }
++#endif
+   SetTabWindow(session_tab_helper->window_id(),
+                session_tab_helper->session_id());
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A page may have acquired its draft identity before its window was tracked.
++  // Re-emit the live identity on tracked insertion/move, independent of the
++  // PageIdentity incremental-write cache.
++  if (const auto* identity = aux::PageIdentity::FromWebContents(contents)) {
++    ScheduleCommand(sessions::CreateAddTabExtraDataCommand(
++        session_tab_helper->session_id(), "aux.page_id", identity->id()));
++  }
++#endif
+   std::string app_id = apps::GetAppIdForWebContents(contents);
+   if (!app_id.empty()) {
+     SetTabExtensionAppID(session_tab_helper->window_id(),
+@@ -329,6 +405,12 @@ void SessionServiceBase::TabRestored(WebContents* tab, bool pinned) {
+   if (!ShouldTrackChangesToWindow(session_tab_helper->window_id())) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost is never written to session restore.
++  if (aux::ghost::IsGhost(tab)) {
++    return;
++  }
++#endif
+ 
+   BuildCommandsForTab(session_tab_helper->window_id(), tab, -1, std::nullopt,
+                       std::nullopt, pinned, nullptr);
+@@ -382,6 +464,13 @@ void SessionServiceBase::GetLastSession(LastSessionCallback callback) {
+                      weak_factory_.GetWeakPtr(), std::move(callback)));
+ }
+ 
++void SessionServiceBase::GetLastSessionPreservingFiles(
++    LastSessionCallback callback) {
++  command_storage_manager_->GetLastSessionCommandsPreservingFiles(
++      base::BindOnce(&SessionServiceBase::OnGotSessionCommands,
++                     weak_factory_.GetWeakPtr(), std::move(callback)));
++}
++
+ void SessionServiceBase::SetWindowAppName(SessionID window_id,
+                                           const std::string& app_name) {
+   if (!ShouldTrackChangesToWindow(window_id)) {
+@@ -619,6 +708,23 @@ void SessionServiceBase::BuildCommandsForTab(
+   const SessionID session_id(session_tab_helper->session_id());
+   command_storage_manager()->AppendRebuildCommand(
+       sessions::CreateSetTabWindowCommand(window_id, session_id));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A snapshot reset clears incremental commands. Serialize the actual live
++  // identity into the rebuilt session instead of relying on Persist() again.
++  if (const auto* identity = aux::PageIdentity::FromWebContents(tab)) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(
++            session_id, "aux.page_id", identity->id()));
++  }
++  // A full session snapshot replaces incremental logical-tab bindings too.
++  // Restore both identities from this exact native view; never match by URL
++  // or borrow another window's independent PageIdentity.
++  if (auto logical_id = aux::GetRememberedPinnedTabEntryId(*tab)) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(
++            session_id, "aux_organization_tab_id", *logical_id));
++  }
++#endif
+ 
+   const int current_index = tab->GetController().GetCurrentEntryIndex();
+   const int min_index =
+@@ -803,8 +909,17 @@ void SessionServiceBase::BuildCommandsForBrowser(
+     const std::optional<split_tabs::SplitTabId> split_id =
+         tab_strip->GetSplitForTab(index);
+ 
+-    BuildCommandsForTab(browser->GetSessionID(), tab, index, group_id, split_id,
+-                        tab_interface->IsPinned(), tab_to_available_range);
++    bool record_tab = true;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // A Ghost is never written to session restore. The other tabs keep their
++    // strip indices; restore orders by them and tolerates the gap.
++    record_tab = !aux::ghost::IsGhost(tab);
++#endif
++    if (record_tab) {
++      BuildCommandsForTab(browser->GetSessionID(), tab, index, group_id,
++                          split_id, tab_interface->IsPinned(),
++                          tab_to_available_range);
++    }
+ 
+     index++;
+   }
+@@ -873,8 +988,19 @@ bool SessionServiceBase::ShouldTrackBrowser(
+     return false;
+   }
+ 
+-  if (BrowserInitState::From(browser)->omit_from_session_restore()) {
++  const auto* init_state = BrowserInitState::From(browser);
++  if (init_state->omit_from_session_restore()) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // Preserve tabs from profile-switch caches during a rebuild for their
++    // own profile. Ordinary omitted windows remain excluded. The cache
++    // flag is separate from the workspace ID and leaves the profile,
++    // type and trusted-source checks in force.
++    if (!init_state->is_aux_profile_switch_cache()) {
++      return false;
++    }
++#else
+     return false;
++#endif
+   }
+ 
+   // Never track app popup windows that do not have a trusted source (i.e.

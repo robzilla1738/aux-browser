@@ -1,0 +1,62 @@
+diff --git a/chrome/browser/chrome_browser_application_mac.mm b/chrome/browser/chrome_browser_application_mac.mm
+index bf09ca8ff0b9488ba53b698d6ba8aef340259050..77a7d452fd3e16193f21d72b2a5bbb67ea9b99fd 100644
+--- a/chrome/browser/chrome_browser_application_mac.mm
++++ b/chrome/browser/chrome_browser_application_mac.mm
+@@ -21,6 +21,7 @@
+ #include "chrome/common/chrome_switches.h"
+ #include "components/crash/core/common/crash_key.h"
+ #import "components/crash/core/common/objc_zombie.h"
++#import "components/remote_cocoa/app_shim/browser_native_widget_window_mac.h"
+ #include "content/public/browser/browser_accessibility_state.h"
+ #include "content/public/browser/native_event_processor_mac.h"
+ #include "content/public/browser/native_event_processor_observer_mac.h"
+@@ -133,6 +134,26 @@ std::string DescriptionForNSEvent(NSEvent* event) {
+ - (void)voiceOverStateChanged:(BOOL)voiceOverEnabled;
+ @end
+ 
++// A Space may already be drawing behind its predecessor. Expose the
++// shared window once, including during that overlap.
++static id AuxFrameWindow(id element) {
++  if ([element isKindOfClass:BrowserNativeWidgetWindow.class])
++    return ((BrowserNativeWidgetWindow*)element).auxFrameWindow ?: element;
++  return element;
++}
++
++static NSArray* AuxFrameWindows(NSArray* elements) {
++  for (id element in elements) {
++    if (AuxFrameWindow(element) == element)
++      continue;
++    NSMutableOrderedSet* frames = [NSMutableOrderedSet orderedSetWithCapacity:elements.count];
++    for (id item in elements)
++      [frames addObject:AuxFrameWindow(item)];
++    return frames.array;
++  }
++  return elements;
++}
++
+ @implementation BrowserCrApplication {
+   base::ObserverList<content::NativeEventProcessorObserver>::Unchecked
+       _observers;
+@@ -479,6 +500,22 @@ std::string DescriptionForNSEvent(NSEvent* event) {
+   return [super accessibilitySetValue:value forAttribute:attribute];
+ }
+ 
++- (id)accessibilityFocusedWindow {
++  return AuxFrameWindow([super accessibilityFocusedWindow]);
++}
++
++- (id)accessibilityMainWindow {
++  return AuxFrameWindow([super accessibilityMainWindow]);
++}
++
++- (NSArray*)accessibilityWindows {
++  return AuxFrameWindows([super accessibilityWindows]);
++}
++
++- (NSArray*)accessibilityChildren {
++  return AuxFrameWindows([super accessibilityChildren]);
++}
++
+ - (id)accessibilityFocusedUIElement {
+   if (id forced_focus = ui::AccessibilityFocusOverrider::GetFocusedUIElement())
+     return forced_focus;

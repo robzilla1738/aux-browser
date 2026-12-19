@@ -1,0 +1,79 @@
+diff --git a/chrome/browser/resources/extensions/toolbar.ts b/chrome/browser/resources/extensions/toolbar.ts
+index 178a09a2e5a81510b548a2d01930d3b3d473a4f0..d67a0c76786f460cadd4c1af497bf28560cf5a59 100644
+--- a/chrome/browser/resources/extensions/toolbar.ts
++++ b/chrome/browser/resources/extensions/toolbar.ts
+@@ -7,6 +7,9 @@ import 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
+ import 'chrome://resources/cr_elements/cr_toolbar/cr_toolbar.js';
+ import 'chrome://resources/cr_elements/policy/cr_tooltip_icon.js';
+ import './pack_dialog.js';
++import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
++import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
++import {LocalExtensionImporter} from './aux_extension_import.mojom-webui.js';
+ 
+ import {getToastManager} from 'chrome://resources/cr_elements/cr_toast/cr_toast_manager.js';
+ import type {CrToggleElement} from 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
+@@ -92,6 +95,9 @@ export class ExtensionsToolbarElement extends ExtensionsToolbarElementBase {
+ 
+       expanded_: {type: Boolean},
+       showPackDialog_: {type: Boolean},
++      importing_: {type: Boolean},
++      importError_: {type: String},
++      importChoices_: {type: Array},
+ 
+       /**
+        * Prevents initiating update while update is in progress.
+@@ -179,6 +185,54 @@ export class ExtensionsToolbarElement extends ExtensionsToolbarElementBase {
+     this.expanded_ = !this.expanded_;
+   }
+ 
++  protected accessor importing_: boolean = false;
++  protected accessor importError_: string = '';
++  protected accessor importChoices_: string[] = [];
++
++  protected onOpenImportClick_() {
++    this.importError_ = '';
++    this.importChoices_ = [];
++    this.shadowRoot.querySelector<CrDialogElement>('#importDialog')!.showModal();
++  }
++
++  protected onCloseImportClick_() {
++    this.shadowRoot.querySelector<CrDialogElement>('#importDialog')!.close();
++  }
++
++  private importer_: ReturnType<typeof LocalExtensionImporter.getRemote>|null = null;
++
++  protected onPickImportClick_() {
++    this.importPackage_(-1);
++  }
++
++  protected onSelectImportClick_(event: Event) {
++    this.importPackage_(Number((event.currentTarget as HTMLElement).dataset['index']));
++  }
++
++  private async importPackage_(choice: number) {
++    if (this.importing_) {
++      return;
++    }
++    this.importing_ = true;
++    this.importError_ = '';
++    this.importChoices_ = [];
++    try {
++      this.importer_ ??= LocalExtensionImporter.getRemote();
++      const result = await this.importer_.pick(choice);
++      this.importError_ = result.error;
++      this.importChoices_ = result.choices;
++      if (result.installed) {
++        // The native installer already offers a confirmation with Manage.
++        this.onCloseImportClick_();
++      }
++    } catch (error) {
++      this.importer_ = null;
++      this.importError_ = String(error);
++    } finally {
++      this.importing_ = false;
++    }
++  }
++
+   protected onLoadUnpackedClick_() {
+     this.delegate.loadUnpacked()
+         .then((success) => {

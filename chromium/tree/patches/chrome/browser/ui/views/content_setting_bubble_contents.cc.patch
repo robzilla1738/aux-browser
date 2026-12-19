@@ -1,0 +1,1452 @@
+diff --git a/chrome/browser/ui/views/content_setting_bubble_contents.cc b/chrome/browser/ui/views/content_setting_bubble_contents.cc
+index 9150aa2584d271f126ab048af2a2014c7ef8a5a6..121c23bd35d1444307f62ebeb1158187b6fbe82c 100644
+--- a/chrome/browser/ui/views/content_setting_bubble_contents.cc
++++ b/chrome/browser/ui/views/content_setting_bubble_contents.cc
+@@ -6,28 +6,33 @@
+ 
+ #include <algorithm>
+ #include <memory>
++#include <optional>
+ #include <utility>
+ #include <vector>
+ 
++#include "base/i18n/number_formatting.h"
++#include "base/i18n/rtl.h"
+ #include "base/memory/raw_ptr.h"
+-#include "base/strings/utf_string_conversions.h"
++#include "base/strings/escape.h"
++#include "cc/paint/paint_flags.h"
+ #include "chrome/browser/favicon/favicon_service_factory.h"
+-#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/profiles/profile.h"
+-#include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/content_settings/content_setting_bubble_model.h"
+ #include "chrome/browser/ui/content_settings/primary_page_deactivation_helper.h"
+-#include "chrome/browser/ui/layout_constants.h"
+-#include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/content_setting_site_row_view.h"
+-#include "chrome/browser/ui/views/controls/rich_hover_button.h"
++#include "chrome/browser/ui/views/frame/aux_capsule.h"
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
+ #include "chrome/browser/ui/views/sub_apps_permission_explanation.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/strings/grit/components_strings.h"
+ #include "components/url_formatter/elide_url.h"
++#include "components/url_formatter/url_formatter.h"
+ #include "components/vector_icons/vector_icons.h"
+-#include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/web_contents.h"
++#include "third_party/skia/include/core/SkPathBuilder.h"
++#include "ui/accessibility/ax_enums.mojom.h"
++#include "ui/base/accelerators/accelerator.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -35,132 +40,603 @@
+ #include "ui/base/mojom/dialog_button.mojom.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/color/color_id.h"
+-#include "ui/color/color_provider.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/color_utils.h"
++#include "ui/gfx/font.h"
++#include "ui/gfx/font_list.h"
+ #include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/size.h"
++#include "ui/gfx/image/canvas_image_source.h"
++#include "ui/gfx/text_constants.h"
+ #include "ui/gfx/text_utils.h"
+ #include "ui/gfx/vector_icon_types.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "ui/views/animation/ink_drop.h"
++#include "ui/views/animation/ink_drop_host.h"
++#include "ui/views/border.h"
+ #include "ui/views/controls/button/image_button.h"
+-#include "ui/views/controls/button/image_button_factory.h"
+-#include "ui/views/controls/button/md_text_button.h"
++#include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/button/radio_button.h"
+ #include "ui/views/controls/image_view.h"
+ #include "ui/views/controls/label.h"
+ #include "ui/views/controls/link.h"
+ #include "ui/views/controls/scroll_view.h"
+-#include "ui/views/controls/separator.h"
+ #include "ui/views/layout/box_layout.h"
+-#include "ui/views/layout/table_layout.h"
++#include "ui/views/style/typography.h"
++#include "ui/views/style/typography_provider.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/window/dialog_client_view.h"
++#include "url/gurl.h"
+ 
+ namespace {
+ 
+ using ManageTextStyle = ContentSettingBubbleModel::ManageTextStyle;
+ 
+-// Helper functions to access BubbleContent attributes that depend on user
+-// modifiable state.
+-std::u16string GetDoneButtonText(
+-    const ContentSettingBubbleModel::BubbleContent& content) {
+-  return content.is_user_modifiable
+-             ? content.done_button_text
+-             : l10n_util::GetStringUTF16(IDS_SETTINGS_GOT_IT);
++// Aux: one of its popups (aux_popup_surface.h), laid out as the bookmark
++// bubble is (aux_bookmark_bubble.cc): as wide, with the same inset, gaps and
++// control height. Rows (blocked addresses, choices, site toggles) span the
++// pane kPopupInset in from its edge, as a menu's rows do, and carry their text
++// kRowPadding further in, so the title, every row's text and the buttons all
++// start kInset from the edge.
++constexpr int kWidth = 320;
++constexpr int kInset = 12;
++constexpr int kRowPadding = kInset - aux::kPopupInset;
++constexpr int kGap = 8;
++constexpr int kGroupGap = 12;
++// Rows and buttons share one height, a sidebar row's.
++constexpr int kControlHeight = aux::kPopupControlHeight;
++constexpr int kTitleSize = 14;
++constexpr int kTitleLine = 20;
++// A row's text line, padded to kControlHeight.
++constexpr int kRowLine = 18;
++constexpr int kRowVerticalPadding = (kControlHeight - kRowLine) / 2;
++constexpr int kIcon = 16;
++// The close button of a bubble without buttons: its glyph's trailing edge
++// meets the text's.
++constexpr int kCloseButton = 24;
++// More blocked addresses than this scroll, fading out at the foot.
++constexpr int kMaxVisibleRows = 5;
++
++// A disabled choice's indicator.
++constexpr SkAlpha kDisabledInk = 0x52;
++
++// A row's corner, concentric with the pane's.
++int RowCorner() {
++  return aux::PopupRowRadius();
+ }
+ 
+-std::u16string GetCancelButtonText(
+-    const ContentSettingBubbleModel::BubbleContent& content) {
+-  return content.is_user_modifiable ? content.cancel_button_text
+-                                    : std::u16string();
++// The well under a hovered or pressed row; a row too short for the corner is a
++// pill.
++void PaintRowWell(gfx::Canvas* canvas, const views::View& row, bool pressed) {
++  const aux::PopupSurface surface = aux::GetPopupSurface(row);
++  cc::PaintFlags flags;
++  flags.setAntiAlias(true);
++  flags.setColor(pressed ? surface.row_pressed : surface.row);
++  canvas->DrawRoundRect(gfx::RectF(row.GetLocalBounds()),
++                        std::min(RowCorner(), row.height() / 2), flags);
++}
++
++void PaintButtonWell(gfx::Canvas* canvas, const views::Button& button) {
++  const views::Button::ButtonState state = button.GetState();
++  if (state == views::Button::STATE_HOVERED ||
++      state == views::Button::STATE_PRESSED) {
++    PaintRowWell(canvas, button, state == views::Button::STATE_PRESSED);
++  }
+ }
+ 
+-ui::ImageModel GetSiteSettingsIcon() {
+-  return ui::ImageModel::FromVectorIcon(
+-      features::IsRoundedIconsEnabled()
+-          ? vector_icons::kSettingsIcon
+-          : vector_icons::kSettingsChromeRefreshOldIcon,
+-      ui::kColorIcon, GetLayoutConstant(LayoutConstant::kPageInfoIconSize));
++std::u16string DoneText(const ContentSettingBubbleModel::BubbleContent& content) {
++  if (!content.is_user_modifiable) {
++    return l10n_util::GetStringUTF16(IDS_SETTINGS_GOT_IT);
++  }
++  return content.done_button_text.empty() ? l10n_util::GetStringUTF16(IDS_DONE)
++                                          : content.done_button_text;
+ }
+ 
+-ui::ImageModel GetLaunchIcon() {
+-  return ui::ImageModel::FromVectorIcon(
+-      features::IsRoundedIconsEnabled()
+-          ? vector_icons::kOpenInNewFlippableIcon
+-          : vector_icons::kLaunchChromeRefreshOldIcon,
+-      ui::kColorIcon, GetLayoutConstant(LayoutConstant::kPageInfoIconSize));
++std::u16string CancelText(
++    const ContentSettingBubbleModel::BubbleContent& content) {
++  return content.is_user_modifiable ? content.cancel_button_text
++                                    : std::u16string();
+ }
+ 
+ bool ShouldShowManageButton(
+     const ContentSettingBubbleModel::BubbleContent& content) {
+-  return content.manage_text_style ==
+-             ContentSettingBubbleModel::ManageTextStyle::kButton &&
++  return content.manage_text_style == ManageTextStyle::kButton &&
+          content.is_user_modifiable;
+ }
+ 
+-enum class LayoutRowType {
+-  DEFAULT,
+-  INDENTED,
+-  FULL_WIDTH,
++// Body text: the message, an explanation, a link that can't be followed. A
++// step quieter than the rows, with the text's inset.
++std::unique_ptr<views::Label> BodyLabel(const std::u16string& text) {
++  auto label = std::make_unique<views::Label>(
++      text, views::style::CONTEXT_LABEL, views::style::STYLE_BODY_4);
++  label->SetMultiLine(true);
++  label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  label->SetAutoColorReadabilityEnabled(false);
++  label->SetSubpixelRenderingEnabled(false);
++  label->SetEnabledColor(ui::kColorMenuItemForegroundSecondary);
++  label->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, kRowPadding)));
++  return label;
++}
++
++// A stack of rows with nothing between them.
++std::unique_ptr<views::View> RowStack() {
++  auto stack = std::make_unique<views::View>();
++  stack->SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kVertical));
++  return stack;
++}
++
++// A choice's indicator in the pane's ink, the same 16 DIP as its icons: a
++// ring, filled with a dot when chosen, or a box, filled with a tick in the
++// ink's best contrast when checked. Never an accent: Done is already the ink
++// primary, and an accent's contrast can't be promised on glass. It sits
++// `top` lower than the image's top, so that it centres on the label's first
++// line, whatever its line height (LabelButton centres the image on the
++// font's height).
++class Indicator final : public gfx::CanvasImageSource {
++ public:
++  Indicator(bool radio, bool checked, SkColor ink, SkColor rest, int top)
++      : gfx::CanvasImageSource(gfx::Size(kIcon, kIcon + top)),
++        radio_(radio),
++        checked_(checked),
++        ink_(ink),
++        rest_(rest),
++        top_(top) {}
++
++  // gfx::CanvasImageSource:
++  void Draw(gfx::Canvas* canvas) override {
++    constexpr float kStroke = 1.5f;
++    const gfx::RectF box(0, top_, kIcon, kIcon);
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    if (radio_) {
++      flags.setStyle(cc::PaintFlags::kStroke_Style);
++      flags.setStrokeWidth(kStroke);
++      flags.setColor(checked_ ? ink_ : rest_);
++      canvas->DrawCircle(box.CenterPoint(), (kIcon - kStroke) / 2, flags);
++      if (checked_) {
++        constexpr float kDot = 3;
++        flags.setStyle(cc::PaintFlags::kFill_Style);
++        canvas->DrawCircle(box.CenterPoint(), kDot, flags);
++      }
++      return;
++    }
++    constexpr float kBoxRadius = 4;
++    if (!checked_) {
++      gfx::RectF edge = box;
++      edge.Inset(kStroke / 2);
++      flags.setStyle(cc::PaintFlags::kStroke_Style);
++      flags.setStrokeWidth(kStroke);
++      flags.setColor(rest_);
++      canvas->DrawRoundRect(edge, kBoxRadius - kStroke / 2, flags);
++      return;
++    }
++    flags.setColor(ink_);
++    canvas->DrawRoundRect(box, kBoxRadius, flags);
++    SkPathBuilder tick;
++    tick.moveTo(box.x() + 4.f, box.y() + 8.25f);
++    tick.lineTo(box.x() + 6.75f, box.y() + 11.f);
++    tick.lineTo(box.x() + 12.f, box.y() + 5.25f);
++    flags.setStyle(cc::PaintFlags::kStroke_Style);
++    flags.setStrokeWidth(1.75f);
++    flags.setStrokeCap(cc::PaintFlags::kRound_Cap);
++    flags.setStrokeJoin(cc::PaintFlags::kRound_Join);
++    flags.setColor(color_utils::GetColorWithMaxContrast(ink_));
++    canvas->DrawPath(tick.detach(), flags);
++  }
++
++ private:
++  const bool radio_;
++  const bool checked_;
++  const SkColor ink_;
++  const SkColor rest_;
++  const int top_;
+ };
+ 
+-// Represents a row containing a single view in the layout. The type determines
+-// the view's horizontal margins.
+-struct LayoutRow {
+-  std::unique_ptr<views::View> view;
+-  LayoutRowType type;
++// A radio or checkbox as a row of the pane: its indicator at the text's edge,
++// the whole row hoverable, its label in full ink whatever its state (the
++// indicator carries that), wrapping onto more lines as the row grows.
++void StyleChoiceRow(views::Checkbox& choice,
++                    views::Label& label,
++                    views::View& image) {
++  choice.SetBorder(views::CreateEmptyBorder(
++      gfx::Insets::VH(kRowVerticalPadding, kRowPadding)));
++  choice.SetImageLabelSpacing(kGap);
++  choice.SetMinSize(gfx::Size(0, kControlHeight));
++  choice.SetLabelStyle(views::style::STYLE_BODY_3);
++  label.SetLineHeight(kRowLine);
++  choice.SetMultiLine(true);
++  choice.SetEnabledTextColors(ui::kColorMenuItemForeground);
++  choice.SetTextColor(views::Button::STATE_DISABLED,
++                      ui::kColorMenuItemForegroundDisabled);
++  // The row's well is the feedback; no ripple from the indicator.
++  // Checkbox moves its InkDropHost to image_container_view() and removes the
++  // one on `choice`, so guard both before disabling.
++  if (auto* ink_drop = views::InkDrop::Get(&choice)) {
++    ink_drop->SetMode(views::InkDropHost::InkDropMode::OFF);
++  }
++  if (auto* ink_drop = views::InkDrop::Get(&image)) {
++    ink_drop->SetMode(views::InkDropHost::InkDropMode::OFF);
++  }
++  aux::StyleAuxFocusRing(&choice, /*inside=*/true, &RowCorner);
++}
++
++gfx::ImageSkia ChoiceImage(const views::Checkbox& choice,
++                           const views::Label& label,
++                           bool radio) {
++  const aux::PopupSurface surface = aux::GetPopupSurface(choice);
++  // The unchecked edge is the secondary ink: at least 3:1 on the pane, as a
++  // control's boundary needs.
++  SkColor ink = surface.text;
++  SkColor rest = surface.secondary;
++  if (!choice.GetEnabled()) {
++    ink = rest = SkColorSetA(surface.text, kDisabledInk);
++  }
++  const int top =
++      std::max(0, label.GetLineHeight() - label.font_list().GetHeight());
++  return gfx::CanvasImageSource::MakeImageSkia<Indicator>(
++      radio, choice.GetChecked(), ink, rest, top);
++}
++
++class RadioRow final : public views::RadioButton {
++  METADATA_HEADER(RadioRow, views::RadioButton)
++
++ public:
++  explicit RadioRow(const std::u16string& text)
++      : views::RadioButton(text, /*group_id=*/0) {
++    StyleChoiceRow(*this, *label(), *image_container_view());
++  }
++
++ private:
++  // views::RadioButton:
++  gfx::ImageSkia GetImage(ButtonState for_state) const override {
++    return ChoiceImage(*this, *label(), /*radio=*/true);
++  }
++  void OnPaintBackground(gfx::Canvas* canvas) override {
++    PaintButtonWell(canvas, *this);
++  }
++  void StateChanged(ButtonState old_state) override {
++    views::RadioButton::StateChanged(old_state);
++    SchedulePaint();
++  }
+ };
+ 
+-// A views::Link subclass that displays a URL prefixed with a list bullet (e.g.,
+-// "• https://example.com/path"). It elides the URL to fit the available
+-// layout width, but always preserves the full registrable domain (TLD+1)
+-// at the front to mitigate URL spoofing attacks.
+-class BulletUrlLink : public views::Link {
+-  METADATA_HEADER(BulletUrlLink, views::Link)
++BEGIN_METADATA(RadioRow)
++END_METADATA
++
++class CheckboxRow final : public views::Checkbox {
++  METADATA_HEADER(CheckboxRow, views::Checkbox)
++
+  public:
+-  BulletUrlLink(const GURL& url, const std::u16string& full_text)
+-      : views::Link(full_text), url_(url), full_text_(full_text) {
+-    // Force LTR embedding layout direction for the URL text display.
+-    SetDirectionalityMode(gfx::DirectionalityMode::DIRECTIONALITY_AS_URL);
+-    // Screen readers and tooltips should receive the full, unelided URL.
+-    GetViewAccessibility().SetName(full_text);
+-  }
+-  BulletUrlLink(const BulletUrlLink&) = delete;
+-  BulletUrlLink& operator=(const BulletUrlLink&) = delete;
+-  ~BulletUrlLink() override = default;
+-
+-  // views::View:
++  CheckboxRow(const std::u16string& text, PressedCallback pressed)
++      : views::Checkbox(text, std::move(pressed)) {
++    StyleChoiceRow(*this, *label(), *image_container_view());
++  }
++
++ private:
++  // views::Checkbox:
++  gfx::ImageSkia GetImage(ButtonState for_state) const override {
++    return ChoiceImage(*this, *label(), /*radio=*/false);
++  }
++  void OnPaintBackground(gfx::Canvas* canvas) override {
++    PaintButtonWell(canvas, *this);
++  }
++  void StateChanged(ButtonState old_state) override {
++    views::Checkbox::StateChanged(old_state);
++    SchedulePaint();
++  }
++};
++
++BEGIN_METADATA(CheckboxRow)
++END_METADATA
++
++// A row that opens something: a blocked pop-up or redirect, or a link the
++// bubble offers. The whole row is the target, with a well under the pointer
++// and its text underlined then, in the pane's ink rather than link blue.
++//
++// A blocked address is elided to the row, always keeping its registrable
++// domain (TLD+1) whole at the front against spoofing, and read left to right
++// whatever the UI's direction; its full form is the tooltip and what a screen
++// reader hears, as the elided tails of two addresses can look the same.
++class RowLink final : public views::Link {
++  METADATA_HEADER(RowLink, views::Link)
++
++ public:
++  enum class Fit { kElide, kWrap };
++
++  RowLink(const std::u16string& text, const GURL& url, Fit fit)
++      : views::Link(text,
++                    views::style::CONTEXT_LABEL,
++                    views::style::STYLE_BODY_3),
++        url_(url),
++        full_text_(text) {
++    SetBorder(views::CreateEmptyBorder(
++        gfx::Insets::VH(kRowVerticalPadding, kRowPadding)));
++    SetLineHeight(kRowLine);
++    SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    SetAutoColorReadabilityEnabled(false);
++    SetSubpixelRenderingEnabled(false);
++    SetForceUnderline(false);
++    if (url_.is_valid()) {
++      SetDirectionalityMode(gfx::DirectionalityMode::DIRECTIONALITY_AS_URL);
++    } else if (fit == Fit::kWrap) {
++      SetMultiLine(true);
++    } else {
++      SetElideBehavior(gfx::ELIDE_MIDDLE);
++    }
++    UpdateMetadata();
++    aux::StyleAuxFocusRing(this, /*inside=*/true, &RowCorner);
++  }
++
++  // Exact duplicate blocked pop-ups collapse onto one row with a quiet count.
++  void SetCount(int count) {
++    if (count_ == count) {
++      return;
++    }
++    count_ = count;
++    const std::u16string badge = CountText();
++    const int trailing =
++        badge.empty()
++            ? kRowPadding
++            : kRowPadding + kGap + gfx::GetStringWidth(badge, CountFont());
++    // Label lays text out in unmirrored physical contents bounds, while
++    // OnPaint mirrors the badge to the physical left in RTL. Reserve the
++    // badge space on the matching physical side so the two never overlap.
++    const bool rtl = base::i18n::IsRTL();
++    SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
++        kRowVerticalPadding, rtl ? trailing : kRowPadding, kRowVerticalPadding,
++        rtl ? kRowPadding : trailing)));
++    UpdateElidedText();
++    UpdateMetadata();
++    SchedulePaint();
++  }
++
++  // views::Link:
+   void OnBoundsChanged(const gfx::Rect& previous) override {
+     views::Link::OnBoundsChanged(previous);
++    UpdateElidedText();
++    UpdateMetadata();
++  }
++  void OnThemeChanged() override {
++    views::Link::OnThemeChanged();
++    SetEnabledColor(aux::GetPopupSurface(*this).text);
++  }
++  void OnMouseEntered(const ui::MouseEvent& event) override {
++    views::Link::OnMouseEntered(event);
++    SchedulePaint();
++  }
++  void OnMouseExited(const ui::MouseEvent& event) override {
++    views::Link::OnMouseExited(event);
++    SchedulePaint();
++  }
++  bool OnMousePressed(const ui::MouseEvent& event) override {
++    const bool handled = views::Link::OnMousePressed(event);
++    if (handled) {
++      row_pressed_ = true;
++      SchedulePaint();
++    }
++    return handled;
++  }
++  void OnMouseReleased(const ui::MouseEvent& event) override {
++    row_pressed_ = false;
++    SchedulePaint();
++    views::Link::OnMouseReleased(event);
++  }
++  void OnMouseCaptureLost() override {
++    row_pressed_ = false;
++    SchedulePaint();
++    views::Link::OnMouseCaptureLost();
++  }
++  void OnPaintBackground(gfx::Canvas* canvas) override {
++    if (row_pressed_ || IsMouseHovered()) {
++      PaintRowWell(canvas, *this, row_pressed_);
++    }
++  }
++  void OnPaint(gfx::Canvas* canvas) override {
++    views::Link::OnPaint(canvas);
++    const std::u16string badge = CountText();
++    if (badge.empty()) {
++      return;
++    }
++    const gfx::FontList font = CountFont();
++    const int badge_width = gfx::GetStringWidth(badge, font);
++    gfx::Rect badge_rect(width() - kRowPadding - badge_width,
++                         (height() - font.GetHeight()) / 2, badge_width,
++                         font.GetHeight());
++    badge_rect.set_x(GetMirroredXForRect(badge_rect));
++    canvas->DrawStringRectWithFlags(
++        badge, font, aux::GetPopupSurface(*this).secondary, badge_rect,
++        gfx::Canvas::NO_SUBPIXEL_RENDERING);
++  }
++
++ private:
++  static gfx::FontList CountFont() {
++    return views::TypographyProvider::Get().GetFont(
++        views::style::CONTEXT_LABEL, views::style::STYLE_BODY_4);
++  }
+ 
+-    // Note: Dynamically updating the link text inside OnBoundsChanged() (which
+-    // can trigger a layout recalculation) is only safe because the containing
+-    // bubble has a fixed width. If the bubble had variable width, this could
+-    // easily trigger an infinite layout loop.
+-    std::u16string prefix =
+-        ContentSettingBubbleModel::FormatTitleWithBullet(std::u16string());
+-    float prefix_width = gfx::GetStringWidthF(prefix, font_list());
+-    float available_url_width = std::max(0.0f, width() - prefix_width);
+-
+-    // Use localization to handle RTL/bi-di markers correctly.
+-    std::u16string elided_text =
+-        ContentSettingBubbleModel::FormatTitleWithBullet(
+-            url_formatter::ElideUrl(url_, font_list(), available_url_width));
+-    SetText(elided_text);
++  std::u16string CountText() const {
++    return count_ > 1
++               ? l10n_util::GetStringFUTF16(IDS_AUX_BLOCKED_POPUP_COUNT_BADGE,
++                                            base::FormatNumber(count_))
++               : std::u16string();
++  }
+ 
++  void UpdateElidedText() {
++    if (!url_.is_valid()) {
++      return;
++    }
++    // Updating the text here, which can lay out again, is safe only because
++    // the bubble's width is fixed: a bubble sized to its contents could loop.
++    SetText(url_formatter::ElideUrl(
++        url_, font_list(),
++        static_cast<float>(std::max(0, GetContentsBounds().width()))));
++  }
++
++  void UpdateMetadata() {
+     SetCustomTooltipText(full_text_);
++    GetViewAccessibility().SetName(
++        count_ > 1 ? l10n_util::GetStringFUTF16(
++                         IDS_AUX_BLOCKED_POPUP_COUNT_ACCESSIBLE, full_text_,
++                         base::FormatNumber(count_))
++                   : full_text_);
++  }
++
++  const GURL url_;
++  const std::u16string full_text_;
++  int count_ = 1;
++  bool row_pressed_ = false;
++};
++
++BEGIN_METADATA(RowLink)
++END_METADATA
++
++// A list item that isn't a link: its icon, its title and a second line.
++std::unique_ptr<views::View> InfoRow(
++    const ContentSettingBubbleModel::ListItem& item) {
++  auto row = std::make_unique<views::View>();
++  auto* layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kHorizontal,
++      gfx::Insets::VH(kRowVerticalPadding, kRowPadding), kGap));
++  layout->set_cross_axis_alignment(
++      views::BoxLayout::CrossAxisAlignment::kStart);
++  if (item.image) {
++    auto* icon = row->AddChildView(std::make_unique<views::ImageView>());
++    icon->SetImage(ui::ImageModel::FromVectorIcon(
++        *item.image, ui::kColorMenuIcon, kIcon,
++        item.has_blocked_badge ? &vector_icons::kBlockedBadgeCustomIcon
++                               : &gfx::VectorIcon::EmptyIcon()));
++    icon->SetBorder(views::CreateEmptyBorder(
++        gfx::Insets::TLBR((kRowLine - kIcon) / 2, 0, 0, 0)));
++  }
++  auto* text = row->AddChildView(std::make_unique<views::View>());
++  text->SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kVertical));
++  layout->SetFlexForView(text, 1);
++  const auto add_line = [text](const std::u16string& string, int style,
++                               ui::ColorId color) {
++    if (string.empty()) {
++      return;
++    }
++    auto* label = text->AddChildView(std::make_unique<views::Label>(
++        string, views::style::CONTEXT_LABEL, style));
++    label->SetMultiLine(true);
++    label->SetAllowCharacterBreak(true);
++    label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    label->SetAutoColorReadabilityEnabled(false);
++    label->SetEnabledColor(color);
++  };
++  add_line(item.title, views::style::STYLE_BODY_3,
++           ui::kColorMenuItemForeground);
++  add_line(item.description, views::style::STYLE_BODY_4,
++           ui::kColorMenuItemForegroundSecondary);
++  return row;
++}
++
++// A glyph on the pane: the close button of a bubble without buttons, and Learn
++// more beside Manage, as tall as the buttons in its row.
++class GlyphButton final : public views::ImageButton {
++  METADATA_HEADER(GlyphButton, views::ImageButton)
++
++ public:
++  GlyphButton(PressedCallback pressed,
++              const gfx::VectorIcon& icon,
++              int size,
++              const std::u16string& name)
++      : views::ImageButton(std::move(pressed)) {
++    SetPreferredSize(gfx::Size(size, size));
++    SetImageHorizontalAlignment(ALIGN_CENTER);
++    SetImageVerticalAlignment(ALIGN_MIDDLE);
++    SetImageModel(STATE_NORMAL, ui::ImageModel::FromVectorIcon(
++                                    icon, ui::kColorMenuIcon, kIcon));
++    SetImageModel(STATE_HOVERED,
++                  ui::ImageModel::FromVectorIcon(
++                      icon, ui::kColorMenuItemForeground, kIcon));
++    SetImageModel(STATE_PRESSED,
++                  ui::ImageModel::FromVectorIcon(
++                      icon, ui::kColorMenuItemForeground, kIcon));
++    SetTooltipText(name);
++    GetViewAccessibility().SetName(name);
++    aux::StyleAuxFocusRing(this, /*inside=*/false, &aux::PopupControlRadius);
+   }
+ 
+  private:
+-  GURL url_;
+-  std::u16string full_text_;
++  // views::ImageButton:
++  void StateChanged(ButtonState old_state) override {
++    views::ImageButton::StateChanged(old_state);
++    SchedulePaint();
++  }
++  void OnPaintBackground(gfx::Canvas* canvas) override {
++    if (GetState() != STATE_HOVERED && GetState() != STATE_PRESSED) {
++      return;
++    }
++    constexpr SkAlpha kQuietHot = 0x24;
++    const SkColor ink =
++        SkColorSetA(aux::GetPopupSurface(*this).text, SK_AlphaOPAQUE);
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setColor(SkColorSetA(
++        ink, GetState() == STATE_PRESSED ? kQuietHot : aux::kPopupFieldFill));
++    canvas->DrawRoundRect(gfx::RectF(GetLocalBounds()),
++                          std::min(aux::PopupControlRadius(), height() / 2),
++                          flags);
++  }
+ };
+ 
+-BEGIN_METADATA(BulletUrlLink)
++BEGIN_METADATA(GlyphButton)
++END_METADATA
++
++// Site settings, for a bubble whose management is a row rather than a button:
++// a row of the pane like the rest.
++class SettingsRow final : public views::LabelButton {
++  METADATA_HEADER(SettingsRow, views::LabelButton)
++
++ public:
++  SettingsRow(PressedCallback pressed, const std::u16string& text)
++      : views::LabelButton(std::move(pressed), text) {
++    SetImageModel(STATE_NORMAL,
++                  ui::ImageModel::FromVectorIcon(
++                      features::IsRoundedIconsEnabled()
++                          ? vector_icons::kSettingsIcon
++                          : vector_icons::kSettingsChromeRefreshOldIcon,
++                      ui::kColorMenuIcon, kIcon));
++    SetImageLabelSpacing(kGap);
++    SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, kRowPadding)));
++    SetMinSize(gfx::Size(0, kControlHeight));
++    SetLabelStyle(views::style::STYLE_BODY_3);
++    SetEnabledTextColors(ui::kColorMenuItemForeground);
++    SetTextColor(views::Button::STATE_DISABLED,
++                 ui::kColorMenuItemForegroundDisabled);
++    SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    aux::StyleAuxFocusRing(this, /*inside=*/true, &RowCorner);
++  }
++
++ private:
++  // views::LabelButton:
++  void OnPaintBackground(gfx::Canvas* canvas) override {
++    PaintButtonWell(canvas, *this);
++  }
++  void StateChanged(ButtonState old_state) override {
++    views::LabelButton::StateChanged(old_state);
++    SchedulePaint();
++  }
++};
++
++BEGIN_METADATA(SettingsRow)
+ END_METADATA
+ 
+ }  // namespace
+ 
+ // ContentSettingBubbleContents::ListItemContainer -----------------------------
+ 
++// The blocked pop-ups, redirects and the like: rows straight on the pane, with
++// no box of their own, scrolling past kMaxVisibleRows.
+ class ContentSettingBubbleContents::ListItemContainer : public views::View {
+   METADATA_HEADER(ListItemContainer, views::View)
+ 
+@@ -169,159 +645,118 @@ class ContentSettingBubbleContents::ListItemContainer : public views::View {
+   ListItemContainer(const ListItemContainer&) = delete;
+   ListItemContainer& operator=(const ListItemContainer&) = delete;
+ 
+-  // Creates and adds child views representing |item|.
++  // Creates and adds the row representing |item|.
+   void AddItem(const ContentSettingBubbleModel::ListItem& item);
+ 
+-  // Calling this will delete related children.
++  // Removes the row at |index|.
+   void RemoveRowAtIndex(int index);
+ 
+  private:
+-  using Row = std::pair<views::ImageView*, views::View*>;
+-  using NewRow = std::pair<std::unique_ptr<views::ImageView>,
+-                           std::unique_ptr<views::View>>;
++  struct Entry {
++    GURL url;
++    raw_ptr<views::View> row = nullptr;
++    bool is_url_link = false;
++  };
+ 
+-  void ResetLayout();
+-  void AddRowToLayout(const Row& row);
+-  Row AddNewRowToLayout(NewRow row);
+-  void UpdateScrollHeight(const Row& row);
++  int CountForRow(const views::View* row) const;
++  void UpdateScrollHeight();
+ 
+   raw_ptr<ContentSettingBubbleContents> parent_;
+ 
+-  // Our controls representing list items, so we can add or remove
+-  // these dynamically. Each pair represents one list item.
+-  std::vector<Row> list_item_views_;
++  // One entry per model list item, in model order. Exact-duplicate URL items
++  // share a single RowLink with a count badge.
++  std::vector<Entry> entries_;
+ };
+ 
+ ContentSettingBubbleContents::ListItemContainer::ListItemContainer(
+     ContentSettingBubbleContents* parent)
+     : parent_(parent) {
+-  ResetLayout();
++  SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kVertical));
+ }
+ 
+ void ContentSettingBubbleContents::ListItemContainer::AddItem(
+     const ContentSettingBubbleModel::ListItem& item) {
+-  // Padding for list items and icons.
+-  static constexpr auto kTitleDescriptionListItemInset =
+-      gfx::Insets::TLBR(3, 0, 13, 0);
+-
+-  auto item_icon = std::make_unique<views::ImageView>();
+-  if (item.image) {
+-    item_icon->SetBorder(
+-        views::CreateEmptyBorder(kTitleDescriptionListItemInset));
+-    item_icon->SetImage(ui::ImageModel::FromVectorIcon(
+-        *item.image, ui::kColorLabelForeground,
+-        GetLayoutConstant(LayoutConstant::kLocationBarIconSize),
+-        item.has_blocked_badge ? &vector_icons::kBlockedBadgeCustomIcon
+-                               : &gfx::VectorIcon::EmptyIcon()));
++  if (item.has_link && item.url.is_valid()) {
++    for (const Entry& entry : entries_) {
++      if (entry.is_url_link && entry.url == item.url) {
++        views::View* existing = entry.row;
++        entries_.push_back({item.url, existing, /*is_url_link=*/true});
++        static_cast<RowLink*>(existing)->SetCount(CountForRow(existing));
++        return;
++      }
++    }
+   }
+ 
+-  std::unique_ptr<views::View> item_contents;
++  std::unique_ptr<views::View> row;
++  bool is_url_link = false;
+   if (item.has_link) {
+-    std::unique_ptr<views::Link> link;
++    std::u16string text = item.title;
+     if (item.url.is_valid()) {
+-      link = std::make_unique<BulletUrlLink>(item.url, item.title);
+-    } else {
+-      link = std::make_unique<views::Link>(item.title);
+-      link->SetElideBehavior(gfx::ELIDE_MIDDLE);
++      // The address itself: the model's title carries a list bullet, which a
++      // row on the pane doesn't need.
++      text = url_formatter::FormatUrl(
++          item.url, url_formatter::kFormatUrlOmitUsernamePassword,
++          base::UnescapeRule::NONE, nullptr, nullptr, nullptr);
++      is_url_link = true;
+     }
+-    link->SetHorizontalAlignment(gfx::HorizontalAlignment::ALIGN_LEFT);
++    auto link =
++        std::make_unique<RowLink>(text, item.url, RowLink::Fit::kElide);
+     link->SetCallback(base::BindRepeating(
+-        [](const std::vector<Row>* items, const views::Link* link,
+-           ContentSettingBubbleContents* parent, const ui::Event& event) {
+-          const auto it = std::ranges::find(*items, link, &Row::second);
+-          CHECK(it != items->cend(), base::NotFatalUntil::M162);
+-          parent->LinkClicked(std::distance(items->cbegin(), it), event);
++        [](const ListItemContainer* container, const views::Link* link,
++           const ui::Event& event) {
++          const auto it = std::ranges::find_if(
++              container->entries_,
++              [link](const Entry& entry) { return entry.row == link; });
++          CHECK(it != container->entries_.cend(), base::NotFatalUntil::M162);
++          container->parent_->LinkClicked(
++              std::distance(container->entries_.cbegin(), it), event);
+         },
+-        base::Unretained(&list_item_views_), base::Unretained(link.get()),
+-        base::Unretained(parent_)));
+-    item_contents = std::move(link);
++        base::Unretained(this), base::Unretained(link.get())));
++    row = std::move(link);
+   } else {
+-    item_contents = std::make_unique<views::View>();
+-    item_contents->SetBorder(
+-        views::CreateEmptyBorder(kTitleDescriptionListItemInset));
+-    item_contents->SetLayoutManager(std::make_unique<views::BoxLayout>(
+-        views::BoxLayout::Orientation::kVertical));
+-    const auto add_label = [&item_contents](const std::u16string& string,
+-                                            int style) {
+-      if (!string.empty()) {
+-        auto label = std::make_unique<views::Label>(
+-            string, views::style::CONTEXT_LABEL, style);
+-        label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+-        label->SetAllowCharacterBreak(true);
+-        item_contents->AddChildView(std::move(label));
+-      }
+-    };
+-    add_label(item.title, views::style::STYLE_PRIMARY);
+-    add_label(item.description, views::style::STYLE_DISABLED);
++    row = InfoRow(item);
+   }
+-
+-  list_item_views_.push_back(AddNewRowToLayout(
+-      NewRow(std::move(item_icon), std::move(item_contents))));
++  views::View* added = AddChildView(std::move(row));
++  entries_.push_back({item.url, added, is_url_link});
++  UpdateScrollHeight();
+ }
+ 
+ void ContentSettingBubbleContents::ListItemContainer::RemoveRowAtIndex(
+     int index) {
+-  auto& children = list_item_views_[index];
+-  delete children.first;
+-  delete children.second;
+-  list_item_views_.erase(list_item_views_.begin() + index);
+-
+-  // As TableLayout can't remove rows, we have to rebuild it entirely.
+-  ResetLayout();
+-  for (auto& row : list_item_views_) {
+-    AddRowToLayout(row);
+-  }
+-}
+-
+-void ContentSettingBubbleContents::ListItemContainer::ResetLayout() {
+-  SetLayoutManager(std::make_unique<views::TableLayout>())
+-      ->AddColumn(views::LayoutAlignment::kStart,
+-                  views::LayoutAlignment::kStretch,
+-                  views::TableLayout::kFixedSize,
+-                  views::TableLayout::ColumnSize::kUsePreferred, 0, 0)
+-      .AddPaddingColumn(views::TableLayout::kFixedSize,
+-                        ChromeLayoutProvider::Get()->GetDistanceMetric(
+-                            views::DISTANCE_RELATED_CONTROL_HORIZONTAL))
+-      .AddColumn(views::LayoutAlignment::kStretch,
+-                 views::LayoutAlignment::kStretch, 1.0,
+-                 views::TableLayout::ColumnSize::kUsePreferred, 0, 0);
+-  auto* scroll_view = views::ScrollView::GetScrollViewForContents(this);
+-  // When this function is called from the constructor, the view has not yet
+-  // been placed into a ScrollView.
+-  if (scroll_view) {
+-    scroll_view->ClipHeightTo(-1, -1);
++  views::View* row = entries_[index].row.get();
++  const bool is_url_link = entries_[index].is_url_link;
++  entries_.erase(entries_.begin() + index);
++  const int remaining = CountForRow(row);
++  if (remaining > 0) {
++    if (is_url_link) {
++      static_cast<RowLink*>(row)->SetCount(remaining);
++    }
++    return;
++  }
++  RemoveChildViewT(row);
++  if (auto* scroll_view = views::ScrollView::GetScrollViewForContents(this)) {
++    scroll_view->SetVisible(!children().empty());
++  }
++  InvalidateLayout();
++  if (parent_->GetWidget()) {
++    parent_->SizeToContents();
+   }
+ }
+ 
+-void ContentSettingBubbleContents::ListItemContainer::AddRowToLayout(
+-    const Row& row) {
+-  static_cast<views::TableLayout*>(GetLayoutManager())
+-      ->AddRows(1, views::TableLayout::kFixedSize, 0);
+-  UpdateScrollHeight(row);
+-}
+-
+-ContentSettingBubbleContents::ListItemContainer::Row
+-ContentSettingBubbleContents::ListItemContainer::AddNewRowToLayout(NewRow row) {
+-  static_cast<views::TableLayout*>(GetLayoutManager())
+-      ->AddRows(1, views::TableLayout::kFixedSize);
+-  Row row_result;
+-  row_result.first = AddChildView(std::move(row.first));
+-  row_result.second = AddChildView(std::move(row.second));
+-  UpdateScrollHeight(row_result);
+-  return row_result;
++int ContentSettingBubbleContents::ListItemContainer::CountForRow(
++    const views::View* row) const {
++  return static_cast<int>(std::ranges::count_if(
++      entries_, [row](const Entry& entry) { return entry.row == row; }));
+ }
+ 
+-void ContentSettingBubbleContents::ListItemContainer::UpdateScrollHeight(
+-    const Row& row) {
++void ContentSettingBubbleContents::ListItemContainer::UpdateScrollHeight() {
+   auto* scroll_view = views::ScrollView::GetScrollViewForContents(this);
+   CHECK(scroll_view, base::NotFatalUntil::M162);
+-  if (!scroll_view->is_bounded()) {
+-    // Display a maximum of 4 visible items in a list before scrolling.
+-    static constexpr int kMaxVisibleListItems = 4;
++  scroll_view->SetVisible(!children().empty());
++  if (!scroll_view->is_bounded() && !children().empty()) {
+     scroll_view->ClipHeightTo(
+-        0, std::max(row.first->GetPreferredSize().height(),
+-                    row.second->GetPreferredSize().height()) *
+-               kMaxVisibleListItems);
++        0, children().front()->GetPreferredSize().height() * kMaxVisibleRows);
+   }
+ }
+ 
+@@ -356,32 +791,23 @@ ContentSettingBubbleContents::ContentSettingBubbleContents(
+       base::BindOnce(&ContentSettingBubbleContents::ResetBubbleModelAndClose,
+                      weak_factory_.GetWeakPtr()));
+ 
+-  const std::u16string& done_text =
+-      GetDoneButtonText(content_setting_bubble_model_->bubble_content());
+-  const std::u16string& cancel_text =
+-      GetCancelButtonText(content_setting_bubble_model_->bubble_content());
+-  SetButtons(cancel_text.empty()
+-                 ? static_cast<int>(ui::mojom::DialogButton::kOk)
+-                 : static_cast<int>(ui::mojom::DialogButton::kOk) |
+-                       static_cast<int>(ui::mojom::DialogButton::kCancel));
+-  SetButtonLabel(
+-      ui::mojom::DialogButton::kOk,
+-      done_text.empty() ? l10n_util::GetStringUTF16(IDS_DONE) : done_text);
+-  SetExtraView(CreateHelpAndManageView());
++  // Aux: the pane every popup has, with the popover's corner. The title and
++  // the buttons are drawn in the contents (Init()), as the bookmark bubble's
++  // are; the dialog's own button row isn't used. Done accepts and Cancel
++  // cancels through the same callbacks it would have run.
++  SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
++  SetBackgroundColor(ui::kColorMenuBackground);
++  set_corner_radius(aux::frame_metrics::PopoverRadius());
++  set_fixed_width(kWidth);
+   SetAcceptCallback(
+       base::BindOnce(&ContentSettingBubbleModel::OnDoneButtonClicked,
+                      base::Unretained(content_setting_bubble_model_.get())));
+-
+-  if (!cancel_text.empty()) {
+-    SetButtonLabel(ui::mojom::DialogButton::kCancel, cancel_text);
++  if (!CancelText(content_setting_bubble_model_->bubble_content()).empty()) {
+     SetCancelCallback(
+         base::BindOnce(&ContentSettingBubbleModel::OnCancelButtonClicked,
+                        base::Unretained(content_setting_bubble_model_.get())));
+   }
+ 
+-  set_fixed_width(views::LayoutProvider::Get()->GetDistanceMetric(
+-      views::DISTANCE_BUBBLE_PREFERRED_WIDTH));
+-
+   SetProperty(views::kElementIdentifierKey, kMainElementId);
+ }
+ 
+@@ -424,6 +850,19 @@ void ContentSettingBubbleContents::CloseBubble() {
+   }
+ }
+ 
++views::View* ContentSettingBubbleContents::GetInitiallyFocusedView() {
++  // Match stock DialogDelegate::GetInitiallyFocusedView: focus Done under
++  // keyboard navigation (Full Keyboard Access on macOS), while staying ring-
++  // free on mouse open when Full Keyboard Access is off.
++  if (done_button_) {
++    return done_button_;
++  }
++  if (site_settings_row_) {
++    return site_settings_row_;
++  }
++  return BubbleDialogDelegateView::GetInitiallyFocusedView();
++}
++
+ std::u16string ContentSettingBubbleContents::GetWindowTitle() const {
+   if (!content_setting_bubble_model_) {
+     return std::u16string();
+@@ -431,51 +870,57 @@ std::u16string ContentSettingBubbleContents::GetWindowTitle() const {
+   return content_setting_bubble_model_->bubble_content().title;
+ }
+ 
++bool ContentSettingBubbleContents::ShouldShowWindowTitle() const {
++  // The title is the contents' heading; the window keeps it for accessibility.
++  return false;
++}
++
+ bool ContentSettingBubbleContents::ShouldShowCloseButton() const {
+-  return true;
++  // A bubble without buttons has its own close button by its heading.
++  return false;
+ }
+ 
+ void ContentSettingBubbleContents::Init() {
+   CHECK(content_setting_bubble_model_, base::NotFatalUntil::M162);
+-  const ChromeLayoutProvider* provider = ChromeLayoutProvider::Get();
+-  int vertical_spacing =
+-      provider->GetDistanceMetric(views::DISTANCE_RELATED_CONTROL_VERTICAL);
+-  SetLayoutManager(std::make_unique<views::BoxLayout>(
+-      views::BoxLayout::Orientation::kVertical, gfx::Insets(),
+-      vertical_spacing));
+-  std::vector<LayoutRow> rows;
+-
+   const ContentSettingBubbleModel::BubbleContent& bubble_content =
+       content_setting_bubble_model_->bubble_content();
++  const bool has_footer =
++      bubble_content.manage_text_style != ManageTextStyle::kHoverButton;
++
++  // Rows reach kPopupInset from the pane's edge; everything else brings its
++  // text in to kInset. Without buttons the last row meets the pane's foot as
++  // a menu's last row does.
++  set_margins(gfx::Insets::TLBR(kInset, aux::kPopupInset,
++                                has_footer ? kInset : aux::kPopupInset,
++                                aux::kPopupInset));
++  SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kVertical, gfx::Insets(), kGroupGap));
+ 
+-  if (!bubble_content.subtitle.empty()) {
+-    SetSubtitle(bubble_content.subtitle);
+-    auto separator = std::make_unique<views::Separator>();
+-    separator->SetProperty(views::kMarginsKey,
+-                           gfx::Insets::VH(vertical_spacing, 0));
+-    rows.push_back({std::move(separator), LayoutRowType::FULL_WIDTH});
+-  }
++  AddChildView(MakeHeader(/*closable=*/!has_footer));
+ 
+   if (!bubble_content.message.empty()) {
+-    auto message_label = std::make_unique<views::Label>(
+-        bubble_content.message, views::style::CONTEXT_LABEL,
+-        views::style::STYLE_BODY_3);
+-    message_label->SetEnabledColor(kColorActivityIndicatorForeground);
+-    message_label->SetMultiLine(true);
+-    message_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+-    rows.push_back({std::move(message_label), LayoutRowType::DEFAULT});
++    AddChildView(BodyLabel(bubble_content.message));
+   }
+ 
+-  // Layout for the item list (blocked plugins and popups).
++  // The blocked items (pop-ups, redirects): rows on the pane, scrolling when
++  // there are many. No fill of its own: the pane shows through.
+   if (!bubble_content.list_items.empty()) {
+-    auto list_item_container = std::make_unique<ListItemContainer>(this);
+-    list_item_container->SetBorder(views::CreateEmptyBorder(
+-        gfx::Insets::TLBR(0, margins().left(), 0, margins().right())));
+     auto scroll_view = std::make_unique<views::ScrollView>();
++    scroll_view->SetBackgroundColor(std::nullopt);
++    scroll_view->SetHorizontalScrollBarMode(
++        views::ScrollView::ScrollBarMode::kDisabled);
++    // Keep overflow-indicator updates enabled so SetOverflowGradientMask runs,
++    // while replacing the stock 1px bottom divider with an empty 0px indicator
++    // so only the soft trailing fade appears on glass.
++    scroll_view->SetCustomOverflowIndicator(
++        views::OverflowIndicatorAlignment::kBottom,
++        std::make_unique<views::View>(), /*thickness=*/0,
++        /*fills_opaquely=*/false);
++    scroll_view->SetOverflowGradientMask(
++        views::ScrollView::GradientDirection::kVerticalTrailing);
+     list_item_container_ =
+-        scroll_view->SetContents(std::move(list_item_container));
+-    rows.push_back({std::move(scroll_view), LayoutRowType::FULL_WIDTH});
+-
++        scroll_view->SetContents(std::make_unique<ListItemContainer>(this));
++    AddChildView(std::move(scroll_view));
+     for (const ContentSettingBubbleModel::ListItem& list_item :
+          bubble_content.list_items) {
+       list_item_container_->AddItem(list_item);
+@@ -485,14 +930,12 @@ void ContentSettingBubbleContents::Init() {
+   const ContentSettingBubbleModel::RadioGroup& radio_group =
+       bubble_content.radio_group;
+   if (!radio_group.radio_items.empty()) {
++    auto* radios = AddChildView(RowStack());
++    radios->SetVisible(bubble_content.is_user_modifiable);
++    radios->GetViewAccessibility().SetRole(ax::mojom::Role::kRadioGroup);
+     for (const auto& radio_item : radio_group.radio_items) {
+-      auto radio = std::make_unique<views::RadioButton>(radio_item, 0);
+-      radio->SetLabelStyle(views::style::STYLE_BODY_4);
+-      radio->SetEnabledTextColors(kColorActivityIndicatorSubtitleForeground);
+-      radio->SetVisible(bubble_content.is_user_modifiable);
+-      radio->SetMultiLine(true);
+-      radio_group_.push_back(radio.get());
+-      rows.push_back({std::move(radio), LayoutRowType::INDENTED});
++      radio_group_.push_back(
++          radios->AddChildView(std::make_unique<RadioRow>(radio_item)));
+     }
+     CHECK(!radio_group_.empty(), base::NotFatalUntil::M162);
+     // Now that the buttons have been added to the view hierarchy, it's safe
+@@ -500,173 +943,197 @@ void ContentSettingBubbleContents::Init() {
+     radio_group_[radio_group.default_item]->SetChecked(true);
+   }
+ 
+-  auto* profile =
+-      Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+-  auto* favicon_service = FaviconServiceFactory::GetForProfile(
+-      profile, ServiceAccessType::EXPLICIT_ACCESS);
+   if (!bubble_content.site_list.empty()) {
+-    // Put site rows into a separate container to avoid additional space between
+-    // these rows.
+-    auto sites_container = std::make_unique<views::View>();
+-    sites_container->SetLayoutManager(std::make_unique<views::BoxLayout>(
+-        views::BoxLayout::Orientation::kVertical));
++    auto* profile =
++        Profile::FromBrowserContext(web_contents()->GetBrowserContext());
++    auto* favicon_service = FaviconServiceFactory::GetForProfile(
++        profile, ServiceAccessType::EXPLICIT_ACCESS);
++    auto* sites = AddChildView(RowStack());
+     for (const auto& entry : bubble_content.site_list) {
+-      auto site_row = std::make_unique<ContentSettingSiteRowView>(
++      sites->AddChildView(std::make_unique<ContentSettingSiteRowView>(
+           favicon_service, entry.first, entry.second,
+           base::BindRepeating(
+               &ContentSettingBubbleModel::OnSiteRowClicked,
+-              base::Unretained(content_setting_bubble_model_.get())));
+-      sites_container->AddChildView(std::move(site_row));
++              base::Unretained(content_setting_bubble_model_.get()))));
+     }
+-    rows.push_back({std::move(sites_container), LayoutRowType::FULL_WIDTH});
+   }
+ 
+   if (!bubble_content.custom_link.empty()) {
+-    auto custom_link =
+-        std::make_unique<views::Link>(bubble_content.custom_link);
+-    custom_link->SetEnabled(bubble_content.custom_link_enabled);
+-    custom_link->SetMultiLine(true);
+-    custom_link->SetCallback(
+-        base::BindRepeating(&ContentSettingBubbleContents::CustomLinkClicked,
+-                            base::Unretained(this)));
+-    custom_link->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+-    rows.push_back({std::move(custom_link), LayoutRowType::DEFAULT});
++    if (bubble_content.custom_link_enabled) {
++      auto custom_link = std::make_unique<RowLink>(
++          bubble_content.custom_link, GURL(), RowLink::Fit::kWrap);
++      custom_link->SetCallback(
++          base::BindRepeating(&ContentSettingBubbleContents::CustomLinkClicked,
++                              base::Unretained(this)));
++      AddChildView(std::move(custom_link));
++    } else {
++      // A link that can't be followed reads as what it is: text.
++      AddChildView(BodyLabel(bubble_content.custom_link));
++    }
+   }
+ 
+   if (bubble_content.manage_text_style == ManageTextStyle::kCheckbox) {
+-    auto manage_checkbox = std::make_unique<views::Checkbox>(
++    manage_checkbox_ = AddChildView(std::make_unique<CheckboxRow>(
+         bubble_content.manage_text,
+-        base::BindRepeating(
+-            [](ContentSettingBubbleContents* bubble) {
+-              bubble->content_setting_bubble_model_->OnManageCheckboxChecked(
+-                  bubble->manage_checkbox_->GetChecked());
+-              // Toggling the check state may change the dialog button text.
+-              bubble->DialogModelChanged();
+-            },
+-            base::Unretained(this)));
+-    manage_checkbox_ = manage_checkbox.get();
+-    rows.push_back({std::move(manage_checkbox), LayoutRowType::DEFAULT});
++        base::BindRepeating(&ContentSettingBubbleContents::ManageCheckboxToggled,
++                            base::Unretained(this))));
+   }
+ 
+   if (std::optional<std::u16string> explanation =
+           GetSubAppsPermissionExplanation(web_contents())) {
+-    auto custom_label = std::make_unique<views::Label>(
+-        *explanation, views::style::CONTEXT_DIALOG_BODY_TEXT,
+-        views::style::STYLE_BODY_4);
+-    custom_label->SetMultiLine(true);
+-    custom_label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+-    custom_label->SetProperty(
+-        views::kMarginsKey,
+-        gfx::Insets::VH(provider->GetDistanceMetric(
+-                            views::DISTANCE_RELATED_CONTROL_VERTICAL),
+-                        0));
+-    rows.push_back({std::move(custom_label), LayoutRowType::DEFAULT});
+-  }
+-
+-  if (bubble_content.manage_text_style == ManageTextStyle::kHoverButton) {
+-    SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+-    auto separator = std::make_unique<views::Separator>();
+-    rows.push_back({std::move(separator), LayoutRowType::DEFAULT});
+-
+-    auto site_settings_link = std::make_unique<RichHoverButton>(
++    AddChildView(BodyLabel(*explanation));
++  }
++
++  if (has_footer) {
++    AddChildView(MakeFooter());
++  } else {
++    auto* site_settings = AddChildView(std::make_unique<SettingsRow>(
+         base::BindRepeating(
+             [](ContentSettingBubbleContents* bubble) {
+               bubble->GetWidget()->Close();
+               bubble->content_setting_bubble_model_->OnManageButtonClicked();
+             },
+-            this),
+-        GetSiteSettingsIcon(), bubble_content.manage_text,
+-        /*subtitle_text=*/std::u16string(), GetLaunchIcon());
+-    site_settings_link->SetTooltipText(bubble_content.manage_tooltip);
+-    rows.push_back({std::move(site_settings_link), LayoutRowType::FULL_WIDTH});
+-  }
+-
+-  // We have to apply the left and right margins manually, because rows using
+-  // LayoutRowType::FULL_WIDTH need to not have them applied to look correct.
+-  const int left_margin = margins().left();
+-  const int right_margin = margins().right();
+-
+-  int bottom_margin = margins().bottom();
+-  if (bubble_content.manage_text_style == ManageTextStyle::kHoverButton) {
+-    bottom_margin =
+-        provider->GetDistanceMetric(DISTANCE_CONTENT_LIST_VERTICAL_MULTI);
+-  }
+-
+-  set_margins(gfx::Insets::TLBR(margins().top(), 0, bottom_margin, 0));
+-
+-  for (LayoutRow& row : rows) {
+-    if (row.type != LayoutRowType::FULL_WIDTH) {
+-      const int row_left_margin =
+-          left_margin + (row.type == LayoutRowType::INDENTED
+-                             ? provider->GetDistanceMetric(
+-                                   DISTANCE_SUBSECTION_HORIZONTAL_INDENT)
+-                             : 0);
+-      row.view->SetBorder(views::CreateEmptyBorder(
+-          gfx::Insets::TLBR(0, row_left_margin, 0, right_margin)));
+-    }
+-    AddChildView(std::move(row.view));
++            base::Unretained(this)),
++        bubble_content.manage_text));
++    site_settings->SetTooltipText(bubble_content.manage_tooltip);
++    site_settings_row_ = site_settings;
+   }
+ 
+   content_setting_bubble_model_->set_owner(this);
+ }
+ 
+-std::unique_ptr<views::View>
+-ContentSettingBubbleContents::CreateHelpAndManageView() {
+-  CHECK(content_setting_bubble_model_, base::NotFatalUntil::M162);
+-  const auto& bubble_content = content_setting_bubble_model_->bubble_content();
+-  const auto* layout = ChromeLayoutProvider::Get();
+-  std::vector<std::unique_ptr<views::View>> extra_views;
+-  // Optionally add a help icon if the view wants to link to a help page.
+-  if (bubble_content.show_learn_more) {
+-    auto learn_more_button = views::CreateVectorImageButtonWithNativeTheme(
++std::unique_ptr<views::View> ContentSettingBubbleContents::MakeHeader(
++    bool closable) {
++  const ContentSettingBubbleModel::BubbleContent& bubble_content =
++      content_setting_bubble_model_->bubble_content();
++  auto header = std::make_unique<views::View>();
++  auto* layout = header->SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kHorizontal,
++      gfx::Insets::TLBR(0, kRowPadding, 0,
++                        closable ? kRowPadding - (kCloseButton - kIcon) / 2
++                                 : kRowPadding),
++      kGap));
++  layout->set_cross_axis_alignment(
++      views::BoxLayout::CrossAxisAlignment::kStart);
++
++  auto* text = header->AddChildView(std::make_unique<views::View>());
++  text->SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kVertical,
++      // Beside the close button, the title's first line centres on it.
++      gfx::Insets::TLBR(closable ? (kCloseButton - kTitleLine) / 2 : 0, 0, 0,
++                        0)));
++  layout->SetFlexForView(text, 1);
++
++  auto* title = text->AddChildView(
++      std::make_unique<views::Label>(bubble_content.title));
++  const gfx::FontList font;
++  title->SetFontList(font.Derive(kTitleSize - font.GetFontSize(),
++                                 gfx::Font::NORMAL, gfx::Font::Weight::MEDIUM));
++  title->SetLineHeight(kTitleLine);
++  title->SetMultiLine(true);
++  title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  title->SetAutoColorReadabilityEnabled(false);
++  title->SetEnabledColor(ui::kColorMenuItemForeground);
++  title->GetViewAccessibility().SetRole(ax::mojom::Role::kHeading);
++
++  if (!bubble_content.subtitle.empty()) {
++    // The site, as the security formatter gives it: elided from the front so
++    // that its registrable domain stays in view.
++    auto* subtitle = text->AddChildView(std::make_unique<views::Label>(
++        bubble_content.subtitle, views::style::CONTEXT_LABEL,
++        views::style::STYLE_BODY_4));
++    subtitle->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++    subtitle->SetElideBehavior(gfx::ELIDE_HEAD);
++    subtitle->SetAutoColorReadabilityEnabled(false);
++    subtitle->SetEnabledColor(ui::kColorMenuItemForegroundSecondary);
++  }
++
++  if (closable) {
++    header->AddChildView(std::make_unique<GlyphButton>(
+         base::BindRepeating(
+             [](ContentSettingBubbleContents* bubble) {
+-              bubble->GetWidget()->Close();
+-              bubble->content_setting_bubble_model_->OnLearnMoreClicked();
++              bubble->GetWidget()->CloseWithReason(
++                  views::Widget::ClosedReason::kCloseButtonClicked);
+             },
+             base::Unretained(this)),
+-        features::IsRoundedIconsEnabled() ? vector_icons::kHelpIcon
+-                                          : vector_icons::kHelpOutlineOldIcon);
+-    learn_more_button->SetTooltipText(
+-        l10n_util::GetStringUTF16(IDS_LEARN_MORE));
+-    extra_views.push_back(std::move(learn_more_button));
++        features::IsRoundedIconsEnabled()
++            ? vector_icons::kCloseIcon
++            : vector_icons::kCloseChromeRefreshOldIcon,
++        kCloseButton, l10n_util::GetStringUTF16(IDS_APP_ACCNAME_CLOSE)));
+   }
+-  // Optionally add a "Manage" button if the view wants to use a button to
+-  // invoke a separate management UI related to the dialog content.
++  return header;
++}
++
++std::unique_ptr<views::View> ContentSettingBubbleContents::MakeFooter() {
++  const ContentSettingBubbleModel::BubbleContent& bubble_content =
++      content_setting_bubble_model_->bubble_content();
++  auto footer = std::make_unique<views::View>();
++  auto* layout = footer->SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kHorizontal,
++      gfx::Insets::VH(0, kRowPadding), kGap));
++  layout->set_cross_axis_alignment(
++      views::BoxLayout::CrossAxisAlignment::kCenter);
++
++  // Manage, and Learn more, lead; Cancel and Done end the row.
+   if (ShouldShowManageButton(bubble_content)) {
+-    std::u16string title = bubble_content.manage_text;
+-    if (title.empty()) {
+-      title = l10n_util::GetStringUTF16(IDS_MANAGE);
+-    }
+-    auto manage_button = std::make_unique<views::MdTextButton>(
++    manage_button_ = footer->AddChildView(std::make_unique<aux::PaneButton>(
+         base::BindRepeating(
+             [](ContentSettingBubbleContents* bubble) {
+               bubble->GetWidget()->Close();
+               bubble->content_setting_bubble_model_->OnManageButtonClicked();
+             },
+             base::Unretained(this)),
+-        title);
+-    manage_button->SetMinSize(gfx::Size(
+-        layout->GetDistanceMetric(views::DISTANCE_DIALOG_BUTTON_MINIMUM_WIDTH),
+-        0));
+-    manage_button->SetStyle(ui::ButtonStyle::kTonal);
+-    manage_button_ = manage_button.get();
+-    extra_views.push_back(std::move(manage_button));
+-  }
+-  if (extra_views.empty()) {
+-    return nullptr;
+-  }
+-  if (extra_views.size() == 1) {
+-    return std::move(extra_views.front());
+-  }
+-  auto container = std::make_unique<views::View>();
+-  container->SetLayoutManager(std::make_unique<views::BoxLayout>(
+-      views::BoxLayout::Orientation::kHorizontal, gfx::Insets(),
+-      layout->GetDistanceMetric(views::DISTANCE_RELATED_CONTROL_HORIZONTAL)));
+-  for (auto& extra_view : extra_views) {
+-    container->AddChildView(std::move(extra_view));
+-  }
+-  return container;
++        bubble_content.manage_text.empty()
++            ? l10n_util::GetStringUTF16(IDS_MANAGE)
++            : bubble_content.manage_text,
++        /*primary=*/false));
++  }
++  if (bubble_content.show_learn_more) {
++    footer->AddChildView(std::make_unique<GlyphButton>(
++        base::BindRepeating(
++            [](ContentSettingBubbleContents* bubble) {
++              bubble->GetWidget()->Close();
++              bubble->content_setting_bubble_model_->OnLearnMoreClicked();
++            },
++            base::Unretained(this)),
++        features::IsRoundedIconsEnabled() ? vector_icons::kHelpIcon
++                                          : vector_icons::kHelpOutlineOldIcon,
++        kControlHeight, l10n_util::GetStringUTF16(IDS_LEARN_MORE)));
++  }
++  layout->SetFlexForView(
++      footer->AddChildView(std::make_unique<views::View>()), 1);
++
++  const std::u16string cancel_text = CancelText(bubble_content);
++  if (!cancel_text.empty()) {
++    auto* cancel = footer->AddChildView(std::make_unique<aux::PaneButton>(
++        base::BindRepeating(&ContentSettingBubbleContents::CancelDialog,
++                            base::Unretained(this)),
++        cancel_text, /*primary=*/false));
++    cancel->SetProperty(views::kElementIdentifierKey,
++                        views::DialogClientView::kCancelButtonElementId);
++  }
++  done_button_ = footer->AddChildView(std::make_unique<aux::PaneButton>(
++      base::BindRepeating(&ContentSettingBubbleContents::AcceptDialog,
++                          base::Unretained(this)),
++      DoneText(bubble_content), /*primary=*/true));
++  // Return is Done from anywhere in the bubble, as the default button.
++  done_button_->AddAccelerator(ui::Accelerator(ui::VKEY_RETURN, ui::EF_NONE));
++  done_button_->GetViewAccessibility().SetIsDefault(true);
++  done_button_->SetProperty(views::kElementIdentifierKey,
++                            views::DialogClientView::kOkButtonElementId);
++  return footer;
++}
++
++void ContentSettingBubbleContents::ManageCheckboxToggled() {
++  CHECK(content_setting_bubble_model_, base::NotFatalUntil::M162);
++  content_setting_bubble_model_->OnManageCheckboxChecked(
++      manage_checkbox_->GetChecked());
++  // Toggling the check can change Done's text (blocked ads: OK or Reload).
++  if (done_button_) {
++    done_button_->SetText(
++        DoneText(content_setting_bubble_model_->bubble_content()));
++  }
++  DialogModelChanged();
+ }
+ 
+ void ContentSettingBubbleContents::LinkClicked(int row,

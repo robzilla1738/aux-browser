@@ -1,0 +1,73 @@
+diff --git a/chrome/browser/ui/views/frame/contents_container_view.h b/chrome/browser/ui/views/frame/contents_container_view.h
+index e3ae9d104db2d7e03712a6f0dbc3c4c2f34af0d8..ed8015f0b9abcf8b072ef9c4d59dbaf37ed3d543 100644
+--- a/chrome/browser/ui/views/frame/contents_container_view.h
++++ b/chrome/browser/ui/views/frame/contents_container_view.h
+@@ -8,6 +8,7 @@
+ #include <memory>
+ #include <optional>
+ 
++#include "chrome/browser/buildflags.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
+@@ -17,6 +18,10 @@
+ #include "ui/views/layout/delegating_layout_manager.h"
+ #include "ui/views/view.h"
+ 
++namespace aux {
++class DeveloperBar;
++}
++
+ class BrowserView;
+ class ContentsCaptureBorderView;
+ class ContentsContainerOutline;
+@@ -53,6 +58,14 @@ class ContentsContainerView : public views::View,
+                               public views::ViewObserver {
+   METADATA_HEADER(ContentsContainerView, views::View)
+  public:
++  // In split view the page sits this far inside its pane: padding plus the
++  // pane outline. Aux panes are cards, so the page fills them.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  static constexpr int kSplitViewInnerInset = 1;
++#else
++  static constexpr int kSplitViewInnerInset = 5;
++#endif
++
+   // Enumerates where the devtools are docked relative to the main web contents.
+   enum class DevToolsDockedPlacement {
+     kLeft,
+@@ -119,6 +132,13 @@ class ContentsContainerView : public views::View,
+                               SkColor outline_color,
+                               int font_size);
+ 
++  // Outlines the page card outside a split.
++  void SetAuxCardOutline(bool show);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  static std::optional<gfx::Rect> ComputeAuxDockedDevToolsVisibleRectForTesting(
++      const gfx::Rect& devtools_rect,
++      const gfx::Rect& contents_rect);
++#endif
+   void UpdateBorderAndOverlay(bool is_in_split,
+                               bool is_active,
+                               bool is_highlighted);
+@@ -145,6 +165,9 @@ class ContentsContainerView : public views::View,
+ 
+  private:
+   void UpdateContentsClip();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  void UpdateAuxDevToolsClip();
++#endif
+ 
+   // Updates the DevTools docked placement. It infers the docked placement from
+   // the bounds of contents_webview relative to the local bounds of the
+@@ -175,6 +198,10 @@ class ContentsContainerView : public views::View,
+   raw_ptr<views::View> toast_anchor_view_ = nullptr;
+ 
+   raw_ptr<ContentsWebView> contents_view_ = nullptr;
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  raw_ptr<aux::DeveloperBar> developer_bar_ = nullptr;
++  int DeveloperBarHeight() const;
++#endif
+ 
+   TabModalDialogHost web_contents_modal_dialog_host_;
+ 

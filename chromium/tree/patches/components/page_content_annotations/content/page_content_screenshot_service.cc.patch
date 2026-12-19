@@ -1,0 +1,128 @@
+diff --git a/components/page_content_annotations/content/page_content_screenshot_service.cc b/components/page_content_annotations/content/page_content_screenshot_service.cc
+index 4cf86e73531bcf5f7a95825ce4ff4698962a2faa..60084cdf04fdfc922a6f766b2657d9daaa07f37f 100644
+--- a/components/page_content_annotations/content/page_content_screenshot_service.cc
++++ b/components/page_content_annotations/content/page_content_screenshot_service.cc
+@@ -9,7 +9,6 @@
+ #include "base/logging.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+-#include "base/strings/to_string.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/types/expected.h"
+ #include "base/types/pass_key.h"
+@@ -100,16 +99,15 @@ class ScreenshotRequest {
+     paint_preview::mojom::PaintPreviewBeginCompositeRequestPtr
+         composite_request = PrepareCompositeRequest(std::move(result));
+ 
+-    if (!screenshot_service_->compositor_client(PassKey())) {
+-      screenshot_service_->CreateCompositorClient(
+-          base::PassKey<ScreenshotRequest>(),
+-          base::BindOnce(&ScreenshotRequest::SendBeginCompositeRequest,
+-                         weak_ptr_factory_.GetWeakPtr(),
+-                         std::move(composite_request)));
+-      return;
+-    }
+-
+-    SendBeginCompositeRequest(std::move(composite_request));
++    // Each client has one current root picture. Share the service process,
++    // but bind composite and bitmap to this request's own client.
++    compositor_ = screenshot_service_->CreateCompositorClient(
++        PassKey(), base::BindOnce(&ScreenshotRequest::SendBeginCompositeRequest,
++                                  weak_ptr_factory_.GetWeakPtr(),
++                                  std::move(composite_request)));
++    compositor_->SetDisconnectHandler(
++        base::BindOnce(&ScreenshotRequest::OnCompositorDisconnected,
++                       weak_ptr_factory_.GetWeakPtr()));
+   }
+ 
+   void SendBeginCompositeRequest(
+@@ -125,8 +123,7 @@ class ScreenshotRequest {
+       return;
+     }
+ 
+-    CHECK(screenshot_service_->compositor_client(PassKey()));
+-    screenshot_service_->compositor_client(PassKey())->BeginMainFrameComposite(
++    compositor_->BeginMainFrameComposite(
+         std::move(begin_composite_request),
+         base::BindOnce(&ScreenshotRequest::OnBeginCompositeFinished,
+                        weak_ptr_factory_.GetWeakPtr()));
+@@ -138,7 +135,8 @@ class ScreenshotRequest {
+     using enum paint_preview::mojom::PaintPreviewCompositor::
+         BeginCompositeStatus;
+     if (status != kSuccess && status != kPartialSuccess) {
+-      std::move(callback_).Run(base::unexpected(base::ToString(status)));
++      std::move(callback_).Run(
++          base::unexpected("Paint Preview composition failed"));
+       return;
+     }
+ 
+@@ -147,7 +145,7 @@ class ScreenshotRequest {
+       std::move(callback_).Run(base::unexpected("Service deallocated"));
+       return;
+     }
+-    screenshot_service_->compositor_client(PassKey())->BitmapForMainFrame(
++    compositor_->BitmapForMainFrame(
+         params_.clip_rect, params_.scale_factor,
+         base::BindOnce(&ScreenshotRequest::OnBitmapReceived,
+                        weak_ptr_factory_.GetWeakPtr()));
+@@ -159,13 +157,17 @@ class ScreenshotRequest {
+     if (status != paint_preview::mojom::PaintPreviewCompositor::BitmapStatus::
+                       kSuccess ||
+         bitmap.empty()) {
+-      std::move(callback_).Run(base::unexpected(base::ToString(status)));
++      std::move(callback_).Run(base::unexpected("Paint Preview bitmap failed"));
+       return;
+     }
+ 
+     std::move(callback_).Run(&bitmap);
+   }
+ 
++  void OnCompositorDisconnected() {
++    std::move(callback_).Run(base::unexpected("Compositor disconnected"));
++  }
++
+   base::PassKey<ScreenshotRequest> PassKey() const {
+     return base::PassKey<ScreenshotRequest>();
+   }
+@@ -177,6 +179,8 @@ class ScreenshotRequest {
+   base::WeakPtr<PageContentScreenshotService> screenshot_service_;
+   PageContentScreenshotService::RequestParams params_;
+   BitmapCallback callback_;
++  PageContentScreenshotService::CompositorClient compositor_{
++      nullptr, base::OnTaskRunnerDeleter(nullptr)};
+   base::WeakPtrFactory<ScreenshotRequest> weak_ptr_factory_{this};
+ };
+ 
+@@ -185,8 +189,7 @@ PageContentScreenshotService::PageContentScreenshotService()
+           /*file_mixin=*/nullptr,  // in-memory captures
+           /*policy=*/nullptr,      // all content is deemed amenable
+           /*is_off_the_record=*/false),
+-      compositor_service_(nullptr, base::OnTaskRunnerDeleter(nullptr)),
+-      compositor_client_(nullptr, base::OnTaskRunnerDeleter(nullptr)) {
++      compositor_service_(nullptr, base::OnTaskRunnerDeleter(nullptr)) {
+   compositor_service_ = CreateCompositorService();
+ }
+ 
+@@ -245,19 +248,18 @@ PageContentScreenshotService::CreateCompositorService() {
+   return service;
+ }
+ 
+-void PageContentScreenshotService::CreateCompositorClient(
++PageContentScreenshotService::CompositorClient
++PageContentScreenshotService::CreateCompositorClient(
+     base::PassKey<ScreenshotRequest>,
+     base::OnceClosure callback) {
+   if (!compositor_service_) {
+     compositor_service_ = CreateCompositorService();
+   }
+-  compositor_client_ =
+-      compositor_service_->CreateCompositor(std::move(callback));
++  return compositor_service_->CreateCompositor(std::move(callback));
+ }
+ 
+ void PageContentScreenshotService::OnCompositorServiceDisconnected() {
+   VLOG(2) << "Compositor service is disconnected";
+-  compositor_client_.reset();
+   compositor_service_.reset();
+ }
+ 

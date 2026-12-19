@@ -1,0 +1,99 @@
+diff --git a/chrome/browser/extensions/api/messaging/launch_context.h b/chrome/browser/extensions/api/messaging/launch_context.h
+index f915cf3a0f8612f5abce2efb5d2e7553842b2d74..a419a79d557d5385aec82b7a79502eeec2a2402b 100644
+--- a/chrome/browser/extensions/api/messaging/launch_context.h
++++ b/chrome/browser/extensions/api/messaging/launch_context.h
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ 
+ #include <memory>
++#include <utility>
+ #include <optional>
+ #include <string>
+ 
+@@ -37,6 +38,9 @@ class FileStream;
+ }  // namespace net
+ 
+ namespace extensions {
++#if BUILDFLAG(IS_MAC)
++class AuxNativeMessagingProfileOwner;
++#endif
+ 
+ // The state for a single native messaging host process launch. Instances live
+ // and die on the IO thread. Asynchronous process launch is initiated via
+@@ -61,13 +65,28 @@ class LaunchContext
+       GURL origin,
+       std::string native_host_name,
+       scoped_refptr<base::TaskRunner> background_task_runner,
+-      NativeProcessLauncher::LaunchedCallback callback);
++      NativeProcessLauncher::LaunchedCallback callback
++#if BUILDFLAG(IS_MAC)
++      , std::shared_ptr<const AuxNativeMessagingProfileOwner> profile_owner = nullptr
++#endif
++      );
+ #if BUILDFLAG(IS_WIN)
+   ~LaunchContext() override;
+ #else
+   ~LaunchContext();
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  std::shared_ptr<AuxNativeMessagingLifetime> TakeAuxChildLifetime() {
++    return std::move(aux_child_lifetime_);
++  }
++#endif
++
++  static base::FilePath FindManifestForTesting(const std::string& host_name,
++                                               bool allow_user_level_hosts,
++                                               std::string& error_message) {
++    return FindManifest(host_name, allow_user_level_hosts, error_message);
++  }
+  private:
+   LaunchContext(scoped_refptr<base::TaskRunner> background_task_runner,
+                 NativeProcessLauncher::LaunchedCallback callback);
+@@ -95,6 +114,9 @@ class LaunchContext
+ 
+     // The child process.
+     base::Process process;
++#if BUILDFLAG(IS_MAC)
++    std::shared_ptr<AuxNativeMessagingLifetime> aux_child_lifetime;
++#endif
+ 
+     // The child's stdout.
+     base::ScopedPlatformFile read_file;
+@@ -110,7 +132,12 @@ class LaunchContext
+   // success, returns the launched process and the out/in pipes.
+   static std::optional<ProcessState> LaunchNativeProcess(
+       const base::CommandLine& command_line,
+-      bool native_hosts_executables_launch_directly);
++      bool native_hosts_executables_launch_directly
++#if BUILDFLAG(IS_MAC)
++      , std::shared_ptr<const AuxNativeMessagingProfileOwner> profile_owner,
++      const GURL& origin, const std::string& native_host_name
++#endif
++      );
+ 
+   // The result of a background process launch.
+   struct BackgroundLaunchResult {
+@@ -139,7 +166,11 @@ class LaunchContext
+       const std::string& connect_id,
+       const std::string& error_arg,
+       const GURL& origin,
+-      const std::string& native_host_name);
++      const std::string& native_host_name
++#if BUILDFLAG(IS_MAC)
++      , std::shared_ptr<const AuxNativeMessagingProfileOwner> profile_owner
++#endif
++      );
+ 
+   // Continues processing on the IO thread following `LaunchInBackground`. If
+   // the launch was cancelled (via deletion of the context), the host process
+@@ -183,6 +214,9 @@ class LaunchContext
+   scoped_refptr<base::TaskRunner> background_task_runner_;
+   NativeProcessLauncher::LaunchedCallback callback_;
+   base::Process native_process_;
++#if BUILDFLAG(IS_MAC)
++  std::shared_ptr<AuxNativeMessagingLifetime> aux_child_lifetime_;
++#endif
+ #if BUILDFLAG(IS_WIN)
+   std::unique_ptr<net::FileStream> read_stream_;
+   std::unique_ptr<net::FileStream> write_stream_;

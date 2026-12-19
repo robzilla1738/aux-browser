@@ -1,0 +1,92 @@
+diff --git a/chrome/browser/ui/webui/webui_toolbar/webui_toolbar_extensions_container.cc b/chrome/browser/ui/webui/webui_toolbar/webui_toolbar_extensions_container.cc
+index 6d225b1a06ca5d8abcb0ba3d83d9a8386475568d..2b4201cbbcb1a9ce2cc037611d77e0fa1691c995 100644
+--- a/chrome/browser/ui/webui/webui_toolbar/webui_toolbar_extensions_container.cc
++++ b/chrome/browser/ui/webui/webui_toolbar/webui_toolbar_extensions_container.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/webui/webui_toolbar/webui_toolbar_extensions_container.h"
++#include "chrome/browser/buildflags.h"
++#include "ui/views/view_utils.h"
++#include "ui/views/widget/root_view.h"
+ 
+ #include <optional>
+ #include <utility>
+@@ -274,6 +277,10 @@ WebUIToolbarExtensionsContainer::~WebUIToolbarExtensionsContainer() {
+   // The widgets should close synchronously (resulting in OnWidgetClosing()),
+   // so |anchored_widgets_| should now be empty.
+   CHECK(anchored_widgets_.empty(), base::NotFatalUntil::M162);
++  if (auto* anchor = aux_popup_anchor_.view()) {
++    anchor->parent()->RemoveChildViewT(anchor);
++  }
++
+   CHECK(!views::WidgetObserver::IsInObserverList());
+ }
+ 
+@@ -313,10 +320,10 @@ bool WebUIToolbarExtensionsContainer::ShowToolbarActionPopupForAPICall(
+ 
+ bool WebUIToolbarExtensionsContainer::CanShowToolbarActionPopupForAPICall(
+     const ToolbarActionsModel::ActionId& action_id) {
+-  // Mirrors ExtensionsToolbarDesktop::CanShowToolbarActionPopupForAPICall():
+-  // don't interrupt an action that's already popped out, and only show popups
+-  // in the active window.
+-  return !popped_out_action_ && browser_->GetWindow()->IsActive();
++  // chrome.action.openPopup() may only target the active browser window. The
++  // action model performs its own visibility/popup checks before reaching us.
++  return !popup_owner_ && !popped_out_action_ && GetWidget() &&
++         GetWidget()->IsActive();
+ }
+ 
+ std::unique_ptr<ExtensionActionViewModel>
+@@ -550,6 +557,9 @@ WebUIToolbarExtensionsContainer::GetFocusManagerForAccelerator() {
+ 
+ views::BubbleAnchor WebUIToolbarExtensionsContainer::GetReferenceButtonForPopup(
+     const extensions::ExtensionId& action_id) {
++  if (action_id == aux_popup_action_id_ && aux_popup_anchor_.view()) {
++    return views::BubbleAnchor(aux_popup_anchor_.view());
++  }
+   if (ui::TrackedElement* anchor = GetExtensionAnchor(action_id)) {
+     return views::BubbleAnchor(anchor);
+   }
+@@ -708,6 +718,24 @@ void WebUIToolbarExtensionsContainer::Bind(
+   NotifyOfAllActions();
+ }
+ 
++bool WebUIToolbarExtensionsContainer::SetAuxPopupAnchor(
++    const std::string& action_id, const gfx::Rect& screen_rect) {
++  if (!widget_ || !actions_.contains(action_id) || screen_rect.IsEmpty() ||
++      !widget_->GetWindowBoundsInScreen().Contains(screen_rect)) {
++    return false;
++  }
++  auto* root = widget_->GetRootView();
++  if (!aux_popup_anchor_.view()) {
++    auto* anchor = root->AddChildView(std::make_unique<views::View>());
++    anchor->SetCanProcessEventsWithinSubtree(false);
++    aux_popup_anchor_.SetView(anchor);
++  }
++  const gfx::Rect local = views::View::ConvertRectFromScreen(root, screen_rect);
++  aux_popup_anchor_.view()->SetBoundsRect(local);
++  aux_popup_action_id_ = action_id;
++  return true;
++}
++
+ void WebUIToolbarExtensionsContainer::NotifyOfAllActions() {
+   if (!page_ && !observer_) {
+     return;
+@@ -981,6 +1009,16 @@ void WebUIToolbarExtensionsContainer::CreateActionForId(
+ void WebUIToolbarExtensionsContainer::ShowWidgetForExtension(
+     views::Widget* widget,
+     const std::string& extension_id) {
++  if (extension_id == aux_popup_action_id_ && aux_popup_anchor_.view()) {
++    anchored_widgets_.emplace_back(widget, extension_id);
++    widget->AddObserver(this);
++    if (auto* delegate = widget->widget_delegate()->AsBubbleDialogDelegate()) {
++      delegate->SetAnchor(views::BubbleAnchor(aux_popup_anchor_.view()));
++    }
++    widget->Show();
++    NotifyOfOneAction(extension_id);
++    return;
++  }
+   ui::TrackedElement* anchor = GetExtensionAnchor(extension_id);
+   if (anchor) {
+     anchored_widgets_.emplace_back(widget, extension_id);

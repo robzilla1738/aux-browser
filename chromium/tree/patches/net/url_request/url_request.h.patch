@@ -1,0 +1,49 @@
+diff --git a/net/url_request/url_request.h b/net/url_request/url_request.h
+index 460212448b8b7dd06a4b3bd3f6fa39dd3913d78e..1f088e3b64efc3b29d2a98de47df8ef7b3c485a8 100644
+--- a/net/url_request/url_request.h
++++ b/net/url_request/url_request.h
+@@ -11,6 +11,7 @@
+ #include <optional>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/byte_size.h"
+@@ -967,6 +968,16 @@ class NET_EXPORT URLRequest : public base::SupportsUserData {
+   // "Activate-Storage-Access: retry" header is handled in URLLoader.
+   StorageAccessStatusCache CalculateStorageAccessStatus() const;
+ 
++  // Trusted delegate-only URL selection before HTTP dispatch. The native
++  // caller must still own the exact original URL. This does not itself follow
++  // a redirect: the HTTP job retires its original transaction and emits a
++  // normal temporary redirect with the same URLRequest/CORS owner.
++  bool SetPendingConnectionPolicyRedirect(const GURL& original_url,
++                                          const GURL& selected_url);
++  std::optional<GURL> TakePendingConnectionPolicyRedirect();
++  bool ConsumeConnectionPolicyRedirect(const RedirectInfo& redirect_info);
++  const GURL& WebSocketInternalUpgradeSource() const;
++
+   base::WeakPtr<URLRequest> GetWeakPtr();
+ 
+   // Whether this request is allowed to belong to a device bound session. This
+@@ -1036,6 +1047,8 @@ class NET_EXPORT URLRequest : public base::SupportsUserData {
+ 
+  private:
+   friend class URLRequestJob;
++  friend class URLRequestHttpJob;
++  void MarkConnectionPolicyRedirect(const GURL& selected_url);
+ 
+   // For testing purposes.
+   // TODO(maksims): Remove this.
+@@ -1144,6 +1157,10 @@ class NET_EXPORT URLRequest : public base::SupportsUserData {
+ 
+   std::optional<url::Origin> initiator_;
+   GURL delegate_redirect_url_;
++  std::optional<GURL> pending_connection_policy_redirect_;
++  std::optional<std::pair<GURL, GURL>> committed_connection_policy_redirect_;
++  std::optional<GURL> trusted_websocket_upgrade_source_;
++
+   std::string method_;  // "GET", "POST", etc. Case-sensitive.
+   std::string referrer_;
+   ReferrerPolicy referrer_policy_ =

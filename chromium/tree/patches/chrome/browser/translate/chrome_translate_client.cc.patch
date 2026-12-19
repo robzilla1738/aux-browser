@@ -1,0 +1,30 @@
+diff --git a/chrome/browser/translate/chrome_translate_client.cc b/chrome/browser/translate/chrome_translate_client.cc
+index e2ec5b6fa1315a80ed730de9f241884af44bf407..7368de0ecf41af988baafe5b56fb2b2a7a553d76 100644
+--- a/chrome/browser/translate/chrome_translate_client.cc
++++ b/chrome/browser/translate/chrome_translate_client.cc
+@@ -20,6 +20,7 @@
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/language/accept_languages_service_factory.h"
+ #include "chrome/browser/language/language_model_manager_factory.h"
+ #include "chrome/browser/language/url_language_histogram_factory.h"
+@@ -542,8 +543,15 @@ void ChromeTranslateClient::OnLanguageDetermined(
+         details.contents.size());
+   }
+ 
+-  if (!web_contents()->GetBrowserContext()->IsOffTheRecord() &&
+-      IsTranslatableURL(details.url)) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // ContentTranslateDriver counts a Ghost as Incognito, so a Ghost's language
++  // detections reach none of its Space's listeners.
++  const bool off_the_record = translate_driver_->IsIncognito();
++#else
++  const bool off_the_record =
++      web_contents()->GetBrowserContext()->IsOffTheRecord();
++#endif
++  if (!off_the_record && IsTranslatableURL(details.url)) {
+     GetTranslateManager()->NotifyLanguageDetected(details);
+   }
+ 

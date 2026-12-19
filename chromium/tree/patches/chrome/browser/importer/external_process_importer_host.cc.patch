@@ -1,0 +1,68 @@
+diff --git a/chrome/browser/importer/external_process_importer_host.cc b/chrome/browser/importer/external_process_importer_host.cc
+index 051ffd1259dd1373470c56e8a49dd21ad8e57170..d4513f89a23e15e98d4a680dbdf26ca8116e88fc 100644
+--- a/chrome/browser/importer/external_process_importer_host.cc
++++ b/chrome/browser/importer/external_process_importer_host.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/importer/external_process_importer_host.h"
+ 
+ #include <memory>
++#include <utility>
+ 
+ #include "base/functional/bind.h"
+ #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+@@ -40,6 +41,25 @@ void ExternalProcessImporterHost::Cancel() {
+   NotifyImportEnded();  // Tells the observer that we're done, and deletes us.
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void ExternalProcessImporterHost::SetAuxPreparationCallback(
++    AuxPreparationCallback callback) {
++  aux_preparation_ = std::move(callback);
++}
++
++void ExternalProcessImporterHost::OnAuxPreparationComplete(bool succeeded) {
++  if (cancelled_) {
++    return;
++  }
++  if (!succeeded) {
++    NotifyImportEnded();
++    return;
++  }
++  aux_preparation_complete_ = true;
++  LaunchImportIfReady();
++}
++#endif
++
+ void ExternalProcessImporterHost::StartImportSettings(
+     const user_data_importer::SourceProfile& source_profile,
+     Profile* target_profile,
+@@ -93,10 +113,28 @@ ExternalProcessImporterHost::~ExternalProcessImporterHost() = default;
+ 
+ void ExternalProcessImporterHost::LaunchImportIfReady() {
+   if (bookmark_model_observation_for_loading_.IsObserving() ||
+-      template_service_subscription_ || !is_source_readable_ || cancelled_) {
++      template_service_subscription_ || !is_source_readable_ || cancelled_ ||
++      client_) {
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (!aux_preparation_complete_) {
++    if (aux_preparation_started_) {
++      return;
++    }
++    aux_preparation_started_ = true;
++    if (aux_preparation_) {
++      auto prepare = std::move(aux_preparation_);
++      std::move(prepare).Run(base::BindOnce(
++          &ExternalProcessImporterHost::OnAuxPreparationComplete,
++          weak_ptr_factory_.GetWeakPtr()));
++      return;
++    }
++    aux_preparation_complete_ = true;
++  }
++#endif
++
+   // This is the in-process half of the bridge, which catches data from the IPC
+   // pipe and feeds it to the ProfileWriter. The external process half of the
+   // bridge lives in the external process (see ProfileImportThread).

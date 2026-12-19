@@ -1,0 +1,120 @@
+diff --git a/extensions/browser/manifest_v2_handler.cc b/extensions/browser/manifest_v2_handler.cc
+index 5841d3dfbc88884916629485c70b7c2671a6bc6b..2ed8a7f15f419905d73f21b685e228c6d63f2573 100644
+--- a/extensions/browser/manifest_v2_handler.cc
++++ b/extensions/browser/manifest_v2_handler.cc
+@@ -4,11 +4,9 @@
+ 
+ #include "extensions/browser/manifest_v2_handler.h"
+ 
+-#include "base/auto_reset.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/one_shot_event.h"
+ #include "base/strings/stringprintf.h"
+-#include "base/types/pass_key.h"
+ #include "components/keyed_service/content/browser_context_dependency_manager.h"
+ #include "content/public/browser/browser_context.h"
+ #include "extensions/browser/disable_reason.h"
+@@ -31,9 +29,6 @@ namespace extensions {
+ 
+ namespace {
+ 
+-// Whether to override the MV2 deprecation for testing purposes.
+-bool g_allow_mv2_for_testing = false;
+-
+ // Returns the suffix to use for histograms related to the manifest location
+ // grouping.
+ const char* GetHistogramManifestLocation(mojom::ManifestLocation location) {
+@@ -107,16 +102,6 @@ bool ManifestV2HandlerFactory::ServiceIsCreatedWithBrowserContext() const {
+   return true;
+ }
+ 
+-// Returns true if legacy extensions should be disabled.
+-bool ShouldDisableLegacyExtensions() {
+-  if (g_allow_mv2_for_testing) {
+-    // We allow legacy MV2 extensions for testing purposes.
+-    return false;
+-  }
+-
+-  return true;
+-}
+-
+ }  // namespace
+ 
+ ManifestV2Handler::ManifestV2Handler(content::BrowserContext* browser_context)
+@@ -150,15 +135,27 @@ BrowserContextKeyedServiceFactory* ManifestV2Handler::GetFactory() {
+   return g_factory.get();
+ }
+ 
++// static
++bool ManifestV2Handler::IsDeprecationInEffect() {
++  // Aux keeps Manifest V2 extensions fully supported, as Chrome did before its
++  // phase-out: none is disabled at startup, blocked from installing or
++  // enabling, or flagged in chrome://extensions, and the Web Store is told the
++  // phase-out is inactive. Extensions an earlier build disabled for their
++  // manifest version get that reason removed at startup
++  // (CheckDisabledExtensions).
++  return false;
++}
++
+ bool ManifestV2Handler::IsExtensionAffected(const Extension& extension) {
+-  return manifest_v2_util::IsExtensionAffected(extension);
++  return IsDeprecationInEffect() &&
++         manifest_v2_util::IsExtensionAffected(extension);
+ }
+ 
+ bool ManifestV2Handler::ShouldBlockExtensionInstallation(
+     int manifest_version,
+     Manifest::Type manifest_type,
+     mojom::ManifestLocation manifest_location) {
+-  if (!ShouldDisableLegacyExtensions()) {
++  if (!IsDeprecationInEffect()) {
+     return false;
+   }
+ 
+@@ -169,7 +166,7 @@ bool ManifestV2Handler::ShouldBlockExtensionInstallation(
+ }
+ 
+ bool ManifestV2Handler::ShouldBlockExtensionEnable(const Extension& extension) {
+-  if (!ShouldDisableLegacyExtensions()) {
++  if (!IsDeprecationInEffect()) {
+     return false;
+   }
+ 
+@@ -201,7 +198,7 @@ void ManifestV2Handler::OnExtensionSystemReady() {
+ }
+ 
+ void ManifestV2Handler::DisableAffectedExtensions() {
+-  if (!ShouldDisableLegacyExtensions()) {
++  if (!IsDeprecationInEffect()) {
+     return;
+   }
+ 
+@@ -253,7 +250,7 @@ void ManifestV2Handler::MaybeReEnableExtension(const Extension& extension) {
+   // state changed (e.g. in testing), in which case extensions should be
+   // re-enabled.
+   if (manifest_v2_util::IsExtensionAffected(extension) &&
+-      ShouldDisableLegacyExtensions()) {
++      IsDeprecationInEffect()) {
+     return;
+   }
+ 
+@@ -264,7 +261,7 @@ void ManifestV2Handler::MaybeReEnableExtension(const Extension& extension) {
+ }
+ 
+ void ManifestV2Handler::EmitMetricsForProfileReady() {
+-  if (!ShouldDisableLegacyExtensions()) {
++  if (!IsDeprecationInEffect()) {
+     // Don't bother reporting MV2-specific metrics if the user isn't in an
+     // environment in which extensions could be disabled.
+     return;
+@@ -339,10 +336,4 @@ void ManifestV2Handler::EmitMetricsForProfileReadyForTesting() {  // IN-TEST
+   EmitMetricsForProfileReady();
+ }
+ 
+-base::AutoReset<bool>
+-ManifestV2Handler::AllowMV2ExtensionsForTesting(  // IN-TEST
+-    base::PassKey<ScopedTestMV2Enabler> pass_key) {
+-  return base::AutoReset<bool>(&g_allow_mv2_for_testing, true);
+-}
+-
+ }  // namespace extensions

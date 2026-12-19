@@ -1,0 +1,157 @@
+diff --git a/chrome/renderer/actor/drag_and_release_tool.cc b/chrome/renderer/actor/drag_and_release_tool.cc
+index bf665621772e8fe85eb9762395c8fd237132995c..0fb6e0be0cff2afdb0b1bf56ad4418758edc051e 100644
+--- a/chrome/renderer/actor/drag_and_release_tool.cc
++++ b/chrome/renderer/actor/drag_and_release_tool.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/renderer/actor/drag_and_release_tool.h"
+ 
++#include <cmath>
++
+ #include "base/notimplemented.h"
+ #include "base/time/time.h"
+ #include "base/types/expected.h"
+@@ -18,6 +20,7 @@
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/common/input/web_mouse_event.h"
+ #include "third_party/blink/public/platform/web_input_event_result.h"
++#include "third_party/blink/public/web/web_element.h"
+ #include "third_party/blink/public/web/web_frame_widget.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+ #include "third_party/blink/public/web/web_node.h"
+@@ -34,7 +37,9 @@ constexpr base::TimeDelta kInitialMoveDelay = base::Milliseconds(2);
+ constexpr base::TimeDelta kMoveDelay = base::Milliseconds(1);
+ // A smaller drag interval gives a more realistic behavior, but generates more
+ // events and takes longer to run. This value seems to provide an acceptable
+-// trade-off.
++// trade-off. An initial 6 px nudge reliably crosses Blink's drag hysteresis so
++// HTML5 dragstart fires before longer 20 px steps.
++constexpr float kInitialDragNudgePixels = 6;
+ constexpr float kDragIntervalPixels = 20;
+ 
+ }  // namespace
+@@ -126,12 +131,13 @@ void DragAndReleaseTool::Execute(ToolFinishedCallback callback) {
+       FROM_HERE,
+       base::BindOnce(&DragAndReleaseTool::ProcessDrag,
+                      weak_ptr_factory_.GetWeakPtr(), from_target, to_target,
+-                     std::move(callback)),
++                     /*first_step=*/true, std::move(callback)),
+       kInitialMoveDelay);
+ }
+ 
+ void DragAndReleaseTool::ProcessDrag(ResolvedTarget from,
+                                      ResolvedTarget to,
++                                     bool first_step,
+                                      ToolFinishedCallback callback) {
+   base::WeakPtr<DragAndReleaseTool> weak_this = weak_ptr_factory_.GetWeakPtr();
+   WebWidget* widget = from.GetWidget(*this);
+@@ -142,13 +148,14 @@ void DragAndReleaseTool::ProcessDrag(ResolvedTarget from,
+   }
+ 
+   bool done = false;
+-  // Start the drag. Some sites require an initial move that is not too big and
+-  // not too small to register as a drag. Note that blink requires < 3 pixels to
+-  // create an actual drag event, so we're not doing that here.
++  // Start the drag with a small initial move (~6 px) to reliably cross HTML5
++  // dragstart hysteresis before stepping by kDragIntervalPixels.
+   gfx::Vector2dF drag_vector = to.widget_point - from.widget_point;
+   gfx::Vector2dF drag_direction = drag_vector;
+   drag_direction.Normalize();
+-  drag_direction.Scale(kDragIntervalPixels);
++  const float step_pixels =
++      first_step ? kInitialDragNudgePixels : kDragIntervalPixels;
++  drag_direction.Scale(step_pixels);
+ 
+   gfx::PointF drag_point = from.widget_point;
+   drag_point.Offset(drag_direction.x(), drag_direction.y());
+@@ -160,7 +167,7 @@ void DragAndReleaseTool::ProcessDrag(ResolvedTarget from,
+   }
+ 
+   if (!InjectMouseEvent(*widget, drag_point, EventType::kMouseMove,
+-                        WebMouseEvent::Button::kLeft)) {
++                        WebMouseEvent::Button::kLeft, &from.widget_point)) {
+     if (!weak_this) {
+       return;
+     }
+@@ -183,7 +190,7 @@ void DragAndReleaseTool::ProcessDrag(ResolvedTarget from,
+                            .widget_point = drag_point,
+                            .popup_handle = from.popup_handle,
+                        },
+-                       to, std::move(callback)),
++                       to, /*first_step=*/false, std::move(callback)),
+         kMoveDelay);
+   } else {
+     task_runner_->PostDelayedTask(
+@@ -228,6 +235,44 @@ std::string DragAndReleaseTool::DebugString() const {
+                          ToDebugString(action_->to_target));
+ }
+ 
++bool DragAndReleaseTool::EnsureTargetInView() {
++  base::WeakPtr<DragAndReleaseTool> weak_this = weak_ptr_factory_.GetWeakPtr();
++  bool scrolled = ToolBase::EnsureTargetInView();
++  if (!weak_this) {
++    return true;
++  }
++  if (action_ && action_->to_target && !action_->to_target->is_coordinate_dip()) {
++    blink::WebElement to_node =
++        GetNodeFromId(*frame_, action_->to_target->get_dom_node_id())
++            .DynamicTo<blink::WebElement>();
++    if (to_node && to_node.VisibleBoundsInWidget().IsEmpty()) {
++      to_node.RevealAutoExpandableAncestors();
++      if (!weak_this) {
++        return true;
++      }
++      to_node.ScrollIntoViewIfNeeded();
++      if (!weak_this) {
++        return true;
++      }
++      scrolled = true;
++      // If scrolling `to` pushed `from` offscreen, re-center `from` if both
++      // can't fit simultaneously so drag start remains actionable.
++      if (target_ && !target_->is_coordinate_dip()) {
++        blink::WebElement from_node =
++            GetNodeFromId(*frame_, target_->get_dom_node_id())
++                .DynamicTo<blink::WebElement>();
++        if (from_node && from_node.VisibleBoundsInWidget().IsEmpty()) {
++          from_node.ScrollIntoViewIfNeeded();
++          if (!weak_this) {
++            return true;
++          }
++        }
++      }
++    }
++  }
++  return scrolled;
++}
++
+ ValidationResult DragAndReleaseTool::Validate() {
+   CHECK(frame_->GetWebFrame());
+   CHECK(frame_->GetWebFrame()->FrameWidget());
+@@ -268,13 +313,23 @@ ValidationResult DragAndReleaseTool::Validate() {
+   return ValidationResult(MakeOkResult());
+ }
+ 
+-bool DragAndReleaseTool::InjectMouseEvent(WebWidget& widget,
+-                                          gfx::PointF& position_in_widget,
+-                                          WebInputEvent::Type type,
+-                                          WebMouseEvent::Button button) {
++bool DragAndReleaseTool::InjectMouseEvent(
++    WebWidget& widget,
++    gfx::PointF& position_in_widget,
++    WebInputEvent::Type type,
++    WebMouseEvent::Button button,
++    const gfx::PointF* previous_position) {
+   WebMouseEvent mouse_event(type, WebInputEvent::kNoModifiers,
+                             ui::EventTimeForNow());
+   mouse_event.SetPositionInWidget(position_in_widget);
++  mouse_event.SetPositionInScreen(
++      position_in_widget + gfx::Vector2dF(widget.ViewRect().OffsetFromOrigin()));
++  if (previous_position) {
++    mouse_event.movement_x =
++        static_cast<int>(std::lround(position_in_widget.x() - previous_position->x()));
++    mouse_event.movement_y =
++        static_cast<int>(std::lround(position_in_widget.y() - previous_position->y()));
++  }
+   mouse_event.button = button;
+ 
+   if (type == WebInputEvent::Type::kMouseDown ||

@@ -1,0 +1,47 @@
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_controller.cc b/chrome/browser/ui/views/toolbar/toolbar_controller.cc
+index ee0f056471fa3797ca1505eefb139e930300e4e6..7ec1fe09d597372e044282bc8f214fba42f97c06 100644
+--- a/chrome/browser/ui/views/toolbar/toolbar_controller.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_controller.cc
+@@ -17,6 +17,7 @@
+ #include "base/containers/fixed_flat_map.h"
+ #include "base/containers/flat_map.h"
+ #include "base/metrics/user_metrics.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/metrics/user_metrics_action.h"
+ #include "base/notreached.h"
+ #include "base/strings/strcat.h"
+@@ -209,6 +210,11 @@ ToolbarController::GetDefaultOverflowOrder() {
+         std::find(order.begin(), order.end(), kToolbarAvatarButtonElementId);
+     order.insert(it, kGlicButtonElementId);
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Keep Back, Forward and Reload next to each other in navigation order.
++  std::erase(order, kToolbarForwardButtonElementId);
++  order.push_back(kToolbarForwardButtonElementId);
++#endif
+   return order;
+ }
+ 
+@@ -482,11 +488,18 @@ bool ToolbarController::IsOverflowed(
+               const views::FlexLayout* const flex_layout =
+                   static_cast<views::FlexLayout*>(
+                       toolbar_container_view_->GetLayoutManager());
++              const views::ChildLayout* const child_layout =
++                  proposed_layout
++                      ? proposed_layout->GetLayoutFor(toolbar_element)
++                      : nullptr;
++              // A view excluded from the layout (Aux's sidebar button row
++              // leaves out the split and extensions controls) never overflows.
++              if (proposed_layout && !child_layout) {
++                return false;
++              }
+               return flex_layout->CanBeVisible(toolbar_element) &&
+-                     !(proposed_layout
+-                           ? proposed_layout->GetLayoutFor(toolbar_element)
+-                                 ->visible
+-                           : toolbar_element->GetVisible());
++                     !(child_layout ? child_layout->visible
++                                    : toolbar_element->GetVisible());
+             }
+             // If the element is not on the toolbar, either it's being handled
+             // by WebUI, or the element was not added to the toolbar. We do not

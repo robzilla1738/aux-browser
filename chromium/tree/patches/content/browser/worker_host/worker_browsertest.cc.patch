@@ -1,0 +1,135 @@
+diff --git a/content/browser/worker_host/worker_browsertest.cc b/content/browser/worker_host/worker_browsertest.cc
+index 34e1c1ba1e2dad13665875d655664b11acb3941c..984bdfd62df2022082d3e8eccc7452a6eda8a66b 100644
+--- a/content/browser/worker_host/worker_browsertest.cc
++++ b/content/browser/worker_host/worker_browsertest.cc
+@@ -46,6 +46,7 @@
+ #include "content/public/test/browser_test.h"
+ #include "content/public/test/browser_test_utils.h"
+ #include "content/public/test/content_browser_test.h"
++#include "content/public/test/content_browser_test_content_browser_client.h"
+ #include "content/public/test/content_browser_test_utils.h"
+ #include "content/public/test/test_navigation_observer.h"
+ #include "content/public/test/test_utils.h"
+@@ -59,6 +60,7 @@
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "net/base/features.h"
++#include "net/base/net_errors.h"
+ #include "net/base/filename_util.h"
+ #include "net/base/schemeful_site.h"
+ #include "net/cookies/canonical_cookie.h"
+@@ -78,6 +80,7 @@
+ #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+ #include "services/network/public/cpp/constants.h"
+ #include "services/network/public/cpp/cors/cors_error_status.h"
++#include "services/network/public/cpp/resource_request.h"
+ #include "services/network/public/cpp/url_loader_completion_status.h"
+ #include "services/network/public/mojom/connection_change_observer_client.mojom.h"
+ #include "services/network/public/mojom/cookie_manager.mojom.h"
+@@ -87,6 +90,7 @@
+ #include "services/network/public/mojom/url_response_head.mojom.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/loader/url_loader_factory_bundle.h"
++#include "third_party/blink/public/common/loader/url_loader_throttle.h"
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
+ #include "third_party/blink/public/common/runtime_feature_state/runtime_feature_state_context.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+@@ -129,6 +133,41 @@ bool SupportsSharedWorker() {
+   return base::FeatureList::IsEnabled(blink::features::kSharedWorker);
+ }
+ 
++class BlockWorkerScriptThrottle final : public blink::URLLoaderThrottle {
++ public:
++  void WillStartRequest(network::ResourceRequest*, bool*) override {
++    delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT);
++  }
++};
++
++class BlockWorkerScriptBrowserClient final
++    : public ContentBrowserTestContentBrowserClient {
++ public:
++  explicit BlockWorkerScriptBrowserClient(const GURL& blocked_url)
++      : blocked_url_(blocked_url) {}
++
++  std::vector<std::unique_ptr<blink::URLLoaderThrottle>>
++  CreateURLLoaderThrottles(
++      const network::ResourceRequest& request,
++      BrowserContext* browser_context,
++      const base::RepeatingCallback<WebContents*()>& wc_getter,
++      NavigationUIData* navigation_ui_data,
++      FrameTreeNodeId frame_tree_node_id,
++      std::optional<int64_t> navigation_id) override {
++    std::vector<std::unique_ptr<blink::URLLoaderThrottle>> throttles;
++    if ((request.destination == network::mojom::RequestDestination::kWorker ||
++         request.destination ==
++             network::mojom::RequestDestination::kSharedWorker) &&
++        request.url == blocked_url_) {
++      throttles.push_back(std::make_unique<BlockWorkerScriptThrottle>());
++    }
++    return throttles;
++  }
++
++ private:
++  const GURL blocked_url_;
++};
++
+ // Writes a worker script response with the given `url_list` populated in the
+ // service worker URL list of the response head.
+ void WriteWorkerScriptResponseWithServiceWorkerUrlList(
+@@ -619,6 +658,56 @@ class WorkerTest : public ContentBrowserTest {
+   base::test::ScopedFeatureList feature_list_;
+ };
+ 
++IN_PROC_BROWSER_TEST_F(WorkerTest, CanceledWorkerScriptAtStart) {
++  const GURL blocked_script = GetTestURL("post_ready.js", "blocked");
++  const GURL allowed_script = GetTestURL("post_ready.js", "allowed");
++  BlockWorkerScriptBrowserClient browser_client(blocked_script);
++  URLLoaderMonitor monitor;
++  ASSERT_TRUE(NavigateToURL(shell(), GetTestURL("empty.html", "")));
++
++  constexpr char kStartWorker[] = R"JS(
++    new Promise(resolve => {
++      const worker = new Worker($1);
++      worker.onmessage = event => resolve(event.data);
++      worker.onerror = event => {
++        event.preventDefault();
++        resolve('error');
++      };
++    })
++  )JS";
++  EXPECT_EQ("error", EvalJs(shell(), JsReplace(kStartWorker, blocked_script)));
++  EXPECT_FALSE(monitor.GetRequestInfo(blocked_script).has_value());
++  EXPECT_EQ("ready", EvalJs(shell(), JsReplace(kStartWorker, allowed_script)));
++  EXPECT_TRUE(monitor.GetRequestInfo(allowed_script).has_value());
++}
++
++// A throttle that cancels the shared worker's script fetch at start used to
++// destroy the SharedWorkerHost inside CreateWorker(), before the connecting
++// client was added to it.
++IN_PROC_BROWSER_TEST_F(WorkerTest, CanceledSharedWorkerScriptAtStart) {
++  if (!SupportsSharedWorker()) {
++    return;
++  }
++  const GURL blocked_script = GetTestURL("shared_post_ready.js", "blocked");
++  const GURL allowed_script = GetTestURL("shared_post_ready.js", "allowed");
++  BlockWorkerScriptBrowserClient browser_client(blocked_script);
++  URLLoaderMonitor monitor;
++  ASSERT_TRUE(NavigateToURL(shell(), GetTestURL("empty.html", "")));
++
++  constexpr char kStartWorker[] = R"JS(
++    new Promise(resolve => {
++      const worker = new SharedWorker($1);
++      worker.port.onmessage = event => resolve(event.data);
++      worker.onerror = () => resolve('error');
++    })
++  )JS";
++  EXPECT_EQ("error", EvalJs(shell(), JsReplace(kStartWorker, blocked_script)));
++  EXPECT_FALSE(monitor.GetRequestInfo(blocked_script).has_value());
++  EXPECT_FALSE(GetSharedWorkerHost(blocked_script));
++  EXPECT_EQ("ready", EvalJs(shell(), JsReplace(kStartWorker, allowed_script)));
++  EXPECT_TRUE(monitor.GetRequestInfo(allowed_script).has_value());
++}
++
+ IN_PROC_BROWSER_TEST_F(WorkerTest, SingleWorker) {
+   RunTest(GetTestURL("single_worker.html", std::string()));
+ }

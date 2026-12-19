@@ -1,0 +1,67 @@
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index 3255bca5c0626bc795315c780f2a5ef089ebcb63..fa3e32c53d36df80c692dc498fe47a3d5fcba152 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -102,6 +102,7 @@
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #include "content/browser/worker_host/shared_worker_service_impl.h"
+ #include "content/common/features.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+@@ -1500,8 +1501,12 @@ void StoragePartitionImpl::Initialize(
+   push_messaging_context_ = std::make_unique<PushMessagingContext>(
+       browser_context_, service_worker_context_);
+ 
++  // A Ghost's zoom levels live in memory with it: no delegate, nothing
++  // persisted in its Space's prefs (as for an off-the-record profile).
+   host_zoom_level_context_.reset(new HostZoomLevelContext(
+-      browser_context_->CreateZoomLevelDelegate(partition_path_)));
++      aux::ghost::IsGhostPartition(config_)
++          ? nullptr
++          : browser_context_->CreateZoomLevelDelegate(partition_path_)));
+ 
+   platform_notification_context_ = new PlatformNotificationContextImpl(
+       path, browser_context_, service_worker_context_);
+@@ -1644,6 +1649,15 @@ const StoragePartitionConfig& StoragePartitionImpl::GetConfig() const {
+   return config_;
+ }
+ 
++bool StoragePartition::HasAuxMemoryOnlyStorageConfiguration() const {
++  return false;
++}
++
++bool StoragePartitionImpl::HasAuxMemoryOnlyStorageConfiguration() const {
++  return initialized_ && is_in_memory() &&
++         !aux_persistent_network_storage_seen_ && !generated_code_cache_context_;
++}
++
+ const base::FilePath& StoragePartitionImpl::GetPath() const {
+   return partition_path_;
+ }
+@@ -3631,7 +3645,24 @@ void StoragePartitionImpl::InitNetworkContext() {
+   }
+ #endif
+ 
++  if (!GetContentClient()->browser()->CanCreateNetworkContext(
++          browser_context_, *context_params)) {
++    // Keep endpoints bound, but disconnected. Consumers get transport failure
++    // rather than a null endpoint, fallback context or automatic reconnect loop.
++    // This also closes the already-created verifier's client endpoint when
++    // context_params is destroyed; no denied NetworkContext receives its paths.
++    network_context_owner_->network_context.reset();
++    auto rejected_context =
++        network_context_owner_->network_context.BindNewPipeAndPassReceiver();
++    cert_verifier_service_updater_.reset();
++    auto rejected_updater =
++        cert_verifier_service_updater_.BindNewPipeAndPassReceiver();
++    network_context_client_receiver_.reset();
++    return;
++  }
++
+   network_context_owner_->network_context.reset();
++  aux_persistent_network_storage_seen_ |= !!context_params->file_paths;
+   CreateNetworkContextInNetworkService(
+       network_context_owner_->network_context.BindNewPipeAndPassReceiver(),
+       std::move(context_params));

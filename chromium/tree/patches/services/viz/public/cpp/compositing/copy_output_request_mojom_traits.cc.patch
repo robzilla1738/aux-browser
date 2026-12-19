@@ -1,0 +1,21 @@
+diff --git a/services/viz/public/cpp/compositing/copy_output_request_mojom_traits.cc b/services/viz/public/cpp/compositing/copy_output_request_mojom_traits.cc
+index 3bfb2e090a8466e3a8318834b79570ca977faa2b..6f944c189b3c8baa486d3ea7ea99bfb55bebf447 100644
+--- a/services/viz/public/cpp/compositing/copy_output_request_mojom_traits.cc
++++ b/services/viz/public/cpp/compositing/copy_output_request_mojom_traits.cc
+@@ -162,6 +162,16 @@ StructTraits<viz::mojom::CopyOutputRequestDataView,
+ 
+   request->set_is_secure(data.is_secure());
+ 
++  // Inspect encoded cardinality before reading/allocating untrusted arrays.
++  mojo::ArrayDataView<viz::mojom::SurfaceIdDataView> surfaces_view;
++  mojo::ArrayDataView<uint32_t> tokens_view;
++  data.GetAuxPersonCaptureSurfacesDataView(&surfaces_view);
++  data.GetAuxPersonCaptureTokensDataView(&tokens_view);
++  if (surfaces_view.size() > 64 || surfaces_view.size() != tokens_view.size()) return base::unexpected(DeserializationError());
++  std::vector<viz::SurfaceId> surfaces; std::vector<uint32_t> tokens;
++  if (!data.ReadAuxPersonCaptureSurfaces(&surfaces) || !data.ReadAuxPersonCaptureTokens(&tokens) ||
++      !request->SetAuxPersonCaptureFrames(std::move(surfaces), std::move(tokens))) return base::unexpected(DeserializationError());
++
+   *out_p = std::move(request);
+ 
+   return base::ok();

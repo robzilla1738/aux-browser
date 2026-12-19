@@ -1,0 +1,99 @@
+diff --git a/chrome/browser/sessions/BUILD.gn b/chrome/browser/sessions/BUILD.gn
+index 632a2c262b01ffc7a5a5bc16decad72bbf3dbaab..88a71bd45051993348770323d143300c78c4ff8f 100644
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -4,8 +4,10 @@
+ 
+ import("//build/config/features.gni")
+ import("//build/config/ozone.gni")
++import("//chrome/browser/buildflags.gni")
+ import("//chrome/common/features.gni")
+ import("//extensions/buildflags/buildflags.gni")
++import("//testing/test.gni")
+ 
+ source_set("sessions") {
+   public = [
+@@ -88,6 +90,12 @@ source_set("impl") {
+     "//chrome/browser/lifetime",
+     "//chrome/browser/search",
+   ]
++  if (enable_aux_browser && is_mac) {
++    deps += [ "//chrome/browser/ui/tabs:aux_bookmark_tab_representation" ]
++  }
++  if (enable_aux_browser) {
++    deps += [ "//chrome/browser/aux:page_identity" ]
++  }
+ 
+   if (enable_extensions_core) {
+     deps += [ "//extensions/browser" ]
+@@ -296,6 +304,70 @@ source_set("unit_tests") {
+   }
+ }
+ 
++if (enable_aux_browser && enable_session_service) {
++  # Aux: a crash restore acknowledges the crash, so a clean quit soon after it
++  # isn't recorded as a crash.
++  source_set("aux_crash_restore_unit_tests") {
++    testonly = true
++    sources = [ "aux_crash_restore_unittest.cc" ]
++    deps = [
++      ":impl",
++      ":sessions",
++      "//base/test:test_support",
++      "//chrome/browser/prefs",
++      "//chrome/common:constants",
++      "//chrome/test/base:testing_profile",
++      "//components/prefs",
++      "//components/sync_preferences:test_support",
++      "//content/test:test_support",
++      "//testing/gtest",
++    ]
++  }
++
++  # //chrome/test:test_support_unit without :test_support, whose WebUI test
++  # resources don't compile on this tree, and with a main that sets up no GL
++  # (aux_crash_restore_test_main.cc).
++  test("aux_crash_restore_unittests") {
++    sources = [ "aux_crash_restore_test_main.cc" ]
++    deps = [
++      ":aux_crash_restore_unit_tests",
++      "//base/test:test_support",
++      "//chrome:resources",
++      "//chrome:strings",
++      "//chrome/browser",
++      "//chrome/browser:chrome_content_browser_client",
++      "//chrome/browser/apps/app_service",
++      "//chrome/browser/apps/app_service/publishers",
++      "//chrome/browser/autofill",
++      "//chrome/browser/lifetime",
++      "//chrome/common",
++      "//chrome/common:constants",
++      "//chrome/test/base:chrome_test_suite",
++      "//chrome/test/base:chrome_unit_test_suite",
++      "//chrome/test/base:testing_browser_process",
++      "//chrome/test/base:testing_browser_process_impl",
++      "//chrome/utility",
++      "//components/autofill/content/browser:test_support",
++      "//components/component_updater:component_updater_paths",
++      "//content/public/common",
++      "//content/test:test_support",
++      "//extensions/buildflags",
++      "//mojo/core/embedder",
++      "//testing/gtest",
++      "//ui/base",
++      "//ui/base/idle",
++      "//ui/base/idle:test_support",
++    ]
++    if (enable_extensions) {
++      deps += [ "//extensions/common" ]
++    }
++    data_deps = [ "//chrome:packed_resources" ]
++    if (is_mac) {
++      data_deps += [ "//chrome:chrome_framework" ]
++    }
++  }
++}
++
+ if (!is_android) {
+   source_set("browser_tests") {
+     testonly = true

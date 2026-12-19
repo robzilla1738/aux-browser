@@ -1,0 +1,76 @@
+diff --git a/chrome/browser/chrome_browser_main_mac.mm b/chrome/browser/chrome_browser_main_mac.mm
+index 091cd3a0f3af2d856b9f94262378f689326f6c04..640afd8ef0a0d6612241df455b0ca079d7742cdf 100644
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -26,6 +26,15 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/browser_process_platform_part.h"
+ #include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "base/task/single_thread_task_runner.h"
++#include "chrome/browser/aux/account_profile_updater.h"
++#include "chrome/browser/aux/site_engine.h"  // nogncheck
++#include "chrome/browser/aux/aux_post_update_warmup.h"
++#include "chrome/browser/aux/shared_browser_settings.h"
++#include "chrome/browser/extensions/api/aux_adblock/filter_service.h"
++#include "chrome/browser/profiles/profile.h"
++#endif
+ #import "chrome/browser/chrome_browser_application_mac.h"
+ #include "chrome/browser/first_run/first_run.h"
+ #include "chrome/browser/mac/install_from_dmg.h"
+@@ -140,6 +149,10 @@ void ChromeBrowserMainPartsMac::PreCreateMainMessageLoop() {
+   views::NativeWidgetMacNSWindowHost::
+       SetMoveWindowsToOriginalSpacesUponRestoration(
+           local_state->GetBoolean(prefs::kWasRestarted));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux::OnLocalStateReadyForPostUpdateWarmup(local_state);
++  aux::site_engine::Initialize(local_state);
++#endif
+ }
+ 
+ void ChromeBrowserMainPartsMac::PostCreateMainMessageLoop() {
+@@ -174,11 +187,44 @@ void ChromeBrowserMainPartsMac::PreProfileInit() {
+   // This is called here so that the app shim socket is only created after
+   // taking the singleton lock.
+   g_browser_process->platform_part()->app_shim_listener()->Init();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  aux::MaybeStartPostUpdateBundlePrefetch();
++#endif
+ }
+ 
+ void ChromeBrowserMainPartsMac::PostProfileInit(Profile* profile,
+                                                 bool is_initial_profile) {
+   ChromeBrowserMainPartsPosix::PostProfileInit(profile, is_initial_profile);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (profile && !profile->IsOffTheRecord()) {
++    aux_adblock::FilterService::Get(profile);
++    if (profile->IsRegularProfile()) {
++      aux::shared_browser_settings::ApplyEarlyVisualPrefs(profile);
++      if (is_initial_profile) {
++        aux::MaybeStartPostUpdateProfileWarmup(profile);
++      }
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE,
++          base::BindOnce(
++              [](base::WeakPtr<Profile> target) {
++                if (!target || target->ShutdownStarted()) {
++                  return;
++                }
++                aux::shared_browser_settings::SharedBrowserSettingsServiceFactory::
++                    GetForProfile(target.get());
++                aux::AccountProfileUpdaterFactory::GetForProfile(target.get());
++              },
++              profile->GetWeakPtr()));
++    }
++  }
++#endif
++}
++
++void ChromeBrowserMainPartsMac::PostBrowserStart() {
++  ChromeBrowserMainPartsPosix::PostBrowserStart();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  [AppController.sharedController finishBrowserStartup];
++#endif
+ }
+ 
+ void ChromeBrowserMainPartsMac::DidEndMainMessageLoop() {

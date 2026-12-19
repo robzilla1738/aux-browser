@@ -1,0 +1,265 @@
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..7af2d89d1b175571406e6a1cf3f74117f512f999 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -10,6 +10,7 @@
+ #include <variant>
+ 
+ #include "base/base_paths.h"
++#include "base/base_switches.h"
+ #include "base/check.h"
+ #include "base/command_line.h"
+ #include "base/compiler_specific.h"
+@@ -121,6 +122,8 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "base/apple/foundation_util.h"
++#include "base/apple/bundle_locations.h"
++#include "base/files/aux_read_only_app.h"
+ #include "chrome/app/chrome_main_mac.h"
+ #include "chrome/browser/mac/code_sign_clone_manager.h"
+ #include "chrome/browser/mac/relauncher.h"
+@@ -184,8 +187,28 @@
+ #include "chrome/child/pdf_child_init.h"
+ #endif
+ 
+-#if !defined(BUILDING_CHROME_RENDERER)
+ #include "chrome/browser/buildflags.h"  // nogncheck
++#include "chrome/browser/aux/ordinary_startup_build.h"
++#if BUILDFLAG(IS_MAC) && defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
++#include <algorithm>
++#include <string_view>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include "base/files/scoped_file.h"
++#include "chrome/browser/aux/AuxBrowserPrivateRoots.h"
++#include "chrome/browser/aux/AuxNativeParentColdLaunch.h"
++#endif
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/app/aux_packaged_state_identity.h"
++#if !defined(BUILDING_CHROME_RENDERER)
++#include "chrome/browser/aux/aux_startup_marks.h"
++#endif
++#endif
++#if !defined(BUILDING_CHROME_RENDERER)
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER) && !defined(OFFICIAL_BUILD)
++#include "chrome/app/aux_accepted_development_startup.h"
++#endif
+ #include "chrome/browser/chrome_content_browser_client.h"  // nogncheck
+ #include "chrome/browser/chrome_resource_bundle_helper.h"  // nogncheck
+ #include "chrome/browser/defaults.h"  // nogncheck
+@@ -650,8 +673,81 @@ struct MainFunction {
+ };
+ 
+ #if !defined(BUILDING_CHROME_RENDERER)
++#if BUILDFLAG(IS_MAC) && defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
++bool LexicallyCanonicalOrdinaryHome(std::string_view path) {
++  if (path.empty() || path.front() != '/' || path == "/" || path.back() == '/') return false;
++  path.remove_prefix(1);
++  while (!path.empty()) {
++    const auto slash = path.find('/');
++    const auto part = path.substr(0, slash);
++    if (part.empty() || part == "." || part == "..") return false;
++    if (slash == std::string_view::npos) return true;
++    path.remove_prefix(slash + 1);
++  }
++  return false;
++}
++bool InstallOrdinaryUserPathServices(const aux::peer::NativeUserStartupPaths& paths) {
++  return base::PathService::OverrideAndCreateIfNeeded(base::DIR_HOME, paths.home, true, false) &&
++      base::PathService::OverrideAndCreateIfNeeded(base::DIR_APP_DATA,
++          paths.home.AppendASCII("Library/Application Support"), true, false) &&
++      base::PathService::OverrideAndCreateIfNeeded(base::DIR_CACHE,
++          paths.home.AppendASCII("Library/Caches"), true, false) &&
++      base::PathService::OverrideAndCreateIfNeeded(chrome::DIR_USER_DATA, paths.data, true, false);
++}
++bool ValidateOrdinaryUserDataSelection(base::CommandLine* command_line) {
++  if (!command_line || command_line->HasSwitch(switches::kDiskCacheDir) ||
++      command_line->HasSwitch(switches::kProfileDirectory)) return false;
++  const auto requested = command_line->GetSwitchValuePath(switches::kUserDataDir);
++  if (!command_line->GetSwitchValueASCII(switches::kProcessType).empty()) {
++    // Native helpers already have seatbelt. Their parent supplies the explicit
++    // fixed path; no user DB, policy/root reopen, mkdir or sandbox widening here.
++    constexpr std::string_view suffix = "/Library/Application Support/Aux/User Data";
++    const std::string_view named = requested.value();
++    if (!named.ends_with(suffix)) return false;
++    const auto home = named.substr(0, named.size() - suffix.size());
++    if (!command_line->HasSwitch(switches::kUserDataDir) ||
++        !LexicallyCanonicalOrdinaryHome(home) ||
++        !aux::state_identity::PackagedIdentityAllowsStartup(9)) return false;
++    const base::FilePath home_path(home);
++    return InstallOrdinaryUserPathServices({home_path, requested,
++        home_path.AppendASCII("Library/Caches/Aux")});
++  }
++  // This validates the actual current signed browser+child pair and exact
++  // sealed policy BEFORE deriving or creating any OS-user directory.
++  const int mode = aux::peer::InspectSealedNativeDaemonLaunchLocationMode();
++  if (!aux::state_identity::PackagedIdentityAllowsStartup(mode)) return false;
++  if (mode != 9) return false;
++  const auto paths = aux::peer::DeriveOrdinaryUserStartupPaths();
++  if (!paths) return false;
++  auto policy_path = paths->data;
++  policy::path_parser::CheckUserDataDirPolicy(&policy_path);
++  if (policy_path != paths->data) return false;
++  if (command_line->HasSwitch(switches::kUserDataDir)) {
++    // Only the derived native path may be named: by this process's second
++    // initializer call, or by a launcher that names User Data itself (a web
++    // app's shim when Aux is not running). Preparing is the same one-shot
++    // native pass as an unnamed launch, and only revalidates once it has run.
++    // Any other caller-supplied owner path is never accepted.
++    if (requested != paths->data || !aux::peer::PrepareOrdinaryUserStartupPaths(*paths))
++      return false;
++  } else {
++    if (!aux::peer::PrepareOrdinaryUserStartupPaths(*paths)) return false;
++    command_line->AppendSwitchPath(switches::kUserDataDir, paths->data);
++  }
++  return InstallOrdinaryUserPathServices(*paths) &&
++      aux::peer::RevalidateOrdinaryUserStartupPaths(*paths);
++}
++
++#endif
++
+ // Initializes the user data dir. Must be called before InitializeLocalState().
+ void InitializeUserDataDir(base::CommandLine* command_line) {
++#if BUILDFLAG(IS_MAC) && defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
++  const bool aux_selection_valid = ValidateOrdinaryUserDataSelection(command_line);
++  // The CHECK leaves nothing a person can read; say why on disk first.
++  if (!aux_selection_valid) aux::peer::ReportUserDirectoryRefusal();
++  CHECK(aux_selection_valid);
++#else
+ #if BUILDFLAG(IS_WIN)
+   // Reach out to chrome_elf for the truth on the user data directory.
+   // Note that in tests, this links to chrome_elf_test_stubs.
+@@ -749,6 +845,7 @@ void InitializeUserDataDir(base::CommandLine* command_line) {
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+ #endif  // BUILDFLAG(IS_WIN)
++#endif  // Ordinary startup excludes the legacy fallback.
+ }
+ #endif  // !defined(BUILDING_CHROME_RENDERER)
+ 
+@@ -970,6 +1067,14 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
+       chrome_content_browser_client_->startup_data()
+           ->chrome_feature_list_creator();
+ 
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_BROWSER_ONLY_NATIVE_STARTUP) && !defined(BUILDING_CHROME_RENDERER)
++  if (!aux::peer::AwaitSealedNativeDaemonBeforeLocalState()) {
++    RAW_LOG(ERROR, "Aux fresh startup refused: paired daemon startup");
++    aux::peer::ReportPairedDaemonRefusal();
++    return 1;
++  }
++#endif
++
+   if (!IsInitFeatureListEarly()) {
+     // The DBus initialization above is needed for FeatureList creation here;
+     // and features are needed for Mojo initialization.
+@@ -1208,6 +1313,91 @@ void ChromeMainDelegate::SetupTracing() {
+ }
+ 
+ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER) && !defined(BUILDING_CHROME_RENDERER)
++  if (base::CommandLine::ForCurrentProcess()
++          ->GetSwitchValueASCII(switches::kProcessType)
++          .empty()) {
++    aux::RecordStartupMark(aux::StartupStage::kProcessStart);
++  }
++#endif
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool packaged_identity_verified = false;
++#endif
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_BROWSER_ONLY_NATIVE_STARTUP) && !defined(BUILDING_CHROME_RENDERER)
++  auto* ordinary_command = base::CommandLine::ForCurrentProcess();
++  if (ordinary_command->GetSwitchValueASCII(switches::kProcessType).empty()) {
++    // Before Crashpad, logging, histograms, Local State or singleton writes.
++    // Only an explicit existing private native path is eligible for the exact
++    // daemon/root/generation receipt below; there is no historical acceptance.
++    if (!aux::state_identity::PackagedIdentityAllowsStartup()) {
++      RAW_LOG(ERROR, "Aux fresh startup refused: packaged identity");
++      return 1;
++    }
++    packaged_identity_verified = true;
++    if (!base::RegisterAuxReadOnlyApp(base::apple::OuterBundlePath())) {
++      RAW_LOG(ERROR, "Aux fresh startup refused: read-only app registration");
++      return 1;
++    }
++    if (!ValidateOrdinaryUserDataSelection(ordinary_command)) {
++      aux::peer::ReportUserDirectoryRefusal();
++      RAW_LOG(ERROR, "Aux fresh startup refused: private path selection");
++      return 1;
++    }
++#if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
++    // A second launch hands its command line to the running browser here. Any
++    // later and it would start a second daemon against the same state.
++    {
++      struct Probe : ProcessSingleton {
++        using ProcessSingleton::NotifyOtherProcess;
++        using ProcessSingleton::ProcessSingleton;
++      } running(ordinary_command->GetSwitchValuePath(switches::kUserDataDir),
++                ProcessSingleton::NotificationCallback());
++      if (running.NotifyOtherProcess() == ProcessSingleton::PROCESS_NOTIFIED) {
++        return CHROME_RESULT_CODE_NORMAL_EXIT_PROCESS_NOTIFIED;
++      }
++    }
++#endif
++    if (!ordinary_command->HasSwitch("version") &&
++        !ordinary_command->HasSwitch("product-version") &&
++        !ordinary_command->HasSwitch("credits")) {
++      if (!aux::peer::PrepareBrowserPrivateRootsBeforeProfileIO()) {
++        RAW_LOG(ERROR, "Aux fresh startup refused: native root capture");
++        return 1;
++      }
++      if (!aux::peer::SpawnSealedNativeDaemonEarly()) {
++        RAW_LOG(ERROR, "Aux fresh startup refused: paired daemon launch");
++        aux::peer::ReportPairedDaemonRefusal();
++        return 1;
++      }
++    }
++  }
++#endif
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Runs in browser and helper processes before acceptance, user-data paths,
++  // singleton forwarding, preferences, daemon or installation authority.
++  if (!packaged_identity_verified &&
++      !aux::state_identity::PackagedIdentityAllowsStartup()) {
++    LOG(ERROR) << "Aux packaged state identity is unsupported or unaccepted";
++    return 1;
++  }
++#endif
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER) && !defined(OFFICIAL_BUILD)
++#if !defined(BUILDING_CHROME_RENDERER) && !defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
++  if (!aux::development_startup::Apply()) {
++    LOG(ERROR) << "Aux development startup acceptance is invalid";
++    return 1;
++  }
++#endif
++#endif
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux has its own onboarding. Chromium's first-run screens and its
++  // default-browser infobar stay off in every build, official or not.
++  if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(switches::kProcessType).empty()) {
++    base::CommandLine::ForCurrentProcess()->AppendSwitch("no-first-run");
++    base::CommandLine::ForCurrentProcess()->AppendSwitch("no-default-browser-check");
++  }
++#endif
++
+   crash_reporter::InitializeCrashKeys();
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -1606,6 +1796,16 @@ void ChromeMainDelegate::PreSandboxStartup() {
+ #endif  // !defined(BUILDING_CHROME_RENDERER)
+ 
+ #if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_BROWSER_ONLY_NATIVE_STARTUP) &&     !defined(BUILDING_CHROME_RENDERER)
++  // On a fresh home, User Data must stay empty until daemon admission and the
++  // browser lease complete. Join the overlapped waiter before Crashpad writes.
++  if (process_type.empty() &&
++      !aux::peer::AwaitSealedNativeDaemonBeforeFreshStateWrites()) {
++    RAW_LOG(ERROR, "Aux fresh startup refused: paired daemon startup");
++    aux::peer::ReportPairedDaemonRefusal();
++    _exit(1);
++  }
++#endif
+   // Must run after InitializeUserDataDir() because InitializeCrashpad()
+   // resolves chrome::DIR_USER_DATA via GetCrashMetricsLocation() and
+   // GetCollectStatsConsent(), and SetUpInstallerPreferences() may also update

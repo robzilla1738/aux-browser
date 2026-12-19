@@ -1,0 +1,328 @@
+diff --git a/extensions/browser/extension_protocols.cc b/extensions/browser/extension_protocols.cc
+index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c1dcce67c 100644
+--- a/extensions/browser/extension_protocols.cc
++++ b/extensions/browser/extension_protocols.cc
+@@ -47,6 +47,7 @@
+ #include "components/guest_view/buildflags/buildflags.h"
+ #include "components/keyed_service/content/browser_context_keyed_service_shutdown_notifier_factory.h"
+ #include "components/keyed_service/core/keyed_service_shutdown_notifier.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+@@ -57,6 +58,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/common/child_process_id.h"
+ #include "content/public/common/content_features.h"
++#include "extensions/browser/aux_extension_code_cache.h"
+ #include "extensions/browser/component_extension_resource_manager.h"
+ #include "extensions/browser/content_verifier/content_verifier.h"
+ #include "extensions/browser/content_verifier/content_verify_job.h"
+@@ -135,16 +137,24 @@ struct ResourceInfo {
+   ResourceInfo(base::FilePath file_path,
+                base::Time last_modified_time,
+                int64_t size,
+-               std::optional<std::string> contents = std::nullopt)
++               std::optional<std::string> contents = std::nullopt,
++               std::optional<mojo_base::BigBuffer> cached_metadata = std::nullopt)
+       : file_path(std::move(file_path)),
+         last_modified_time(last_modified_time),
+         size(size),
+-        contents(std::move(contents)) {}
++        contents(std::move(contents)),
++        cached_metadata(std::move(cached_metadata)) {}
++  ResourceInfo(ResourceInfo&&) = default;
++  ResourceInfo& operator=(ResourceInfo&&) = default;
++  ResourceInfo(const ResourceInfo&) = delete;
++  ResourceInfo& operator=(const ResourceInfo&) = delete;
++  ~ResourceInfo() = default;
+ 
+   base::FilePath file_path;
+   base::Time last_modified_time;
+   int64_t size = 0;
+   std::optional<std::string> contents;
++  std::optional<mojo_base::BigBuffer> cached_metadata;
+ };
+ 
+ void GenerateBackgroundPageContents(const Extension* extension,
+@@ -164,7 +174,8 @@ void GenerateBackgroundPageContents(const Extension* extension,
+ 
+ ResourceInfo ReadResourceInfo(const extensions::ExtensionResource& resource,
+                               const base::FilePath& directory,
+-                              bool read_contents_for_template_replacements) {
++                              bool read_contents_for_template_replacements,
++                              bool load_aux_code_cache) {
+   // NOTE: ExtensionResource::GetFilePath() must be called on a sequence which
+   // tolerates blocking operations.
+   base::FilePath file_path = resource.GetFilePath();
+@@ -172,6 +183,7 @@ ResourceInfo ReadResourceInfo(const extensions::ExtensionResource& resource,
+   base::Time last_modified_time;
+   int64_t size = 0;
+   std::optional<std::string> contents;
++  std::optional<mojo_base::BigBuffer> cached_metadata;
+   if (base::PathExists(file_path)) {
+     base::File::Info info;
+     if (base::GetFileInfo(file_path, &info)) {
+@@ -183,11 +195,15 @@ ResourceInfo ReadResourceInfo(const extensions::ExtensionResource& resource,
+       if (base::ReadFileToString(file_path, &file_contents)) {
+         contents = std::move(file_contents);
+       }
++    } else if (load_aux_code_cache) {
++      cached_metadata = TryLoadAuxExtensionCodeCache(
++          resource.extension_id(), resource.extension_root(),
++          resource.relative_path());
+     }
+   }
+ 
+   return ResourceInfo(std::move(file_path), last_modified_time, size,
+-                      std::move(contents));
++                      std::move(contents), std::move(cached_metadata));
+ }
+ 
+ bool ExtensionCanLoadInIncognito(bool is_main_frame,
+@@ -434,7 +450,8 @@ scoped_refptr<net::HttpResponseHeaders> BuildHttpHeaders(
+     const std::string* cross_origin_opener_policy,
+     const std::set<std::string>* origin_trial_tokens,
+     bool send_cors_header,
+-    bool include_allow_service_worker_header) {
++    bool include_allow_service_worker_header,
++    bool deny_network_connections) {
+   std::string raw_headers;
+   raw_headers.append("HTTP/1.1 200 OK");
+   if (!content_security_policy.empty()) {
+@@ -484,6 +501,12 @@ scoped_refptr<net::HttpResponseHeaders> BuildHttpHeaders(
+     raw_headers.append("Service-Worker-Allowed: /");
+   }
+ 
++  if (deny_network_connections) {
++    // An empty list allows no endpoint, and blocks WebRTC and redirects.
++    raw_headers.append(1, '\0');
++    raw_headers.append("Connection-Allowlist: ()");
++  }
++
+   raw_headers.append(2, '\0');
+   return base::MakeRefCounted<net::HttpResponseHeaders>(raw_headers);
+ }
+@@ -612,14 +635,16 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+       bool is_web_view_request,
+       content::ChildProcessId render_process_id,
+       content::BrowserContext* browser_context,
+-      const std::optional<url::Origin>& initiator_origin) {
++      const std::optional<url::Origin>& initiator_origin,
++      bool is_ghost_navigation) {
+     DCHECK(browser_context);
+     // A raw `new` is okay because `ExtensionURLLoader` is "self-owned". It
+     // will delete itself when needed (when the request is completed, or when
+     // the URLLoader or the URLLoaderClient connection gets dropped).
+     auto* url_loader = new ExtensionURLLoader(
+         std::move(loader), std::move(client), request, is_web_view_request,
+-        render_process_id, browser_context, initiator_origin);
++        render_process_id, browser_context, initiator_origin,
++        is_ghost_navigation);
+     url_loader->Start();
+   }
+ 
+@@ -652,11 +677,13 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+       bool is_web_view_request,
+       content::ChildProcessId render_process_id,
+       content::BrowserContext* browser_context,
+-      const std::optional<url::Origin>& initiator_origin)
++      const std::optional<url::Origin>& initiator_origin,
++      bool is_ghost_navigation)
+       : request_(request),
+         browser_context_(browser_context),
+         is_web_view_request_(is_web_view_request),
+-        render_process_id_(render_process_id) {
++        render_process_id_(render_process_id),
++        is_ghost_navigation_(is_ghost_navigation) {
+     if (base::FeatureList::IsEnabled(
+             features::kEnforceDedicatedWorkerSameOriginCheck)) {
+       if (initiator_origin && initiator_origin->scheme() == kExtensionScheme) {
+@@ -703,8 +730,17 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+         registry->GenerateInstalledExtensionsSet().GetByIDorGUID(extension_id);
+     const ExtensionSet& enabled_extensions = registry->enabled_extensions();
+     const ProcessMap* process_map = ProcessMap::Get(browser_context_);
++    // A Ghost loads extension resources as an Incognito tab would, from the
++    // extensions that may see it (extension_util.h).
++    const bool is_ghost =
++        is_ghost_navigation_ ||
++        aux::ghost::IsGhost(
++            content::RenderProcessHost::FromID(render_process_id_));
+     bool incognito_enabled =
+-        extensions::util::IsIncognitoEnabled(extension_id, browser_context_);
++        is_ghost ? !extensions::util::IsGhostHiddenFromExtension(
++                       extension_id, browser_context_)
++                 : extensions::util::IsIncognitoEnabled(extension_id,
++                                                        browser_context_);
+ 
+     // Redirect guid to id.
+     if (extension && request_.url.GetHost() == extension->guid()) {
+@@ -726,7 +762,7 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+     if (!AllowExtensionResourceLoad(
+             request_, request_.destination,
+             static_cast<ui::PageTransition>(request_.transition_type),
+-            render_process_id_, browser_context_->IsOffTheRecord(),
++            render_process_id_, browser_context_->IsOffTheRecord() || is_ghost,
+             extension.get(), incognito_enabled, enabled_extensions,
+             *process_map, upstream_url_)) {
+       CompleteRequestAndDeleteThis(net::ERR_BLOCKED_BY_CLIENT);
+@@ -748,7 +784,7 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+                           const base::Version& extension_version,
+                           scoped_refptr<net::HttpResponseHeaders> headers,
+                           scoped_refptr<ContentVerifier> content_verifier,
+-                          const ResourceInfo& resource_info) {
++                          ResourceInfo resource_info) {
+     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+     // If the BrowserContext is shutting down, keyed services (like
+@@ -810,7 +846,8 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+     content::CreateFileURLLoaderBypassingSecurityChecks(
+         std::move(request_), loader_.Unbind(), client_.Unbind(),
+         std::make_unique<FileLoaderObserver>(std::move(verify_job)),
+-        /*allow_directory_listing=*/false, std::move(headers));
++        /*allow_directory_listing=*/false, std::move(headers),
++        std::move(resource_info.cached_metadata));
+ 
+     DeleteThis();
+   }
+@@ -902,6 +939,10 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+     bool send_cors_header = false;
+     bool follow_symlinks_anywhere = false;
+     bool include_allow_service_worker_header = false;
++    const bool deny_network_connections =
++        extension &&
++        ExtensionsBrowserClient::Get()->ShouldDenyNetworkConnections(
++            *extension, request_.url);
+ 
+     if (extension) {
+       GetSecurityPolicyForURL(
+@@ -946,7 +987,8 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+       head->headers = BuildHttpHeaders(
+           content_security_policy, cross_origin_embedder_policy,
+           cross_origin_opener_policy, origin_trial_tokens,
+-          false /* send_cors_headers */, include_allow_service_worker_header);
++          false /* send_cors_headers */, include_allow_service_worker_header,
++          deny_network_connections);
+       if (is_background_page_url) {
+         std::string contents;
+         GenerateBackgroundPageContents(extension.get(), &head->mime_type,
+@@ -974,7 +1016,8 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+     auto headers =
+         BuildHttpHeaders(content_security_policy, cross_origin_embedder_policy,
+                          cross_origin_opener_policy, origin_trial_tokens,
+-                         send_cors_header, include_allow_service_worker_header);
++                         send_cors_header, include_allow_service_worker_header,
++                         deny_network_connections);
+     // Component extension resources may be part of the embedder's resource
+     // files, for example component_extension_resources.pak in Chrome.
+     int resource_id = 0;
+@@ -1038,17 +1081,22 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+         extensions::ExtensionSystem::Get(browser_context_)->content_verifier();
+ 
+     std::string mime_type;
++    const bool has_range_header =
++        request_.headers.HasHeader(net::HttpRequestHeaders::kRange);
+     const bool read_contents_for_template_replacements =
+-        !request_.headers.HasHeader(net::HttpRequestHeaders::kRange) &&
++        !has_range_header &&
+         net::GetWellKnownMimeTypeFromFile(relative_path, &mime_type) &&
+         url_request_util::SupportsTemplateReplacement(mime_type) &&
+         url_request_util::GetTemplateReplacementsForExtension(
+             extension_id, browser_context_) != nullptr;
++    const bool load_aux_code_cache =
++        !has_range_header && !read_contents_for_template_replacements;
+ 
+     base::ThreadPool::PostTaskAndReplyWithResult(
+         FROM_HERE, {base::MayBlock()},
+         base::BindOnce(&ReadResourceInfo, resource, directory_path,
+-                       read_contents_for_template_replacements),
++                       read_contents_for_template_replacements,
++                       load_aux_code_cache),
+         base::BindOnce(&ExtensionURLLoader::OnResourceInfoRead,
+                        weak_ptr_factory_.GetWeakPtr(), resource,
+                        extension->version(), std::move(headers),
+@@ -1069,6 +1117,9 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+   // the objects.
+   const content::ChildProcessId render_process_id_;
+ 
++  // Whether this is a navigation of a Ghost's frame, which has no process yet.
++  const bool is_ghost_navigation_;
++
+   // Tracker for favicon callback.
+   std::unique_ptr<base::CancelableTaskTracker> tracker_;
+ 
+@@ -1090,7 +1141,8 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+       content::BrowserContext* browser_context,
+       bool is_web_view_request,
+       content::ChildProcessId render_process_id,
+-      std::optional<url::Origin> initiator_origin = std::nullopt) {
++      std::optional<url::Origin> initiator_origin = std::nullopt,
++      bool is_ghost_navigation = false) {
+     DCHECK(browser_context);
+ 
+     mojo::PendingRemote<network::mojom::URLLoaderFactory> pending_remote;
+@@ -1108,7 +1160,7 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+ 
+     base::MakeSelfDeleting<ExtensionURLLoaderFactory>(
+         browser_context, is_web_view_request, render_process_id,
+-        std::move(initiator_origin),
++        std::move(initiator_origin), is_ghost_navigation,
+         pending_remote.InitWithNewPipeAndPassReceiver());
+ 
+     return pending_remote;
+@@ -1125,13 +1177,15 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+       bool is_web_view_request,
+       content::ChildProcessId render_process_id,
+       std::optional<url::Origin> initiator_origin,
++      bool is_ghost_navigation,
+       mojo::PendingReceiver<network::mojom::URLLoaderFactory> factory_receiver,
+       base::SelfDeletingPassKey key)
+       : network::SelfDeletingURLLoaderFactory(std::move(factory_receiver), key),
+         browser_context_(browser_context),
+         is_web_view_request_(is_web_view_request),
+         render_process_id_(render_process_id),
+-        initiator_origin_(std::move(initiator_origin)) {
++        initiator_origin_(std::move(initiator_origin)),
++        is_ghost_navigation_(is_ghost_navigation) {
+     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
+     // base::Unretained is safe below, because lifetime of
+@@ -1163,9 +1217,10 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+       override {
+     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+     DCHECK_EQ(kExtensionScheme, request.url.GetScheme());
+-    ExtensionURLLoader::CreateAndStart(
+-        std::move(loader), std::move(client), request, is_web_view_request_,
+-        render_process_id_, browser_context_, initiator_origin_);
++    ExtensionURLLoader::CreateAndStart(std::move(loader), std::move(client),
++                                       request, is_web_view_request_,
++                                       render_process_id_, browser_context_,
++                                       initiator_origin_, is_ghost_navigation_);
+   }
+ 
+   void OnBrowserContextDestroyed() {
+@@ -1184,6 +1239,9 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+ 
+   const std::optional<url::Origin> initiator_origin_;
+ 
++  // Whether this factory serves the navigations of a Ghost's frames.
++  const bool is_ghost_navigation_;
++
+   base::CallbackListSubscription browser_context_shutdown_subscription_;
+ };
+ 
+@@ -1196,9 +1254,11 @@ void SetExtensionProtocolTestHandler(ExtensionProtocolTestHandler* handler) {
+ mojo::PendingRemote<network::mojom::URLLoaderFactory>
+ CreateExtensionNavigationURLLoaderFactory(
+     content::BrowserContext* browser_context,
+-    bool is_web_view_request) {
+-  return ExtensionURLLoaderFactory::Create(browser_context, is_web_view_request,
+-                                           content::ChildProcessId());
++    bool is_web_view_request,
++    bool is_ghost) {
++  return ExtensionURLLoaderFactory::Create(
++      browser_context, is_web_view_request, content::ChildProcessId(),
++      /*initiator_origin=*/std::nullopt, is_ghost);
+ }
+ 
+ mojo::PendingRemote<network::mojom::URLLoaderFactory>

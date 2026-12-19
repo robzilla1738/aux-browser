@@ -1,0 +1,94 @@
+diff --git a/content/browser/service_worker/service_worker_browsertest.cc b/content/browser/service_worker/service_worker_browsertest.cc
+index c85b9aa7a26e1d391869772c1582eb5c54d3ee1d..21f0b05994ae601dbb9dd2dbf2a5bfb6df0ae579 100644
+--- a/content/browser/service_worker/service_worker_browsertest.cc
++++ b/content/browser/service_worker/service_worker_browsertest.cc
+@@ -57,6 +57,7 @@
+ #include "content/browser/service_worker/service_worker_context_core.h"
+ #include "content/browser/service_worker/service_worker_context_core_observer.h"
+ #include "content/browser/service_worker/service_worker_context_wrapper.h"
++#include "content/browser/service_worker/service_worker_consts.h"
+ #include "content/browser/service_worker/service_worker_controllee_request_handler.h"
+ #include "content/browser/service_worker/service_worker_fetch_dispatcher.h"
+ #include "content/browser/service_worker/service_worker_loader_helpers.h"
+@@ -4554,6 +4555,81 @@ IN_PROC_BROWSER_TEST_F(ServiceWorkerURLLoaderThrottleTest,
+                    "document.body.textContent"));
+ }
+ 
++namespace {
++
++// Cancels the request synchronously inside ThrottlingURLLoader::Start().
++class CancelAtStartThrottle final : public blink::URLLoaderThrottle {
++ public:
++  void WillStartRequest(network::ResourceRequest*, bool*) override {
++    delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT);
++  }
++};
++
++class CancelServiceWorkerScriptBrowserClient final
++    : public ContentBrowserTestContentBrowserClient {
++ public:
++  void set_blocked_url(const GURL& url) { blocked_url_ = url; }
++
++  std::vector<std::unique_ptr<blink::URLLoaderThrottle>>
++  CreateURLLoaderThrottles(
++      const network::ResourceRequest& request,
++      BrowserContext* browser_context,
++      const base::RepeatingCallback<WebContents*()>& wc_getter,
++      NavigationUIData* navigation_ui_data,
++      FrameTreeNodeId frame_tree_node_id,
++      std::optional<int64_t> navigation_id) override {
++    std::vector<std::unique_ptr<blink::URLLoaderThrottle>> throttles;
++    if (request.destination ==
++            network::mojom::RequestDestination::kServiceWorker &&
++        request.url == blocked_url_) {
++      throttles.push_back(std::make_unique<CancelAtStartThrottle>());
++    }
++    return throttles;
++  }
++
++ private:
++  GURL blocked_url_;
++};
++
++}  // namespace
++
++// A throttle that cancels the main script fetch inside Start() used to
++// complete ServiceWorkerNewScriptLoader before its constructor recorded the
++// load as started (a failed CHECK on the loader state).
++IN_PROC_BROWSER_TEST_F(ServiceWorkerURLLoaderThrottleTest,
++                       CanceledServiceWorkerScriptAtStart) {
++  CancelServiceWorkerScriptBrowserClient browser_client;
++  browser_client.set_blocked_url(
++      embedded_test_server()->GetURL("/service_worker/empty.js"));
++
++  EXPECT_TRUE(NavigateToURL(
++      shell(), embedded_test_server()->GetURL(
++                   "/service_worker/create_service_worker.html")));
++  EXPECT_THAT(EvalJs(shell(), "register('empty.js');").ExtractString(),
++              ::testing::HasSubstr(
++                  ServiceWorkerConsts::kServiceWorkerFetchScriptError));
++
++  browser_client.set_blocked_url(GURL());
++  RegisterServiceWorker("empty.js");
++}
++
++// The same for the byte-for-byte update check, which fetches the script
++// through ServiceWorkerSingleScriptUpdateChecker.
++IN_PROC_BROWSER_TEST_F(ServiceWorkerURLLoaderThrottleTest,
++                       CanceledServiceWorkerUpdateCheckAtStart) {
++  CancelServiceWorkerScriptBrowserClient browser_client;
++  RegisterServiceWorker("empty.js");
++
++  browser_client.set_blocked_url(
++      embedded_test_server()->GetURL("/service_worker/empty.js"));
++  EXPECT_THAT(EvalJs(shell(), "update();").ExtractString(),
++              ::testing::HasSubstr(
++                  ServiceWorkerConsts::kServiceWorkerFetchScriptError));
++
++  browser_client.set_blocked_url(GURL());
++  EXPECT_EQ("DONE", EvalJs(shell(), "update();"));
++}
++
+ // Test fixture to support validating throttling from within an installing
+ // service worker.
+ class ServiceWorkerThrottlingTest : public ServiceWorkerBrowserTest {

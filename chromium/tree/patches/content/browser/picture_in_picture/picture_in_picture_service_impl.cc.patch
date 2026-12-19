@@ -1,0 +1,69 @@
+diff --git a/content/browser/picture_in_picture/picture_in_picture_service_impl.cc b/content/browser/picture_in_picture/picture_in_picture_service_impl.cc
+index ad7ce57ee15c3917daf2f1a50b99f8cbe9a8fa0b..5d5cc67703647715c69072de1c46c59b926493e0 100644
+--- a/content/browser/picture_in_picture/picture_in_picture_service_impl.cc
++++ b/content/browser/picture_in_picture/picture_in_picture_service_impl.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "content/browser/media/session/media_session_impl.h"
+ #include "content/browser/picture_in_picture/picture_in_picture_service_impl.h"
+ 
+ #include <utility>
+@@ -39,6 +40,7 @@ struct PictureInPictureServiceImpl::PendingSession {
+       StartSessionCallback callback);
+   ~PendingSession();
+ 
++  base::OnceCallback<bool()> automatic_authority;
+   uint32_t player_id;
+   mojo::PendingAssociatedRemote<media::mojom::MediaPlayer> player_remote;
+   viz::SurfaceId surface_id;
+@@ -100,6 +102,38 @@ void PictureInPictureServiceImpl::StartSession(
+   }
+ }
+ 
++void PictureInPictureServiceImpl::StartAutomaticSession(
++    const base::UnguessableToken& ticket, uint32_t player_id,
++    mojo::PendingAssociatedRemote<media::mojom::MediaPlayer> player_remote,
++    const viz::SurfaceId& surface_id, const gfx::Size& natural_size,
++    bool show_play_pause_button,
++    mojo::PendingRemote<blink::mojom::PictureInPictureSessionObserver> observer,
++    const gfx::Rect& source_bounds,
++    const media::VideoSpatialFormat& spatial_format,
++    StartAutomaticSessionCallback callback) {
++  auto pending = std::make_unique<PendingSession>(
++      player_id, std::move(player_remote), surface_id, natural_size,
++      show_play_pause_button, std::move(observer), source_bounds, spatial_format,
++      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++          std::move(callback), mojo::NullRemote(), gfx::Size()));
++  DispatchAutomaticSession(ticket, std::move(pending));
++}
++
++void PictureInPictureServiceImpl::DispatchAutomaticSession(
++    const base::UnguessableToken& ticket, std::unique_ptr<PendingSession> pending) {
++  auto* contents = WebContents::FromRenderFrameHost(&render_frame_host());
++  auto authority = contents ? MediaSessionImpl::Get(contents)
++      ->TakeAutoPictureInPictureAuthority(
++          ticket, &render_frame_host(), pending->player_id)
++      : base::OnceCallback<bool()>();
++  // PendingSession owns an exact negative completion, including destruction
++  // or cancellation of a held continuation. No automatic/manual fallback.
++  if (!authority) return;
++  immersive_confirmation_weak_factory_.InvalidateWeakPtrs();
++  pending->automatic_authority = std::move(authority);
++  StartSessionInternal(std::move(pending), std::nullopt);
++}
++
+ void PictureInPictureServiceImpl::StartSessionInternal(
+     std::unique_ptr<PictureInPictureServiceImpl::PendingSession>
+         pending_session,
+@@ -118,7 +152,8 @@ void PictureInPictureServiceImpl::StartSessionInternal(
+       std::move(pending_session->player_remote), pending_session->surface_id,
+       pending_session->natural_size, pending_session->show_play_pause_button,
+       std::move(pending_session->observer), pending_session->source_bounds,
+-      std::move(immersive_options), &session_remote, &window_size);
++      std::move(immersive_options), &session_remote, &window_size,
++      std::move(pending_session->automatic_authority));
+ 
+   if (result == PictureInPictureResult::kSuccess) {
+     // Frames are to be blocklisted from the back-forward cache because the

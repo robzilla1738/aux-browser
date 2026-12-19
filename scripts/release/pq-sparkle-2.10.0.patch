@@ -1,0 +1,858 @@
+diff --git a/Autoupdate/AppInstaller.m b/Autoupdate/AppInstaller.m
+index 0416eb9..655a2b6 100644
+--- a/Autoupdate/AppInstaller.m
++++ b/Autoupdate/AppInstaller.m
+@@ -9,6 +9,7 @@
+ #import "AppInstaller.h"
+ #import "SUInstaller.h"
+ #import "SUUpdateValidator.h"
++#import "SUSignatures.h"
+ #import "SULog.h"
+ #import "SULog+NSError.h"
+ #import "SUHost.h"
+@@ -31,6 +32,11 @@
+ #import "SUConstants.h"
+ #import "SUCodeSigningVerifier.h"
+ #import <os/lock.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include "AuxPqReleaseTrust.h"
++#include "pq-broker-client.h"
++#include "pq-native-verifier.h"
+ 
+ 
+ #include "AppKitPrevention.h"
+@@ -45,7 +51,16 @@
+  */
+ static const NSTimeInterval SUDisplayProgressTimeDelay = 0.7;
+ 
++static int AuxPqAcceptedFloorReader(void *context, AuxPqReleaseFloor *floor)
++{
++    if (context == NULL || floor == NULL) return 0;
++    *floor = *(const AuxPqReleaseFloor *)context;
++    return 1;
++}
++
+ @interface AppInstaller () <NSXPCListenerDelegate, SUInstallerCommunicationProtocol, AgentConnectionDelegate>
++- (void)extractVerifiedUpdate:(NSString *)archivePath archiveFD:(int)archiveFD
++    acceptedFloor:(AuxPqReleaseFloor)acceptedFloor SPU_OBJC_DIRECT;
+ @end
+ 
+ @implementation AppInstaller
+@@ -69,6 +84,11 @@ static const NSTimeInterval SUDisplayProgressTimeDelay = 0.7;
+     NSString *_downloadName;
+     NSString *_decryptionPassword;
+     SUSignatures *_signatures;
++    NSString *_auxPqSelectedVersion;
++    NSString *_auxPqArtifactName;
++    NSString *_auxPqSelectedURL;
++    NSXPCConnection *_auxPqBrokerConnection;
++    NSFileHandle *_auxPqInstallLease;
+     NSString *_relaunchPath;
+     NSString *_installationType;
+     SPUVerifierInformation *_verifierInformation;
+@@ -247,8 +267,66 @@ static const NSTimeInterval SUDisplayProgressTimeDelay = 0.7;
+     [_communicator handleMessageWithIdentifier:SPUExtractionStarted data:[NSData data]];
+     
+     NSString *archivePath = [_updateDirectoryPath stringByAppendingPathComponent:_downloadName];
++    int archiveFD = open(archivePath.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW);
++    if (archiveFD < 0 || _signatures.auxPqVerifiedFeedBundle == nil ||
++        _signatures.auxPqVerifiedFeedBody == nil || _signatures.auxPqBundle == nil ||
++        _auxPqSelectedURL.length == 0 || _auxPqArtifactName.length == 0) {
++        if (archiveFD >= 0) close(archiveFD);
++        [self unarchiverDidFailWithError:[NSError errorWithDomain:SUSparkleErrorDomain
++            code:SUValidationError userInfo:@{ NSLocalizedDescriptionKey:
++                @"Aux post-quantum update evidence is missing" }]];
++        return;
++    }
++    NSFileHandle *archive = [[NSFileHandle alloc] initWithFileDescriptor:archiveFD
++        closeOnDealloc:YES];
++    _auxPqBrokerConnection = AuxPqBrokerAuthorizeArchive(
++        _signatures.auxPqVerifiedFeedBundle, _signatures.auxPqVerifiedFeedBody,
++        _signatures.auxPqBundle, _auxPqSelectedURL, _host.bundlePath, archive.fileDescriptor,
++        ^(BOOL authorized, AuxPqReleaseFloor release, NSFileHandle *lease) {
++            dispatch_async(dispatch_get_main_queue(), ^{
++                if (!authorized || lease == nil) {
++                    [self unarchiverDidFailWithError:[NSError errorWithDomain:SUSparkleErrorDomain
++                        code:SUValidationError userInfo:@{ NSLocalizedDescriptionKey:
++                            @"Aux post-quantum update authorization failed" }]];
++                    return;
++                }
++                self->_auxPqInstallLease = lease;
++                [self extractVerifiedUpdate:archivePath archiveFD:archive.fileDescriptor
++                    acceptedFloor:release];
++            });
++        });
++}
++
++- (void)extractVerifiedUpdate:(NSString *)archivePath archiveFD:(int)archiveFD
++    acceptedFloor:(AuxPqReleaseFloor)acceptedFloor SPU_OBJC_DIRECT
++{
++    const char *selectedBuild = _verifierInformation.expectedVersion.UTF8String;
++    uint64_t build = 0;
++    BOOL validBuild = selectedBuild != NULL && selectedBuild[0] >= '1' && selectedBuild[0] <= '9';
++    for (const char *cursor = selectedBuild; validBuild && *cursor != '\0'; ++cursor) {
++        uint64_t digit = (uint64_t)(*cursor - '0');
++        if (*cursor < '0' || *cursor > '9' || build > (9007199254740991ULL - digit) / 10) validBuild = NO;
++        else build = build * 10 + digit;
++    }
++    AuxPqReleaseTrust auxPqPolicy = AuxPqInstalledReleaseTrust(
++        AuxPqAcceptedFloorReader, &acceptedFloor, build, _auxPqSelectedVersion.UTF8String);
++    AuxPqArchiveReader *archiveReader = validBuild && _auxPqArtifactName.length > 0 && _signatures.auxPqBundle != nil && archiveFD >= 0 ?
++        AuxPqOpenArchiveReader((const uint8_t *)_signatures.auxPqBundle.bytes, _signatures.auxPqBundle.length,
++                               &auxPqPolicy, _auxPqArtifactName.UTF8String, archiveFD) : NULL;
++    AuxPqReleaseFloor readerFloor = {0, 0, 0};
++    if (archiveReader != NULL && (!AuxPqArchiveReaderAcceptedFloor(archiveReader, &readerFloor) ||
++        readerFloor.sequence != acceptedFloor.sequence || readerFloor.build != acceptedFloor.build ||
++        readerFloor.epoch != acceptedFloor.epoch)) {
++        AuxPqCloseArchiveReader(archiveReader);
++        archiveReader = NULL;
++    }
++    if (archiveReader == NULL) {
++        [self unarchiverDidFailWithError:[NSError errorWithDomain:SUSparkleErrorDomain code:SUValidationError
++                userInfo:@{ NSLocalizedDescriptionKey: @"Aux post-quantum update archive verification failed" }]];
++        return;
++    }
+     
+-    id<SUUnarchiverProtocol> unarchiver = [SUUnarchiver unarchiverForPath:archivePath extractionDirectory:_extractionDirectory updatingHostBundlePath:_host.bundlePath decryptionPassword:_decryptionPassword expectingInstallationType:_installationType];
++    id<SUUnarchiverProtocol> unarchiver = [SUUnarchiver auxPqUnarchiverForPath:archivePath extractionDirectory:_extractionDirectory updatingHostBundlePath:_host.bundlePath archiveReader:archiveReader];
+     
+     NSError *prevalidationError = nil;
+     BOOL success = NO;
+@@ -297,10 +375,12 @@ static const NSTimeInterval SUDisplayProgressTimeDelay = 0.7;
+     }
+     
+     if (!success) {
++        AuxPqCloseArchiveReader(archiveReader);
+         [self unarchiverDidFailWithError:prevalidationError];
+     } else {
+         [unarchiver
+          unarchiveWithCompletionBlock:^(NSError * _Nullable error) {
++             AuxPqCloseArchiveReader(archiveReader);
+              if (error != nil) {
+                  [self unarchiverDidFailWithError:[NSError errorWithDomain:SUSparkleErrorDomain code:SUUnarchivingError userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Failed to unarchive %@", archivePath], NSUnderlyingErrorKey: (NSError * _Nonnull)error }]];
+              } else {
+@@ -332,6 +412,14 @@ static const NSTimeInterval SUDisplayProgressTimeDelay = 0.7;
+     }
+ }
+ 
++- (void)releaseAuxPqBroker SPU_OBJC_DIRECT
++{
++    [_auxPqBrokerConnection invalidate];
++    _auxPqBrokerConnection = nil;
++    [_auxPqInstallLease closeFile];
++    _auxPqInstallLease = nil;
++}
++
+ - (void)clearUpdateDirectory SPU_OBJC_DIRECT
+ {
+     if (_updateDirectoryPath != nil) {
+@@ -345,6 +433,7 @@ static const NSTimeInterval SUDisplayProgressTimeDelay = 0.7;
+ 
+ - (void)unarchiverDidFailWithError:(NSError *)error SPU_OBJC_DIRECT
+ {
++    [self releaseAuxPqBroker];
+     SULog(SULogLevelError, @"Failed to unarchive file");
+     SULogError(error);
+     
+@@ -360,6 +449,9 @@ static const NSTimeInterval SUDisplayProgressTimeDelay = 0.7;
+     _extractionDirectory = nil;
+     _decryptionPassword = nil;
+     _signatures = nil;
++    _auxPqSelectedVersion = nil;
++    _auxPqArtifactName = nil;
++    _auxPqSelectedURL = nil;
+     _relaunchPath = nil;
+     _host = nil;
+     
+@@ -627,6 +719,9 @@ static const NSTimeInterval SUDisplayProgressTimeDelay = 0.7;
+             self->_relaunchPath = installationData.relaunchPath;
+             self->_downloadName = downloadName;
+             self->_signatures = installationData.signatures;
++            self->_auxPqSelectedVersion = installationData.auxPqSelectedVersion;
++            self->_auxPqArtifactName = installationData.auxPqArtifactName;
++            self->_auxPqSelectedURL = installationData.auxPqSelectedURL;
+             self->_updateDirectoryPath = cacheInstallationPath;
+             self->_extractionDirectory = extractionDirectory;
+             self->_decryptionPassword = installationData.decryptionPassword;
+@@ -858,6 +953,7 @@ static const NSTimeInterval SUDisplayProgressTimeDelay = 0.7;
+     [_agentConnection invalidate];
+     _agentConnection = nil;
+     
++    [self releaseAuxPqBroker];
+     [self clearUpdateDirectory];
+     
+     exit(status);
+diff --git a/Autoupdate/SPUDeltaArchive.h b/Autoupdate/SPUDeltaArchive.h
+index e0309df..578da70 100644
+--- a/Autoupdate/SPUDeltaArchive.h
++++ b/Autoupdate/SPUDeltaArchive.h
+@@ -10,10 +10,12 @@
+ 
+ @protocol SPUDeltaArchiveProtocol;
+ @class SPUDeltaArchiveHeader;
++typedef struct AuxPqArchiveReader AuxPqArchiveReader;
+ 
+ NS_ASSUME_NONNULL_BEGIN
+ 
+ // Opens patch file for reading and decodes the archive header
+ id<SPUDeltaArchiveProtocol> SPUDeltaArchiveReadPatchAndHeader(NSString *patchFile, SPUDeltaArchiveHeader * _Nullable __autoreleasing * _Nullable outHeader);
++id<SPUDeltaArchiveProtocol> SPUDeltaArchiveReadPatchAndHeaderWithReader(AuxPqArchiveReader *reader, SPUDeltaArchiveHeader * _Nullable __autoreleasing * _Nullable outHeader);
+ 
+ NS_ASSUME_NONNULL_END
+diff --git a/Autoupdate/SPUDeltaArchive.m b/Autoupdate/SPUDeltaArchive.m
+index a779dd2..02aea57 100644
+--- a/Autoupdate/SPUDeltaArchive.m
++++ b/Autoupdate/SPUDeltaArchive.m
+@@ -17,6 +17,16 @@
+ 
+ SPUDeltaCompressionMode SPUDeltaCompressionModeDefault = (SPUDeltaCompressionMode)UINT8_MAX;
+ 
++id<SPUDeltaArchiveProtocol> SPUDeltaArchiveReadPatchAndHeaderWithReader(AuxPqArchiveReader *reader, SPUDeltaArchiveHeader * _Nullable __autoreleasing * _Nullable outHeader)
++{
++    // Aux's current deltas use Sparkle's streaming format. XAR cannot consume
++    // authenticated reads here, so an old XAR delta must fall back to a full ZIP.
++    id<SPUDeltaArchiveProtocol> archive = [[SPUSparkleDeltaArchive alloc] initWithArchiveReader:reader];
++    SPUDeltaArchiveHeader *header = [archive readHeader];
++    if (outHeader != NULL) *outHeader = header;
++    return archive;
++}
++
+ id<SPUDeltaArchiveProtocol> SPUDeltaArchiveReadPatchAndHeader(NSString *patchFile, SPUDeltaArchiveHeader * _Nullable __autoreleasing * _Nullable outHeader)
+ {
+     id<SPUDeltaArchiveProtocol> sparkleArchive = [[SPUSparkleDeltaArchive alloc] initWithPatchFileForReading:patchFile];
+diff --git a/Autoupdate/SPUInstallationInputData.h b/Autoupdate/SPUInstallationInputData.h
+index 67513f9..96714b0 100644
+--- a/Autoupdate/SPUInstallationInputData.h
++++ b/Autoupdate/SPUInstallationInputData.h
+@@ -34,6 +34,9 @@ SPU_OBJC_DIRECT_MEMBERS @interface SPUInstallationInputData : NSObject <NSSecure
+ @property (nonatomic, copy, readonly, nullable) NSString *decryptionPassword;
+ @property (nonatomic, copy, readonly, nullable) NSString *expectedVersion;
+ @property (nonatomic, readonly) uint64_t expectedContentLength;
++@property (nonatomic, copy, nullable) NSString *auxPqSelectedVersion;
++@property (nonatomic, copy, nullable) NSString *auxPqArtifactName;
++@property (nonatomic, copy, nullable) NSString *auxPqSelectedURL;
+ 
+ @end
+ 
+diff --git a/Autoupdate/SPUInstallationInputData.m b/Autoupdate/SPUInstallationInputData.m
+index 34469a8..3976d8a 100644
+--- a/Autoupdate/SPUInstallationInputData.m
++++ b/Autoupdate/SPUInstallationInputData.m
+@@ -20,6 +20,9 @@ static NSString *SUDecryptionPasswordKey = @"SUDecryptionPassword";
+ static NSString *SUInstallationTypeKey = @"SUInstallationType";
+ static NSString *SUExpectedVersionKey = @"SUExpectedVersion";
+ static NSString *SUExpectedContentLength = @"SUExpectedContentLength";
++static NSString *SUAuxPqSelectedVersionKey = @"SUAuxPqSelectedVersion";
++static NSString *SUAuxPqArtifactNameKey = @"SUAuxPqArtifactName";
++static NSString *SUAuxPqSelectedURLKey = @"SUAuxPqSelectedURL";
+ 
+ @implementation SPUInstallationInputData
+ 
+@@ -31,6 +34,9 @@ static NSString *SUExpectedContentLength = @"SUExpectedContentLength";
+ @synthesize installationType = _installationType;
+ @synthesize expectedVersion = _expectedVersion;
+ @synthesize expectedContentLength = _expectedContentLength;
++@synthesize auxPqSelectedVersion = _auxPqSelectedVersion;
++@synthesize auxPqArtifactName = _auxPqArtifactName;
++@synthesize auxPqSelectedURL = _auxPqSelectedURL;
+ 
+ - (instancetype)initWithRelaunchPath:(NSString *)relaunchPath hostBundlePath:(NSString *)hostBundlePath updateURLBookmarkData:(NSData *)updateURLBookmarkData installationType:(NSString *)installationType signatures:(SUSignatures * _Nullable)signatures decryptionPassword:(nullable NSString *)decryptionPassword expectedVersion:(nonnull NSString *)expectedVersion expectedContentLength:(uint64_t)expectedContentLength
+ {
+@@ -84,7 +90,11 @@ static NSString *SUExpectedContentLength = @"SUExpectedContentLength";
+     NSString *expectedVersion = [decoder decodeObjectOfClass:[NSString class] forKey:SUExpectedVersionKey];
+     uint64_t expectedContentLength = (uint64_t)[decoder decodeInt64ForKey:SUExpectedContentLength];
+     
+-    return [self initWithRelaunchPath:relaunchPath hostBundlePath:hostBundlePath updateURLBookmarkData:updateURLBookmarkData installationType:installationType signatures:signatures decryptionPassword:decryptionPassword expectedVersion:expectedVersion expectedContentLength:expectedContentLength];
++    SPUInstallationInputData *result = [self initWithRelaunchPath:relaunchPath hostBundlePath:hostBundlePath updateURLBookmarkData:updateURLBookmarkData installationType:installationType signatures:signatures decryptionPassword:decryptionPassword expectedVersion:expectedVersion expectedContentLength:expectedContentLength];
++    result.auxPqSelectedVersion = [decoder decodeObjectOfClass:[NSString class] forKey:SUAuxPqSelectedVersionKey];
++    result.auxPqArtifactName = [decoder decodeObjectOfClass:[NSString class] forKey:SUAuxPqArtifactNameKey];
++    result.auxPqSelectedURL = [decoder decodeObjectOfClass:[NSString class] forKey:SUAuxPqSelectedURLKey];
++    return result;
+ }
+ 
+ - (void)encodeWithCoder:(NSCoder *)coder
+@@ -101,6 +111,9 @@ static NSString *SUExpectedContentLength = @"SUExpectedContentLength";
+         [coder encodeObject:_expectedVersion forKey:SUExpectedVersionKey];
+     }
+     [coder encodeInt64:(int64_t)_expectedContentLength forKey:SUExpectedContentLength];
++    if (_auxPqSelectedVersion != nil) [coder encodeObject:_auxPqSelectedVersion forKey:SUAuxPqSelectedVersionKey];
++    if (_auxPqArtifactName != nil) [coder encodeObject:_auxPqArtifactName forKey:SUAuxPqArtifactNameKey];
++    if (_auxPqSelectedURL != nil) [coder encodeObject:_auxPqSelectedURL forKey:SUAuxPqSelectedURLKey];
+ }
+ 
+ + (BOOL)supportsSecureCoding
+diff --git a/Autoupdate/SPUSparkleDeltaArchive.h b/Autoupdate/SPUSparkleDeltaArchive.h
+index 8306ff0..146521c 100644
+--- a/Autoupdate/SPUSparkleDeltaArchive.h
++++ b/Autoupdate/SPUSparkleDeltaArchive.h
+@@ -10,6 +10,7 @@
+ 
+ #import "SPUDeltaArchiveProtocol.h"
+ #import "SPUDeltaCompressionMode.h"
++typedef struct AuxPqArchiveReader AuxPqArchiveReader;
+ 
+ NS_ASSUME_NONNULL_BEGIN
+ 
+@@ -102,6 +103,7 @@ SPU_OBJC_DIRECT_MEMBERS @interface SPUSparkleDeltaArchive : NSObject <SPUDeltaAr
+ 
+ - (instancetype)initWithPatchFileForWriting:(NSString *)patchFile;
+ - (instancetype)initWithPatchFileForReading:(NSString *)patchFile;
++- (instancetype)initWithArchiveReader:(AuxPqArchiveReader *)reader;
+ 
+ @end
+ 
+diff --git a/Autoupdate/SPUSparkleDeltaArchive.m b/Autoupdate/SPUSparkleDeltaArchive.m
+index 218058b..76fe92a 100644
+--- a/Autoupdate/SPUSparkleDeltaArchive.m
++++ b/Autoupdate/SPUSparkleDeltaArchive.m
+@@ -7,10 +7,12 @@
+ //
+ 
+ #import "SPUSparkleDeltaArchive.h"
++#include "pq-native-verifier.h"
+ #import <sys/stat.h>
+ #import <CommonCrypto/CommonDigest.h>
+ #import "SUBinaryDeltaCommon.h"
+ #import <compression.h>
++#include <errno.h>
+ 
+ #if SPARKLE_BUILD_BZIP2_DELTA_SUPPORT
+ #import <bzlib.h>
+@@ -24,6 +26,11 @@
+ #define SPARKLE_BZIP2_ERROR_DOMAIN @"Sparkle BZIP2"
+ #define SPARKLE_COMPRESSION_ERROR_DOMAIN @"Sparkle Compression"
+ 
++typedef struct {
++    AuxPqArchiveReader *reader;
++    uint64_t offset;
++} AuxPqDeltaCookie;
++
+ typedef struct
+ {
+     uint8_t compressionLevel : 4;
+@@ -38,6 +45,7 @@ typedef struct
+     BZFILE *_bzipFile;
+ #endif
+     NSString *_patchFile;
++    AuxPqDeltaCookie _auxPqCookie;
+     NSError *_error;
+     void *_partialChunkBuffer;
+     void *_compressionBuffer;
+@@ -77,6 +85,25 @@ typedef struct
+     return self;
+ }
+ 
++- (instancetype)initWithArchiveReader:(AuxPqArchiveReader *)reader
++{
++    self = [super init];
++    if (self != nil) {
++        _auxPqCookie.reader = reader;
++        _patchFile = @"authenticated Aux delta";
++    }
++    return self;
++}
++
++static int auxPqRead(void *cookie, char *output, int length)
++{
++    AuxPqDeltaCookie *state = (AuxPqDeltaCookie *)cookie;
++    ssize_t count = AuxPqArchiveReaderRead(state->reader, output, (size_t)length, state->offset);
++    if (count < 0) { errno = EIO; return -1; }
++    state->offset += (uint64_t)count;
++    return (int)count;
++}
++
+ - (void)dealloc
+ {
+     [self close];
+@@ -245,7 +272,7 @@ static compression_algorithm compressionAlgorithmForMode(SPUDeltaCompressionMode
+         return nil;
+     }
+     
+-    FILE *file = fopen(patchFilePath, "rb");
++    FILE *file = _auxPqCookie.reader != NULL ? funopen(&_auxPqCookie, auxPqRead, NULL, NULL, NULL) : fopen(patchFilePath, "rb");
+     if (file == NULL) {
+         _error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Failed to open patch file for writing value due to io error: %@", patchFile] }];
+         return nil;
+diff --git a/Autoupdate/SUBinaryDeltaApply.h b/Autoupdate/SUBinaryDeltaApply.h
+index c8baa02..c53fe20 100644
+--- a/Autoupdate/SUBinaryDeltaApply.h
++++ b/Autoupdate/SUBinaryDeltaApply.h
+@@ -12,6 +12,8 @@
+ #import <Foundation/Foundation.h>
+ 
+ @class NSString;
++typedef struct AuxPqArchiveReader AuxPqArchiveReader;
+ BOOL applyBinaryDelta(NSString *source, NSString *destination, NSString *patchFile, BOOL verbose, void (^progressCallback)(double), NSError * __autoreleasing *error);
++BOOL applyBinaryDeltaWithReader(NSString *source, NSString *destination, NSString *patchFile, AuxPqArchiveReader *reader, BOOL verbose, void (^progressCallback)(double), NSError * __autoreleasing *error);
+ 
+ #endif
+diff --git a/Autoupdate/SUBinaryDeltaApply.m b/Autoupdate/SUBinaryDeltaApply.m
+index 3cbc5cb..9c2d009 100644
+--- a/Autoupdate/SUBinaryDeltaApply.m
++++ b/Autoupdate/SUBinaryDeltaApply.m
+@@ -31,9 +31,14 @@ static BOOL applyBinaryDeltaToFile(NSString *patchFile, NSString *sourceFilePath
+ }
+ 
+ BOOL applyBinaryDelta(NSString *source, NSString *finalDestination, NSString *patchFile, BOOL verbose, void (^progressCallback)(double progress), NSError *__autoreleasing *error)
++{
++    return applyBinaryDeltaWithReader(source, finalDestination, patchFile, NULL, verbose, progressCallback, error);
++}
++
++BOOL applyBinaryDeltaWithReader(NSString *source, NSString *finalDestination, NSString *patchFile, AuxPqArchiveReader *reader, BOOL verbose, void (^progressCallback)(double progress), NSError *__autoreleasing *error)
+ {
+     SPUDeltaArchiveHeader *header = nil;
+-    id<SPUDeltaArchiveProtocol> archive = SPUDeltaArchiveReadPatchAndHeader(patchFile, &header);
++    id<SPUDeltaArchiveProtocol> archive = reader != NULL ? SPUDeltaArchiveReadPatchAndHeaderWithReader(reader, &header) : SPUDeltaArchiveReadPatchAndHeader(patchFile, &header);
+     if (archive.error != nil) {
+         if (error != NULL) {
+             *error = archive.error;
+diff --git a/Autoupdate/SUBinaryDeltaUnarchiver.h b/Autoupdate/SUBinaryDeltaUnarchiver.h
+index 8a2bba9..6a7ef97 100644
+--- a/Autoupdate/SUBinaryDeltaUnarchiver.h
++++ b/Autoupdate/SUBinaryDeltaUnarchiver.h
+@@ -11,6 +11,7 @@
+ 
+ #import <Foundation/Foundation.h>
+ #import "SUUnarchiverProtocol.h"
++typedef struct AuxPqArchiveReader AuxPqArchiveReader;
+ 
+ NS_ASSUME_NONNULL_BEGIN
+ 
+@@ -20,6 +21,7 @@ SPU_OBJC_DIRECT_MEMBERS
+ @interface SUBinaryDeltaUnarchiver : NSObject <SUUnarchiverProtocol>
+ 
+ - (instancetype)initWithArchivePath:(NSString *)archivePath extractionDirectory:(NSString *)extractionDirectory updateHostBundlePath:(NSString *)updateHostBundlePath;
++- (instancetype)initWithArchivePath:(NSString *)archivePath extractionDirectory:(NSString *)extractionDirectory updateHostBundlePath:(NSString *)updateHostBundlePath archiveReader:(AuxPqArchiveReader *)reader;
+ 
+ + (BOOL)canUnarchivePath:(NSString *)path;
+ 
+diff --git a/Autoupdate/SUBinaryDeltaUnarchiver.m b/Autoupdate/SUBinaryDeltaUnarchiver.m
+index d38cacf..2599b2d 100644
+--- a/Autoupdate/SUBinaryDeltaUnarchiver.m
++++ b/Autoupdate/SUBinaryDeltaUnarchiver.m
+@@ -10,6 +10,7 @@
+ #import "SUUnarchiverNotifier.h"
+ #import "SUBinaryDeltaCommon.h"
+ #import "SUBinaryDeltaApply.h"
++#include "pq-native-verifier.h"
+ 
+ 
+ #include "AppKitPrevention.h"
+@@ -19,6 +20,7 @@
+     NSString *_archivePath;
+     NSString *_updateHostBundlePath;
+     NSString *_extractionDirectory;
++    AuxPqArchiveReader *_auxPqReader;
+ }
+ 
+ + (BOOL)canUnarchivePath:(NSString *)path
+@@ -32,12 +34,18 @@
+ }
+ 
+ - (instancetype)initWithArchivePath:(NSString *)archivePath extractionDirectory:(NSString *)extractionDirectory updateHostBundlePath:(NSString *)updateHostBundlePath
++{
++    return [self initWithArchivePath:archivePath extractionDirectory:extractionDirectory updateHostBundlePath:updateHostBundlePath archiveReader:NULL];
++}
++
++- (instancetype)initWithArchivePath:(NSString *)archivePath extractionDirectory:(NSString *)extractionDirectory updateHostBundlePath:(NSString *)updateHostBundlePath archiveReader:(AuxPqArchiveReader *)reader
+ {
+     self = [super init];
+     if (self != nil) {
+         _archivePath = [archivePath copy];
+         _updateHostBundlePath = [updateHostBundlePath copy];
+         _extractionDirectory = [extractionDirectory copy];
++        _auxPqReader = reader;
+     }
+     return self;
+ }
+@@ -63,7 +71,7 @@
+     NSString *targetPath = [_extractionDirectory stringByAppendingPathComponent:[sourcePath lastPathComponent]];
+     
+     NSError *applyDiffError = nil;
+-    BOOL success = applyBinaryDelta(sourcePath, targetPath, _archivePath, NO, ^(double progress){
++    BOOL success = applyBinaryDeltaWithReader(sourcePath, targetPath, _archivePath, _auxPqReader, NO, ^(double progress){
+         [notifier notifyProgress:progress];
+ 
+     }, &applyDiffError);
+diff --git a/Autoupdate/SUPipedUnarchiver.h b/Autoupdate/SUPipedUnarchiver.h
+index 3d02776..01b1a82 100644
+--- a/Autoupdate/SUPipedUnarchiver.h
++++ b/Autoupdate/SUPipedUnarchiver.h
+@@ -11,12 +11,14 @@
+ 
+ #import <Foundation/Foundation.h>
+ #import "SUUnarchiverProtocol.h"
++typedef struct AuxPqArchiveReader AuxPqArchiveReader;
+ 
+ NS_ASSUME_NONNULL_BEGIN
+ 
+ SPU_OBJC_DIRECT_MEMBERS @interface SUPipedUnarchiver : NSObject <SUUnarchiverProtocol>
+ 
+ - (instancetype)initWithArchivePath:(NSString *)archivePath extractionDirectory:(NSString *)extractionDirectory;
++- (instancetype)initWithArchivePath:(NSString *)archivePath extractionDirectory:(NSString *)extractionDirectory archiveReader:(AuxPqArchiveReader *)reader;
+ 
+ + (BOOL)canUnarchivePath:(NSString *)path;
+ 
+diff --git a/Autoupdate/SUPipedUnarchiver.m b/Autoupdate/SUPipedUnarchiver.m
+index af5f2be..61b4ea9 100644
+--- a/Autoupdate/SUPipedUnarchiver.m
++++ b/Autoupdate/SUPipedUnarchiver.m
+@@ -10,6 +10,7 @@
+ #import "SUUnarchiverNotifier.h"
+ #import "SULog.h"
+ #import "SUErrors.h"
++#include "pq-native-verifier.h"
+ 
+ 
+ #include "AppKitPrevention.h"
+@@ -18,6 +19,7 @@
+ {
+     NSString *_archivePath;
+     NSString *_extractionDirectory;
++    AuxPqArchiveReader *_auxPqReader;
+ }
+ 
+ // pipingData == NO is only supported for zip archives
+@@ -74,11 +76,17 @@ static NSArray<NSString *> * _Nullable argumentsConformingToTypeOfPath(NSString
+ }
+ 
+ - (instancetype)initWithArchivePath:(NSString *)archivePath extractionDirectory:(NSString *)extractionDirectory
++{
++    return [self initWithArchivePath:archivePath extractionDirectory:extractionDirectory archiveReader:NULL];
++}
++
++- (instancetype)initWithArchivePath:(NSString *)archivePath extractionDirectory:(NSString *)extractionDirectory archiveReader:(AuxPqArchiveReader *)reader
+ {
+     self = [super init];
+     if (self != nil) {
+         _archivePath = [archivePath copy];
+         _extractionDirectory = [extractionDirectory copy];
++        _auxPqReader = reader;
+     }
+     return self;
+ }
+@@ -110,7 +118,9 @@ static NSArray<NSString *> * _Nullable argumentsConformingToTypeOfPath(NSString
+                 // Note this bug is fixed on macOS 15+, so this workaround is not needed there.
+                 // https://github.com/sparkle-project/Sparkle/issues/2544
+                 BOOL useNonPipingWorkaround;
+-                if (@available(macOS 15, *)) {
++                if (self->_auxPqReader != NULL) {
++                    useNonPipingWorkaround = NO;
++                } else if (@available(macOS 15, *)) {
+                     useNonPipingWorkaround = NO;
+                 } else {
+                     NSError *underlyingError = extractError.userInfo[NSUnderlyingErrorKey];
+@@ -174,8 +184,12 @@ static NSArray<NSString *> * _Nullable argumentsConformingToTypeOfPath(NSString
+     // Get expected file size for piping the archive
+     NSUInteger expectedLength;
+     if (pipingData) {
+-        NSDictionary *attributes = [fileManager attributesOfItemAtPath:_archivePath error:nil];
+-        expectedLength = [(NSNumber *)[attributes objectForKey:NSFileSize] unsignedIntegerValue];
++        if (_auxPqReader != NULL) {
++            expectedLength = (NSUInteger)AuxPqArchiveReaderLength(_auxPqReader);
++        } else {
++            NSDictionary *attributes = [fileManager attributesOfItemAtPath:_archivePath error:nil];
++            expectedLength = [(NSNumber *)[attributes objectForKey:NSFileSize] unsignedIntegerValue];
++        }
+         
+         if (expectedLength == 0) {
+             NSError *error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUUnarchivingError userInfo:@{ NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Extraction failed, archive '%@' is empty", _archivePath]}];
+@@ -217,13 +231,26 @@ static NSArray<NSString *> * _Nullable argumentsConformingToTypeOfPath(NSString
+     NSUInteger bytesWritten = 0;
+     
+     if (pipingData) {
+-        NSFileHandle *archiveInput = [NSFileHandle fileHandleForReadingAtPath:_archivePath];
++        NSFileHandle *archiveInput = _auxPqReader == NULL ? [NSFileHandle fileHandleForReadingAtPath:_archivePath] : nil;
+         
+         NSFileHandle *archiveOutput = [pipe fileHandleForWriting];
+         
+         do {
+             NSError *readError = nil;
+-            NSData *data = [archiveInput readDataUpToLength:256*1024 error:&readError];
++            NSData *data;
++            if (_auxPqReader != NULL) {
++                NSMutableData *chunk = [NSMutableData dataWithLength:256*1024];
++                ssize_t count = AuxPqArchiveReaderRead(_auxPqReader, chunk.mutableBytes, chunk.length, bytesWritten);
++                if (count < 0) {
++                    readError = [NSError errorWithDomain:SUSparkleErrorDomain code:SUValidationError userInfo:@{ NSLocalizedDescriptionKey: @"Aux post-quantum archive changed during extraction" }];
++                    data = nil;
++                } else {
++                    chunk.length = (NSUInteger)count;
++                    data = chunk;
++                }
++            } else {
++                data = [archiveInput readDataUpToLength:256*1024 error:&readError];
++            }
+             if (data == nil) {
+                 SULog(SULogLevelError, @"Failed to read data from archive with error %@", readError);
+                 underlyingOutError = readError;
+@@ -255,9 +282,11 @@ static NSArray<NSString *> * _Nullable argumentsConformingToTypeOfPath(NSString
+             SULog(SULogLevelError, @"Failed to close pipe with error %@", archiveOutputCloseError);
+         }
+         
+-        NSError *archiveInputCloseError = nil;
+-        if (![archiveInput closeAndReturnError:&archiveInputCloseError]) {
+-            SULog(SULogLevelError, @"Failed to close archive input with error %@", archiveInputCloseError);
++        if (archiveInput != nil) {
++            NSError *archiveInputCloseError = nil;
++            if (![archiveInput closeAndReturnError:&archiveInputCloseError]) {
++                SULog(SULogLevelError, @"Failed to close archive input with error %@", archiveInputCloseError);
++            }
+         }
+     }
+     
+diff --git a/Autoupdate/SUUnarchiver.h b/Autoupdate/SUUnarchiver.h
+index ced3468..b129071 100644
+--- a/Autoupdate/SUUnarchiver.h
++++ b/Autoupdate/SUUnarchiver.h
+@@ -11,10 +11,12 @@
+ NS_ASSUME_NONNULL_BEGIN
+ 
+ @protocol SUUnarchiverProtocol;
++typedef struct AuxPqArchiveReader AuxPqArchiveReader;
+ 
+ SPU_OBJC_DIRECT_MEMBERS @interface SUUnarchiver : NSObject
+ 
+ + (nullable id <SUUnarchiverProtocol>)unarchiverForPath:(NSString *)path extractionDirectory:(NSString *)extractionDirectory updatingHostBundlePath:(nullable NSString *)hostPath decryptionPassword:(nullable NSString *)decryptionPassword expectingInstallationType:(NSString *)installationType;
+++ (nullable id <SUUnarchiverProtocol>)auxPqUnarchiverForPath:(NSString *)path extractionDirectory:(NSString *)extractionDirectory updatingHostBundlePath:(NSString *)hostPath archiveReader:(AuxPqArchiveReader *)reader;
+ 
+ @end
+ 
+diff --git a/Autoupdate/SUUnarchiver.m b/Autoupdate/SUUnarchiver.m
+index 0f0121a..6a8fa7f 100644
+--- a/Autoupdate/SUUnarchiver.m
++++ b/Autoupdate/SUUnarchiver.m
+@@ -18,6 +18,18 @@
+ 
+ @implementation SUUnarchiver
+ 
+++ (nullable id <SUUnarchiverProtocol>)auxPqUnarchiverForPath:(NSString *)path extractionDirectory:(NSString *)extractionDirectory updatingHostBundlePath:(NSString *)hostPath archiveReader:(AuxPqArchiveReader *)reader
++{
++    if (reader == NULL) return nil;
++    if ([path.pathExtension isEqualToString:@"zip"]) {
++        return [[SUPipedUnarchiver alloc] initWithArchivePath:path extractionDirectory:extractionDirectory archiveReader:reader];
++    }
++    if ([path.pathExtension isEqualToString:@"delta"]) {
++        return [[SUBinaryDeltaUnarchiver alloc] initWithArchivePath:path extractionDirectory:extractionDirectory updateHostBundlePath:hostPath archiveReader:reader];
++    }
++    return nil;
++}
++
+ + (nullable id <SUUnarchiverProtocol>)unarchiverForPath:(NSString *)path extractionDirectory:(NSString *)extractionDirectory updatingHostBundlePath:(nullable NSString *)hostPath decryptionPassword:(nullable NSString *)decryptionPassword expectingInstallationType:(NSString *)installationType
+ {
+     if ([SUPipedUnarchiver canUnarchivePath:path]) {
+diff --git a/Sparkle/SPUExtractSignedFeed.h b/Sparkle/SPUExtractSignedFeed.h
+index f363316..f4063b3 100644
+--- a/Sparkle/SPUExtractSignedFeed.h
++++ b/Sparkle/SPUExtractSignedFeed.h
+@@ -13,6 +13,9 @@ NS_ASSUME_NONNULL_BEGIN
+ // Extracts content from an appcast without the signing block, optionally returning back the signed signature & expected content length
+ NSData *SPUExtractAppcastContent(NSData *appcastData, NSString * _Nullable __autoreleasing * _Nullable outEdSignatureBase64, uint64_t * _Nullable outContentLength);
+ 
++// Returns the one canonical Aux bundle from the same trailing signing comment, if present.
++NSData * _Nullable SPUExtractAuxPqBundle(NSData *appcastData);
++
+ // Extracts HTML or markdown release notes data without the beginning sign warning comment
+ NSData *SPUExtractReleaseNotesContent(NSData *data);
+ 
+diff --git a/Sparkle/SPUExtractSignedFeed.m b/Sparkle/SPUExtractSignedFeed.m
+index dedabd3..5069df4 100644
+--- a/Sparkle/SPUExtractSignedFeed.m
++++ b/Sparkle/SPUExtractSignedFeed.m
+@@ -59,6 +59,30 @@ NSData *SPUExtractAppcastContent(NSData *appcastData, NSString * _Nullable __aut
+     return contentFeedData;
+ }
+ 
++NSData * _Nullable SPUExtractAuxPqBundle(NSData *appcastData)
++{
++    NSData *prefix = [@"<!-- sparkle-signatures:\n" dataUsingEncoding:NSUTF8StringEncoding];
++    NSData *suffix = [@"-->" dataUsingEncoding:NSUTF8StringEncoding];
++    NSRange prefixRange = [appcastData rangeOfData:prefix options:NSDataSearchBackwards range:NSMakeRange(0, appcastData.length)];
++    if (prefixRange.location == NSNotFound) return nil;
++    NSRange suffixRange = [appcastData rangeOfData:suffix options:(NSDataSearchOptions)0 range:NSMakeRange(NSMaxRange(prefixRange), appcastData.length - NSMaxRange(prefixRange))];
++    if (suffixRange.location == NSNotFound) return nil;
++    NSData *block = [appcastData subdataWithRange:NSMakeRange(NSMaxRange(prefixRange), suffixRange.location - NSMaxRange(prefixRange))];
++    NSString *text = [[NSString alloc] initWithData:block encoding:NSUTF8StringEncoding];
++    if (text == nil) return nil;
++    __block NSString *encoded = nil;
++    __block BOOL duplicate = NO;
++    [text enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
++        if (![line hasPrefix:@"auxPqBundle:"]) return;
++        if (encoded != nil) { duplicate = YES; *stop = YES; return; }
++        encoded = [[line substringFromIndex:@"auxPqBundle:".length] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
++    }];
++    if (duplicate || encoded.length == 0 || encoded.length > 93000) return nil;
++    NSData *bundle = [[NSData alloc] initWithBase64EncodedString:encoded options:(NSDataBase64DecodingOptions)0];
++    if (bundle.length == 0 || bundle.length > 70000 || ![[bundle base64EncodedStringWithOptions:(NSDataBase64EncodingOptions)0] isEqualToString:encoded]) return nil;
++    return bundle;
++}
++
+ NSData *SPUExtractReleaseNotesContent(NSData *data)
+ {
+     NSData *signWarningCommentPrefix = [@"<!-- sparkle-sign-warning:" dataUsingEncoding:NSUTF8StringEncoding];
+diff --git a/Sparkle/SPUInstallerDriver.m b/Sparkle/SPUInstallerDriver.m
+index c35129d..845a920 100644
+--- a/Sparkle/SPUInstallerDriver.m
++++ b/Sparkle/SPUInstallerDriver.m
+@@ -251,6 +251,9 @@
+     id<SPUInstallerDriverDelegate> delegate = _delegate;
+     
+     SPUInstallationInputData *installationData = [[SPUInstallationInputData alloc] initWithRelaunchPath:pathToRelaunch hostBundlePath:_host.bundlePath updateURLBookmarkData:_updateURLBookmarkData installationType:_updateItem.installationType signatures:_updateItem.signatures decryptionPassword:decryptionPassword expectedVersion:_updateItem.versionString expectedContentLength:_updateItem.contentLength];
++    installationData.auxPqSelectedVersion = _updateItem.displayVersionString;
++    installationData.auxPqArtifactName = _updateItem.fileURL.lastPathComponent;
++    installationData.auxPqSelectedURL = _updateItem.fileURL.absoluteString;
+     
+     NSData *archivedData = SPUArchiveRootObjectSecurely(installationData);
+     if (archivedData == nil) {
+diff --git a/Sparkle/SUAppcastDriver.m b/Sparkle/SUAppcastDriver.m
+index 464300a..8ebe5a8 100644
+--- a/Sparkle/SUAppcastDriver.m
++++ b/Sparkle/SUAppcastDriver.m
+@@ -21,6 +21,8 @@
+ #import "SULog.h"
+ #import "SPUDownloadDriver.h"
+ #import "SPUDownloadData.h"
++#include "AuxPqReleaseTrust.h"
++#include "pq-native-verifier.h"
+ #import "SULocalizations.h"
+ #import "SUErrors.h"
+ #import "SPUAppcastItemStateResolver.h"
+@@ -80,6 +82,17 @@
+ 
+ - (void)downloadDriverDidDownloadData:(SPUDownloadData *)downloadData
+ {
++    NSData *auxPqBundle = SPUExtractAuxPqBundle(downloadData.data);
++    NSData *auxPqBody = SPUExtractAppcastContent(downloadData.data, NULL, NULL);
++    AuxPqReleaseTrust auxPqPolicy = AuxPqInstalledReleaseTrust(AuxPqFeedStaticFloorReader, NULL, 0, NULL);
++    if (auxPqBundle == nil ||
++        !AuxPqVerifyFeed((const uint8_t *)auxPqBundle.bytes, auxPqBundle.length, &auxPqPolicy,
++                         AUX_PQ_FEED_ARTIFACT, (const uint8_t *)auxPqBody.bytes, auxPqBody.length)) {
++        NSError *error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUAppcastParseError
++                                        userInfo:@{ NSLocalizedDescriptionKey: @"Aux post-quantum update feed verification failed" }];
++        [_delegate didFailToFetchAppcastWithError:error];
++        return;
++    }
+     SPUAppcastItemStateResolver *stateResolver = [[SPUAppcastItemStateResolver alloc] initWithHostVersion:_host.version applicationVersionComparator:[self versionComparator] standardVersionComparator:[SUStandardVersionComparator defaultComparator]];
+     
+     NSData *downloadedAppcastData = downloadData.data;
+@@ -196,6 +209,18 @@
+         return;
+     }
+     
++    if (![verifiedAppcastData isEqualToData:auxPqBody]) {
++        [delegate didFailToFetchAppcastWithError:[NSError errorWithDomain:SUSparkleErrorDomain code:SUAppcastParseError
++                userInfo:@{ NSLocalizedDescriptionKey: @"Aux post-quantum update feed bytes changed before selection" }]];
++        return;
++    }
++    for (SUAppcastItem *item in loadedAppcast.items) {
++        [item.signatures setAuxPqVerifiedFeedBody:auxPqBody bundle:auxPqBundle];
++        for (SUAppcastItem *deltaItem in item.deltaUpdates.allValues) {
++            [deltaItem.signatures setAuxPqVerifiedFeedBody:auxPqBody bundle:auxPqBundle];
++        }
++    }
++
+     // Now process the loaded appcast and find a suitable update item
+     
+     [delegate didFinishLoadingAppcast:loadedAppcast];
+diff --git a/Sparkle/SUAppcastItem.m b/Sparkle/SUAppcastItem.m
+index 29a29a3..d0782f0 100644
+--- a/Sparkle/SUAppcastItem.m
++++ b/Sparkle/SUAppcastItem.m
+@@ -637,6 +637,7 @@ static NSString *SPUSanitizeUntrustedVersionString(NSString *versionString, NSSt
+                                                        dsa:[enclosure objectForKey:SUAppcastAttributeDSASignature]
+ #endif
+             ];
++            [_signatures setAuxPqBundleBase64:[enclosure objectForKey:@"sparkle:auxPqBundle"]];
+             _osString = [enclosure objectForKey:SUAppcastAttributeOsType];
+         }
+ 
+diff --git a/Sparkle/SUSignatures.h b/Sparkle/SUSignatures.h
+index f131cb1..4a3816c 100644
+--- a/Sparkle/SUSignatures.h
++++ b/Sparkle/SUSignatures.h
+@@ -37,6 +37,12 @@ SUSignaturesDefinitionAttribute
+ 
+ @property (nonatomic, readonly, nullable) const unsigned char *ed25519Signature;
+ @property (nonatomic, readonly) SUSigningInputStatus ed25519SignatureStatus;
++@property (nonatomic, readonly, nullable) NSData *auxPqBundle;
++@property (nonatomic, readonly, nullable) NSData *auxPqVerifiedFeedBody;
++@property (nonatomic, readonly, nullable) NSData *auxPqVerifiedFeedBundle;
++
++- (void)setAuxPqBundleBase64:(NSString * _Nullable)base64;
++- (void)setAuxPqVerifiedFeedBody:(NSData *)body bundle:(NSData *)bundle;
+ 
+ - (instancetype)initWithEd:(NSString * _Nullable)ed
+ #if SPARKLE_BUILD_LEGACY_DSA_SUPPORT
+diff --git a/Sparkle/SUSignatures.m b/Sparkle/SUSignatures.m
+index a71e6cc..487d70f 100644
+--- a/Sparkle/SUSignatures.m
++++ b/Sparkle/SUSignatures.m
+@@ -19,10 +19,16 @@ static NSString *SUDSASignatureStatusKey = @"SUDSASignatureStatus";
+ #endif
+ static NSString *SUEDSignatureKey = @"SUEDSignature";
+ static NSString *SUEDSignatureStatusKey = @"SUEDSignatureStatus";
++static NSString *SUAuxPqBundleKey = @"SUAuxPqBundle";
++static NSString *SUAuxPqVerifiedFeedBodyKey = @"SUAuxPqVerifiedFeedBody";
++static NSString *SUAuxPqVerifiedFeedBundleKey = @"SUAuxPqVerifiedFeedBundle";
+ 
+ @implementation SUSignatures
+ {
+     unsigned char _ed25519_signature[64];
++    NSData *_auxPqBundle;
++    NSData *_auxPqVerifiedFeedBody;
++    NSData *_auxPqVerifiedFeedBundle;
+ }
+ 
+ #if SPARKLE_BUILD_LEGACY_DSA_SUPPORT
+@@ -84,6 +90,26 @@ static SUSigningInputStatus decode(NSString *str, NSData * __strong *outData) {
+     return NULL;
+ }
+ 
++- (NSData * _Nullable)auxPqBundle {
++    return _auxPqBundle;
++}
++
++- (void)setAuxPqBundleBase64:(NSString * _Nullable)base64 {
++    if (base64 == nil || base64.length == 0 || base64.length > 93000) return;
++    NSString *encoded = (NSString * _Nonnull)base64;
++    NSData *decoded = [[NSData alloc] initWithBase64EncodedString:encoded options:(NSDataBase64DecodingOptions)0];
++    if (decoded.length == 0 || decoded.length > 70000 || ![[decoded base64EncodedStringWithOptions:(NSDataBase64EncodingOptions)0] isEqualToString:encoded]) return;
++    _auxPqBundle = decoded;
++}
++
++- (NSData * _Nullable)auxPqVerifiedFeedBody { return _auxPqVerifiedFeedBody; }
++- (NSData * _Nullable)auxPqVerifiedFeedBundle { return _auxPqVerifiedFeedBundle; }
++
++- (void)setAuxPqVerifiedFeedBody:(NSData *)body bundle:(NSData *)bundle {
++    _auxPqVerifiedFeedBody = [body copy];
++    _auxPqVerifiedFeedBundle = [bundle copy];
++}
++
+ static BOOL decodeStatus(NSCoder *decoder, NSString *key, SUSigningInputStatus *outStatus) {
+     NSInteger rawValue = [decoder decodeIntegerForKey:key];
+     if (rawValue > SUSigningInputStatusLastValidCase) {
+@@ -119,6 +145,13 @@ static BOOL decodeStatus(NSCoder *decoder, NSString *key, SUSigningInputStatus *
+             }
+             [edSignature getBytes:_ed25519_signature length:sizeof(_ed25519_signature)];
+         }
++        NSData *auxPqBundle = [decoder decodeObjectOfClass:[NSData class] forKey:SUAuxPqBundleKey];
++        if (auxPqBundle.length > 70000) return nil;
++        _auxPqBundle = auxPqBundle;
++        _auxPqVerifiedFeedBody = [decoder decodeObjectOfClass:[NSData class] forKey:SUAuxPqVerifiedFeedBodyKey];
++        _auxPqVerifiedFeedBundle = [decoder decodeObjectOfClass:[NSData class] forKey:SUAuxPqVerifiedFeedBundleKey];
++        if ((_auxPqVerifiedFeedBody == nil) != (_auxPqVerifiedFeedBundle == nil) ||
++            _auxPqVerifiedFeedBundle.length > 70000) return nil;
+     }
+     return self;
+ }
+@@ -136,6 +169,9 @@ static BOOL decodeStatus(NSCoder *decoder, NSString *key, SUSigningInputStatus *
+         NSData *edSignature = [NSData dataWithBytesNoCopy:&_ed25519_signature length:sizeof(_ed25519_signature) freeWhenDone:false];
+         [coder encodeObject:edSignature forKey:SUEDSignatureKey];
+     }
++    if (_auxPqBundle != nil) [coder encodeObject:_auxPqBundle forKey:SUAuxPqBundleKey];
++    if (_auxPqVerifiedFeedBody != nil) [coder encodeObject:_auxPqVerifiedFeedBody forKey:SUAuxPqVerifiedFeedBodyKey];
++    if (_auxPqVerifiedFeedBundle != nil) [coder encodeObject:_auxPqVerifiedFeedBundle forKey:SUAuxPqVerifiedFeedBundleKey];
+ }
+ 
+ + (BOOL)supportsSecureCoding {

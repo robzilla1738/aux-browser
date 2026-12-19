@@ -1,0 +1,376 @@
+diff --git a/content/browser/media/session/media_session_impl.cc b/content/browser/media/session/media_session_impl.cc
+index 4d45fb044ca8e29cd5585875c929252875920d2f..be0211d9b05d099e3e31b8ca580643ddbcbbd2cf 100644
+--- a/content/browser/media/session/media_session_impl.cc
++++ b/content/browser/media/session/media_session_impl.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "third_party/blink/public/common/frame/user_activation_state.h"
+ #include "content/browser/media/session/media_session_impl.h"
+ 
+ #include <algorithm>
+@@ -9,6 +10,7 @@
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
++#include "base/barrier_callback.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/time/time.h"
+@@ -31,6 +33,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_delegate.h"
++#include "content/public/browser/visibility.h"
+ #include "content/public/common/content_client.h"
+ #include "media/audio/audio_constants.h"
+ #include "media/audio/audio_device_description.h"
+@@ -281,6 +284,7 @@ void MediaSessionImpl::WebContentsDestroyed() {
+   normal_players_.clear();
+   one_shot_players_.clear();
+   ambient_players_.clear();
++  silent_videos_.clear();
+ 
+   AbandonSystemAudioFocusIfNeeded();
+ 
+@@ -296,6 +300,7 @@ void MediaSessionImpl::RenderFrameDeleted(RenderFrameHost* rfh) {
+ }
+ 
+ void MediaSessionImpl::PrimaryPageChanged(content::Page& page) {
++  ++auto_pip_generation_;
+   last_auto_picture_in_picture_info_.reset();
+ 
+   // Source icons are the primary page's favicons, so sync them with the new
+@@ -587,6 +592,10 @@ void MediaSessionImpl::RemovePlayers(MediaSessionPlayerObserver* observer) {
+     return player.first.observer == observer;
+   });
+ 
++  base::EraseIf(silent_videos_, [observer](const auto& player) {
++    return player.observer == observer;
++  });
++
+   base::EraseIf(one_shot_players_, [observer](const auto& player) {
+     return player.observer == observer;
+   });
+@@ -1347,7 +1356,7 @@ void MediaSessionImpl::EnterPictureInPicture() {
+         blink::mojom::MediaSessionActionDetails::NewEnterPictureInPicture(
+             blink::mojom::MediaSessionEnterPictureInPictureDetails::New(
+                 blink::mojom::MediaSessionEnterPictureInPictureReason::
+-                    kUserAction)));
++                    kUserAction, std::nullopt, false)));
+     uma_helper_.RecordEnterPictureInPicture(
+         MediaSessionUmaHelper::EnterPictureInPictureType::kRegisteredManual);
+     return;
+@@ -1384,12 +1393,235 @@ void MediaSessionImpl::EnterAutoPictureInPicture() {
+       blink::mojom::MediaSessionActionDetails::NewEnterPictureInPicture(
+           blink::mojom::MediaSessionEnterPictureInPictureDetails::New(
+               blink::mojom::MediaSessionEnterPictureInPictureReason::
+-                  kContentOccluded)));
++                  kContentOccluded, std::nullopt,
++              GetContentClient()->browser()->RequiresCurrentAutoPictureInPictureAuthority())));
+   uma_helper_.RecordEnterPictureInPicture(
+       MediaSessionUmaHelper::EnterPictureInPictureType::kRegisteredAutomatic);
+   ReportAutoPictureInPictureInfoChanged();
+ }
+ 
++void MediaSessionImpl::EnterAutoPictureInPictureWithEligibility(
++    base::RepeatingCallback<bool()> eligible) {
++  auto weak = weak_factory_.GetWeakPtr();
++  if (!eligible || !eligible.Run() || !weak) return;
++  if (ShouldRouteAction(
++          media_session::mojom::MediaSessionAction::kEnterPictureInPicture)) {
++    auto* frame = routed_service_->GetRenderFrameHost();
++    if (frame != web_contents()->GetPrimaryMainFrame() || normal_players_.size() > 64) return;
++    const auto token = base::UnguessableToken::Create();
++    auto_pip_selection_timer_.Stop();
++    auto_pip_authority_.emplace(AutoPipAuthority{
++        token, std::nullopt, true, frame->GetWeakDocumentPtr(),
++        ++auto_pip_generation_, base::TimeTicks::Now() + blink::kActivationLifespan,
++        std::move(eligible)});
++    DidReceiveAction(
++        media_session::mojom::MediaSessionAction::kEnterPictureInPicture,
++        blink::mojom::MediaSessionActionDetails::NewEnterPictureInPicture(
++            blink::mojom::MediaSessionEnterPictureInPictureDetails::New(
++                blink::mojom::MediaSessionEnterPictureInPictureReason::kContentOccluded,
++                token, true)));
++    if (!weak) return;
++    uma_helper_.RecordEnterPictureInPicture(
++        MediaSessionUmaHelper::EnterPictureInPictureType::kRegisteredAutomatic);
++    ReportAutoPictureInPictureInfoChanged();
++    return;
++  }
++  SelectAutoPipPlayer(std::move(eligible));
++}
++
++bool MediaSessionImpl::IsAutoPipPlayerEligible(
++    const PlayerIdentifier& player) const {
++  if (!normal_players_.contains(player) && !silent_videos_.contains(player))
++    return false;
++  auto* frame = player.observer->render_frame_host();
++  return frame && frame->IsInPrimaryMainFrame() &&
++      frame == web_contents()->GetPrimaryMainFrame() &&
++      IsAutoPipPlayerPlaying(player) &&
++      player.observer->IsPictureInPictureAvailable(player.player_id);
++}
++
++bool MediaSessionImpl::IsAutoPipPlayerPlaying(
++    const PlayerIdentifier& player) const {
++  // A silent video pauses as its page hides and resumes as it enters
++  // picture-in-picture, so in a page out of view it still counts; the renderer
++  // admits it only if the hiding was the pause's sole reason.
++  return !player.observer->IsPaused(player.player_id) ||
++      (silent_videos_.contains(player) &&
++       web_contents()->GetVisibility() != Visibility::VISIBLE);
++}
++
++std::vector<MediaSessionImpl::PlayerIdentifier>
++MediaSessionImpl::AutoPipCandidates() const {
++  std::vector<PlayerIdentifier> players(silent_videos_.begin(),
++                                        silent_videos_.end());
++  for (const auto& item : normal_players_) players.push_back(item.first);
++  return players;
++}
++
++void MediaSessionImpl::SetSilentVideo(MediaSessionPlayerObserver* observer,
++                                      int player_id,
++                                      bool in_progress) {
++  const PlayerIdentifier player(observer, player_id);
++  if (in_progress) {
++    silent_videos_.insert(player);
++  } else {
++    silent_videos_.erase(player);
++  }
++  // Rebuilding retires a selection in flight, so rebuild only when the offer
++  // changes: a video paused as its tab hides keeps it.
++  if (CanEnterBrowserInitiatedAutomaticPictureInPicture() !=
++      browser_auto_pip_offered_) {
++    RebuildAndNotifyMediaSessionInfoChanged();
++    RebuildAndNotifyActionsChanged();
++  }
++}
++
++void MediaSessionImpl::SelectAutoPipPlayer(
++    base::RepeatingCallback<bool()> eligible) {
++  if (!CanEnterBrowserInitiatedAutomaticPictureInPicture() ||
++      !base::FeatureList::IsEnabled(
++          blink::features::kBrowserInitiatedAutomaticPictureInPicture)) return;
++  std::vector<PlayerIdentifier> players;
++  for (const auto& player : AutoPipCandidates())
++    if (IsAutoPipPlayerEligible(player)) players.push_back(player);
++  if (players.empty() || players.size() > 64) return;
++  auto_pip_authority_.reset();
++  const auto generation = ++auto_pip_generation_;
++  auto_pip_selection_deadline_ = base::TimeTicks::Now() + base::Seconds(2);
++  auto_pip_selection_timer_.Start(FROM_HERE, base::Seconds(2),
++      base::BindOnce(&MediaSessionImpl::CancelAutoPipSelection,
++                    weak_factory_.GetWeakPtr(), generation));
++  auto sizes = base::BarrierCallback<AutoPipCandidate>(
++      players.size(), base::BindOnce(&MediaSessionImpl::AutoPipPlayerSizesReady,
++          weak_factory_.GetWeakPtr(), generation,
++          web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
++          std::move(eligible)));
++  auto weak = weak_factory_.GetWeakPtr();
++  for (const auto& player : players) {
++    if (!weak || generation != auto_pip_generation_ ||
++        !IsAutoPipPlayerEligible(player)) return;
++    player.observer->OnRequestAutoPictureInPictureSize(player.player_id,
++        base::BindOnce([](base::RepeatingCallback<void(AutoPipCandidate)> sizes,
++                          PlayerIdentifier player, gfx::Size size) {
++          sizes.Run({player, size});
++        }, sizes, player));
++  }
++}
++
++void MediaSessionImpl::AutoPipPlayerSizesReady(
++    uint64_t generation, WeakDocumentPtr document,
++    base::RepeatingCallback<bool()> eligible,
++    std::vector<AutoPipCandidate> candidates) {
++  auto weak = weak_factory_.GetWeakPtr();
++  if (!eligible || !eligible.Run() || !weak) return;
++  if (generation != auto_pip_generation_ ||
++      document.AsRenderFrameHostIfValid() != web_contents()->GetPrimaryMainFrame() ||
++      !CanEnterBrowserInitiatedAutomaticPictureInPicture()) return;
++  std::optional<AutoPipCandidate> best;
++  for (const auto& candidate : candidates) {
++    if (!IsAutoPipPlayerEligible(candidate.player) ||
++        candidate.size.width() < kBrowserAutoPipMinSize.width() ||
++        candidate.size.height() < kBrowserAutoPipMinSize.height()) continue;
++    const auto area = static_cast<int64_t>(candidate.size.width()) * candidate.size.height();
++    const auto best_area = best ? static_cast<int64_t>(best->size.width()) * best->size.height() : 0;
++    if (!best || area > best_area ||
++        (area == best_area && candidate.player < best->player)) best = candidate;
++  }
++  if (!best) return;
++  best->player.observer->OnRequestAutoPictureInPictureSize(best->player.player_id,
++      base::BindOnce(&MediaSessionImpl::AutoPipPlayerRevalidated,
++          weak_factory_.GetWeakPtr(), generation, document, std::move(eligible),
++          best->player, best->size));
++}
++
++void MediaSessionImpl::AutoPipPlayerRevalidated(
++    uint64_t generation, WeakDocumentPtr document,
++    base::RepeatingCallback<bool()> eligible,
++    PlayerIdentifier player, gfx::Size expected_size, gfx::Size current_size) {
++  auto weak = weak_factory_.GetWeakPtr();
++  if (!eligible || !eligible.Run() || !weak) return;
++  if (generation != auto_pip_generation_ || current_size != expected_size ||
++      current_size.IsEmpty() ||
++      document.AsRenderFrameHostIfValid() != web_contents()->GetPrimaryMainFrame() ||
++      !IsAutoPipPlayerEligible(player) ||
++      !CanEnterBrowserInitiatedAutomaticPictureInPicture()) return;
++  auto_pip_selection_timer_.Stop();
++  const auto token = base::UnguessableToken::Create();
++  auto_pip_authority_.emplace(AutoPipAuthority{
++      token, player, false, document, ++auto_pip_generation_,
++      auto_pip_selection_deadline_, std::move(eligible)});
++  player.observer->OnEnterAutomaticPictureInPicture(
++      player.player_id, token, current_size);
++  if (!weak) return;
++  RecordBrowserInitiatedAutomaticPictureInPictureUkm(false);
++  uma_helper_.RecordEnterPictureInPicture(
++      MediaSessionUmaHelper::EnterPictureInPictureType::kDefaultAutomatic);
++}
++
++void MediaSessionImpl::CancelAutoPipSelection(uint64_t generation) {
++  if (generation == auto_pip_generation_) ++auto_pip_generation_;
++}
++
++bool MediaSessionImpl::CheckAutoPipAuthority(
++    const AutoPipAuthority& authority) {
++  auto weak = weak_factory_.GetWeakPtr();
++  if (!authority.eligible || !authority.eligible.Run() || !weak) return false;
++  return authority.generation == auto_pip_generation_ &&
++      base::TimeTicks::Now() < authority.deadline &&
++      authority.document.AsRenderFrameHostIfValid() ==
++          web_contents()->GetPrimaryMainFrame() &&
++      IsAutoPipAuthorityPlayerCurrent(authority) &&
++      (authority.registered_handler
++          ? (ShouldRouteAction(media_session::mojom::MediaSessionAction::kEnterPictureInPicture) &&
++             routed_service_->GetRenderFrameHost() == web_contents()->GetPrimaryMainFrame())
++          : CanEnterBrowserInitiatedAutomaticPictureInPicture());
++}
++
++bool MediaSessionImpl::IsAutoPipAuthorityPlayerCurrent(
++    const AutoPipAuthority& authority) const {
++  if (!authority.player) return authority.registered_handler;
++  const auto& player = *authority.player;
++  if (!normal_players_.contains(player) && !silent_videos_.contains(player))
++    return false;
++  auto* frame = player.observer->render_frame_host();
++  return frame && frame == authority.document.AsRenderFrameHostIfValid() &&
++      frame == web_contents()->GetPrimaryMainFrame() &&
++      player.observer->IsPictureInPictureAvailable(player.player_id) &&
++      (authority.registered_handler || IsAutoPipPlayerPlaying(player));
++}
++
++base::OnceCallback<bool()> MediaSessionImpl::TakeAutoPictureInPictureAuthority(
++    const base::UnguessableToken& token, RenderFrameHost* frame,
++    uint32_t player_id) {
++  auto weak = weak_factory_.GetWeakPtr();
++  if (!auto_pip_authority_ || auto_pip_authority_->token != token) return {};
++  auto authority = std::move(*auto_pip_authority_);
++  auto_pip_authority_.reset();
++  // `player_id` is the renderer's name for its player. A PlayerIdentifier
++  // carries the observer's own, counted across every tab in the browser, so
++  // the two agree only by chance; the observer says which player it is.
++  const auto is_renderer_player = [&](const PlayerIdentifier& player) {
++    return player.observer->render_frame_host() == frame &&
++        player.observer->GetRendererPlayerId(player.player_id) ==
++            static_cast<int>(player_id);
++  };
++  if (authority.registered_handler && !authority.player) {
++    for (const auto& [player, focus] : normal_players_) {
++      if (is_renderer_player(player)) {
++        authority.player = player;
++        break;
++      }
++    }
++  }
++  if (authority.document.AsRenderFrameHostIfValid() != frame ||
++      !authority.player || !is_renderer_player(*authority.player) ||
++      !CheckAutoPipAuthority(authority) || !weak) return {};
++  return base::BindOnce(
++      [](base::WeakPtr<MediaSessionImpl> session, AutoPipAuthority authority) {
++        return session && session->CheckAutoPipAuthority(authority);
++      }, weak, std::move(authority));
++}
++
+ void MediaSessionImpl::SaveVideoFrame() {
+   if (!IsVideoFrameAvailable()) {
+     return;
+@@ -1931,6 +2163,7 @@ base::WeakPtr<MediaSessionImpl> MediaSessionImpl::GetWeakPtr() {
+ }
+ 
+ void MediaSessionImpl::RebuildAndNotifyActionsChanged() {
++  ++auto_pip_generation_;
+   std::set<media_session::mojom::MediaSessionAction> actions =
+       routed_service_ ? routed_service_->actions()
+                       : std::set<media_session::mojom::MediaSessionAction>();
+@@ -1988,7 +2221,8 @@ void MediaSessionImpl::RebuildAndNotifyActionsChanged() {
+ 
+   // If the website could enter browser-initiated automatic picture in picture,
+   // then we should expose EnterAutoPictureInPicture as an available action.
+-  if (CanEnterBrowserInitiatedAutomaticPictureInPicture()) {
++  browser_auto_pip_offered_ = CanEnterBrowserInitiatedAutomaticPictureInPicture();
++  if (browser_auto_pip_offered_) {
+     actions.insert(
+         media_session::mojom::MediaSessionAction::kEnterAutoPictureInPicture);
+     actions.insert(
+@@ -2342,31 +2576,12 @@ bool MediaSessionImpl::CanEnterBrowserInitiatedAutomaticPictureInPicture()
+     return false;
+   }
+ 
+-  if (!IsPictureInPictureAvailable()) {
+-    return false;
+-  }
+-
+-  if (IsActivelyUsingCameraOrMicrophone()) {
+-    return false;
+-  }
+-
+-  // There should be one and only one player when we could enter browser
+-  // initiated automatic picture-in-picture.
+-  CHECK_EQ(normal_players_.size(), 1u);
+-
+-  auto& first = normal_players_.begin()->first;
+-  if (first.observer->IsPaused(first.player_id)) {
+-    return false;
+-  }
+-
+-  // Ensure that browser-initiated automatic picture-in-picture is only allowed
+-  // for the primary main frame.
+-  RenderFrameHost* frame = first.observer->render_frame_host();
+-  if (!frame || !frame->IsInPrimaryMainFrame()) {
+-    return false;
+-  }
+-
+-  return true;
++  if (IsActivelyUsingCameraOrMicrophone()) return false;
++  const auto players = AutoPipCandidates();
++  return players.size() <= 64 &&
++      std::ranges::any_of(players, [this](const PlayerIdentifier& player) {
++        return IsAutoPipPlayerEligible(player);
++      });
+ }
+ 
+ void MediaSessionImpl::RecordBrowserInitiatedAutomaticPictureInPictureUkm(
+@@ -2399,9 +2614,17 @@ void MediaSessionImpl::MaybeEnterBrowserInitiatedAutomaticPictureInPicture() {
+     return;
+   }
+ 
++  // Aux has no owner/site receipt on this legacy route. Never turn its
++  // automatic request into the upstream manual renderer entry. Dry-run
++  // telemetry and other embedders retain their original behavior.
++  if (base::FeatureList::IsEnabled(
++          blink::features::kBrowserInitiatedAutomaticPictureInPicture) &&
++      GetContentClient()->browser()->RequiresCurrentAutoPictureInPictureAuthority())
++    return;
++
+   // There should be one and only one player when we could enter browser
+   // initiated automatic picture-in-picture.
+-  CHECK_EQ(normal_players_.size(), 1u);
++  if (normal_players_.size() != 1u) return;
+ 
+   if (base::FeatureList::IsEnabled(
+           blink::features::kBrowserInitiatedAutomaticPictureInPicture)) {

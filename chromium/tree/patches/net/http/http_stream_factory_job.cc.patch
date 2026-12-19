@@ -1,0 +1,51 @@
+diff --git a/net/http/http_stream_factory_job.cc b/net/http/http_stream_factory_job.cc
+index 7d560076976c4f64355f2664287956b72bc9e148..44c676fb5723e8846428591ad3dc76bb08ef9215 100644
+--- a/net/http/http_stream_factory_job.cc
++++ b/net/http/http_stream_factory_job.cc
+@@ -1110,11 +1110,14 @@ int HttpStreamFactory::Job::DoInitConnectionComplete(int result) {
+       }
+       auto dns_aliases =
+           session->GetDnsAliasesForSessionKey(quic_request_.session_key());
++      const auto receipt = session->GetDnsCanonicalNameReceiptForSessionKey(
++          quic_request_.session_key());
+       // Use the existing CreateHttp3Stream helper which creates a
+       // WebSocketHttp3HandshakeStream wrapping the QUIC session.
+       websocket_stream_ =
+           delegate_->websocket_handshake_stream_create_helper()
+               ->CreateHttp3Stream(std::move(session), std::move(dns_aliases));
++      websocket_stream_->SetDnsCanonicalNameReceipt(receipt);
+       next_state_ = STATE_CREATE_STREAM_COMPLETE;
+       return OK;
+     }
+@@ -1137,8 +1140,11 @@ int HttpStreamFactory::Job::DoInitConnectionComplete(int result) {
+       }
+       auto dns_aliases =
+           session->GetDnsAliasesForSessionKey(quic_request_.session_key());
++      const auto receipt = session->GetDnsCanonicalNameReceiptForSessionKey(
++          quic_request_.session_key());
+       stream_ = std::make_unique<QuicHttpStream>(std::move(session),
+                                                  std::move(dns_aliases));
++      stream_->SetDnsCanonicalNameReceipt(receipt);
+     }
+     next_state_ = STATE_CREATE_STREAM_COMPLETE;
+     return OK;
+@@ -1214,6 +1220,9 @@ int HttpStreamFactory::Job::SetSpdyHttpStreamOrBidirectionalStreamImpl(
+     websocket_stream_ =
+         delegate_->websocket_handshake_stream_create_helper()
+             ->CreateHttp2Stream(session, std::move(dns_aliases));
++    websocket_stream_->SetDnsCanonicalNameReceipt(
++        session_->spdy_session_pool()->GetDnsCanonicalNameReceiptForSessionKey(
++            spdy_session_key_));
+     return OK;
+   }
+   if (stream_type_ == HttpStreamRequest::BIDIRECTIONAL_STREAM) {
+@@ -1228,6 +1237,9 @@ int HttpStreamFactory::Job::SetSpdyHttpStreamOrBidirectionalStreamImpl(
+ 
+   stream_ = std::make_unique<SpdyHttpStream>(session, net_log_.source(),
+                                              std::move(dns_aliases));
++  stream_->SetDnsCanonicalNameReceipt(
++      session_->spdy_session_pool()->GetDnsCanonicalNameReceiptForSessionKey(
++          spdy_session_key_));
+   return OK;
+ }
+ 

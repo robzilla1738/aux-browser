@@ -1,0 +1,28 @@
+diff --git a/chrome/browser/sessions/exit_type_service.h b/chrome/browser/sessions/exit_type_service.h
+index 18f458a611d035ffac2c73a53d2e9cd52914faa5..1aecfd376055793c3318f4812e8076b81f851410 100644
+--- a/chrome/browser/sessions/exit_type_service.h
++++ b/chrome/browser/sessions/exit_type_service.h
+@@ -15,6 +15,7 @@
+ #include "components/keyed_service/core/keyed_service.h"
+ 
+ class Profile;
++class BrowserWindowInterface;
+ 
+ enum class ExitType {
+   // Chrome was shutdown cleanly.
+@@ -100,6 +101,15 @@ class ExitTypeService : public KeyedService {
+   // acknowledge the crash, `callback` is dropped and is never called.
+   void AddCrashAckCallback(base::OnceClosure callback);
+ 
++  // Reconcile an existing window after an Aux profile transfer. This only
++  // rebinds observation; it never acknowledges a crash by itself.
++  void RebindAuxProfileSwitchObservation(BrowserWindowInterface* browser);
++
++  // Aux restores after a crash without asking, and that restore stands in for
++  // the person's answer (startup_browser_creator_impl.cc). It acknowledges the
++  // crash once the restore completes, waiting for one still running.
++  void AcknowledgeAuxCrashRestore() { OnTabAddedToNonStartupBrowser(); }
++
+   bool waiting_for_user_to_ack_crash() const {
+     return waiting_for_user_to_ack_crash_;
+   }

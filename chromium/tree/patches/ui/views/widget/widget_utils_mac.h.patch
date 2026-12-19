@@ -1,0 +1,39 @@
+diff --git a/ui/views/widget/widget_utils_mac.h b/ui/views/widget/widget_utils_mac.h
+index f69bf99e2be201ac4b851158cb498ecc41cfb361..4c7e28145524052ed9f432bf6f61df1908504dad 100644
+--- a/ui/views/widget/widget_utils_mac.h
++++ b/ui/views/widget/widget_utils_mac.h
+@@ -5,6 +5,8 @@
+ #ifndef UI_VIEWS_WIDGET_WIDGET_UTILS_MAC_H_
+ #define UI_VIEWS_WIDGET_WIDGET_UTILS_MAC_H_
+ 
++#include <optional>
++
+ #include "ui/views/views_export.h"
+ #include "ui/views/widget/widget.h"
+ 
+@@ -12,6 +14,25 @@ namespace views {
+ 
+ gfx::Size GetWindowSizeForClientSize(Widget* widget, const gfx::Size& size);
+ 
++// Aux: true while a popup window gets the system's blurred material under its
++// content (Widget::InitParams::glass_pane): always, unless the system's Reduce
++// Transparency or Increase Contrast is on. A surface paints a see-through fill
++// only when this is true, so nothing is ever see-through with no blur behind.
++VIEWS_EXPORT bool PopupGlassAvailable();
++// Aux: live in-memory window material preview without persisting preferences.
++VIEWS_EXPORT void SetWindowMaterialPreview(std::optional<bool> vibrancy_enabled,
++                                           std::optional<bool> frosted);
++// Aux: true while `widget`'s window is in full screen or animating into or out
++// of it. macOS gives a full-screen window a space of its own, with nothing of
++// the desktop behind it: the window bridge hides its material there and makes
++// it opaque (native_widget_ns_window_bridge.mm, UpdateWindowMaterial). Its
++// surface is painted at full strength, as in an opaque window, from the start
++// of entering until leaving has finished, so the animations never show the
++// material either. Both ends follow the bridge's reports, never the request:
++// it reports leaving finished only once the material shows again, so an app
++// shim's window (bridge and Views in two processes) switches in step too.
++VIEWS_EXPORT bool InFullscreenSpace(const Widget& widget);
++
+ }  // namespace views
+ 
+ #endif  // UI_VIEWS_WIDGET_WIDGET_UTILS_MAC_H_

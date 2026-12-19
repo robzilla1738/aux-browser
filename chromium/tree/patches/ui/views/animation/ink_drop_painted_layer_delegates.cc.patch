@@ -1,0 +1,32 @@
+diff --git a/ui/views/animation/ink_drop_painted_layer_delegates.cc b/ui/views/animation/ink_drop_painted_layer_delegates.cc
+index 3dd6aef7204ef8af38cc78fcd8f2532197d39dc8..1c32c258e968601eefd0f4a8120f382eb2b1ef50 100644
+--- a/ui/views/animation/ink_drop_painted_layer_delegates.cc
++++ b/ui/views/animation/ink_drop_painted_layer_delegates.cc
+@@ -10,6 +10,8 @@
+ #include "cc/paint/paint_flags.h"
+ #include "third_party/skia/include/core/SkRRect.h"
+ #include "ui/compositor/paint_recorder.h"
++#include "ui/gfx/aux_continuous_corners.h"
++#include "ui/gfx/geometry/rrect_f.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/color_palette.h"
+ #include "ui/gfx/geometry/insets.h"
+@@ -171,13 +173,14 @@ void BorderShadowLayerDelegate::OnPaintLayer(const ui::PaintContext& context) {
+   // First the fill color.
+   ui::PaintRecorder recorder(context,
+                              gfx::ToCeiledSize(GetPaintedBounds().size()));
+-  recorder.canvas()->sk_canvas()->drawRRect(r_rect, flags);
++  // Aux's corners are continuous (aux_continuous_corners.h).
++  const SkPath shape = gfx::ContinuousRoundRectPath(gfx::RRectF(r_rect));
++  recorder.canvas()->sk_canvas()->drawPath(shape, flags);
+ 
+   // Now the shadow.
+   flags.setLooper(gfx::CreateShadowDrawLooper(shadows_));
+-  recorder.canvas()->sk_canvas()->clipRRect(r_rect, SkClipOp::kDifference,
+-                                            true);
+-  recorder.canvas()->sk_canvas()->drawRRect(r_rect, flags);
++  recorder.canvas()->sk_canvas()->clipPath(shape, SkClipOp::kDifference, true);
++  recorder.canvas()->sk_canvas()->drawPath(shape, flags);
+ }
+ 
+ }  // namespace views

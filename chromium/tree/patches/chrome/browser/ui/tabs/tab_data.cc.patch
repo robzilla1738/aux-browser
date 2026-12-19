@@ -1,0 +1,106 @@
+diff --git a/chrome/browser/ui/tabs/tab_data.cc b/chrome/browser/ui/tabs/tab_data.cc
+index fd524a958c728fa760e8d5aa291f7b6cef07fc73..6fd93afce8004d643fb718c17ad3a3f7161eaef8 100644
+--- a/chrome/browser/ui/tabs/tab_data.cc
++++ b/chrome/browser/ui/tabs/tab_data.cc
+@@ -9,23 +9,40 @@
+ #include "base/check.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/scoped_refptr.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/aux/component_bootstrap.h"
+ #include "chrome/browser/collaboration/messaging/messaging_backend_service_factory.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
+ #include "chrome/browser/ui/tab_ui_helper.h"
+ #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
+ #include "chrome/browser/ui/tabs/contents_observing_tab_feature.h"
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/collaboration_messaging_tab_data.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
++#include "chrome/browser/ui/tabs/tab_group_features.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/tabs/public/tab_group.h"
+ #include "chrome/browser/ui/tabs/tab_change_type.h"
+ #include "chrome/browser/ui/thumbnails/thumbnail_image.h"
+ #include "chrome/browser/ui/thumbnails/thumbnail_tab_helper.h"
+ #include "components/collaboration/public/messaging/messaging_backend_service.h"
+ #include "components/tabs/public/tab_alert.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/render_frame_host.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #include "content/public/browser/web_contents.h"
+ 
++#include "ui/gfx/vector_icon_types.h"
++
+ namespace tabs {
++namespace {
++#include "chrome/browser/ui/tabs/aux_new_tab_mark.inc"
++}  // namespace
+ 
+ TabData TabData::FromTabInterface(tabs::TabInterface* tab_interface) {
+   TabUIHelper* const tab_ui_helper = TabUIHelper::From(tab_interface);
+@@ -41,6 +58,19 @@ TabData TabData::FromTabInterface(tabs::TabInterface* tab_interface) {
+       tab_interface->IsPinned() || tab_ui_helper->ShouldDisplayFavicon();
+   tab_data.is_monochrome_favicon = tab_ui_helper->IsMonochromeFavicon();
+   tab_data.favicon = tab_ui_helper->GetFavicon();
++  // Aux's own pages (new tab, chats, agent) use the plain product glyph in
++  // the theme's icon color, never boxed app artwork. Match the actual
++  // document because chrome://newtab is virtual.
++  if (const auto* frame = tab_interface->GetContents()->GetPrimaryMainFrame()) {
++    const GURL& document = frame->GetLastCommittedURL();
++    if (document.SchemeIs("chrome-extension") &&
++        document.host() == aux::kAgentExtensionId) {
++      tab_data.favicon = ui::ImageModel::FromVectorIcon(
++          kAuxNewTabMarkIcon, kColorToolbarButtonIcon, 16);
++      tab_data.should_themify_favicon = false;
++      tab_data.is_monochrome_favicon = false;
++    }
++  }
+   tab_data.should_hide_throbber = tab_ui_helper->ShouldHideThrobber();
+   tab_data.is_crashed = tab_ui_helper->IsCrashed();
+   tab_data.should_display_url = tab_ui_helper->ShouldDisplayURL();
+@@ -54,8 +84,30 @@ TabData TabData::FromTabInterface(tabs::TabInterface* tab_interface) {
+   tab_data.is_tab_discarded = tab_ui_helper->IsDiscarded();
+   tab_data.last_committed_url = tab_ui_helper->GetLastCommittedURL();
+   tab_data.alert_state = tab_alert_controller->GetAlertToShow();
++  // In the agent's own group "this tab is being captured" only says the agent
++  // is looking at its own tab, which the group already says: the row keeps
++  // any other alert (sound, a camera or microphone in use) and drops that one.
++  if (tab_data.alert_state == tabs::TabAlert::kTabCapturing) {
++    const auto group_id = tab_interface->GetGroup();
++    auto* window = tab_interface->GetBrowserWindowInterface();
++    const auto* groups =
++        window && group_id ? window->GetTabStripModel()->group_model() : nullptr;
++    const auto* group = groups ? groups->GetTabGroup(*group_id) : nullptr;
++    if (group && group->GetTabGroupFeatures()->is_agent_group()) {
++      tab_data.alert_state.reset();
++      for (const auto alert : tab_alert_controller->GetAllActiveAlerts()) {
++        if (alert != tabs::TabAlert::kTabCapturing) {
++          tab_data.alert_state = alert;
++          break;
++        }
++      }
++    }
++  }
+   tab_data.pinned = tab_interface->IsPinned();
+   tab_data.blocked = tab_interface->IsBlocked();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  tab_data.is_ghost = aux::ghost::IsGhost(tab_interface->GetContents());
++#endif
+ 
+   ThumbnailTabHelper* const thumbnail_tab_helper =
+       ThumbnailTabHelper::From(tab_interface);
+@@ -99,7 +151,8 @@ bool TabData::operator==(const TabData& other) const {
+          is_tab_discarded == other.is_tab_discarded &&
+          last_committed_url == other.last_committed_url &&
+          alert_state == other.alert_state && pinned == other.pinned &&
+-         blocked == other.blocked && thumbnail == other.thumbnail &&
++         blocked == other.blocked && is_ghost == other.is_ghost &&
++         thumbnail == other.thumbnail &&
+          tab_resource_usage == other.tab_resource_usage;
+ }
+ 

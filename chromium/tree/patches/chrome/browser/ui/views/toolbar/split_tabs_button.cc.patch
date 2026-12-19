@@ -1,0 +1,52 @@
+diff --git a/chrome/browser/ui/views/toolbar/split_tabs_button.cc b/chrome/browser/ui/views/toolbar/split_tabs_button.cc
+index 5a3641ba5d6bfa485bc457fd8d9e977a9058bbd0..cf2e0128d4b9a4fd4c0f9cdd6f83c49bb107eac8 100644
+--- a/chrome/browser/ui/views/toolbar/split_tabs_button.cc
++++ b/chrome/browser/ui/views/toolbar/split_tabs_button.cc
+@@ -79,9 +79,6 @@ SplitTabsToolbarButton::SplitTabsToolbarButton(BrowserWindowInterface* browser)
+   status_indicator_->SetColorId(kColorToolbarActionItemEngaged,
+                                 kColorToolbarButtonIconInactive);
+   UpdateButtonVisibility();
+-  split_tab_menu_ = std::make_unique<SplitTabMenuModel>(
+-      browser_->GetTabStripModel(),
+-      SplitTabMenuModel::MenuSource::kToolbarButton);
+   browser->GetTabStripModel()->AddObserver(this);
+ }
+ 
+@@ -170,6 +167,11 @@ void SplitTabsToolbarButton::ButtonPressed(const ui::Event& event) {
+ 
+     menu_runner_.reset();
+     menu_model_adapter_.reset();
++    // The active split may have gained/lost panes since the last opening.
++    // Build only after a real split exists, before the adapter observes it.
++    split_tab_menu_ = std::make_unique<SplitTabMenuModel>(
++        browser_->GetTabStripModel(),
++        SplitTabMenuModel::MenuSource::kToolbarButton);
+ 
+     menu_model_adapter_ =
+         std::make_unique<views::MenuModelAdapter>(split_tab_menu_.get());
+@@ -218,6 +220,7 @@ void SplitTabsToolbarButton::UpdateButtonIcon() {
+         {split_tabs::SplitTabActiveLocation::kEnd, &kSplitSceneRightOldIcon},
+         {split_tabs::SplitTabActiveLocation::kTop, &kSplitSceneUpOldIcon},
+         {split_tabs::SplitTabActiveLocation::kBottom, &kSplitSceneDownOldIcon},
++        {split_tabs::SplitTabActiveLocation::kMultiple, &kSplitSceneOldIcon},
+     });
+     constexpr auto kRoundedIcons =
+         base::MakeFixedFlatMap<split_tabs::SplitTabActiveLocation,
+@@ -226,6 +229,7 @@ void SplitTabsToolbarButton::UpdateButtonIcon() {
+             {split_tabs::SplitTabActiveLocation::kEnd, &kSplitSceneRightIcon},
+             {split_tabs::SplitTabActiveLocation::kTop, &kSplitSceneUpIcon},
+             {split_tabs::SplitTabActiveLocation::kBottom, &kSplitSceneDownIcon},
++            {split_tabs::SplitTabActiveLocation::kMultiple, &kSplitSceneIcon},
+         });
+     if (features::IsRoundedIconsEnabled()) {
+       SetVectorIcon(*kRoundedIcons.at(location));
+@@ -288,6 +292,9 @@ void SplitTabsToolbarButton::UpdateAccessibilityLabel(bool is_enabled) {
+       case split_tabs::SplitTabActiveLocation::kBottom:
+         string_id = IDS_ACCNAME_SPLIT_TABS_TOOLBAR_BUTTON_ENABLED_BOTTOM_ACTIVE;
+         break;
++      case split_tabs::SplitTabActiveLocation::kMultiple:
++        string_id = IDS_ACCNAME_SPLIT_TABS_TOOLBAR_BUTTON_ENABLED_MULTIPLE;
++        break;
+     }
+   }
+ 

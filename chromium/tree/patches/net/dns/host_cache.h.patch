@@ -1,0 +1,51 @@
+diff --git a/net/dns/host_cache.h b/net/dns/host_cache.h
+index 546f3ba598c4b71233ef08e5f39615d8d50b5106..6bf239fc8a9007539e9a8e54fe962a57fd36ed5e 100644
+--- a/net/dns/host_cache.h
++++ b/net/dns/host_cache.h
+@@ -30,6 +30,7 @@
+ #include "base/values.h"
+ #include "net/base/address_family.h"
+ #include "net/base/connection_endpoint_metadata.h"
++#include "net/base/dns_canonical_name_receipt.h"
+ #include "net/base/expiring_cache.h"
+ #include "net/base/host_port_pair.h"
+ #include "net/base/ip_endpoint.h"
+@@ -195,11 +196,12 @@ class NET_EXPORT HostCache {
+ 
+     bool ContentsEqual(const Entry& other) const {
+       return std::tie(error_, ip_endpoints_, endpoint_metadatas_, aliases_,
+-                      text_records_, hostnames_, canonical_names_) ==
+-             std::tie(other.error_, other.ip_endpoints_,
+-                      other.endpoint_metadatas_, other.aliases_,
+-                      other.text_records_, other.hostnames_,
+-                      other.canonical_names_);
++                      text_records_, hostnames_, canonical_names_,
++                      canonical_names_by_address_) ==
++             std::tie(
++                 other.error_, other.ip_endpoints_, other.endpoint_metadatas_,
++                 other.aliases_, other.text_records_, other.hostnames_,
++                 other.canonical_names_, other.canonical_names_by_address_);
+     }
+ 
+     int error() const { return error_; }
+@@ -234,6 +236,12 @@ class NET_EXPORT HostCache {
+     std::optional<bool> pinning() const { return pinning_; }
+     void set_pinning(std::optional<bool> pinning) { pinning_ = pinning; }
+ 
++    const DnsCanonicalNamesByAddress& canonical_names_by_address() const {
++      return canonical_names_by_address_;
++    }
++    void set_canonical_names_by_address(DnsCanonicalNamesByAddress names) {
++      canonical_names_by_address_ = std::move(names);
++    }
+     const std::set<std::string>& canonical_names() const {
+       return canonical_names_;
+     }
+@@ -348,6 +356,7 @@ class NET_EXPORT HostCache {
+     // The final name at the end of the alias chain that was the record name for
+     // the A/AAAA records.
+     std::set<std::string> canonical_names_;
++    DnsCanonicalNamesByAddress canonical_names_by_address_;
+ 
+     // TTL obtained from the nameserver. Negative if unknown.
+     base::TimeDelta ttl_ = kUnknownTtl;

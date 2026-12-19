@@ -1,0 +1,70 @@
+diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+index f7eca2dda778bce99d6fabb9ed09efebd3432910..ab66892611fd582a0d3242eb157987163cbce2aa 100644
+--- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
++++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
+@@ -19,6 +19,7 @@
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/autofill/personal_data_manager_factory.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/browser_process_platform_part.h"
+@@ -188,6 +189,12 @@
+ #include "device/vr/public/cpp/features.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++namespace extensions {
++std::string ReadAuxProductVersion();
++}  // namespace extensions
++#endif
++
+ namespace settings {
+ namespace {
+ 
+@@ -332,6 +339,7 @@ void AddAboutStrings(content::WebUIDataSource* html_source, Profile* profile) {
+       {"aboutPrivacyPolicy", IDS_SETTINGS_ABOUT_PAGE_PRIVACY_POLICY},
+ #endif
+       {"aboutRelaunch", IDS_SETTINGS_ABOUT_PAGE_RELAUNCH},
++      {"aboutReviewUpdate", IDS_COMPONENTS_SVC_STATUS_UPDATE},
+       {"aboutUpgradeCheckStarted", IDS_SETTINGS_ABOUT_UPGRADE_CHECK_STARTED},
+       {"aboutUpgradeRelaunch", IDS_SETTINGS_UPGRADE_SUCCESSFUL_RELAUNCH},
+       {"aboutUpgradeUpdating", IDS_SETTINGS_UPGRADE_UPDATING},
+@@ -364,6 +372,12 @@ void AddAboutStrings(content::WebUIDataSource* html_source, Profile* profile) {
+ #endif
+ 
+   std::u16string browser_version = VersionUI::GetAnnotatedVersionStringForUi();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (std::string version = extensions::ReadAuxProductVersion();
++      !version.empty()) {
++    browser_version = u"Version " + base::UTF8ToUTF16(version);
++  }
++#endif
+ 
+   html_source->AddString("aboutBrowserVersion", browser_version);
+   html_source->AddString(
+@@ -658,8 +672,12 @@ void AddAppearanceStrings(content::WebUIDataSource* html_source,
+   html_source->AddBoolean(
+       "showHoverCardImagesOption",
+       base::FeatureList::IsEnabled(features::kTabHoverCardImages));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  html_source->AddBoolean("showGlassEffectEnabled", false);
++#else
+   html_source->AddBoolean("showGlassEffectEnabled",
+                           features::IsGlassFrameEnabled());
++#endif
+   html_source->AddBoolean("showOrganizerPanelEnabled",
+                           organizer_panel::IsOrganizerPanelFeatureEnabled());
+   html_source->AddBoolean(
+@@ -2139,6 +2157,10 @@ void AddAutofillStrings(content::WebUIDataSource* html_source,
+                   .spec())));
+ 
+   html_source->AddLocalizedStrings(kLocalizedStrings);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  html_source->AddString("localPasswordManager", u"Passwords");
++  html_source->AddString("yourSavedInfoRelatedServicesTitle", u"Saved sign-ins");
++#endif
+   html_source->AddLocalizedString(
+       "autofillAiPageTitle",
+       base::FeatureList::IsEnabled(

@@ -1,0 +1,46 @@
+diff --git a/ui/native_theme/native_theme_mac.mm b/ui/native_theme/native_theme_mac.mm
+index fdec6944fb311e1fdecd9f266aac5ea8391ea694..75bc0821c18c105059913d7c52aaa0b2a28d5e52 100644
+--- a/ui/native_theme/native_theme_mac.mm
++++ b/ui/native_theme/native_theme_mac.mm
+@@ -24,10 +24,12 @@
+ #include "third_party/skia/include/core/SkTileMode.h"
+ #include "ui/color/color_id.h"
+ #include "ui/color/color_provider.h"
++#include "ui/gfx/aux_continuous_corners.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/color_utils.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/native_theme/native_theme.h"
+@@ -360,8 +362,11 @@ void NativeThemeMac::PaintMenuItemBackground(
+   cc::PaintFlags flags;
+   flags.setAntiAlias(true);
+   flags.setColor(color_provider->GetColor(kColorMenuItemBackgroundSelected));
+-  const SkScalar radius = SkIntToScalar(extra_params.corner_radius);
+-  canvas->drawRoundRect(gfx::RectToSkRect(rect), radius, radius, flags);
++  // Aux: continuous, as the menu's own corner is, so the row's curve nests in
++  // it (views::MenuConfig::ItemCornerRadiusForMenu).
++  canvas->drawPath(gfx::ContinuousRoundRectPath(gfx::RectF(rect),
++                                                extra_params.corner_radius),
++                   flags);
+ }
+ 
+ NativeThemeMac::NativeThemeMac() {
+@@ -422,9 +427,11 @@ void NativeThemeMac::PaintMenuPopupBackground(
+   cc::PaintFlags flags;
+   flags.setAntiAlias(true);
+   flags.setColor(color_provider->GetColor(kColorMenuBackground));
+-  const SkScalar radius = SkIntToScalar(extra_params.corner_radius);
+-  canvas->drawRoundRect(gfx::RectToSkRect(gfx::Rect(size)), radius, radius,
+-                        flags);
++  // Aux: the continuous corner every popup has
++  // (ui/gfx/aux_continuous_corners.h).
++  canvas->drawPath(gfx::ContinuousRoundRectPath(gfx::RectF(gfx::Rect(size)),
++                                                extra_params.corner_radius),
++                   flags);
+ }
+ 
+ float NativeThemeMac::GetScrollbarPartContrastRatioForState(State state) const {

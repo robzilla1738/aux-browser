@@ -1,0 +1,375 @@
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index cc09f29d95d07215189fcd7f3cc9d7d4ca41f5ff..e83c44ea057874a3eaf551ce4fa2aa0e62381213 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -65,6 +65,7 @@
+ #include "components/viz/common/features.h"
+ #include "components/viz/host/host_frame_sink_manager.h"
+ #include "content/browser/accessibility/browser_accessibility_state_impl.h"
++#include "content/browser/aux_ghost_jar.h"
+ #include "content/browser/back_forward_cache/back_forward_cache_impl.h"
+ #include "content/browser/bad_message.h"
+ #include "content/browser/browser_context_impl.h"
+@@ -139,6 +140,8 @@
+ #include "content/browser/webui/web_ui_impl.h"
+ #include "content/common/content_switches_internal.h"
+ #include "content/common/features.h"
++#include "content/public/browser/aux_background_file_chooser.h"
++#include "content/public/browser/aux_ghost_partition.h"
+ #include "content/public/browser/ax_inspect_factory.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_plugin_guest_manager.h"
+@@ -150,6 +153,7 @@
+ #include "content/public/browser/disallow_activation_reason.h"
+ #include "content/public/browser/document_picture_in_picture_window_controller.h"
+ #include "content/public/browser/download_manager.h"
++#include "content/public/browser/embedded_before_unload.h"
+ #include "content/public/browser/file_select_listener.h"
+ #include "content/public/browser/focused_node_details.h"
+ #include "content/public/browser/frame_type.h"
+@@ -3411,6 +3415,12 @@ bool WebContentsImpl::NeedToFirePageCloseEvents(
+     return false;
+   }
+ 
++  if (const auto* embedded = EmbeddedBeforeUnload::GetForCurrentDocument(
++          GetPrimaryMainFrame());
++      embedded && embedded->NeedsConfirmation()) {
++    return true;
++  }
++
+   for (FrameTreeNode* node : primary_frame_tree_.Nodes()) {
+     RenderFrameHostImpl* rfh = node->current_frame_host();
+ 
+@@ -3459,13 +3469,60 @@ bool WebContentsImpl::NeedToFireBeforeUnload() {
+   });
+ }
+ 
++bool WebContentsImpl::DispatchBeforeUnloadForEmbeddingClose(
++    base::UnguessableToken invocation) {
++  return GetPrimaryMainFrame()->DispatchBeforeUnloadForEmbeddingClose(invocation);
++}
++
+ void WebContentsImpl::DispatchBeforeUnload(bool auto_cancel) {
+   OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::DispatchBeforeUnload",
+                         "auto_cancel", auto_cancel);
++  auto* frame = GetPrimaryMainFrame();
++  if (auto* embedded = EmbeddedBeforeUnload::GetForCurrentDocument(frame);
++      embedded && embedded->NeedsConfirmation()) {
++    auto complete = base::BindOnce(
++        [](base::WeakPtr<WebContentsImpl> contents, WeakDocumentPtr document,
++           bool confirmed) {
++          if (!contents || contents->IsBeingDestroyed()) {
++            return;
++          }
++          auto* current_frame = contents->GetPrimaryMainFrame();
++          auto* original_frame = document.AsRenderFrameHostIfValid();
++          if (original_frame != current_frame) {
++            if (original_frame) {
++              EmbeddedBeforeUnload::GetForCurrentDocument(original_frame)
++                  ->ResetConfirmation();
++            }
++            if (const auto* current =
++                    EmbeddedBeforeUnload::GetForCurrentDocument(current_frame);
++                current && current->IsConfirming()) {
++              return;
++            }
++            confirmed = false;
++          }
++          if (!confirmed) {
++            bool proceed_to_fire_unload = false;
++            contents->BeforeUnloadFiredFromRenderManager(
++                false, &proceed_to_fire_unload);
++            return;
++          }
++          current_frame->DispatchBeforeUnload(
++              RenderFrameHostImpl::BeforeUnloadType::TAB_CLOSE,
++              /*is_reload=*/false);
++        },
++        weak_factory_.GetWeakPtr(), frame->GetWeakDocumentPtr());
++    if (auto_cancel) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(std::move(complete), false));
++    } else {
++      embedded->Confirm(std::move(complete));
++    }
++    return;
++  }
+   auto before_unload_type =
+       auto_cancel ? RenderFrameHostImpl::BeforeUnloadType::DISCARD
+                   : RenderFrameHostImpl::BeforeUnloadType::TAB_CLOSE;
+-  GetPrimaryMainFrame()->DispatchBeforeUnload(before_unload_type, false);
++  frame->DispatchBeforeUnload(before_unload_type, false);
+ }
+ 
+ bool WebContentsImpl::IsInnerWebContentsForGuest() {
+@@ -4584,6 +4641,14 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
+     site_instance->PreventAssociationWithSpareProcess();
+   }
+ 
++  // A Ghost's page keeps its jar, and closing the last one vaporizes it
++  // (aux_ghost_jar.h). Its partition is fixed for the page's whole life.
++  if (aux::ghost::IsGhost(site_instance.get())) {
++    aux::ghost::HoldJarWhileAlive(
++        *this, params.browser_context,
++        site_instance->GetSecurityPrincipal().GetStoragePartitionConfig());
++  }
++
+   // Iniitalize the primary FrameTree.
+   // Note that GetOpener() is used here to get the opener for origin
+   // inheritance, instead of other similar functions:
+@@ -5782,6 +5847,7 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+   TRACE_EVENT2("browser,content,navigation", "WebContentsImpl::CreateNewWindow",
+                "opener", opener, "params", params);
+   DCHECK(opener);
++  const auto original_popup_opener_document = opener->GetWeakDocumentPtr();
+ 
+   // Block Document Picture-in-Picture window creation if the delegate reports
+   // that the OS currently prevents it (e.g., Android in app fullscreen).
+@@ -5837,6 +5903,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+     }
+     web_contents_impl->is_popup_ =
+         params.disposition == ui::mojom::WindowOpenDisposition::kNewPopup;
++    GetContentClient()->browser()->OnNativePopupCreated(
++        opener, original_popup_opener_document, web_contents_impl,
++        params.target_url, params.disposition, has_user_gesture,
++        params.opener_suppressed);
+     return &web_contents_impl->GetPrimaryFrameTree();
+   }
+ 
+@@ -5862,6 +5932,11 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+       // as long as they preserve the guest's StoragePartition.
+       site_instance =
+           SiteInstance::CreateForGuest(GetBrowserContext(), partition_config);
++    } else if (aux::ghost::IsGhostPartition(partition_config)) {
++      // A Ghost's noopener window is a new BrowsingInstance in the same
++      // Ghost jar: it never reaches its Space's own storage.
++      site_instance = SiteInstance::CreateForFixedStoragePartition(
++          GetBrowserContext(), params.target_url, partition_config);
+     } else {
+       site_instance = SiteInstance::Create(GetBrowserContext());
+     }
+@@ -5942,6 +6017,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+ 
+   // Sets the newly created WebContents WindowOpenDisposition.
+   new_contents_impl->original_window_open_disposition_ = params.disposition;
++  GetContentClient()->browser()->OnNativePopupCreated(
++      opener, original_popup_opener_document, new_contents_impl,
++      params.target_url, params.disposition, has_user_gesture,
++      params.opener_suppressed);
+ 
+   // If the new frame has a name, make sure any SiteInstances that can find
+   // this named frame have proxies for it.  Must be called after
+@@ -9120,6 +9199,28 @@ std::optional<SkColor> WebContentsImpl::GetBaseBackgroundColor() {
+   return page_base_background_color_;
+ }
+ 
++void WebContentsImpl::SetSelectionBackgroundColors(
++    std::optional<SkColor> light,
++    std::optional<SkColor> dark) {
++  if (IsBeingDestroyed() || (light_selection_background_ == light &&
++                             dark_selection_background_ == dark)) {
++    return;
++  }
++  light_selection_background_ = light;
++  dark_selection_background_ = dark;
++  HandleColorRelatedStateChanges();
++  for (auto* inner : GetInnerWebContents()) {
++    if (inner->GetBrowserContext() == GetBrowserContext()) {
++      inner->SetSelectionBackgroundColors(light, dark);
++    }
++  }
++  for (const auto& inner : surface_embed_children_) {
++    if (inner && inner->GetBrowserContext() == GetBrowserContext()) {
++      inner->SetSelectionBackgroundColors(light, dark);
++    }
++  }
++}
++
+ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps() {
+   const auto* color_mode_source = GetColorProviderSource();
+ 
+@@ -9132,7 +9233,7 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps() {
+     forced_colors = ui::ColorProviderKey::ForcedColors::kSystem;
+   }
+ 
+-  return blink::ColorProviderColorMaps{
++  blink::ColorProviderColorMaps maps{
+       color_mode_source->GetRendererColorMap(
+           ui::ColorProviderKey::ColorMode::kLight,
+           ui::ColorProviderKey::ForcedColors::kNone),
+@@ -9141,6 +9242,14 @@ blink::ColorProviderColorMaps WebContentsImpl::GetColorProviderColorMaps() {
+           ui::ColorProviderKey::ForcedColors::kNone),
+       forced_colors_source->GetRendererColorMap(
+           forced_colors_source->GetColorMode(), forced_colors)};
++  constexpr auto id =
++      color::mojom::RendererColorId::kColorPageSelectionBackgroundOverride;
++  maps.light_colors_map.insert_or_assign(
++      id, light_selection_background_.value_or(SK_ColorTRANSPARENT));
++  maps.dark_colors_map.insert_or_assign(
++      id, dark_selection_background_.value_or(SK_ColorTRANSPARENT));
++  maps.forced_colors_map.insert_or_assign(id, SK_ColorTRANSPARENT);
++  return maps;
+ }
+ 
+ void WebContentsImpl::PrintCrossProcessSubframe(
+@@ -9202,6 +9311,12 @@ void WebContentsImpl::ScriptToolsReadyStateChanged(
+                              render_frame_host);
+ }
+ 
++void WebContentsImpl::DidCompleteAuxInputNavigation(RenderFrameHostImpl* frame,
++    const base::UnguessableToken& token, const blink::DocumentToken& document, bool requested) {
++  observers_.NotifyObservers(&WebContentsObserver::DidCompleteAuxInputNavigation,
++      frame, token, document, requested);
++}
++
+ void WebContentsImpl::OnDidFinishLoad(RenderFrameHostImpl* render_frame_host,
+                                       const GURL& url) {
+   OPTIONAL_TRACE_EVENT2("content", "WebContentsImpl::OnDidFinishLoad",
+@@ -9963,6 +10078,28 @@ void WebContentsImpl::NotifyOnJavaScriptDialogDismiss(
+   javascript_dialog_dismiss_notifier_->NotifyOnDismiss(std::move(callback));
+ }
+ 
++void WebContentsImpl::CloseWithEmbeddingInvocation(
++    RenderFrameHostImpl* render_frame_host, base::UnguessableToken invocation,
++    content::WeakDocumentPtr original_document) {
++  if (invocation.is_empty() ||
++      original_document.AsRenderFrameHostIfValid() != render_frame_host ||
++      render_frame_host != GetPrimaryMainFrame()) return;
++#if BUILDFLAG(IS_MAC)
++  if (view_->DeferEmbeddingCloseIfNeeded(base::BindOnce(
++          &WebContentsImpl::ContinueEmbeddingClose, weak_factory_.GetWeakPtr(),
++          invocation, original_document))) return;
++#endif
++  ContinueEmbeddingClose(invocation, original_document);
++}
++
++void WebContentsImpl::ContinueEmbeddingClose(
++    base::UnguessableToken invocation, content::WeakDocumentPtr original_document) {
++  if (invocation.is_empty() ||
++      original_document.AsRenderFrameHostIfValid() != GetPrimaryMainFrame()) return;
++  if (delegate_)
++    delegate_->CloseContentsWithEmbeddingInvocation(this, invocation, original_document);
++}
++
+ void WebContentsImpl::Close(RenderFrameHostImpl* render_frame_host) {
+   if (GuestPageHolderImpl* guest_holder =
+           GuestPageHolderImpl::FromRenderFrameHost(*render_frame_host)) {
+@@ -10087,12 +10224,24 @@ void WebContentsImpl::RunFileChooser(
+   absl::Cleanup cancel_chooser = [&listener] {
+     listener->FileSelectionCanceled();
+   };
+-  if (visibility_ != Visibility::VISIBLE) {
+-    // Do not allow background or occluded tab to open file chooser.
+-    return;
+-  }
+-  if (delegate_ && !delegate_->IsContentsActive(this)) {
+-    // Do not allow inactive tabs to open file chooser.
++  if (visibility_ != Visibility::VISIBLE ||
++      (delegate_ && !delegate_->IsContentsActive(this))) {
++    // Only an Aux actor surface has an in-process chooser. Background
++    // contents never reach the ordinary delegate that can show OS UI.
++    auto* aux_chooser = AuxBackgroundFileChooser::FromWebContents(this);
++    if (active_file_chooser_ || !aux_chooser || !render_frame_host ||
++        !render_frame_host->IsActive()) {
++      return;
++    }
++    auto request_is_live = base::BindRepeating(
++        [](const base::WeakPtr<FileChooserImpl>& chooser) {
++          return static_cast<bool>(chooser);
++        },
++        std::move(file_chooser));
++    if (aux_chooser->Run(render_frame_host, listener, params,
++                         std::move(request_is_live))) {
++      std::move(cancel_chooser).Cancel();
++    }
+     return;
+   }
+   if (active_file_chooser_) {
+@@ -10386,6 +10535,10 @@ void WebContentsImpl::InnerWebContentsCreated(WebContents* inner_web_contents) {
+ void WebContentsImpl::InnerWebContentsAttached(
+     WebContents* inner_web_contents) {
+   OPTIONAL_TRACE_EVENT0("content", "WebContentsImpl::InnerWebContentsAttached");
++  if (inner_web_contents->GetBrowserContext() == GetBrowserContext()) {
++    inner_web_contents->SetSelectionBackgroundColors(
++        light_selection_background_, dark_selection_background_);
++  }
+   if (inner_web_contents->IsCurrentlyAudible()) {
+     OnAudioStateChanged();
+   }
+@@ -10397,6 +10550,10 @@ void WebContentsImpl::SurfaceEmbedChildWebContentsAttached(
+   OPTIONAL_TRACE_EVENT0(
+       "content", "WebContentsImpl::SurfaceEmbedChildWebContentsAttached");
+   surface_embed_children_.push_back(inner_web_contents->GetWeakPtr());
++  if (inner_web_contents->GetBrowserContext() == GetBrowserContext()) {
++    inner_web_contents->SetSelectionBackgroundColors(
++        light_selection_background_, dark_selection_background_);
++  }
+   observers_.NotifyObservers(
+       &WebContentsObserver::SurfaceEmbedChildWebContentsAttached,
+       inner_web_contents, embedder_render_frame_host);
+@@ -10409,6 +10566,9 @@ void WebContentsImpl::SurfaceEmbedChildWebContentsDetached(
+   std::erase_if(surface_embed_children_, [inner_web_contents](const auto& ptr) {
+     return ptr.get() == inner_web_contents;
+   });
++  if (inner_web_contents->GetBrowserContext() == GetBrowserContext()) {
++    inner_web_contents->SetSelectionBackgroundColors(std::nullopt, std::nullopt);
++  }
+   observers_.NotifyObservers(
+       &WebContentsObserver::SurfaceEmbedChildWebContentsDetached,
+       inner_web_contents);
+@@ -10417,6 +10577,9 @@ void WebContentsImpl::SurfaceEmbedChildWebContentsDetached(
+ void WebContentsImpl::InnerWebContentsDetached(
+     WebContents* inner_web_contents) {
+   OPTIONAL_TRACE_EVENT0("content", "WebContentsImpl::InnerWebContentsDetached");
++  if (inner_web_contents->GetBrowserContext() == GetBrowserContext()) {
++    inner_web_contents->SetSelectionBackgroundColors(std::nullopt, std::nullopt);
++  }
+   if (!IsBeingDestroyed()) {
+     OnAudioStateChanged();
+   }
+@@ -11642,11 +11805,32 @@ void WebContentsImpl::RendererResponsive(
+   }
+ }
+ 
++void WebContentsImpl::BeforeUnloadFiredForEmbeddingClose(
++    bool proceed, bool* proceed_to_fire_unload,
++    base::UnguessableToken invocation,
++    content::WeakDocumentPtr original_document) {
++  *proceed_to_fire_unload = false;
++  if (invocation.is_empty()) return;
++  auto original = GetWeakPtr();
++  if (original_document.AsRenderFrameHostIfValid() == GetPrimaryMainFrame())
++    observers_.NotifyObservers(&WebContentsObserver::BeforeUnloadFired, proceed);
++  if (!original) return;
++  if (delegate_)
++    delegate_->BeforeUnloadFiredWithEmbeddingInvocation(
++        this, proceed, proceed_to_fire_unload, invocation, original_document);
++  // The delegate may destroy this WebContents. A stale document can only
++  // retire the original opaque invocation, never fire the replacement unload.
++}
++
+ void WebContentsImpl::BeforeUnloadFiredFromRenderManager(
+     bool proceed,
+     bool* proceed_to_fire_unload) {
+   OPTIONAL_TRACE_EVENT0("content",
+                         "WebContentsImpl::BeforeUnloadFiredFromRenderManager");
++  if (auto* embedded = EmbeddedBeforeUnload::GetForCurrentDocument(
++          GetPrimaryMainFrame())) {
++    embedded->ResetConfirmation();
++  }
+   observers_.NotifyObservers(&WebContentsObserver::BeforeUnloadFired, proceed);
+   if (delegate_) {
+     delegate_->BeforeUnloadFired(this, proceed, proceed_to_fire_unload);
+@@ -13476,6 +13660,12 @@ std::unique_ptr<PrerenderHandle> WebContentsImpl::StartPrerendering(
+       << "additional_headers is supported only on Android WebView.";
+ #endif  // BUILDFLAG(IS_ANDROID)
+   attributes.holdback_status_override = holdback_status_override;
++  attributes.is_aux_ntp_prerender =
++      trigger_type == PreloadingTriggerType::kEmbedder &&
++      !prerendering_url.SchemeIsHTTPOrHTTPS() &&
++      GetPrimaryFrameTree().root()->is_on_initial_empty_document() &&
++      GetContentClient()->browser()->IsAuxNewTabPagePrerenderingAllowed(
++          GetBrowserContext(), prerendering_url);
+ 
+   PrerenderHostId prerender_host_id =
+       GetPrerenderHostRegistry()->CreateAndStartHost(attributes,

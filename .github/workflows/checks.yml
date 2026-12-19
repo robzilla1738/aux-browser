@@ -1,0 +1,114 @@
+name: Browser
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: browser-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  browser:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      # Playwright 1.58.2 stalls during ZIP extraction on Node 26.14.0.
+      # Use the same Chrome build for every run. Restore the Aux runtime below.
+      - name: Install Chrome for Testing
+        timeout-minutes: 5
+        run: |
+          test "$(uname -m)" = arm64
+          tools="$RUNNER_TEMP/browser-tools"
+          export PLAYWRIGHT_BROWSERS_PATH="$tools/browsers"
+          npm install --prefix "$tools" --ignore-scripts --no-audit --no-fund playwright@1.58.2
+          "$tools/node_modules/.bin/playwright" install chromium
+          chrome=$(cd "$tools" && node -p 'require("playwright").chromium.executablePath()')
+          test -x "$chrome"
+          echo "AUX_TEST_CHROME=$chrome" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.14.0'
+          package-manager-cache: false
+      - name: Install tools
+        run: |
+          npm install -g pnpm@11.27.1 --ignore-scripts
+          command -v rg || brew install ripgrep
+      - name: Test memory packaging and runtime inputs offline
+        run: |
+          command -v zstd || brew install zstd
+          python3 -B scripts/memory-helper/test_distribution.py
+          python3 -B scripts/runtime/test_inputs.py
+          python3 -B scripts/runtime/test_sign.py
+          python3 -IB apps/daemon/native/owner/archives/test_inputs.py
+          python3 -IB scripts/mac/test_reference_inputs.py
+          python3 -IB scripts/mac/test_build.py
+          python3 -IB scripts/test_ui_dev.py
+          python3 -IB scripts/test_source.py
+          python3 -IB scripts/github/test_settings.py
+          python3 -IB scripts/launcher-ml/test_launcher_ml.py
+          python3 -IB scripts/release/test_sign.py
+          python3 -IB scripts/release/test_modules.py
+          python3 -IB scripts/release/test_package.py
+          python3 -IB scripts/release/test_guest_acceptance.py
+          python3 -IB scripts/release/test_publish.py
+      - name: Install locked packages and check generated sources
+        run: |
+          pnpm run setup
+          node vendor/aux-daemon/own-layer/build.mjs --check
+          node apps/agent-extension/build/chat-fixtures.mjs
+          git diff --exit-code -- apps/agent-extension/fixtures/chat
+      - name: Reuse verified Ghostty Web outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            out/ghostty-web/*/ghostty-vt.wasm
+            out/ghostty-web/*/lib
+          key: ghostty-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/agent-extension/build/ghostty/**') }}
+      - name: Build the extension and daemon, run tests and check the iOS bridge
+        run: pnpm run test:ci
+      - name: Test memory retrieval and launcher classification with the release model
+        if: github.event_name == 'workflow_dispatch'
+        run: sh scripts/memory-helper/check-release.sh "$RUNNER_TEMP/memory-test"
+      - name: Test the WebKit bridge with a synthetic host
+        run: python3 -IB apps/webkit-support/tests/offline.py "$RUNNER_TEMP/webkit" --team ABCDE12345
+      - name: Check the native file watcher
+        run: |
+          sh apps/macos-utilities-addon/build.sh
+          node --test apps/macos-utilities-addon/tests/fs-watch.test.mjs apps/daemon/test/watch-fs-wiring.test.mjs
+
+      - name: Retain the extension inventory and component notices for review
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notices-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            out/extension-notices/packages.json
+            out/extension-notices/THIRD-PARTY-NOTICES.txt
+            apps/daemon/dist/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  helper:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the bundled SDK and exercise the helper
+        run: |
+          python3 -B scripts/check-sdk.py
+          swift test --package-path packages/computer-use
+          export AUX_GUIDE_RENDERS="$RUNNER_TEMP/helper-renders"
+          mkdir -p "$AUX_GUIDE_RENDERS"
+          swift test --package-path apps/computer-use-helper
+          apps/computer-use-helper/build.sh

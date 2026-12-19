@@ -1,0 +1,206 @@
+diff --git a/chrome/browser/extensions/api/messaging/launch_context.cc b/chrome/browser/extensions/api/messaging/launch_context.cc
+index 267e79844af1d89caa52740da5cd4615bd6463a1..31989c00dac3dc65c17943df87a32266ac98c738 100644
+--- a/chrome/browser/extensions/api/messaging/launch_context.cc
++++ b/chrome/browser/extensions/api/messaging/launch_context.cc
+@@ -39,20 +39,46 @@
+ #include "components/app_launch_prefetch/app_launch_prefetch.h"
+ #include "net/base/file_stream.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/extensions/api/messaging/aux_mac_launch_constraints.h"
++#include "chrome/browser/extensions/api/messaging/aux_native_messaging_lifetime.h"
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+ 
+-void TerminateNativeProcess(base::Process native_process) {
++void TerminateNativeProcess(base::Process native_process
++#if BUILDFLAG(IS_MAC)
++                            , std::shared_ptr<AuxNativeMessagingLifetime> custody,
++                            base::ScopedPlatformFile read_file = {},
++                            base::ScopedPlatformFile write_file = {}
++#endif
++) {
+ // Kill the host process if necessary to make sure we don't leave zombies.
+ // TODO(crbug.com/41367359): On OSX EnsureProcessTerminated() may
+ // block, so we have to post a task on the blocking pool.
+ #if BUILDFLAG(IS_MAC)
++  // USER_BLOCKING: the user's quit waits on this reap and its report.
+   base::ThreadPool::PostTask(FROM_HERE,
+-                             {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+-                              base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+-                             base::BindOnce(&base::EnsureProcessTerminated,
+-                                            std::move(native_process)));
++                             {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
++                              base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
++                             base::BindOnce(
++                                 [](base::Process process,
++                                    std::shared_ptr<AuxNativeMessagingLifetime> lifetime,
++                                    base::ScopedPlatformFile read_file,
++                                    base::ScopedPlatformFile write_file) {
++                                   // Closing framing pipes precedes the sole original
++                                   // reaper, including cancellation and dropped replies.
++                                   read_file.reset();
++                                   write_file.reset();
++                                   if(lifetime)lifetime->ObservePipeClosed(3);
++                                   ReapAuxNativeMessagingProcess(std::move(process),
++                                                                std::move(lifetime));
++                                 },
++                                 std::move(native_process), std::move(custody),
++                                 std::move(read_file), std::move(write_file)));
+ #else
+   base::EnsureProcessTerminated(std::move(native_process));
+ #endif
+@@ -112,7 +138,11 @@ std::unique_ptr<LaunchContext> LaunchContext::Start(
+     GURL origin,
+     std::string native_host_name,
+     scoped_refptr<base::TaskRunner> background_task_runner,
+-    NativeProcessLauncher::LaunchedCallback callback) {
++    NativeProcessLauncher::LaunchedCallback callback
++#if BUILDFLAG(IS_MAC)
++    , std::shared_ptr<const AuxNativeMessagingProfileOwner> profile_owner
++#endif
++    ) {
+   // Must run on the IO thread.
+   CHECK(base::CurrentIOThread::IsSet());
+ 
+@@ -125,7 +155,11 @@ std::unique_ptr<LaunchContext> LaunchContext::Start(
+                      native_hosts_executables_launch_directly, window_handle,
+                      std::move(profile_directory), std::move(connect_id),
+                      std::move(error_arg), std::move(origin),
+-                     std::move(native_host_name)),
++                     std::move(native_host_name)
++#if BUILDFLAG(IS_MAC)
++                     , std::move(profile_owner)
++#endif
++                     ),
+       base::BindOnce(&OnProcessLaunched, instance->GetWeakPtr()));
+   return instance;
+ }
+@@ -149,9 +183,31 @@ LaunchContext::ProcessState::ProcessState(base::Process process,
+       write_file(std::move(write_file)) {}
+ LaunchContext::ProcessState::ProcessState(ProcessState&& other) noexcept =
+     default;
++#if BUILDFLAG(IS_MAC)
++LaunchContext::ProcessState& LaunchContext::ProcessState::operator=(
++    ProcessState&& other) noexcept {
++  if (this == &other) return *this;
++  if (process.IsValid())
++    TerminateNativeProcess(std::move(process), std::move(aux_child_lifetime),
++                           std::move(read_file), std::move(write_file));
++  process = std::move(other.process);
++  aux_child_lifetime = std::move(other.aux_child_lifetime);
++  read_file = std::move(other.read_file);
++  write_file = std::move(other.write_file);
++  return *this;
++}
++LaunchContext::ProcessState::~ProcessState() {
++  // Background launch can finish after its reply receiver has gone away.
++  // A process handle destructor is not child termination or original reap.
++  if (process.IsValid())
++    TerminateNativeProcess(std::move(process), std::move(aux_child_lifetime),
++                           std::move(read_file), std::move(write_file));
++}
++#else
+ LaunchContext::ProcessState& LaunchContext::ProcessState::operator=(
+     ProcessState&& other) noexcept = default;
+ LaunchContext::ProcessState::~ProcessState() = default;
++#endif
+ 
+ LaunchContext::BackgroundLaunchResult::BackgroundLaunchResult(
+     NativeProcessLauncher::LaunchResult result)
+@@ -177,7 +233,11 @@ LaunchContext::BackgroundLaunchResult LaunchContext::LaunchInBackground(
+     const std::string& connect_id,
+     const std::string& error_arg,
+     const GURL& origin,
+-    const std::string& native_host_name) {
++    const std::string& native_host_name
++#if BUILDFLAG(IS_MAC)
++    , std::shared_ptr<const AuxNativeMessagingProfileOwner> profile_owner
++#endif
++    ) {
+   if (!NativeMessagingHostManifest::IsValidName(native_host_name)) {
+     return BackgroundLaunchResult(NativeProcessLauncher::RESULT_INVALID_NAME);
+   }
+@@ -244,6 +304,20 @@ LaunchContext::BackgroundLaunchResult LaunchContext::LaunchInBackground(
+     return BackgroundLaunchResult(NativeProcessLauncher::RESULT_NOT_FOUND);
+   }
+ 
++#if BUILDFLAG(IS_MAC) && BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Avoid spawning macOS binaries whose embedded AMFI LaunchConstraints-parent
++  // provably forbid this browser process (e.g. Apple's
++  // PasswordManagerBrowserExtensionHelper discovered via Chrome's manifest),
++  // preventing immediate AMFI SIGKILL crash spam.
++  if (IsParentLaunchConstraintUnsatisfiedForCurrentProcess(host_path)) {
++    NM_LOG(WARNING)
++        << "Refusing to launch native messaging host " << native_host_name
++        << " (" << host_path.AsUTF8Unsafe()
++        << "): macOS parent launch constraints do not permit this browser.";
++    return BackgroundLaunchResult(NativeProcessLauncher::RESULT_FORBIDDEN);
++  }
++#endif
++
+   base::CommandLine command_line(host_path);
+   // Note: The origin must be the first argument, so do not use AppendSwitch*
+   // hereafter because CommandLine inserts these switches before the other
+@@ -309,7 +383,11 @@ LaunchContext::BackgroundLaunchResult LaunchContext::LaunchInBackground(
+           << RedactedCommandLineForLogging(command_line);
+ 
+   if (auto state = LaunchNativeProcess(
+-          command_line, native_hosts_executables_launch_directly)) {
++          command_line, native_hosts_executables_launch_directly
++#if BUILDFLAG(IS_MAC)
++          , std::move(profile_owner), origin, native_host_name
++#endif
++          )) {
+     return BackgroundLaunchResult(*std::move(state));
+   }
+   return BackgroundLaunchResult(NativeProcessLauncher::RESULT_FAILED_TO_START);
+@@ -320,9 +398,14 @@ void LaunchContext::OnProcessLaunched(base::WeakPtr<LaunchContext> weak_this,
+                                       BackgroundLaunchResult result) {
+   if (!weak_this) {
+     // The launch was cancelled. Terminate the host process and close the pipes.
++#if !BUILDFLAG(IS_MAC)
+     if (result.process_state.has_value()) {
+       auto& process_state = result.process_state.value();
+-      TerminateNativeProcess(std::move(process_state.process));
++      TerminateNativeProcess(std::move(process_state.process)
++#if BUILDFLAG(IS_MAC)
++                             , std::move(process_state.aux_child_lifetime)
++#endif
++      );
+       // Close the pipes on a background thread since doing so may block.
+       // Ownership of the pipes is passed to a callback that is run in the
+       // thread pool. They will be closed automatically when they go out of
+@@ -340,11 +423,15 @@ void LaunchContext::OnProcessLaunched(base::WeakPtr<LaunchContext> weak_this,
+               std::move(process_state.read_file),
+               std::move(process_state.write_file)));
+     }
++#endif  // On Mac ProcessState owns pipe closure and original reap.
+     return;
+   }
+   DCHECK_CALLED_ON_VALID_SEQUENCE(weak_this->sequence_checker_);
+   if (result.result == NativeProcessLauncher::RESULT_SUCCESS) {
+     weak_this->native_process_ = std::move(result.process_state->process);
++#if BUILDFLAG(IS_MAC)
++    weak_this->aux_child_lifetime_ = std::move(result.process_state->aux_child_lifetime);
++#endif
+     weak_this->ConnectPipes(std::move(result.process_state->read_file),
+                             std::move(result.process_state->write_file));
+   } else {
+@@ -365,7 +452,11 @@ void LaunchContext::OnFailure(
+     NativeProcessLauncher::LaunchResult launch_result) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   if (native_process_.IsValid()) {
+-    TerminateNativeProcess(std::move(native_process_));
++    TerminateNativeProcess(std::move(native_process_)
++#if BUILDFLAG(IS_MAC)
++                           , std::move(aux_child_lifetime_)
++#endif
++    );
+   }
+   std::move(callback_).Run(launch_result, base::Process(),
+                            base::kInvalidPlatformFile, nullptr, nullptr);

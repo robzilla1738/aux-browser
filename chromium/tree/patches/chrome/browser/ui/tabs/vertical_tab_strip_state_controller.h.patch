@@ -1,0 +1,40 @@
+diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h
+index 4fcb26f9e68181c6ead71d8cb06283715632e06d..3284289573f2cfdbbfb571d328a90acc39d07f30 100644
+--- a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h
++++ b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h
+@@ -5,12 +5,18 @@
+ #ifndef CHROME_BROWSER_UI_TABS_VERTICAL_TAB_STRIP_STATE_CONTROLLER_H_
+ #define CHROME_BROWSER_UI_TABS_VERTICAL_TAB_STRIP_STATE_CONTROLLER_H_
+ 
++#include <cstdint>
++
+ #include "base/callback_list.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ 
+ class BrowserWindowInterface;
+ 
++class SessionService;
++
+ namespace tabs {
+ 
+ // The collapse state for the vertical tab strip.
+@@ -102,6 +108,16 @@ class VerticalTabStripStateController {
+   base::CallbackListSubscription RegisterOnModeChanged(
+       StateChangedCallback callback);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Internal same-window profile transaction. Preserve the actual window's
++  // collapse/width and all view/action/delegate subscriptions; cached preview
++  // geometry is deliberately different and is not a restored window state.
++  virtual uint64_t BeginAuxProfileSwitch() = 0;
++  virtual void RebindAuxProfileSwitch(
++      SessionService* target_session_service) = 0;
++  virtual void EndAuxProfileSwitch(uint64_t generation) = 0;
++#endif
++
+   static constexpr char kCollapsedKey[] = "vertical_tab_strip_collapsed";
+   static constexpr char kUncollapsedWidthKey[] =
+       "vertical_tab_strip_uncollapsed_width";

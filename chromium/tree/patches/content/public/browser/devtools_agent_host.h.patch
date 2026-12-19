@@ -1,0 +1,35 @@
+diff --git a/content/public/browser/devtools_agent_host.h b/content/public/browser/devtools_agent_host.h
+index f4aa39408926dc23b7fa76abb42e1bf595924a61..6cb8be9d1af0f7fdfa506e3e08df59ce7c30ab55 100644
+--- a/content/public/browser/devtools_agent_host.h
++++ b/content/public/browser/devtools_agent_host.h
+@@ -6,6 +6,9 @@
+ #define CONTENT_PUBLIC_BROWSER_DEVTOOLS_AGENT_HOST_H_
+ 
+ #include <memory>
++#include <optional>
++#include "net/server/http_server_request_info.h"
++#include "net/server/http_server_response_info.h"
+ #include <string>
+ #include <vector>
+ 
+@@ -141,12 +144,18 @@ class CONTENT_EXPORT DevToolsAgentHost
+   // socket_factory was initialized with an ephemeral port (0). The
+   // port selected by the OS will be written to a well-known file in
+   // the output directory.
++  using HttpRequestFilter = base::RepeatingCallback<
++      std::optional<net::HttpServerResponseInfo>(
++          const net::HttpServerRequestInfo&, bool websocket)>;
+   static void StartRemoteDebuggingServer(
+       std::unique_ptr<DevToolsSocketFactory> server_socket_factory,
+       const base::FilePath& active_port_output_directory,
+       const base::FilePath& debug_frontend_dir,
+-      RemoteDebuggingServerMode mode = RemoteDebuggingServerMode::kDefault);
+-  static void StopRemoteDebuggingServer();
++      RemoteDebuggingServerMode mode = RemoteDebuggingServerMode::kDefault,
++      base::OnceCallback<void(std::string)> on_started = {},
++      HttpRequestFilter request_filter = {});
++  // Completion runs on UI after the actual listener thread/socket is closed.
++  static void StopRemoteDebuggingServer(base::OnceClosure on_stopped = {});
+   // Returns the address of the remote debugging server, if started.
+   // Returns empty string if server is not started.
+   static std::string GetRemoteDebuggingServerAddress();

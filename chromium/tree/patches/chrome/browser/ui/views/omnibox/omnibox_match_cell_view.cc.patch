@@ -1,0 +1,149 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_match_cell_view.cc b/chrome/browser/ui/views/omnibox/omnibox_match_cell_view.cc
+index 617ca4f368f7460e583e0fa5b88dfaec1f64ee7f..6b49afb2bf742c7f9686c4d3ddf2c60699922e5a 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_match_cell_view.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_match_cell_view.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <optional>
+ 
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/omnibox/omnibox_theme.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+@@ -25,6 +26,7 @@
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/color/color_provider.h"
++#include "ui/gfx/aux_continuous_corners.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/size.h"
+@@ -43,7 +45,11 @@
+ namespace {
+ 
+ // The edge length of the favicon, answer icon, and entity backgrounds.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++static constexpr int kUniformRowHeightIconSize = 24;
++#else
+ static constexpr int kUniformRowHeightIconSize = 28;
++#endif
+ 
+ // The gap between the left|right edge of the IPH background to the left|right
+ // edge of the text bounds. Does not apply to the left side of IPHs with icons,
+@@ -57,7 +63,11 @@ static constexpr int kToolbeltTextInsetLeft = 12;
+ static constexpr int kToolbeltTextInsetRight = 8;
+ 
+ // The radius of the rounded square backgrounds of icons, answers, and entities.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++static constexpr int kIconAndImageCornerRadius = 6;
++#else
+ static constexpr int kIconAndImageCornerRadius = 4;
++#endif
+ 
+ // Size of Lens thumbnail with a round square background.
+ static constexpr int kThumbnailImageSize = 24;
+@@ -101,8 +111,7 @@ void PlaceholderImageSource::Draw(gfx::Canvas* canvas) {
+   flags.setColor(color_);
+   const int corner_radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
+       views::Emphasis::kMedium);
+-  canvas->sk_canvas()->drawRoundRect(gfx::RectToSkRect(gfx::Rect(size())),
+-                                     corner_radius, corner_radius, flags);
++  canvas->DrawRoundRect(gfx::RectF(gfx::Rect(size())), corner_radius, flags);
+ }
+ 
+ }  // namespace
+@@ -265,16 +274,23 @@ void OmniboxMatchCellView::OnMatchUpdate(const OmniboxResultView* result_view,
+   // Used for non-weather answer images (e.g. calc answers).
+   const auto apply_vector_icon = [=, this](const gfx::VectorIcon& vector_icon) {
+     const auto* color_provider = GetColorProvider();
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    // Aux glyph tiles are neutral rather than tonal.
++    const ui::ColorId foreground_id = kColorOmniboxResultsIcon;
++    const ui::ColorId background_id =
++        kColorOmniboxResultsBackgroundHoverOverlay;
++#else
++    const ui::ColorId foreground_id = kColorOmniboxAnswerIconGM3Foreground;
++    const ui::ColorId background_id = kColorOmniboxAnswerIconGM3Background;
++#endif
+     const auto& icon = gfx::CreateVectorIcon(
+-        vector_icon,
+-        color_provider->GetColor(kColorOmniboxAnswerIconGM3Foreground));
++        vector_icon, color_provider->GetColor(foreground_id));
+     answer_image_view_->SetImageSize(
+         gfx::Size(kUniformRowHeightIconSize, kUniformRowHeightIconSize));
+     answer_image_view_->SetImage(ui::ImageModel::FromImageSkia(
+         gfx::ImageSkiaOperations::CreateImageWithRoundRectBackground(
+             gfx::SizeF(kUniformRowHeightIconSize, kUniformRowHeightIconSize),
+-            kIconAndImageCornerRadius,
+-            color_provider->GetColor(kColorOmniboxAnswerIconGM3Background),
++            kIconAndImageCornerRadius, color_provider->GetColor(background_id),
+             icon)));
+   };
+   if (match.type == omnibox::AutocompleteMatchType::kCalculator) {
+@@ -333,6 +349,12 @@ void OmniboxMatchCellView::SetIcon(const gfx::ImageSkia& image,
+   bool should_draw_icon_background = is_pedal_suggestion_row ||
+                                      is_journeys_suggestion_row ||
+                                      is_instant_keyword_row;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Search suggestions show a glyph rather than a favicon; Aux places glyphs
++  // in a rounded square tile.
++  should_draw_icon_background = should_draw_icon_background ||
++                                AutocompleteMatch::IsSearchType(match.type);
++#endif
+ 
+   // Do not apply the distinctive background color to the open lens action when
+   // the UI tweaks are enabled.
+@@ -345,11 +367,16 @@ void OmniboxMatchCellView::SetIcon(const gfx::ImageSkia& image,
+     // When a PEDAL suggestion has been split out to its own row, apply a square
+     // background with a distinctive color to the respective icon. Journeys
+     // suggestion rows should also receive the same treatment.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    const ui::ColorId background_color =
++        kColorOmniboxResultsBackgroundHoverOverlay;
++#else
+     const auto background_color = is_pedal_suggestion_row ||
+                                           is_journeys_suggestion_row ||
+                                           is_instant_keyword_row
+                                       ? kColorOmniboxAnswerIconGM3Background
+                                       : kColorOmniboxResultsIconGM3Background;
++#endif
+     icon_view_->SetImage(ui::ImageModel::FromImageSkia(
+         gfx::ImageSkiaOperations::CreateImageWithRoundRectBackground(
+             gfx::SizeF(kUniformRowHeightIconSize, kUniformRowHeightIconSize),
+@@ -592,7 +619,13 @@ int OmniboxMatchCellView::GetImageIndent() const {
+   // b) Entities, answers, and icons continue to be center-aligned.
+   // c) Regardless of the state of those other features and their widths.
+   // This applies to both touch-UI and non-touch-UI.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux rows are inset from the popup edge by `OmniboxRowView`, so the icon
++  // tile starts 8 DIP inside the row's selection highlight.
++  return 8 + kUniformRowHeightIconSize / 2 - kImageBoundsWidth / 2;
++#else
+   return 16 + kUniformRowHeightIconSize / 2 - kImageBoundsWidth / 2;
++#endif
+ }
+ 
+ int OmniboxMatchCellView::GetTextIndent() const {
+@@ -620,12 +653,22 @@ int OmniboxMatchCellView::GetTextIndent() const {
+   // Answers don't have an icon, and their text needs to line up with the icons
+   // of other suggestions, so they need a smaller indent.
+   if (layout_style_ == LayoutStyle::HISTORY_EMBEDDING_ANSWER) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    return 8;
++#else
+     return 18;
++#endif
+   }
+ 
+   // For normal matches, the gap between the left edge of this view and the
+   // left edge of its favicon or answer image.
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // 8 DIP lead + 24 DIP icon tile + 12 DIP gap, less `kMarginLeft`. IPH rows
++  // keep Chromium's geometry.
++  int indent = layout_style_ == LayoutStyle::IPH_SUGGESTION ? 52 : 40;
++#else
+   int indent = 52;
++#endif
+ 
+   if (layout_style_ == LayoutStyle::IPH_SUGGESTION) {
+     // The IPH row left inset is +`kIphOffset` from other suggestions, so the

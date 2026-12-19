@@ -1,0 +1,106 @@
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
+index 543d077acf51e9459d732dc3880122f6a6f49cff..8b21ed6ee7bd1a29e51cc002d14d457ea9a88e8b 100644
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -69,6 +69,56 @@
+ #endif
+ 
+ namespace content {
++base::CallbackListSubscription
++RenderWidgetHostView::ObserveNativeInputAdmissionRetirement(
++    const WeakDocumentPtr&,
++    base::RepeatingClosure) {
++  return {};
++}
++base::CallbackListSubscription
++RenderWidgetHostViewBase::ObserveEmbeddedNativeInputAdmissionRetirement(
++    RenderWidgetHostViewBase*,
++    const WeakDocumentPtr&,
++    base::RepeatingClosure) {
++  return {};
++}
++bool RenderWidgetHostViewBase::HasEmbeddedNativeInputAdmission(
++    RenderWidgetHostViewBase*,
++    const WeakDocumentPtr&) const {
++  return false;
++}
++void RenderWidgetHostViewBase::AwaitEmbeddedNativeInputAdmission(
++    RenderWidgetHostViewBase*,
++    const WeakDocumentPtr&,
++    base::OnceCallback<void(bool)> callback) {
++  std::move(callback).Run(false);
++}
++void RenderWidgetHostViewBase::RetireEmbeddedNativeInputAdmission(
++    RenderWidgetHostViewBase*) {}
++
++bool RenderWidgetHostView::HasNativeInputAdmissionForDocument(
++    const WeakDocumentPtr& document) const {
++  return false;
++}
++
++void RenderWidgetHostView::AwaitNativeInputAdmissionForDocument(
++    const WeakDocumentPtr& document,
++    base::OnceCallback<void(bool)> callback) {
++  std::move(callback).Run(false);
++}
++
++
++viz::SurfaceId RenderWidgetHostView::GetAuxPersonCaptureSurfaceId() const { return {}; }
++void RenderWidgetHostView::CopyAuxPersonCaptureSurface(const viz::SurfaceId&,
++    const std::vector<viz::SurfaceId>&, const std::vector<uint32_t>&,
++    base::TimeDelta, base::OnceCallback<void(const CopyFromSurfaceResult&)> callback) {
++  std::move(callback).Run(base::unexpected(CopyFromSurfaceError::kUnknownVizError));
++}
++
++viz::SurfaceId RenderWidgetHostViewBase::GetAuxPersonCaptureSurfaceId() const {
++  return viz::SurfaceId(GetFrameSinkId(), GetLocalSurfaceId());
++}
++
+ 
+ void RenderWidgetHostViewBase::OnUnconfirmedTapConvertedToTap() {}
+ 
+@@ -433,7 +483,25 @@ void RenderWidgetHostViewBase::SetBackgroundColor(SkColor color) {
+   }
+ }
+ 
++void RenderWidgetHostViewBase::SetBackgroundColorOverride(
++    std::optional<SkColor> color) {
++  CHECK(!color || SkColorGetA(*color) == SK_AlphaOPAQUE ||
++        SkColorGetA(*color) == SK_AlphaTRANSPARENT);
++  if (background_color_override_ == color)
++    return;
++
++  bool was_opaque = IsBackgroundColorOpaque();
++  background_color_override_ = color;
++  UpdateBackgroundColor();
++  bool opaque = IsBackgroundColorOpaque();
++  if (was_opaque != opaque && host()->owner_delegate()) {
++    host()->owner_delegate()->SetBackgroundOpaque(opaque);
++  }
++}
++
+ std::optional<SkColor> RenderWidgetHostViewBase::GetBackgroundColor() {
++  if (background_color_override_)
++    return background_color_override_;
+   if (content_background_color_)
+     return content_background_color_;
+   return default_background_color_;
+@@ -449,15 +517,18 @@ void RenderWidgetHostViewBase::CopyBackgroundColorIfPresentFrom(
+   const RenderWidgetHostViewBase& other_base =
+       static_cast<const RenderWidgetHostViewBase&>(other);
+   if (!other_base.content_background_color_ &&
++      !other_base.background_color_override_ &&
+       !other_base.default_background_color_) {
+     return;
+   }
+   if (content_background_color_ == other_base.content_background_color_ &&
++      background_color_override_ == other_base.background_color_override_ &&
+       default_background_color_ == other_base.default_background_color_) {
+     return;
+   }
+   bool was_opaque = IsBackgroundColorOpaque();
+   content_background_color_ = other_base.content_background_color_;
++  background_color_override_ = other_base.background_color_override_;
+   default_background_color_ = other_base.default_background_color_;
+   UpdateBackgroundColor();
+   bool opaque = IsBackgroundColorOpaque();

@@ -1,0 +1,59 @@
+diff --git a/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_navigation_button_container.h b/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_navigation_button_container.h
+index e97a6c7bd92c6fbba53d9f7d795dc0628edefba5..a50eb233fa75b190579f42be417e16bf8933f729 100644
+--- a/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_navigation_button_container.h
++++ b/chrome/browser/ui/views/web_apps/frame_toolbar/web_app_navigation_button_container.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_VIEWS_WEB_APPS_FRAME_TOOLBAR_WEB_APP_NAVIGATION_BUTTON_CONTAINER_H_
+ 
+ #include "base/memory/raw_ptr.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/command_observer.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+@@ -17,6 +18,14 @@ class BrowserWindowInterface;
+ class BrowserView;
+ class ToolbarButtonProvider;
+ 
++namespace ui {
++class ImageModel;
++}  // namespace ui
++
++namespace views {
++class ImageView;
++}  // namespace views
++
+ // Holds controls in the far left of the toolbar.
+ class WebAppNavigationButtonContainer : public views::View,
+                                         public CommandObserver {
+@@ -31,17 +40,31 @@ class WebAppNavigationButtonContainer : public views::View,
+   BackForwardButton* back_button();
+   ReloadButton* reload_button();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux: the app's own icon, after the buttons and before the title.
++  void SetAppIcon(const ui::ImageModel& icon);
++#endif
++
+  protected:
+   // CommandObserver:
+   void EnabledStateChangedForCommand(int id, bool enabled) override;
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Shows or hides back or forward, gliding unless motion is reduced.
++  void ShowNavigationButton(BackForwardButton& button, bool shown);
++#endif
++
+   // The containing browser.
+   const raw_ptr<BrowserWindowInterface> browser_;
+ 
+   // These members are owned by the views hierarchy.
+   raw_ptr<BackForwardButton> back_button_ = nullptr;
+   raw_ptr<ReloadButton> reload_button_ = nullptr;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  raw_ptr<BackForwardButton> forward_button_ = nullptr;
++  raw_ptr<views::ImageView> app_icon_ = nullptr;
++#endif
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_WEB_APPS_FRAME_TOOLBAR_WEB_APP_NAVIGATION_BUTTON_CONTAINER_H_

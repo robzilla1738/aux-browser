@@ -1,0 +1,47 @@
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+index e472bcf2168a976bc3a45836dfead1ebce637612..188825e1e3a9f7fa92ad10d7c0df0f09674365ef 100644
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+@@ -6,6 +6,8 @@
+ #define CHROME_BROWSER_UI_BROWSER_WEB_CONTENTS_DELEGATE_BROWSER_WEB_CONTENTS_DELEGATE_H_
+ 
+ #include "base/memory/raw_ref.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/timer/elapsed_timer.h"
+ #include "content/public/browser/file_select_listener.h"
+ #include "content/public/browser/web_contents_delegate.h"
+@@ -51,6 +53,12 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+   static const BrowserWebContentsDelegate* From(
+       const BrowserWindowInterface* browser);
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Notify the popup frame when a tab joins or leaves the window.
++  void AuxPopupTabMembershipChanged(content::WebContents* contents,
++                                   bool inserted);
++#endif
++
+   // content::WebContentsDelegate:
+   content::PictureInPictureResult EnterPictureInPicture(
+       content::WebContents* web_contents) override;
+@@ -130,6 +138,9 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+   void LoadingStateChanged(content::WebContents* source,
+                            bool should_show_loading_ui) override;
+   void CloseContents(content::WebContents* source) override;
++  void CloseContentsWithEmbeddingInvocation(content::WebContents* source,
++      base::UnguessableToken invocation,
++      content::WeakDocumentPtr original_document) override;
+   void SetContentsBounds(content::WebContents* source,
+                          const gfx::Rect& bounds) override;
+   void UpdateTargetURL(content::WebContents* source, const GURL& url) override;
+@@ -145,6 +156,10 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+   void BeforeUnloadFired(content::WebContents* source,
+                          bool proceed,
+                          bool* proceed_to_fire_unload) override;
++  void BeforeUnloadFiredWithEmbeddingInvocation(content::WebContents* source,
++      bool proceed, bool* proceed_to_fire_unload,
++      base::UnguessableToken invocation,
++      content::WeakDocumentPtr original_document) override;
+   bool ShouldFocusLocationBarByDefault(content::WebContents* source) override;
+   bool ShouldFocusPageAfterCrash(content::WebContents* source) override;
+   void ShowRepostFormWarningDialog(content::WebContents* source) override;

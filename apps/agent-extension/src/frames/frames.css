@@ -1,0 +1,540 @@
+html,
+body[data-theme='transparent'],
+#root {
+  margin: 0;
+  overflow: hidden;
+  background: none;
+}
+
+:root {
+  color-scheme: light dark !important;
+}
+
+/* Use the current media value at style resolution, including the very first
+   paint. A JS media listener can run after the new preference takes effect. */
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    --aux-frame-system-scheme: dark;
+    --aux-frame-raised-edge: var(--aux-frame-dark-edge);
+  }
+}
+
+:root.dark {
+  --aux-frame-system-scheme: dark;
+  --aux-frame-raised-edge: var(--aux-frame-dark-edge);
+}
+
+body {
+  color-scheme: var(--aux-frame-system-scheme, light);
+  color: var(--aux-text);
+  font: 14px/20px var(--aux-font);
+  user-select: none;
+}
+
+/* What is hidden stays hidden, whatever its class would display it as. */
+[hidden] {
+  display: none !important;
+}
+
+/* The measuring element: its padding keeps shadows inside the frame. */
+.frame-pad {
+  display: inline-block;
+}
+.frame-pad--4 { padding: 4px; }
+.frame-pad--8 { padding: 8px; }
+.frame-pad--lasso { width: 336px; padding: 8px; }
+
+.frame-glass {
+  /* bg-glass: --popover at 80% with an 8 px blur, a translucent pane over the page (capture-overlays.md, 5fe944a89). */
+  background: color-mix(in oklab, var(--aux-popover) 80%, transparent);
+  /* border-glass by scheme (ffb1a960e): in the light a white 80% ring inside a 20% text outline; in the dark a faint
+     white 10% ring inside a black 80% outline, not a bright ring. */
+  box-shadow: var(--aux-frame-edge), var(--aux-frame-shadow);
+  --aux-frame-edge:
+    inset 0 0 0 1px light-dark(rgb(255 255 255 / 80%), rgb(255 255 255 / 10%)),
+    0 0 0 var(--aux-hairline) light-dark(color-mix(in oklab, var(--aux-text) 20%, transparent), rgb(0 0 0 / 80%));
+  backdrop-filter: blur(8px);
+}
+
+:root {
+  --aux-frame-dark-edge:
+    inset 0 0.5px 0 rgb(255 255 255 / 45%),
+    inset 0 0 0 0.5px rgb(255 255 255 / 14%),
+    0 0 0 1px rgb(0 0 0 / 55%);
+}
+
+:root:is([data-aux-style='glass'], [data-aux-style='glass-capsule']) .frame-glass {
+  box-shadow: var(--aux-frame-raised-edge, var(--aux-frame-edge)), var(--aux-frame-shadow);
+}
+
+@media (forced-colors: active) {
+  .frame-glass {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
+.frame-enter {
+  animation: frame-enter 150ms ease-out;
+}
+
+@keyframes frame-enter {
+  from {
+    transform: translateY(-10px) scale(0.8);
+    opacity: 0;
+    filter: blur(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame-enter {
+    animation: none !important;
+  }
+}
+
+.frame-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.frame-button:hover:not(:disabled) {
+  background: var(--aux-muted);
+}
+
+.frame-button:focus-visible,
+.frame-select:focus-visible,
+.frame-menu__item:focus-visible,
+.frame-handle:focus-visible,
+.frame-lasso__shortcut:focus-visible {
+  outline: 2px solid var(--aux-ring);
+  outline-offset: 1px;
+}
+
+.frame-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.frame-button--icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: color-mix(in oklab, var(--aux-muted-text) 60%, transparent);
+}
+
+.frame-button--primary {
+  height: 36px;
+  padding-inline: 14px;
+  background: var(--aux-primary);
+  color: var(--aux-primary-text);
+  font-weight: 500;
+}
+
+.frame-button--primary:hover:not(:disabled) {
+  background: var(--aux-primary);
+  opacity: 0.9;
+}
+
+.frame-button--secondary {
+  background: var(--aux-secondary);
+}
+
+.frame-button--round {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+[data-busy] > svg {
+  display: none;
+}
+
+[data-busy]::before,
+.frame-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentcolor;
+  border-right-color: transparent;
+  border-radius: 999px;
+  corner-shape: round;
+  animation: frame-spin 700ms linear infinite;
+  content: '';
+}
+
+@keyframes frame-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.frame-toast {
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  background: var(--aux-destructive);
+  color: var(--aux-destructive-text);
+  font-size: 12px;
+}
+
+/* ---- Selection handle (4) */
+.frame-handle {
+  position: relative;
+  display: block;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.frame-handle__dot {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  corner-shape: round;
+  transition:
+    width 150ms,
+    height 150ms,
+    margin 150ms,
+    border-radius 150ms;
+}
+
+.frame-handle__dot {
+  width: 12px;
+  height: 12px;
+  background: var(--aux-brand);
+  box-shadow:
+    var(--aux-shadow-sm),
+    0 0 0 1px light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 15%));
+  color: var(--aux-page);
+  backdrop-filter: blur(4px);
+  animation: frame-appear 120ms ease-out;
+}
+
+@keyframes frame-appear {
+  from {
+    transform: scale(0.95);
+    opacity: 0;
+  }
+}
+
+.frame-handle__dot svg {
+  display: none;
+}
+
+/* Tucked toward the selection, and pulled four further out at rest. */
+[data-placement='top-left'] > .frame-handle__dot {
+  right: 6px;
+  bottom: 6px;
+}
+[data-placement='bottom-right'] > .frame-handle__dot {
+  top: 6px;
+  left: 6px;
+}
+[data-placement='top-left'] > .frame-handle__dot { margin: 0 -4px -4px 0; }
+[data-placement='bottom-right'] > .frame-handle__dot { margin: -4px 0 0 -4px; }
+
+.frame-handle:is(:hover, :focus-visible) > .frame-handle__dot {
+  width: 24px;
+  height: 24px;
+  margin: 0;
+}
+.frame-handle:is(:hover, :focus-visible) svg { display: block; }
+/* The corner that points at the selection is squared. */
+.frame-handle[data-placement='top-left']:is(:hover, :focus-visible) > .frame-handle__dot {
+  border-bottom-right-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+}
+.frame-handle[data-placement='bottom-right']:is(:hover, :focus-visible) > .frame-handle__dot {
+  border-top-left-radius: calc(var(--aux-radius-sm) * var(--aux-corner-extent));
+}
+
+/* ---- Translate status (9) */
+.frame-translate {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 8px;
+  padding-inline: 10px 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  --aux-frame-shadow: var(--aux-shadow-md);
+}
+
+.frame-translate .frame-button--icon {
+  color: var(--aux-muted-text);
+}
+
+.frame-translate .frame-button--icon:hover:not(:disabled) {
+  background: light-dark(var(--aux-muted), oklch(98.5% 0 0 / 7.5%));
+  color: var(--aux-text);
+}
+
+.frame-translate__glyph {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--aux-muted-text);
+}
+
+.frame-translate__pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 4px;
+}
+
+.frame-translate__pair > svg {
+  color: var(--aux-muted-text);
+}
+
+.frame-translate__pair > svg:dir(rtl) {
+  scale: -1 1;
+}
+
+.frame-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding-block: 0;
+  padding-inline: 12px 8px;
+  border: 1px solid var(--aux-border-input);
+  border-radius: 999px;
+  corner-shape: round;
+  background: light-dark(var(--aux-page), color-mix(in oklab, var(--aux-border-input) 30%, transparent));
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.frame-select:hover {
+  background: var(--aux-muted);
+}
+
+.frame-pad[data-menu-open] {
+  min-height: 288px;
+}
+
+.frame-menu {
+  display: flex;
+  flex-direction: column;
+  width: min(224px, 100vw - 16px);
+  max-height: 224px;
+  margin-top: 4px;
+  padding: 4px;
+  overflow-y: auto;
+  border-radius: calc(var(--aux-radius-lg) * var(--aux-corner-extent));
+  background: var(--aux-popover);
+  box-shadow: var(--aux-shadow-md);
+}
+
+.frame-menu[data-menu='target'] {
+  margin-inline-start: auto;
+}
+
+.frame-menu__item {
+  flex: none;
+  height: 28px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.frame-menu__item:hover:not(:disabled),
+.frame-menu__item[aria-selected='true'] {
+  background: var(--aux-muted);
+}
+
+.frame-menu__item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---- Lasso popup (5) */
+.frame-lasso {
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  border-radius: calc(var(--aux-radius-xl) * var(--aux-corner-extent));
+  background: color-mix(in oklab, var(--aux-popover) 95%, transparent);
+  /* The glass edge by scheme (.frame-glass), over a medium shadow. */
+  --aux-frame-shadow: var(--aux-shadow-md);
+}
+
+.frame-lasso__header {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  height: 24px;
+}
+
+.frame-lasso__header .frame-button--icon {
+  width: 24px;
+  height: 24px;
+  color: var(--aux-muted-text);
+}
+
+.frame-lasso__shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 10px;
+}
+
+.frame-lasso__shortcut {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.frame-lasso__shortcut:hover:not(:disabled, [aria-disabled]) {
+  background: var(--aux-muted);
+}
+
+.frame-lasso__shortcut:is(:disabled, [aria-disabled]):not([data-pending], [data-copied]) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A copy shortcut that has copied: its row, lit as under the pointer, says so with a check that settles in. */
+.frame-lasso__shortcut[data-copied] {
+  background: var(--aux-muted);
+  cursor: default;
+}
+
+.frame-lasso__shortcut[data-copied] > .frame-lasso__mark {
+  /* Aux's settle, without an overshoot. */
+  animation: frame-copied var(--aux-duration) var(--aux-ease-settle) both;
+}
+
+@keyframes frame-copied {
+  from {
+    opacity: 0;
+    scale: 0.6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame-lasso__shortcut[data-copied] > .frame-lasso__mark {
+    animation: none;
+  }
+}
+
+/* What a screen reader is told and the screen shows in the row itself. */
+.frame-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.frame-lasso__mark {
+  flex: none;
+}
+
+.frame-lasso__transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: 280px;
+  margin-inline: -8px;
+  padding-block: 12px;
+  padding-inline: 16px 8px;
+  overflow-y: auto;
+}
+
+.frame-lasso__said {
+  align-self: flex-end;
+  max-width: 85%;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: calc(var(--aux-radius-xl) * var(--aux-corner-extent));
+  background: var(--aux-secondary);
+}
+
+.frame-lasso__answer {
+  cursor: text;
+  user-select: text;
+}
+
+.frame-lasso__error {
+  margin: 0;
+  color: var(--aux-destructive);
+}
+
+.frame-lasso__field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 2px 4px;
+  border: 1px solid var(--aux-border);
+  border-radius: 999px;
+  corner-shape: round;
+  background: light-dark(var(--aux-muted), var(--aux-secondary));
+}
+
+.frame-lasso__field:focus-within {
+  border-color: var(--aux-ring);
+  background: none;
+}
+
+.frame-lasso__input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 8px;
+  border: 0;
+  outline: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  user-select: text;
+}
+
+.frame-lasso__input::placeholder {
+  color: var(--aux-muted-text);
+}
+
+.frame-lasso__field .frame-button--round:disabled {
+  opacity: 1;
+}
+
+.frame-lasso__apply {
+  height: 28px;
+  padding-inline: 10px;
+  font-size: 12px;
+}

@@ -1,0 +1,102 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 147d152e516a6d6e68681bc468d4a1d0452d74d7..293f28865764251bd7b70c8aedf75018ec01eda1 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -93,6 +93,8 @@ if (is_win) {
+ buildflag_header("buildflags") {
+   header = "buildflags.h"
+   flags = [
++    "ENABLE_AUX_BROWSER=$enable_aux_browser",
++    "ENABLE_AUX_SPARKLE=$enable_aux_sparkle",
+     "ENABLE_UPDATER=$enable_updater",
+     "ENABLE_UPDATE_NOTIFICATIONS=$enable_update_notifications",
+     "USE_MINIKIN_HYPHENATION=$use_minikin_hyphenation",
+@@ -1043,6 +1045,11 @@ source_set("core") {
+   }
+ 
+   deps = [
++    "//chrome/browser/extensions/api/aux_adblock",
++    "//chrome/browser/aux:ntp_prerender",
++    "//chrome/browser/aux:web_store_identity_proxy",
++    "//chrome/browser/aux/actor:agent_surface",
++    "//chrome/browser/aux:profile_gate",
+     ":active_use_util",
+     ":after_startup_task_utils",
+     ":bad_message",
+@@ -1224,6 +1231,7 @@ source_set("core") {
+     "//chrome/browser/ttc/core",
+     "//chrome/browser/ttc/core:buildflags",
+     "//chrome/browser/ttc/core:features",
++    "//chrome/browser/aux:platform",
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/actions",
+     "//chrome/browser/ui/blocked_content",
+@@ -1465,6 +1473,11 @@ source_set("core") {
+     ]
+   }
+ 
++  if (enable_aux_browser && is_mac) {
++    deps += [ "//chrome/browser/extensions/api/aux_mini_popup",
++              "//chrome/browser/aux:native_cli_open_headers" ]
++  }
++
+   if (is_android) {
+     sources += [
+       "after_startup_task_utils_android.cc",
+@@ -1802,6 +1815,7 @@ source_set("core") {
+       "app_controller_mac.mm",
+       "browser_process_platform_part_mac.mm",
+       "chrome_browser_application_mac.mm",
++      "aux/aux_post_update_warmup_mac.mm",
+       "chrome_browser_main_mac.mm",
+       "file_select_helper_mac.mm",
+       "fullscreen_mac.mm",
+@@ -1814,11 +1828,24 @@ source_set("core") {
+       "shutdown_watchdog_mac.cc",
+       "shutdown_watchdog_mac.h",
+     ]
++    if (enable_aux_sparkle) {
++      sources += [
++        "aux_sparkle_updater.h",
++        "aux_sparkle_updater.mm",
++      ]
++      cflags_objcc = [
++        "-F" + rebase_path("//third_party/aux_sparkle", root_build_dir),
++        "-DBUILDING_SPARKLE_SOURCES_EXTERNALLY",
++      ]
++    }
++
++
+ 
+     deps += [
+       ":app_controller_mac",
+       ":chrome_browser_application_mac",
+       ":chrome_browser_main_mac",
++      "//chrome/browser/aux:aux_post_update_warmup",
+       ":fullscreen",
+       ":global_keyboard_shortcuts_mac",
+       ":shutdown_watchdog_mac",
+@@ -2271,6 +2298,7 @@ source_set("browser") {
+   public_deps += [ ":core" ]
+ 
+   deps = [
++    "//chrome/browser/aux:profile_gate",
+     ":bad_message",
+     ":browser_process",
+     ":browser_process_platform_part",
+@@ -2591,6 +2619,7 @@ source_set("browser") {
+     "//chrome/browser/ui:tab_modal_confirm_dialog_delegate",
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui:url_identity",
++    "//chrome/browser/aux:platform",
+     "//chrome/browser/ui/autofill",
+     "//chrome/browser/ui/autofill:impl",
+     "//chrome/browser/ui/autofill/payments",
+@@ -3072,6 +3101,7 @@ source_set("browser") {
+       "//chrome/browser/ui:layout_constants",
+       "//chrome/browser/ui:scoped_tabbed_browser_displayer",
+       "//chrome/browser/ui:singleton_tabs",
++      "//chrome/browser/ui:aux_browser_ui",
+       "//chrome/browser/ui:tab_ui_helper",
+       "//chrome/browser/ui:uma_browsing_activity_observer",
+       "//chrome/browser/ui:unload_controller",

@@ -1,0 +1,28 @@
+diff --git a/net/http/http_stream_pool_job_controller.cc b/net/http/http_stream_pool_job_controller.cc
+index d827275e32b980e607c068b6f024105422f6e87a..fd0faafb8bd251d323ccd9dd23076f19bb41fa40 100644
+--- a/net/http/http_stream_pool_job_controller.cc
++++ b/net/http/http_stream_pool_job_controller.cc
+@@ -543,6 +543,9 @@ HttpStreamPool::JobController::MaybeCreateStreamFromExistingSession() {
+     auto http_stream = std::make_unique<SpdyHttpStream>(
+         spdy_session, stream_request_->net_log().source(),
+         spdy_session_pool()->GetDnsAliasesForSessionKey(spdy_session_key));
++    http_stream->SetDnsCanonicalNameReceipt(
++        spdy_session_pool()->GetDnsCanonicalNameReceiptForSessionKey(
++            spdy_session_key));
+     return std::optional<PendingStream>(std::in_place, std::move(http_stream),
+                                         NextProto::kProtoHTTP2,
+                                         SessionSource::kExisting);
+@@ -603,9 +606,12 @@ HttpStreamPool::JobController::MaybeCreateStreamFromExistingQuicSessionInternal(
+     return nullptr;
+   }
+ 
+-  return std::make_unique<QuicHttpStream>(
++  auto stream = std::make_unique<QuicHttpStream>(
+       quic_session->CreateHandle(key.destination()),
+       quic_session->GetDnsAliasesForSessionKey(key.session_key()));
++  stream->SetDnsCanonicalNameReceipt(
++      quic_session->GetDnsCanonicalNameReceiptForSessionKey(key.session_key()));
++  return stream;
+ }
+ 
+ bool HttpStreamPool::JobController::MaybeStartAlternativeJob() {

@@ -1,0 +1,51 @@
+diff --git a/third_party/crashpad/crashpad/util/posix/spawn_subprocess.cc b/third_party/crashpad/crashpad/util/posix/spawn_subprocess.cc
+index 4acb26bb243272b215651d17a87e84fb7d4530b4..a961b3f5b6cd0592fe534eb05da353b0824591f3 100644
+--- a/third_party/crashpad/crashpad/util/posix/spawn_subprocess.cc
++++ b/third_party/crashpad/crashpad/util/posix/spawn_subprocess.cc
+@@ -32,6 +32,9 @@
+ #include "base/posix/eintr_wrapper.h"
+ #include "base/strings/stringprintf.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "base/process/mac/aux_browser_descendant_client.h"
++#endif
+ #include "util/posix/close_multiple.h"
+ 
+ #if BUILDFLAG(IS_ANDROID)
+@@ -136,8 +139,15 @@ bool SpawnSubprocess(const std::vector<std::string>& argv,
+   // parent shouldn’t be concerned with reaping it. This approach means that
+   // accidental early termination of the handler process will not result in a
+   // zombie process.
++#if BUILDFLAG(IS_MAC)
++  const auto aux_crash_ticket = aux::browser_custody::ReserveIfBrowser(aux::browser_custody::Family::kCrashpad);
++  if (aux_crash_ticket.required && !aux_crash_ticket.ticket) return false;
++#endif
+   pid_t pid = fork();
+   if (pid < 0) {
++#if BUILDFLAG(IS_MAC)
++    if (aux_crash_ticket.ticket) aux::browser_custody::DidFailBeforeChild(aux_crash_ticket.ticket);
++#endif
+     PLOG(ERROR) << "fork";
+     return false;
+   }
+@@ -237,6 +247,9 @@ bool SpawnSubprocess(const std::vector<std::string>& argv,
+ #endif
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (aux_crash_ticket.ticket) aux::browser_custody::DidCreate(aux_crash_ticket.ticket,pid);
++#endif
+   // waitpid() for the child, so that it does not become a zombie process. The
+   // child normally exits quickly.
+   //
+@@ -245,6 +258,10 @@ bool SpawnSubprocess(const std::vector<std::string>& argv,
+   // failures as a failure of the function overall.
+   int status;
+   pid_t wait_pid = HANDLE_EINTR(waitpid(pid, &status, 0));
++#if BUILDFLAG(IS_MAC)
++  if (aux_crash_ticket.ticket) aux::browser_custody::DidObserveOriginalReap(
++      aux_crash_ticket.ticket,wait_pid == pid && (WIFEXITED(status) || WIFSIGNALED(status)));
++#endif
+   if (wait_pid == -1) {
+     PLOG(WARNING) << "waitpid";
+     return true;

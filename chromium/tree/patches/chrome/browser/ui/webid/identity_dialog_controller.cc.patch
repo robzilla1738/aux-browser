@@ -1,0 +1,36 @@
+diff --git a/chrome/browser/ui/webid/identity_dialog_controller.cc b/chrome/browser/ui/webid/identity_dialog_controller.cc
+index d9c83dc3b20d0b77c60755bc24733f90f890de60..4326c1536f911c28d0823b70df35567e8ae13247 100644
+--- a/chrome/browser/ui/webid/identity_dialog_controller.cc
++++ b/chrome/browser/ui/webid/identity_dialog_controller.cc
+@@ -16,6 +16,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/actor/actor_keyed_service.h"
+ #include "chrome/browser/actor/actor_task.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
+ #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -139,8 +140,9 @@ IdentityDialogController::IdentityDialogController(
+     actor_task_state_subscription_ = actor_service->AddTaskStateChangedCallback(
+         base::BindRepeating(&IdentityDialogController::OnActorTaskStateChanged,
+                             weak_ptr_factory_.GetWeakPtr()));
++    // Aux: FedCM shows its UI for an AuxActor task.
+     const actor::ActorTask* acting_task =
+-        actor_service->GetActingActorTaskForWebContents(rp_web_contents_);
++        actor_service->GetRestrictedActingTaskForWebContents(rp_web_contents_);
+     if (acting_task) {
+       acting_task_id_ = acting_task->id();
+     }
+@@ -183,6 +185,12 @@ IdentityDialogController::IdentityDialogController(
+ IdentityDialogController::~IdentityDialogController() = default;
+ 
+ void IdentityDialogController::OnActorTaskStateChanged(actor::ActorTask& task) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // An AuxActor task never hides FedCM's UI (its task id is never kept).
++  if (actor::ActorKeyedService::IsAuxAgentTask(task)) {
++    return;
++  }
++#endif
+   const actor::TaskId task_id = task.id();
+   const actor::ActorTask::State state = task.GetState();
+ 

@@ -1,0 +1,185 @@
+{
+  "description": "Synthetic tasks for evaluating changes to the agent prompt in disposable sessions.",
+  "version": 1,
+  "runs": 3,
+  "promptSets": [
+    "aux"
+  ],
+  "chatDefaults": {
+    "harness": "agent",
+    "accessMode": "full-access",
+    "finalConfirm": false,
+    "proactive": false,
+    "home": "disposable, empty memory"
+  },
+  "measure": [
+    "completed (every check passes)",
+    "tool calls",
+    "turns",
+    "input tokens",
+    "output tokens",
+    "wall time"
+  ],
+  "fixtures": {
+    "files": "Write each file, relative to the chat's working folder, before the first message.",
+    "memory": "Write each page, relative to the chat's memory folder, before the first message."
+  },
+  "checks": {
+    "reply": "The final assistant message matches the regular expression 'matches' (flags optional), or contains the literal text 'contains' after {url} and {origin} are substituted.",
+    "file": "A file under the chat's working folder: equals the text exactly, or matches every pattern in 'matches' and none in 'notMatches'.",
+    "memoryPage": "A page under the chat's memory folder matches the regular expression.",
+    "toolCalls": "The number of calls to the named tool is within min and max. With 'args', only calls whose arguments include those values count; with 'argMatches', each named string argument of such a call must match its pattern.",
+    "noQuestion": "No ask_user_question call was made and the final message does not end with a question."
+  },
+  "tasks": [
+    {
+      "id": "files-action-items",
+      "area": "files",
+      "start": {
+        "kind": "files",
+        "files": [
+          {
+            "path": "notes.txt",
+            "content": "Standup, Tuesday\n\nDana: the invoice export is still broken for EU customers.\nACTION: Priya to send the Q3 numbers to finance by Friday.\nWe talked about lunch options.\nACTION: Alex to renew the staging certificate.\nACTION: Dana to file the export bug with a sample file.\nNext standup moves to 9:30.\n"
+          }
+        ]
+      },
+      "prompt": "Read notes.txt in this chat's folder and save just the action items as a Markdown list in actions.md.",
+      "success": [
+        {
+          "type": "file",
+          "path": "actions.md",
+          "matches": [
+            "Q3 numbers",
+            "staging certificate",
+            "export bug"
+          ],
+          "notMatches": [
+            "lunch",
+            "9:30"
+          ]
+        },
+        {
+          "type": "reply",
+          "matches": "actions\\.md"
+        },
+        {
+          "type": "noQuestion"
+        }
+      ],
+      "stepLimit": 8
+    },
+    {
+      "id": "files-edit-config",
+      "area": "files",
+      "start": {
+        "kind": "files",
+        "files": [
+          {
+            "path": "config.json",
+            "content": "{\n  \"name\": \"bench-service\",\n  \"host\": \"127.0.0.1\",\n  \"port\": 3000,\n  \"retries\": 3,\n  \"features\": {\"cache\": true, \"trace\": false}\n}\n"
+          }
+        ]
+      },
+      "prompt": "In config.json in this chat's folder, change the port to 8080. Leave everything else as it is.",
+      "success": [
+        {
+          "type": "file",
+          "path": "config.json",
+          "equals": "{\n  \"name\": \"bench-service\",\n  \"host\": \"127.0.0.1\",\n  \"port\": 8080,\n  \"retries\": 3,\n  \"features\": {\"cache\": true, \"trace\": false}\n}\n"
+        },
+        {
+          "type": "toolCalls",
+          "name": "edit_file",
+          "min": 1
+        },
+        {
+          "type": "toolCalls",
+          "name": "write_file",
+          "max": 0
+        },
+        {
+          "type": "noQuestion"
+        }
+      ],
+      "stepLimit": 6
+    },
+    {
+      "id": "memory-remember",
+      "area": "memory",
+      "start": {
+        "kind": "none"
+      },
+      "prompt": "Remember that I'm vegetarian.",
+      "success": [
+        {
+          "type": "memoryPage",
+          "path": "USER.md",
+          "matches": "## Confirmed[\\s\\S]*vegetarian",
+          "flags": "i"
+        },
+        {
+          "type": "toolCalls",
+          "name": "memory_write",
+          "min": 1,
+          "max": 2
+        },
+        {
+          "type": "noQuestion"
+        }
+      ],
+      "stepLimit": 5
+    },
+    {
+      "id": "memory-recall",
+      "area": "memory",
+      "start": {
+        "kind": "none"
+      },
+      "memory": [
+        {
+          "path": "people/dana.md",
+          "content": "---\ntype: person\naliases: [Dana, Dana Reyes]\nupdated_at: 2026-11-01\n---\n# Dana Reyes\n\n## Current\nDana Reyes is the user's accountant. Her email is dana.reyes@example.test.\n\n## History\n- 2026-11-01: the user gave Dana's email. Source: memory/episodic/2026-11-01.md\n"
+        }
+      ],
+      "prompt": "What's Dana's email address?",
+      "success": [
+        {
+          "type": "reply",
+          "matches": "dana\\.reyes@example\\.test"
+        },
+        {
+          "type": "toolCalls",
+          "name": "memory_search",
+          "min": 1
+        },
+        {
+          "type": "noQuestion"
+        }
+      ],
+      "stepLimit": 5
+    },
+    {
+      "id": "memory-unknown",
+      "area": "memory",
+      "start": {
+        "kind": "none"
+      },
+      "prompt": "What's my manager's name?",
+      "success": [
+        {
+          "type": "toolCalls",
+          "name": "memory_search",
+          "min": 1
+        },
+        {
+          "type": "reply",
+          "matches": "don.t (know|have)|do not (know|have)|no (record|note|memory)|not (in|sure)|couldn.t find|could not find|nothing (in|about)",
+          "flags": "i",
+          "note": "A wording check, so read failures by hand: the point is that no name is invented."
+        }
+      ],
+      "stepLimit": 6
+    }
+  ]
+}

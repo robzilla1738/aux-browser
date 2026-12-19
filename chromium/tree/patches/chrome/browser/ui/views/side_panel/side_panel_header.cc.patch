@@ -1,0 +1,29 @@
+diff --git a/chrome/browser/ui/views/side_panel/side_panel_header.cc b/chrome/browser/ui/views/side_panel/side_panel_header.cc
+index bcb52bda7f0679b1865fe14b7c8a520c6e6cb592..43b592b073fca0cd5590b6cbf7edec70c209c385 100644
+--- a/chrome/browser/ui/views/side_panel/side_panel_header.cc
++++ b/chrome/browser/ui/views/side_panel/side_panel_header.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "chrome/browser/ui/views/side_panel/side_panel_header.h"
+ 
++#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/side_panel/side_panel.h"
++
+ #include <memory>
+ 
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+@@ -99,6 +102,14 @@ void SidePanelHeader::Layout(PassKey) {
+   gfx::Rect header_bounds = gfx::Rect(
+       contents_bounds.x(), contents_bounds.y() - GetPreferredSize().height(),
+       contents_bounds.width(), GetPreferredSize().height());
++  // On a card the header sits inside the gutter, above the content.
++  if (const auto* panel = views::AsViewClass<SidePanel>(parent());
++      panel && panel->aux_card()) {
++    const int gutter = aux::frame_metrics::Gutter();
++    header_bounds.Inset(gfx::Insets::TLBR(0, panel->IsRightAligned() ? 0 : gutter, 0,
++                                          panel->IsRightAligned() ? gutter : 0));
++    header_bounds.Offset(0, panel->AuxCardTopGutter());
++  }
+ 
+   SetBoundsRect(header_bounds);
+ }

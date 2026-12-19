@@ -1,0 +1,51 @@
+diff --git a/extensions/browser/manifest_v2_handler.h b/extensions/browser/manifest_v2_handler.h
+index f938533fe9127b271376e9459eea70f440206159..25eaf3054326c829b0da68ad929b32e5246de409 100644
+--- a/extensions/browser/manifest_v2_handler.h
++++ b/extensions/browser/manifest_v2_handler.h
+@@ -5,11 +5,9 @@
+ #ifndef EXTENSIONS_BROWSER_MANIFEST_V2_HANDLER_H_
+ #define EXTENSIONS_BROWSER_MANIFEST_V2_HANDLER_H_
+ 
+-#include "base/auto_reset.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+-#include "base/types/pass_key.h"
+ #include "components/keyed_service/core/keyed_service.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_registry_observer.h"
+@@ -28,7 +26,6 @@ class BrowserContext;
+ namespace extensions {
+ class Extension;
+ class ExtensionPrefs;
+-class ScopedTestMV2Enabler;
+ 
+ // The central class responsible for managing deprecated MV2 extensions.
+ class ManifestV2Handler : public KeyedService,
+@@ -71,8 +68,14 @@ class ManifestV2Handler : public KeyedService,
+   // Returns the singleton instance of the factory for this KeyedService.
+   static BrowserContextKeyedServiceFactory* GetFactory();
+ 
++  // Aux: whether the MV2 phase-out applies at all. Aux supports Manifest V2
++  // extensions as Chrome did before the phase-out, so this is false and every
++  // check below lets MV2 extensions install, enable, update and run.
++  static bool IsDeprecationInEffect();
++
+   // Returns true if the given `extension` is affected by the MV2 deprecation.
+-  // This may be false if, e.g., the extension is policy-installed.
++  // This may be false if, e.g., the extension is policy-installed. Always
++  // false while the deprecation is not in effect.
+   bool IsExtensionAffected(const Extension& extension);
+ 
+   // Returns true if a new installation with the given `manifest_version`,
+@@ -99,10 +102,6 @@ class ManifestV2Handler : public KeyedService,
+   void DisableAffectedExtensionsForTesting();
+   void EmitMetricsForProfileReadyForTesting();
+ 
+-  // See ScopedTestMV2Enabler for details.
+-  static base::AutoReset<bool> AllowMV2ExtensionsForTesting(
+-      base::PassKey<ScopedTestMV2Enabler> pass_key);
+-
+  private:
+   // Lazily initialize and access `extension_prefs_`. We do this lazily because:
+   // - This service is created on Profile creation.

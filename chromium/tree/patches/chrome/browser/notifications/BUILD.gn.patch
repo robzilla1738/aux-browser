@@ -1,0 +1,52 @@
+diff --git a/chrome/browser/notifications/BUILD.gn b/chrome/browser/notifications/BUILD.gn
+index e382933576deb541807a2a6426832953dbd6820b..fe08a680e21a00af79d9cb865ba6e1bb0a927bc9 100644
+--- a/chrome/browser/notifications/BUILD.gn
++++ b/chrome/browser/notifications/BUILD.gn
+@@ -5,6 +5,7 @@
+ import("//build/config/features.gni")
+ import("//chrome/common/features.gni")
+ import("//components/safe_browsing/buildflags.gni")
++import("//chrome/browser/buildflags.gni")
+ import("//extensions/buildflags/buildflags.gni")
+ 
+ if (is_android) {
+@@ -40,6 +41,7 @@ source_set("notifications") {
+ 
+   public_deps = [
+     "//base",
++    "//chrome/browser:buildflags",
+     "//chrome/browser/notifications/proto",
+     "//chrome/browser/notifications/scheduler",
+     "//chrome/browser/notifications/scheduler/public",
+@@ -162,7 +164,21 @@ source_set("notifications") {
+ }
+ 
+ source_set("impl") {
+-  sources = [
++  if (enable_aux_browser) {
++    sources = [ "aux_notification_inbox.cc", "aux_notification_inbox.h", "aux_inbox_codec.cc", "aux_inbox_codec.h" ]
++    deps = [
++      "//chrome/browser/aux:platform",
++      "//crypto",
++      "//sql",
++      "//extensions/browser",
++      "//extensions/common",
++      "//ui/gfx/codec",
++    ]
++  } else {
++    sources = []
++    deps = []
++  }
++  sources += [
+     "metrics/notification_metrics_logger.cc",
+     "metrics/notification_metrics_logger_factory.cc",
+     "non_persistent_notification_handler.cc",
+@@ -188,7 +204,7 @@ source_set("impl") {
+ 
+   public_deps = [ ":notifications" ]
+ 
+-  deps = [
++  deps += [
+     "//chrome/app:generated_resources",
+     "//chrome/browser:browser_features",
+     "//chrome/browser/content_settings:content_settings_factory",

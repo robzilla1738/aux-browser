@@ -1,0 +1,45 @@
+diff --git a/chrome/browser/ui/views/side_panel/side_panel_coordinator.h b/chrome/browser/ui/views/side_panel/side_panel_coordinator.h
+index 26a8f2949c82929901bae4496dbd76a18f666359..a3fb1b51870f2a35e24f0176abc6c7b25fb4bb39 100644
+--- a/chrome/browser/ui/views/side_panel/side_panel_coordinator.h
++++ b/chrome/browser/ui/views/side_panel/side_panel_coordinator.h
+@@ -12,6 +12,8 @@
+ #include "base/memory/raw_ref.h"
+ #include "base/observer_list.h"
+ #include "base/scoped_observation.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/ui/side_panel/side_panel_entry.h"
+ #include "chrome/browser/ui/side_panel/side_panel_ui_base.h"
+@@ -21,6 +23,7 @@
+ #include "ui/views/view_observer.h"
+ 
+ class BrowserWindowInterface;
++class Profile;
+ class SidePanel;
+ 
+ namespace views {
+@@ -46,6 +49,13 @@ class SidePanelCoordinator final : public SidePanelUIBase,
+ 
+   void TearDownPreBrowserWindowDestruction() override;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // These forward only the stable pinning controller's profile observations.
++  // Extension entries and other profile-bound panel owners have separate hooks.
++  void PreparePinningForAuxProfileSwitch() override;
++  void RebindPinningForAuxProfileSwitch(Profile* target_profile) override;
++#endif
++
+   // SidePanelUI:
+   using SidePanelUI::Close;
+   void Close(SidePanelEntryHideReason reason,
+@@ -103,6 +113,9 @@ class SidePanelCoordinator final : public SidePanelUIBase,
+ 
+   SidePanel* GetSidePanel();
+ 
++  // A closing window must destroy, not retain, its Agent document.
++  bool aux_window_tearing_down_ = false;
++
+   const raw_ref<BrowserWindowInterface> browser_;
+ 
+   std::unique_ptr<SidePanelToolbarPinningController>

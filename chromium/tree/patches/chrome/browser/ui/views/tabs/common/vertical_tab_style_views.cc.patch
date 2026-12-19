@@ -1,0 +1,124 @@
+diff --git a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
+index c758b780023b9ec9201a221006bda3cb0ffe3d68..f595913a18d5ff9476b5d0f3724cf4bac527f12a 100644
+--- a/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
++++ b/chrome/browser/ui/views/tabs/common/vertical_tab_style_views.cc
+@@ -4,9 +4,13 @@
+ 
+ #include "chrome/browser/ui/views/tabs/common/vertical_tab_style_views.h"
+ 
++#include <algorithm>
+ #include <optional>
+ #include <string>
+ 
++#include "base/numerics/safe_conversions.h"
++#include "chrome/browser/buildflags.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
+ #include "chrome/browser/themes/theme_properties.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+@@ -14,9 +18,15 @@
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
+ #include "chrome/grit/theme_resources.h"
++#include "third_party/skia/include/core/SkColor.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkRRect.h"
+ #include "ui/base/theme_provider.h"
++#include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
++#include "ui/color/color_provider_key.h"
++#include "ui/gfx/aux_continuous_corners.h"
++#include "ui/gfx/animation/tween.h"
+ #include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/gfx/scoped_canvas.h"
+@@ -62,8 +72,15 @@ SkPath VerticalTabStyleViews::GetPath(TabStyle::PathType path_type,
+           ? corner_radius * scale
+           : corner_radius;
+ 
+-  return SkPath::RRect(SkRRect::MakeRectXY(
+-      gfx::RectFToSkRect(bounds), scaled_corner_radius, scaled_corner_radius));
++  // What is painted takes Aux's continuous corner (aux_continuous_corners.h);
++  // the focus ring and hit test keep the round rect FocusRing measures.
++  if (path_type == TabStyle::PathType::kHighlight ||
++      path_type == TabStyle::PathType::kHitTest) {
++    return SkPath::RRect(SkRRect::MakeRectXY(gfx::RectFToSkRect(bounds),
++                                             scaled_corner_radius,
++                                             scaled_corner_radius));
++  }
++  return gfx::ContinuousRoundRectPath(bounds, scaled_corner_radius);
+ }
+ 
+ std::optional<SkPath> VerticalTabStyleViews::GetChildClipPath(
+@@ -189,11 +206,55 @@ bool VerticalTabStyleViews::ShouldPaintTabBackgroundColor(
+     return true;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Vertical pinned tabs always paint Aux's resting tile fill so Incognito and
++  // any transient pinned TabViews match VerticalPinnedTabEntriesView tiles.
++  if (delegate_->IsPinned()) {
++    return true;
++  }
++#endif
++
+   return delegate_->ShouldPaintTabBackgroundColor();
+ }
+ 
+ SkColor VerticalTabStyleViews::GetCurrentTabBackgroundColor(
+     TabStyle::TabSelectionState selection_state) const {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  const views::View* view = delegate_->GetView();
++  if (const views::Widget* widget = view->GetWidget();
++      widget && widget->GetCurrentColorProviderKey().contrast_mode ==
++                    ui::ColorProviderKey::ContrastMode::kNormal) {
++    using aux_theme::ChromeControlState;
++    const SkColor ink = aux_theme::TintedInk(
++        view->GetColorProvider()->GetColor(ui::kColorFrameActive));
++    if (delegate_->IsPinned()) {
++      const bool dark =
++          widget->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
++      switch (selection_state) {
++        case TabStyle::TabSelectionState::kActive:
++          return SkColorSetA(ink, dark ? 0x43 : 0x32);
++        case TabStyle::TabSelectionState::kSelected:
++          return SkColorSetA(ink, 0x28);
++        case TabStyle::TabSelectionState::kInactive:
++          return SkColorSetA(
++              ink, base::ClampRound<SkAlpha>(std::lerp(
++                       0x16, 0x24, delegate_->GetHoverAnimationValue())));
++      }
++    }
++    switch (selection_state) {
++      case TabStyle::TabSelectionState::kActive:
++        return aux_theme::ChromeControlFill(ink, ChromeControlState::kActive);
++      case TabStyle::TabSelectionState::kSelected:
++        return aux_theme::ChromeControlFill(ink,
++                                            ChromeControlState::kEmphasized);
++      case TabStyle::TabSelectionState::kInactive:
++        return gfx::Tween::ColorValueBetween(
++            delegate_->GetHoverAnimationValue(), SK_ColorTRANSPARENT,
++            aux_theme::ChromeControlFill(ink, ChromeControlState::kQuiet));
++    }
++  }
++#endif
++
+   const bool frame_glass = delegate_->IsGlassFrame();
+   return tab_style()->GetCurrentTabBackgroundColor(
+       selection_state, delegate_->IsHoverAnimationActive(),
+@@ -222,10 +283,14 @@ SkScalar VerticalTabStyleViews::GetCornerRadius() const {
+       (delegate_->IsSplit() ? delegate_->GetView()->GetInsets().height() : 0));
+ }
+ 
++namespace {
++constexpr int kContentsHorizontalInset = 12;
++}  // namespace
++
+ gfx::Insets VerticalTabStyleViews::GetContentsInsets() const {
+   return gfx::Insets::VH(
+       GetLayoutConstant(LayoutConstant::kTabVerticalPadding),
+-      GetLayoutConstant(LayoutConstant::kTabHorizontalPadding));
++      kContentsHorizontalInset);
+ }
+ 
+ int VerticalTabStyleViews::GetStrokeThickness() const {

@@ -1,0 +1,125 @@
+diff --git a/chrome/browser/ui/lens/lens_overlay_entry_point_controller.cc b/chrome/browser/ui/lens/lens_overlay_entry_point_controller.cc
+index 952d76c4267eaaa4b3cc0074c16009ff19cc0455..96ae9e024635c643991af799cb989c8024d44b83 100644
+--- a/chrome/browser/ui/lens/lens_overlay_entry_point_controller.cc
++++ b/chrome/browser/ui/lens/lens_overlay_entry_point_controller.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
+ 
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/byte_size.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -23,6 +25,7 @@
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
+ #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+ #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+@@ -119,7 +122,8 @@ bool LensOverlayEntryPointController::IsEnabledOnInit(Profile* profile) {
+ 
+ LensOverlayEntryPointController::LensOverlayEntryPointController(
+     BrowserWindowInterface* browser_window_interface)
+-    : scoped_unowned_user_data_(
++    : browser_window_interface_(browser_window_interface),
++      scoped_unowned_user_data_(
+           browser_window_interface->GetUnownedUserDataHost(),
+           *this) {}
+ 
+@@ -173,6 +177,81 @@ void LensOverlayEntryPointController::Initialize(
+ 
+ LensOverlayEntryPointController::~LensOverlayEntryPointController() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool LensOverlayEntryPointController::CanRebindForAuxProfileSwitch() const {
++  if (aux_profile_switch_prepared_ || !browser_window_interface_ ||
++      From(browser_window_interface_) != this ||
++      browser_window_interface_->GetType() !=
++          BrowserWindowInterface::TYPE_NORMAL ||
++      !browser_window_interface_->GetProfile()->IsRegularProfile()) {
++    return false;
++  }
++  auto* model = browser_window_interface_->GetTabStripModel();
++  if (!model) {
++    return false;
++  }
++  // Tab-owned overlays/results carry real transient WebUI/capture state. Do
++  // not force-close them or pretend they were migrated by an entry-point hook.
++  for (int index = 0; index < model->count(); ++index) {
++    auto* search = LensSearchController::From(model->GetTabAtIndex(index));
++    if (search && !search->IsOff()) {
++      return false;
++    }
++  }
++  auto* region = LensRegionSearchController::From(browser_window_interface_);
++  return !region || region->CanReleaseForAuxProfileSwitch();
++}
++
++void LensOverlayEntryPointController::PrepareForAuxProfileSwitch() {
++  CHECK(CanRebindForAuxProfileSwitch());
++  aux_source_profile_ = browser_window_interface_->GetProfile()->GetWeakPtr();
++  aux_was_initialized_ = !!fullscreen_subscription_;
++  aux_location_bar_ = location_bar_observation_.GetSource();
++  aux_profile_switch_prepared_ = true;
++  location_bar_observation_.Reset();
++  fullscreen_subscription_ = {};
++  template_url_service_observation_.Reset();
++  pref_change_registrar_.Reset();
++  optimization_guide_decider_ = nullptr;
++}
++
++void LensOverlayEntryPointController::RebindForAuxProfileSwitch(
++    Profile* target_profile) {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  CHECK_EQ(browser_window_interface_->GetProfile(), target_profile);
++  CHECK_EQ(From(browser_window_interface_), this);
++  CHECK(browser_window_interface_->GetTabStripModel()->empty());
++  RestoreBindingsForAuxProfileSwitch();
++}
++
++void LensOverlayEntryPointController::AbortAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(aux_source_profile_);
++  CHECK_EQ(browser_window_interface_->GetProfile(), aux_source_profile_.get());
++  CHECK_EQ(From(browser_window_interface_), this);
++  // Core abort is pre-identity only. Genuine source tabs are already restored;
++  // reattach the original entry-point observations without pretending empty.
++  RestoreBindingsForAuxProfileSwitch();
++}
++
++void LensOverlayEntryPointController::RestoreBindingsForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  aux_profile_switch_prepared_ = false;
++  if (aux_was_initialized_) {
++    CHECK(command_updater_);
++    // The owner retains/rebinds the same real location bar and command updater.
++    // Existing initialization gets actual target prefs/DSE/optimization service
++    // and subscribes to the real current window fullscreen controller.
++    Initialize(browser_window_interface_, command_updater_, aux_location_bar_);
++  }
++  aux_location_bar_ = nullptr;
++  aux_was_initialized_ = false;
++  aux_source_profile_.reset();
++}
++#endif
++
+ bool LensOverlayEntryPointController::IsEnabled() const {
+   // This class is initialized if and only if it is subscribed.
+   if (!fullscreen_subscription_) {
+@@ -205,6 +284,11 @@ bool LensOverlayEntryPointController::AreVisible() const {
+ 
+ void LensOverlayEntryPointController::UpdateEntryPointsState(
+     bool hide_toolbar_entrypoint) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++#endif
+   const bool enabled = IsEnabled();
+   const bool visible = AreVisible();
+ 

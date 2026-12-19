@@ -1,0 +1,318 @@
+diff --git a/chrome/browser/extensions/manifest_v2_handler_browsertest.cc b/chrome/browser/extensions/manifest_v2_handler_browsertest.cc
+index 883512b199e5490c91c58729b290c7143c6cadf3..5c88a257b614c2e2e53b5793ea390982063ab48d 100644
+--- a/chrome/browser/extensions/manifest_v2_handler_browsertest.cc
++++ b/chrome/browser/extensions/manifest_v2_handler_browsertest.cc
+@@ -4,23 +4,21 @@
+ 
+ #include "extensions/browser/manifest_v2_handler.h"
+ 
+-#include <algorithm>
+-
+ #include "base/one_shot_event.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "chrome/browser/extensions/extension_browsertest.h"
+-#include "chrome/browser/extensions/extension_management_internal.h"
+ #include "chrome/browser/extensions/external_provider_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "content/public/test/browser_test.h"
++#include "extensions/browser/disable_reason.h"
+ #include "extensions/browser/extension_prefs.h"
+ #include "extensions/browser/extension_registrar.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_system.h"
+ #include "extensions/browser/mock_external_provider.h"
+-#include "extensions/browser/pref_names.h"
++#include "extensions/browser/management_policy.h"
+ #include "extensions/browser/test_extension_registry_observer.h"
+ #include "extensions/browser/unpacked_installer.h"
+ #include "extensions/common/extension.h"
+@@ -51,21 +49,8 @@ class ManifestV2HandlerBrowserTest : public ExtensionBrowserTest {
+   ManifestV2HandlerBrowserTest() = default;
+   ~ManifestV2HandlerBrowserTest() override = default;
+ 
+-  // Since this is testing the handling of MV2 extensions, we probably don't
+-  // want to bypass their disabling for testing. There are some exceptions for
+-  // pre-tests that explicitly need to do this as part of the setup.
+-  bool ShouldAllowMV2Extensions() override {
+-    std::vector<std::string> tests_allowing_mv2 = {
+-        "PRE_ExtensionsAreDisabledOnStartup",
+-        "PRE_PRE_ExtensionsCanBeReEnabledByUsers",
+-        "PRE_MV2ExtensionsAreNotDisabledIfLegacyExtensionSwitchIsApplied",
+-        "PRE_PRE_FlowFromWarningToUnsupported",
+-    };
+-    return std::ranges::contains(
+-        tests_allowing_mv2,
+-        std::string(
+-            testing::UnitTest::GetInstance()->current_test_info()->name()));
+-  }
++  // Aux supports MV2 without the test-only override.
++  bool ShouldAllowMV2Extensions() override { return false; }
+ 
+   void WaitForExtensionSystemReady() {
+     base::RunLoop run_loop;
+@@ -74,17 +59,6 @@ class ManifestV2HandlerBrowserTest : public ExtensionBrowserTest {
+     run_loop.Run();
+   }
+ 
+-  // Uninstalls the extension with the given `extension_id` and for the given
+-  // `uninstall_reason`, waiting until uninstallation has finished.
+-  void UninstallExtension(const ExtensionId& extension_id,
+-                          UninstallReason uninstall_reason) {
+-    base::RunLoop run_loop;
+-    extension_registrar()->UninstallExtension(extension_id, uninstall_reason,
+-                                              /*error=*/nullptr,
+-                                              run_loop.QuitWhenIdleClosure());
+-    run_loop.Run();
+-  }
+-
+   // Adds a new MV2 extension with the given `name` to the profile, returning
+   // it afterwards.
+   const Extension* AddMV2Extension(std::string_view name) {
+@@ -116,126 +90,66 @@ class ManifestV2HandlerBrowserTest : public ExtensionBrowserTest {
+   base::HistogramTester histogram_tester_;
+ };
+ 
+-// A test series to verify MV2 extensions are disabled on startup.
++// MV2 extensions stay enabled across a restart.
+ // Step 1: Install an MV2 extension.
+ IN_PROC_BROWSER_TEST_F(ManifestV2HandlerBrowserTest,
+-                       PRE_ExtensionsAreDisabledOnStartup) {
+-  const Extension* extension = AddMV2Extension("Test MV2 Extension");
+-  ASSERT_TRUE(extension);
++                       PRE_MV2ExtensionsStayEnabledOnStartup) {
++  ASSERT_TRUE(AddMV2Extension("Test MV2 Extension"));
+ }
+-// Step 2: Verify the extension is disabled.
++// Step 2: The extension is still enabled, and nothing is recorded as affected.
+ IN_PROC_BROWSER_TEST_F(ManifestV2HandlerBrowserTest,
+-                       ExtensionsAreDisabledOnStartup) {
++                       MV2ExtensionsStayEnabledOnStartup) {
+   WaitForExtensionSystemReady();
+ 
+   const Extension* extension = GetExtensionByName(
+-      "Test MV2 Extension",
+-      extension_registry()->GenerateInstalledExtensionsSet());
+-
++      "Test MV2 Extension", extension_registry()->enabled_extensions());
+   ASSERT_TRUE(extension);
+-  const ExtensionId extension_id = extension->id();
+-
+-  EXPECT_FALSE(
+-      extension_registry()->enabled_extensions().Contains(extension_id));
+-  EXPECT_TRUE(
+-      extension_registry()->disabled_extensions().Contains(extension_id));
+-
+-  EXPECT_THAT(extension_prefs()->GetDisableReasons(extension_id),
+-              testing::UnorderedElementsAre(
+-                  disable_reason::DISABLE_UNSUPPORTED_MANIFEST_VERSION));
+-
+-  // The extension is recorded as "hard disabled".
++  EXPECT_TRUE(extension_prefs()->GetDisableReasons(extension->id()).empty());
++  EXPECT_FALSE(handler()->IsExtensionAffected(*extension));
+   histogram_tester().ExpectTotalCount(
+-      "Extensions.MV2Deprecation.MV2ExtensionState.Internal", 1);
+-  histogram_tester().ExpectBucketCount(
+-      "Extensions.MV2Deprecation.MV2ExtensionState.Internal",
+-      ManifestV2Handler::MV2ExtensionState::kHardDisabled, 1);
+-
+-  // The user should not be allowed to re-enable the extension.
+-  ExtensionSystem* system = ExtensionSystem::Get(profile());
+-  {
+-    disable_reason::DisableReason disable_reason = disable_reason::DISABLE_NONE;
+-    EXPECT_TRUE(system->management_policy()->MustRemainDisabled(
+-        extension, &disable_reason));
+-    EXPECT_EQ(disable_reason::DISABLE_UNSUPPORTED_MANIFEST_VERSION,
+-              disable_reason);
+-  }
++      "Extensions.MV2Deprecation.MV2ExtensionState.Internal", 0);
+ }
+ 
+-// Tests that extensions are re-enabled automatically if they update to MV3.
++// An MV2 extension an earlier build disabled for its manifest version is
++// turned back on.
++// Step 1: Install an MV2 extension and disable it as the phase-out did.
+ IN_PROC_BROWSER_TEST_F(ManifestV2HandlerBrowserTest,
+-                       ExtensionsAreReEnabledWhenUpdatedToMV3) {
+-  WaitForExtensionSystemReady();
+-
+-  static constexpr char kManifestTemplate[] =
+-      R"({
+-           "name": "Test Extension",
+-           "manifest_version": %d,
+-           "version": "%s"
+-         })";
+-  std::string mv2_manifest = base::StringPrintf(kManifestTemplate, 2, "1.0");
+-  std::string mv3_manifest = base::StringPrintf(kManifestTemplate, 3, "2.0");
+-
+-  TestExtensionDir test_dir;
+-  test_dir.WriteManifest(mv2_manifest);
+-  base::FilePath mv2_crx = test_dir.Pack("mv2.crx");
+-  test_dir.WriteManifest(mv3_manifest);
+-  base::FilePath mv3_crx = test_dir.Pack("mv3.crx");
+-
+-  const Extension* extension = nullptr;
+-  {
+-    ScopedTestMV2Enabler mv2_enabler;
+-    extension = InstallExtension(mv2_crx, /*expected_change=*/1,
+-                                 mojom::ManifestLocation::kInternal);
+-  }
++                       PRE_ExtensionsDisabledByPhaseOutAreReEnabledOnStartup) {
++  const Extension* extension = AddMV2Extension("Test MV2 Extension");
+   ASSERT_TRUE(extension);
+-  const ExtensionId extension_id = extension->id();
+-
+-  // Technically, this could be accomplished using a PRE_ test, similar to
+-  // other browser tests in this file. However, that makes it much more
+-  // difficult to update the extension to an MV3 version, since we couldn't
+-  // construct the extension dynamically.
+-  handler()->DisableAffectedExtensionsForTesting();
+-
+-  // The MV2 extension is disabled.
++  extension_registrar()->DisableExtension(
++      extension->id(), {disable_reason::DISABLE_UNSUPPORTED_MANIFEST_VERSION});
+   EXPECT_TRUE(
+-      extension_registry()->disabled_extensions().Contains(extension_id));
+-  EXPECT_THAT(extension_prefs()->GetDisableReasons(extension_id),
+-              testing::UnorderedElementsAre(
+-                  disable_reason::DISABLE_UNSUPPORTED_MANIFEST_VERSION));
++      extension_registry()->disabled_extensions().Contains(extension->id()));
++}
++// Step 2: The disable reason is gone and the extension is enabled.
++IN_PROC_BROWSER_TEST_F(ManifestV2HandlerBrowserTest,
++                       ExtensionsDisabledByPhaseOutAreReEnabledOnStartup) {
++  WaitForExtensionSystemReady();
+ 
+-  // Update the extension to MV3. Note: Even though this doesn't result in a
+-  // _new_ extension, the `expected_change` is 1 here because this results in
+-  // the extension being added to the enabled set (so the enabled extension
+-  // count is 1 higher than it was before).
+-  const Extension* updated_extension = UpdateExtension(extension_id, mv3_crx,
+-                                                       /*expected_change=*/1);
+-  ASSERT_TRUE(updated_extension);
+-  EXPECT_EQ(updated_extension->id(), extension_id);
++  const Extension* extension = GetExtensionByName(
++      "Test MV2 Extension", extension_registry()->enabled_extensions());
++  ASSERT_TRUE(extension);
++  EXPECT_TRUE(extension_prefs()->GetDisableReasons(extension->id()).empty());
+ 
+-  // The new MV3 extension should be enabled.
+-  EXPECT_EQ(3, updated_extension->manifest_version());
+-  EXPECT_TRUE(
+-      extension_registry()->enabled_extensions().Contains(extension_id));
+-  EXPECT_TRUE(extension_prefs()->GetDisableReasons(extension_id).empty());
++  disable_reason::DisableReason reason = disable_reason::DISABLE_NONE;
++  EXPECT_FALSE(
++      ExtensionSystem::Get(profile())->management_policy()->MustRemainDisabled(
++          extension, &reason));
+ }
+ 
+-// Tests that externally-installed extensions are allowed to be installed, but
+-// will still be disabled.
++// Externally installed MV2 extensions install and stay enabled.
+ IN_PROC_BROWSER_TEST_F(ManifestV2HandlerBrowserTest,
+-                       ExternalExtensionsCanBeInstalledButAreAlsoDisabled) {
+-  // External extensions are default-disabled on Windows and Mac. This won't
+-  // be affected by the MV2 deprecation, but for consistency of testing, we
+-  // disable this prompting in the test.
++                       ExternalMV2ExtensionsInstallAndStayEnabled) {
++  // External extensions are default-disabled on Windows and Mac, which is
++  // unrelated to the manifest version.
+   FeatureSwitch::ScopedOverride feature_override(
+       FeatureSwitch::prompt_for_external_extensions(), false);
+ 
+-  // TODO(devlin): Update this to a different extension so we use one dedicated
+-  // to this test ("good.crx" should likely be updated to MV3).
++  // good.crx is an MV2 extension.
+   static constexpr char kExtensionId[] = "ldnnhddmnhbkjipkidpdiheffobcpfmf";
+   base::FilePath crx_path = test_data_dir_.AppendASCII("good.crx");
+ 
+-  // Install a new external extension.
+   ExternalProviderManager* external_provider_manager =
+       ExternalProviderManager::Get(profile());
+   TestExtensionRegistryObserver observer(extension_registry());
+@@ -243,39 +157,21 @@ IN_PROC_BROWSER_TEST_F(ManifestV2HandlerBrowserTest,
+       external_provider_manager, mojom::ManifestLocation::kExternalPref);
+   provider->UpdateOrAddExtension(kExtensionId, "1.0.0.0", crx_path);
+   external_provider_manager->AddProviderForTesting(std::move(provider));
+-  scoped_refptr<const Extension> extension;
+-  {
+-    ScopedTestMV2Enabler mv2_enabler;
+-    external_provider_manager->CheckForExternalUpdates();
+-    extension = observer.WaitForExtensionInstalled();
+-  }
++  external_provider_manager->CheckForExternalUpdates();
++  scoped_refptr<const Extension> extension =
++      observer.WaitForExtensionInstalled();
+   ASSERT_TRUE(extension);
+   EXPECT_EQ(extension->id(), kExtensionId);
++  EXPECT_EQ(2, extension->manifest_version());
+ 
+-  // The extension should install and be enabled. We allow installation of
+-  // external extensions (unlike webstore extensions) because we can't know if
+-  // the extension is MV2 or MV3 until we install it.
+-  // We could theoretically disable it immediately if it's MV2, but it'll get
+-  // disabled on the next run of Chrome.
++  handler()->DisableAffectedExtensionsForTesting();
+   EXPECT_TRUE(
+       extension_registry()->enabled_extensions().Contains(kExtensionId));
+   EXPECT_TRUE(extension_prefs()->GetDisableReasons(kExtensionId).empty());
+-
+-  // The extension should still be counted as "affected" by the MV2 deprecation.
+-  EXPECT_TRUE(handler()->IsExtensionAffected(*extension));
+-
+-  // And should also be disabled when we check again.
+-  handler()->DisableAffectedExtensionsForTesting();
+-  EXPECT_TRUE(
+-      extension_registry()->disabled_extensions().Contains(kExtensionId));
+-  EXPECT_THAT(extension_prefs()->GetDisableReasons(kExtensionId),
+-              testing::UnorderedElementsAre(
+-                  disable_reason::DISABLE_UNSUPPORTED_MANIFEST_VERSION));
+ }
+ 
+-// Tests that unpacked extensions cannot be installed.
+-IN_PROC_BROWSER_TEST_F(ManifestV2HandlerBrowserTest,
+-                       UnpackedExtensionsCannotBeInstalled) {
++// Unpacked MV2 extensions load, with no deprecation warning.
++IN_PROC_BROWSER_TEST_F(ManifestV2HandlerBrowserTest, UnpackedMV2ExtensionsLoad) {
+   WaitForExtensionSystemReady();
+ 
+   static constexpr char kMv2Manifest[] =
+@@ -289,24 +185,24 @@ IN_PROC_BROWSER_TEST_F(ManifestV2HandlerBrowserTest,
+ 
+   base::RunLoop run_loop;
+   std::u16string install_error;
++  scoped_refptr<const Extension> loaded;
+   scoped_refptr<UnpackedInstaller> installer =
+       UnpackedInstaller::Create(profile());
+-  auto on_complete = [&run_loop, &install_error](
+-                         const Extension* extension,
+-                         const base::FilePath& file_path,
+-                         const std::u16string& error) {
+-    install_error = error;
+-    run_loop.Quit();
+-  };
+-  installer->set_completion_callback(base::BindLambdaForTesting(on_complete));
++  installer->set_completion_callback(base::BindLambdaForTesting(
++      [&](const Extension* extension, const base::FilePath& file_path,
++          const std::u16string& error) {
++        loaded = extension;
++        install_error = error;
++        run_loop.Quit();
++      }));
+   installer->set_be_noisy_on_failure(false);
+   installer->Load(test_dir.UnpackedPath());
+   run_loop.Run();
+ 
+-  EXPECT_EQ(
+-      u"Cannot install extension because it uses an unsupported "
+-      u"manifest version.",
+-      install_error);
++  EXPECT_EQ(u"", install_error);
++  ASSERT_TRUE(loaded);
++  EXPECT_TRUE(loaded->install_warnings().empty());
++  EXPECT_TRUE(extension_registry()->enabled_extensions().Contains(loaded->id()));
+ }
+ 
+ }  // namespace extensions

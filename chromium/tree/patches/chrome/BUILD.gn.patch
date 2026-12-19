@@ -1,0 +1,245 @@
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+index f36d478df172b25d39da15cfb788177b6da317d9..afffba1241b03580f204001305b519a5f0356a76 100644
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -73,6 +73,11 @@ declare_args() {
+   # signing identity. If `include_branded_entitlements` is set to false, these
+   # entitlements will be skipped.
+   include_branded_entitlements = true
++
++  # Entitlements granted only to Aux's approved Team ID and provisioning
++  # profile. Keep ordinary and ad-hoc builds on the unbranded template.
++  enable_aux_passkey_entitlements = false
++  aux_passkey_team_id = ""
+ }
+ 
+ assert(!is_ios, "Chromium/iOS shouldn't use anything in //chrome")
+@@ -533,7 +538,25 @@ if (is_win) {
+   }
+ 
+   tweak_info_plist("chrome_app_plist") {
+-    info_plist = "app/app-Info.plist"
++    if (enable_aux_browser || enable_aux_sparkle) {
++      info_plists = [ "app/app-Info.plist" ]
++      deps = []
++      if (enable_aux_browser) {
++        info_plists += [ "app/aux-product-Info.plist", "app/aux-dictation-Info.plist" ]
++      }
++
++    }
++    if (enable_aux_sparkle) {
++      assert(enable_aux_browser && chrome_mac_bundle_id == "dev.aux.browser",
++             "Sparkle requires the Aux browser and bundle ID")
++      assert(aux_sparkle_feed_url != "" && aux_sparkle_public_ed_key != "",
++             "Sparkle requires a feed URL and EdDSA public key")
++      info_plists += [ "$target_gen_dir/aux-sparkle-Info.plist" ]
++      deps += [ ":aux_sparkle_info_plist" ]
++    }
++    if (!enable_aux_browser && !enable_aux_sparkle) {
++      info_plist = "app/app-Info.plist"
++    }
+     args = [
+       "--breakpad=0",
+       "--scm=1",
+@@ -552,6 +575,40 @@ if (is_win) {
+     } else {
+       args += [ "--keystone=0" ]
+     }
++    if (enable_aux_browser) {
++      # MAJOR.MINOR.BUILD.PATCH; a shorter value fails here at gn gen.
++      _aux_version = string_split(aux_product_version, ".")
++      args += [
++        "--version-overrides=MAJOR=${_aux_version[0]}",
++        "--version-overrides=MINOR=${_aux_version[1]}",
++        "--version-overrides=BUILD=${_aux_version[2]}",
++        "--version-overrides=PATCH=${_aux_version[3]}",
++      ]
++    }
++  }
++
++
++
++  if (enable_aux_sparkle) {
++    compile_plist("aux_sparkle_info_plist") {
++      plist_templates = [ "app/aux-sparkle-Info.plist" ]
++      format = "xml1"
++      substitutions = [
++        "AUX_SPARKLE_FEED_URL=$aux_sparkle_feed_url",
++        "AUX_SPARKLE_PUBLIC_ED_KEY=$aux_sparkle_public_ed_key",
++      ]
++      output_name = "$target_gen_dir/aux-sparkle-Info.plist"
++    }
++
++    bundle_data("aux_sparkle_framework") {
++      sources = [ "//third_party/aux_sparkle/Sparkle.framework" ]
++      outputs = [ "{{bundle_contents_dir}}/Frameworks/{{source_file_part}}" ]
++    }
++
++    bundle_data("aux_sparkle_license") {
++      sources = [ "//third_party/aux_sparkle/LICENSE" ]
++      outputs = [ "{{bundle_resources_dir}}/Sparkle-LICENSE.txt" ]
++    }
+   }
+ 
+   mac_app_bundle("chrome_app") {
+@@ -566,7 +623,9 @@ if (is_win) {
+ 
+     sources = [ "app/chrome_exe_main_mac.c" ]
+ 
+-    configs -= [ "//build/config/sanitizers:alloc_token" ]
++    if (!enable_aux_browser) {
++      configs -= [ "//build/config/sanitizers:alloc_token" ]
++    }
+ 
+     deps = [
+       "//base:compiler_specific",
+@@ -592,16 +651,35 @@ if (is_win) {
+     if (enable_updater) {
+       bundle_deps += [ ":chromium_updater_privileged_helper" ]
+     }
++    if (enable_aux_sparkle) {
++      deps += [
++        ":aux_sparkle_framework",
++        ":aux_sparkle_license",
++      ]
++    }
+ 
+     ldflags = []
++    if (enable_aux_browser) {
++      defines = [ "AUX_BROWSER_DESCENDANT_CUSTODY", "AUX_BROWSER_ONLY_NATIVE_STARTUP=1" ]
++      deps += [ "//base:aux_browser_descendant_engine" ]
++      # The Framework resolves only this main-image symbol via RTLD_MAIN_ONLY.
++      ldflags += [ "-Wl,-u,_AuxGetBrowserDescendantBridgeV1",
++                   "-Wl,-u,_AuxGetActualCliClientMembershipV1" ]
++    }
+ 
+     if (enable_stripping) {
+       # At link time, preserve the global symbols specified in the .exports
+       # file. All other global symbols will be marked as private. The default
+       # //build/config/apple:strip_all config will then remove the remaining
+       # local and debug symbols.
+-      ldflags += [ "-Wl,-exported_symbols_list," +
+-                   rebase_path("app/app.exports", root_build_dir) ]
++      if (enable_aux_browser) {
++        inputs = [ "app/aux_browser_app.exports" ]
++        ldflags += [ "-Wl,-exported_symbols_list," +
++                     rebase_path("app/aux_browser_app.exports", root_build_dir) ]
++      } else {
++        ldflags += [ "-Wl,-exported_symbols_list," +
++                     rebase_path("app/app.exports", root_build_dir) ]
++      }
+     }
+ 
+     if (is_component_build) {
+@@ -643,6 +721,18 @@ if (is_win) {
+         "@executable_path/../Frameworks/$chrome_framework_name.framework/Versions/$chrome_framework_version/Libraries/libaperitif.dylib",
+         "--allow",
+         "@executable_path/../Frameworks/$chrome_framework_name.framework/Versions/$chrome_framework_version/$chrome_framework_name",
++      ]
++      if (enable_aux_browser) {
++        # The descendant engine's system libraries load before libSystem
++        # (--exact-match checks order).
++        args += [
++          "--allow",
++          "/usr/lib/libEndpointSecurity.dylib",
++          "--allow",
++          "/usr/lib/libbsm.0.dylib",
++        ]
++      }
++      args += [
+         "--allow",
+         "/usr/lib/libSystem.B.dylib",
+       ]
+@@ -797,10 +887,18 @@ if (is_win) {
+       # certificate and will not necessarily work in any other build.
+       entitlements_templates += [ "app/app-entitlements-chrome.plist" ]
+     }
++    if (enable_aux_passkey_entitlements) {
++      assert(false && chrome_mac_bundle_id == "dev.aux.browser",
++             "Aux passkey entitlements require the Aux shell and bundle ID")
++      assert(aux_passkey_team_id != "",
++             "Aux passkey entitlements require an approved Team ID")
++      entitlements_templates += [ "app/app-entitlements-aux-passkey.plist" ]
++    }
+     output_name = "$target_gen_dir/app-entitlements.plist"
+     substitutions = [
+       "CHROMIUM_BUNDLE_ID=$chrome_mac_bundle_id",
+       "CHROMIUM_TEAM_ID=$chrome_mac_team_id",
++      "AUX_PASSKEY_TEAM_ID=$aux_passkey_team_id",
+     ]
+     visibility = [ "//chrome/installer/mac:copies" ]
+   }
+@@ -1084,6 +1182,8 @@ if (is_win) {
+       "//components/crash/core/app:chrome_crashpad_handler",
+     ]
+ 
++
++
+     foreach(helper_params, chrome_mac_helpers) {
+       sources +=
+           [ "$root_out_dir/${chrome_helper_name}${helper_params[2]}.app" ]
+@@ -1132,6 +1232,8 @@ if (is_win) {
+       "//chrome/browser/mac:install",
+     ]
+ 
++
++
+     if (icu_use_data_file) {
+       sources += [ "$root_out_dir/icudtl.dat" ]
+       public_deps += [ "//third_party/icu:icudata" ]
+@@ -1340,6 +1442,7 @@ if (is_win) {
+     ]
+ 
+     sources = [
++      "app/aux_crash_reporting_mac.h",
+       "app/chrome_crash_reporter_client.cc",
+       "app/chrome_crash_reporter_client.h",
+       "app/chrome_crash_reporter_client_mac.mm",
+@@ -1384,8 +1487,18 @@ if (is_win) {
+       deps += [ "//chrome/browser/chrome_for_testing:browser" ]
+     }
+ 
++    frameworks = []
+     if (is_component_build) {
+-      frameworks = [ "Carbon.framework" ]
++      frameworks += [ "Carbon.framework" ]
++    }
++    if (enable_aux_browser) {
++      deps += [ "//chrome/browser/aux:platform" ]
++      sources += [ "app/aux_packaged_state_identity.h" ]
++    }
++    if (enable_aux_browser && !is_official_build) {
++      sources += [ "app/aux_accepted_development_startup.h" ]
++      deps += [ "//crypto" ]
++      frameworks += [ "Security.framework" ]
+     }
+ 
+     ldflags = [ "-ObjC" ]
+@@ -1441,7 +1554,10 @@ if (is_win) {
+       bundle_deps += [ ":chrome_renderer_library" ]
+     }
+ 
+-    configs += [ ":chrome_dll_symbol_order" ]
++    configs += [
++      ":chrome_dll_symbol_order",
++      "//build/config/compiler/pgo:pgo_temporal_startup_sort",
++    ]
+     if (!is_component_build && !using_sanitizer) {
+       configs += [ ":chrome_dll_symbol_exports" ]
+     }
+@@ -2086,10 +2202,15 @@ if (enable_separate_renderer_binary) {
+     "common/chrome_content_client.h",
+   ]
+ 
++  if (is_mac && enable_aux_browser) {
++    _chrome_renderer_sources += [ "app/aux_packaged_state_identity.h" ]
++  }
++
+   _chrome_renderer_deps = [
+     "//base",
+     "//base:i18n",
+     "//build/config/compiler:compiler_buildflags",
++    "//chrome/browser:buildflags",
+     "//chrome/common",
+     "//chrome/common:version_header",
+     "//chrome/renderer",

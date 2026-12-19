@@ -1,0 +1,63 @@
+diff --git a/chrome/browser/ui/views/content_setting_bubble_contents.h b/chrome/browser/ui/views/content_setting_bubble_contents.h
+index d8202c4228b6685cc642b7b84e0a755a1bfec51e..4fb7d0df133fd6af14b8eb2f4fdeb1c1f4dfc34b 100644
+--- a/chrome/browser/ui/views/content_setting_bubble_contents.h
++++ b/chrome/browser/ui/views/content_setting_bubble_contents.h
+@@ -18,7 +18,6 @@
+ #include "ui/views/controls/button/radio_button.h"
+ 
+ namespace views {
+-class Combobox;
+ class RadioButton;
+ class LabelButton;
+ }  // namespace views
+@@ -59,6 +58,9 @@ class ContentSettingBubbleContents : public content::WebContentsObserver,
+   int GetSelectedRadioOption() override;
+   void CloseBubble() override;
+ 
++  // views::WidgetDelegate:
++  views::View* GetInitiallyFocusedView() override;
++
+   void managed_button_clicked_for_test() {
+     content_setting_bubble_model_->is_UMA_for_test = true;
+     content_setting_bubble_model_->OnManageButtonClicked();
+@@ -80,6 +82,7 @@ class ContentSettingBubbleContents : public content::WebContentsObserver,
+  protected:
+   // views::WidgetDelegate:
+   std::u16string GetWindowTitle() const override;
++  bool ShouldShowWindowTitle() const override;
+   bool ShouldShowCloseButton() const override;
+ 
+   // views::BubbleDialogDelegateView:
+@@ -90,15 +93,17 @@ class ContentSettingBubbleContents : public content::WebContentsObserver,
+ 
+   class ListItemContainer;
+ 
+-  // Create the extra view for this dialog, which contains any subset of: a
+-  // "learn more" button and a "manage" button.
+-  std::unique_ptr<View> CreateHelpAndManageView();
++  // The title (with the site, when the model names one), and a close button
++  // when `closable`.
++  std::unique_ptr<View> MakeHeader(bool closable);
+ 
++  // The buttons: Manage and Learn more lead, Cancel and Done end the row.
++  std::unique_ptr<View> MakeFooter();
++
++  void ManageCheckboxToggled();
+   void LinkClicked(int row, const ui::Event& event);
+   void CustomLinkClicked();
+ 
+-  void OnPerformAction(views::Combobox* combobox);
+-
+   // content::WebContentsObserver:
+   void OnVisibilityChanged(content::Visibility visibility) override;
+ 
+@@ -113,7 +118,9 @@ class ContentSettingBubbleContents : public content::WebContentsObserver,
+       RadioGroup;
+   RadioGroup radio_group_;
+   raw_ptr<views::LabelButton, DanglingUntriaged> manage_button_ = nullptr;
++  raw_ptr<views::LabelButton, DanglingUntriaged> done_button_ = nullptr;
+   raw_ptr<views::Checkbox, DanglingUntriaged> manage_checkbox_ = nullptr;
++  raw_ptr<views::View, DanglingUntriaged> site_settings_row_ = nullptr;
+ 
+   base::WeakPtrFactory<ContentSettingBubbleContents> weak_factory_;
+ };

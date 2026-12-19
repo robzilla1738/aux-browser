@@ -1,0 +1,455 @@
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* A chat page fills the window and only its own lists scroll: the root is fixed to the window, so the document has
+   nothing to scroll and a focus or a scroll into view can never move the whole page (dev-87). The app's chat page
+   does the same in app.css. */
+body:has(> #root > .chat-frame) > #root {
+  position: fixed;
+  inset: 0;
+}
+
+.chat-frame {
+  --aux-chat-under-composer: 0px;
+  --aux-chat-transcript-gap: 16px;
+  --aux-chat-bottom-inset: 16px;
+  --aux-live-view-reserve: 0px;
+  --aux-live-view-top-reserve: 0px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--aux-ground);
+  color: var(--aux-text);
+}
+
+.chat-frame__header {
+  -webkit-app-region: drag;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding-top: 2px;
+}
+
+.chat-frame__header :is(button, a, input, select, textarea, [role='button'], [contenteditable='true'], [data-no-drag]) {
+  -webkit-app-region: no-drag;
+}
+
+.chat-frame[data-frame='page'] {
+  background: var(--aux-web-content);
+}
+
+/* Over a see-through window the body already shows the window's surface; a second translucent layer would darken it. */
+:root[data-aux-glass] .chat-frame {
+  background: none;
+}
+
+.chat-frame[data-frame='panel'],
+body:has(.chat-frame[data-frame='panel']) {
+  background: none;
+}
+
+.chat-frame[data-frame='page'] .chat-frame__header {
+  height: 44px;
+  padding: 0 6px;
+  gap: 0;
+}
+
+.chat-frame__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding-inline: 8px;
+  overflow: hidden;
+  font: var(--aux-weight-medium) 14px / 20px var(--aux-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-frame__buttons {
+  display: flex;
+  flex: none;
+  align-items: center;
+  color: var(--aux-muted-text);
+  -webkit-app-region: no-drag;
+}
+
+.chat-frame[data-frame='panel'] .chat-frame__title {
+  padding-inline: 0;
+}
+
+.chat-frame .chat-list {
+  flex: 1;
+  min-height: 0;
+}
+
+.chat-frame__transcript {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Keep a few lines of transcript when a live view or a decision competes for space.
+   Reserve the actual height of any status pill instead of painting over those lines. */
+.chat-frame:has(.composer-waiting, .mac-view-inline) {
+  container: active-chat / size;
+}
+
+.chat-frame:has(.composer-waiting, .mac-view-inline) .chat-frame__transcript {
+  min-height: min(5lh, 26%);
+}
+
+.chat-frame:has(.composer-waiting, .mac-view-inline) .chat-frame__transcript > .chat-conversation {
+  position: relative;
+  inset: auto;
+  flex: 1;
+}
+
+.chat-frame:has(.composer-waiting, .mac-view-inline) .chat-frame__status {
+  position: static;
+  flex: none;
+}
+
+.chat-frame__composer:has(.composer-waiting) {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 1;
+  min-height: 0;
+}
+
+/* When header, transcript, preview, two decisions and the toolbar no longer
+   fit with even two lines of explanation, keep the expandable header. */
+@container active-chat (height < calc(44px + 5lh + 114px + 76px + 60px + 2lh)) {
+  .chat-frame__composer { --aux-chat-bottom-inset: 4px; }
+}
+
+/* The preview provides its own gap in short windows. */
+@container active-chat (height < calc(44px + 5lh + 114px + 76px + 60px + 12lh)) {
+  .chat-frame__transcript { --aux-chat-transcript-gap: 0px; }
+}
+
+.chat-frame:has(.composer-waiting) .chat-frame__transcript {
+  --aux-chat-under-composer: 0px;
+}
+
+/* Extend only the scroll surface underneath the input. Live views and the welcome
+   screen keep their available room above it. The measured inset tracks multiline drafts. */
+.chat-frame__transcript > .chat-conversation {
+  position: absolute;
+  inset: 0 0 calc(-1 * var(--aux-chat-under-composer));
+  height: auto;
+}
+
+.chat-frame__transcript .chat-column {
+  padding-block-end: calc(var(--aux-chat-transcript-gap) + var(--aux-chat-under-composer));
+}
+
+/* Let the transcript show through the top of the glass and disappear before the card's
+   rounded lower edge. The gutter below the card is always the window surface. */
+.chat-frame__transcript .chat-list {
+  --aux-clear-bottom: min(var(--aux-chat-under-composer), calc(var(--aux-chat-bottom-inset) + 8px));
+  --aux-edge-below: max(0px, calc(var(--aux-chat-under-composer) - var(--aux-clear-bottom)));
+  scroll-padding-block-end: var(--aux-chat-under-composer);
+}
+
+.chat-frame__composer :is(.composer-card, .composer-queue--pending) {
+  --aux-field-ground: color-mix(in srgb, var(--aux-popover) 78%, transparent);
+  --aux-field-blur: blur(18px) saturate(1.12);
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .chat-frame__composer :is(.composer-card, .composer-queue--pending) {
+    --aux-field-ground: rgb(from var(--aux-popover) r g b / 1);
+    --aux-field-blur: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (prefers-contrast: less), (forced-colors: active), (prefers-reduced-motion: reduce) {
+  .chat-frame__transcript > .chat-conversation { inset-block-end: 0; }
+  .chat-frame__transcript .chat-column { padding-block-end: var(--aux-chat-transcript-gap); }
+  .chat-frame__transcript .chat-list { scroll-padding-block-end: 0; }
+}
+
+.chat-frame[data-frame='page'] { --aux-chat-width: 896px; }
+.chat-frame[data-width='narrow'] { --aux-chat-width: 768px; }
+.chat-frame[data-width='wider'] { --aux-chat-width: 1120px; }
+.chat-frame[data-frame='panel'] .chat-column,
+.chat-frame[data-frame='side'] .chat-column {
+  padding-inline: 8px;
+}
+
+.chat-frame__composer {
+  position: relative;
+  flex: none;
+  width: 100%;
+  max-width: var(--aux-chat-width, 896px);
+  margin-inline: auto;
+  padding: 0 16px var(--aux-chat-bottom-inset);
+}
+
+/* With very little height even the Jump to latest button can land on the header menus. Leave room for it
+   above a scrollable composer. Waiting cards and live views already manage their own space. */
+@media (max-height: 260px) {
+  .chat-frame[data-frame='page']:has(.chat-frame__header):not(:has(.composer-waiting, .mac-view-inline)) .chat-frame__composer {
+    max-height: calc(100% - 44px - 2lh);
+    overflow-y: auto;
+  }
+}
+
+.chat-frame[data-frame='panel'] .chat-frame__composer,
+.chat-frame[data-frame='side'] .chat-frame__composer {
+  padding: 0 8px var(--aux-chat-bottom-inset);
+}
+
+@media (min-width: 1024px) {
+  .chat-frame[data-frame='page'] .chat-frame__composer {
+    padding-inline: 32px;
+  }
+}
+
+/* Keep the controls above the inline preview when it is present. */
+.chat-frame__status {
+  position: absolute;
+  right: 16px;
+  bottom: 8px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.chat-frame__status .chat-frame__pill {
+  border: var(--aux-hairline) solid var(--aux-border-strong);
+  background: rgb(from var(--aux-popover) r g b / 1);
+  box-shadow: var(--aux-shadow-xs);
+  pointer-events: auto;
+}
+
+button.chat-frame__pill:hover {
+  background: color-mix(in srgb, rgb(from var(--aux-popover) r g b / 1) 94%, rgb(from var(--aux-text) r g b / 1));
+}
+
+.chat-frame__pill--text {
+  padding: 4px 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  color: var(--aux-muted-text);
+  font: var(--aux-text-caption);
+}
+
+.chat-frame__toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-block: 2px;
+  padding-inline-end: 2px;
+  color: var(--aux-text);
+}
+
+/* What the chat does to itself (session/SessionPills.tsx): a spinner while it works, and the turns undone with Redo. One
+   height whether or not it holds a button (the xs button's 24 and the toast's 2px), and words alone end 10px from the edge. */
+.session-pill {
+  box-sizing: border-box;
+  min-height: 28px;
+  gap: 6px;
+  padding-inline-start: 8px;
+}
+
+.session-pill:not(:has(.kit-button)) {
+  padding-inline-end: 10px;
+}
+
+.session-pill > .kit-spinner {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+  color: var(--aux-muted-text);
+}
+
+.session-pill .kit-button .kit-spinner {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+}
+
+.session-pill__kept {
+  color: var(--aux-muted-text);
+  border-radius: calc(var(--aux-radius-md) * var(--aux-corner-extent));
+  outline-offset: 2px;
+}
+
+.chat-starting {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0 8px 8px;
+  box-sizing: border-box;
+}
+
+.chat-starting__status,
+.chat-starting__saved {
+  color: var(--aux-muted-text);
+  font: var(--aux-text-small);
+}
+
+.chat-starting__status {
+  margin: auto;
+}
+
+.chat-starting__saved {
+  display: flex;
+  align-items: center;
+  min-height: 60px;
+  margin: 0;
+  padding: 10px 12px;
+}
+
+.chat-starting__field {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  resize: none;
+  border: 0;
+  border-radius: calc(var(--aux-radius-xl) * var(--aux-corner-extent));
+  background: var(--aux-surface-1);
+  box-shadow: 0 0 0 var(--aux-hairline) var(--aux-border-strong), var(--aux-shadow-sm);
+  color: var(--aux-text);
+  font: 14px / 20px var(--aux-font);
+}
+
+/* A field: focus darkens its edge, as every field's does (tokens.css), with no ring round it. */
+.chat-starting__field:focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 1px var(--aux-focus-border), var(--aux-shadow-sm);
+}
+
+.chat-frame[data-frame='page'] .chat-column {
+  --aux-live-col-width: min(var(--aux-chat-width, 896px), max(0px, calc(100% - var(--aux-live-view-reserve, 0px))));
+  width: var(--aux-live-col-width);
+  margin-inline-start: clamp(
+    0px,
+    calc((100% - var(--aux-chat-width, 896px)) / 2),
+    max(0px, calc(100% - var(--aux-live-view-reserve, 0px) - var(--aux-live-col-width)))
+  );
+  margin-inline-end: 0;
+  padding-top: 28.5px;
+  --aux-chat-transcript-gap: 28px;
+}
+
+/* With no room beside a docked live view, the scrolling conversation itself starts under the cards, so no message or
+   reply scrolls beneath them; the cards stay where they are, to move, minimize or close. */
+.chat-frame[data-frame='page'] .chat-frame__transcript > .chat-conversation {
+  inset-block-start: var(--aux-live-view-top-reserve, 0px);
+}
+
+.chat-frame[data-frame='page'] .chat-day {
+  margin-bottom: 13.5px !important;
+}
+
+.chat-frame[data-frame='page'] .chat-turn > .chat-user {
+  margin-bottom: 8px;
+}
+
+.chat-frame[data-frame='page'] .chat-turn > .chat-fold {
+  margin-bottom: 7px;
+}
+
+.chat-frame[data-frame='page'] .chat-run__actions {
+  margin-top: 6px;
+}
+
+.chat-frame__menu {
+  max-width: 100%;
+  padding-inline: 8px;
+  color: var(--aux-text);
+  font: var(--aux-weight-medium) 14px / 20px var(--aux-font);
+}
+
+.chat-frame__menu.chat-frame__menu--empty {
+  color: var(--aux-muted-text);
+}
+
+.chat-frame__menu .composer-trigger__label {
+  max-width: none;
+}
+
+.chat-frame__menu-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-frame__empty-mark {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: var(--aux-idle-mark-size);
+  height: var(--aux-idle-mark-size);
+  pointer-events: none;
+}
+
+.chat-frame[data-frame='page'] .chat-frame__empty-mark {
+  top: 44px;
+}
+
+.chat-frame[data-frame='panel'] .composer {
+  --aux-field-ground: var(--aux-ground);
+}
+
+.chat-frame__welcome {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  /* A sentence longer than the panel is wide wraps under its title, not against the edge. */
+  padding-inline: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.chat-frame__welcome > * {
+  pointer-events: auto;
+}
+
+/* The same idle mark as the empty chat's (tokens.css, .aux-idle-mark), its title 14 under it as it was 12 under 67. */
+.chat-frame__welcome-mark {
+  width: var(--aux-idle-mark-size);
+  height: var(--aux-idle-mark-size);
+}
+
+.chat-frame__welcome h2 {
+  margin: calc(var(--aux-idle-mark-size) * 0.18) 0 0;
+  font: var(--aux-weight-medium) 18px / 28px var(--aux-font);
+}
+
+.chat-frame__welcome p {
+  margin: 4px 0 12px;
+  color: var(--aux-muted-text);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.chat-frame__notice {
+  align-self: flex-start;
+  width: fit-content;
+  margin-block: 0 8px;
+  margin-inline: 8px 0;
+  padding: 2px 10px;
+  border: var(--aux-hairline) solid var(--aux-border);
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--aux-glass-fill);
+  color: var(--aux-text);
+  font: 12px / 20px var(--aux-font);
+}

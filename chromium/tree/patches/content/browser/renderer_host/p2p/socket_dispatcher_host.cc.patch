@@ -1,0 +1,25 @@
+diff --git a/content/browser/renderer_host/p2p/socket_dispatcher_host.cc b/content/browser/renderer_host/p2p/socket_dispatcher_host.cc
+index 39677fdd3c93da16bfe7eb373e54a9eafba8ea67..21ebf45ada843ddb7ab6bc51928d7f54c857d8d4 100644
+--- a/content/browser/renderer_host/p2p/socket_dispatcher_host.cc
++++ b/content/browser/renderer_host/p2p/socket_dispatcher_host.cc
+@@ -13,6 +13,9 @@
+ #include "content/browser/bad_message.h"
+ #include "content/browser/renderer_host/render_process_host_impl.h"
+ #include "content/browser/storage_partition_impl.h"
++#include "content/public/browser/content_browser_client.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/common/content_client.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/receiver_set.h"
+@@ -76,6 +79,10 @@ void P2PSocketDispatcherHost::BindReceiver(
+     net::NetworkAnonymizationKey anonymization_key,
+     const GlobalRenderFrameHostId& render_frame_host_id) {
+   CHECK_EQ(process.GetID(), render_process_id_, base::NotFatalUntil::M153);
++  if (!GetContentClient()->browser()->AllowUninspectableNetworkTransport(
++          process.GetBrowserContext(), RenderFrameHost::FromID(render_frame_host_id),
++          "webrtc")) return;
++
+ 
+   mojo::PendingRemote<network::mojom::P2PTrustedSocketManagerClient>
+       trusted_socket_manager_client;

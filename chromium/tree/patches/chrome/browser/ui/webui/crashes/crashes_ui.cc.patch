@@ -1,0 +1,49 @@
+diff --git a/chrome/browser/ui/webui/crashes/crashes_ui.cc b/chrome/browser/ui/webui/crashes/crashes_ui.cc
+index 95c5ea1100fb3fe06121adeae041647341d05126..a2e4d8e8db2fcc70846a62bf5d7391db8c3d8603 100644
+--- a/chrome/browser/ui/webui/crashes/crashes_ui.cc
++++ b/chrome/browser/ui/webui/crashes/crashes_ui.cc
+@@ -39,6 +39,10 @@
+ #include "ui/base/resource/resource_scale_factor.h"
+ #include "ui/webui/webui_util.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/app/aux_crash_reporting_mac.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chromeos/ash/components/dbus/debug_daemon/debug_daemon_client.h"
+ #endif
+@@ -52,6 +56,14 @@ using content::WebUIMessageHandler;
+ 
+ namespace {
+ 
++bool IsCrashReportingEnabled() {
++#if BUILDFLAG(IS_MAC)
++  return aux_crash_reporting::HasConsent();
++#else
++  return ChromeMetricsServiceAccessor::IsMetricsAndCrashReportingEnabled();
++#endif
++}
++
+ void CreateAndAddCrashesUIHTMLSource(Profile* profile) {
+   content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
+       profile, chrome::kChromeUICrashesHost);
+@@ -178,8 +190,7 @@ void CrashesDOMHandler::OnUploadListAvailable() {
+ }
+ 
+ void CrashesDOMHandler::UpdateUI() {
+-  bool crash_reporting_enabled =
+-      ChromeMetricsServiceAccessor::IsMetricsAndCrashReportingEnabled();
++  bool crash_reporting_enabled = IsCrashReportingEnabled();
+ 
+   bool system_crash_reporter = false;
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -229,7 +240,7 @@ void CrashesDOMHandler::UpdateUI() {
+ void CrashesDOMHandler::HandleRequestSingleCrashUpload(
+     const base::ListValue& args) {
+   // Only allow manual uploads if crash uploads aren’t disabled by policy.
+-  if (!ChromeMetricsServiceAccessor::IsMetricsAndCrashReportingEnabled() &&
++  if (!IsCrashReportingEnabled() &&
+       metrics::IsMetricsReportingPolicyManaged()) {
+     return;
+   }

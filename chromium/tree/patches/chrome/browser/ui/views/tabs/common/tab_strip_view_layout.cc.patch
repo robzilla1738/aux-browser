@@ -1,0 +1,43 @@
+diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
+index e7fd0e4146046ec361d1562c45476b7984e42b28..b71060963e5a3643be842ea972d9aaf34f71743b 100644
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
+@@ -248,6 +248,38 @@ views::ProposedLayout TabStripViewLayout::CalculateVerticalLayout(
+     return layouts;
+   }
+ 
++  if (tab_strip_view->external_scroll_mode_) {
++    // The enclosing sidebar scrolls the body and hosts the pinned collection
++    // separately. Let the body report its full height to that outer viewport.
++    const int width = size_bounds.width().value();
++    auto* body = tab_strip_view->GetUnpinnedTabsContainer();
++    auto* pins = tab_strip_view->GetPinnedTabsContainer();
++    const int body_height =
++        body ? body->GetPreferredSize(views::SizeBounds(width, {})).height() : 0;
++    const int pin_height = pins ? pins->GetPreferredSize().height() : 0;
++
++    const bool divide = is_collapsed && body_height > 0 && pin_height > 0;
++    gfx::Rect rule;
++    int top = 0;
++    if (divide) {
++      constexpr int kInset = 8;
++      rule = gfx::Rect(kInset, 0, std::max(0, width - 2 * kInset),
++                       tabs_separator->GetPreferredSize().height());
++      top = rule.bottom() + kInset;
++    }
++
++    auto& children = layouts.child_layouts;
++    children.emplace_back(pinned_tabs_scroll_view, false, gfx::Rect());
++    children.emplace_back(tabs_separator, divide, rule);
++    children.emplace_back(unpinned_tabs_scroll_view, false, gfx::Rect());
++    if (body) {
++      children.emplace_back(body, body->GetVisible(),
++                            gfx::Rect(0, top, width, body_height));
++    }
++    layouts.host_size = gfx::Size(width, top + body_height);
++    return layouts;
++  }
++
+   const int region_horizontal_padding =
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+ 

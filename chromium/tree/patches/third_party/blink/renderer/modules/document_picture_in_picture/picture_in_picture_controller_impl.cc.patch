@@ -1,0 +1,114 @@
+diff --git a/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc b/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
+index 235575b37bc33ed8eec3b7870ae21e92eeb5bdd8..b3a82084edab6379a58327d853a1743984d7690e 100644
+--- a/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
++++ b/third_party/blink/renderer/modules/document_picture_in_picture/picture_in_picture_controller_impl.cc
+@@ -142,6 +142,32 @@ void PictureInPictureControllerImpl::EnterPictureInPicture(
+                                 resolver);
+ }
+ 
++void PictureInPictureControllerImpl::EnterAutomaticPictureInPicture(
++    HTMLVideoElement* video_element, const base::UnguessableToken& ticket,
++    ScriptPromiseResolver<PictureInPictureWindow>* resolver) {
++  EnterPictureInPictureInternal(video_element, false, resolver, ticket);
++}
++
++void PictureInPictureControllerImpl::SetAutomaticPictureInPictureContext(
++    const base::UnguessableToken& ticket) {
++  automatic_context_ = ticket;
++  auto* frame = GetSupplementable()->GetFrame();
++  automatic_activation_generation_ = frame ? frame->UserActivationGeneration() : 0;
++}
++
++void PictureInPictureControllerImpl::ClearAutomaticPictureInPictureContext() {
++  automatic_context_.reset();
++}
++
++std::optional<base::UnguessableToken>
++PictureInPictureControllerImpl::AutomaticPictureInPictureContext() const {
++  auto* frame = GetSupplementable()->GetFrame();
++  if (frame && LocalFrame::HasTransientUserActivation(frame) &&
++      frame->UserActivationGeneration() > automatic_activation_generation_)
++    return std::nullopt;
++  return automatic_context_;
++}
++
+ void PictureInPictureControllerImpl::EnterPictureInPictureImmersive(
+     HTMLVideoElement& video_element) {
+   EnterPictureInPictureInternal(&video_element, /*request_immersive=*/true,
+@@ -151,7 +177,18 @@ void PictureInPictureControllerImpl::EnterPictureInPictureImmersive(
+ void PictureInPictureControllerImpl::EnterPictureInPictureInternal(
+     HTMLVideoElement* video_element,
+     bool request_immersive,
+-    ScriptPromiseResolver<PictureInPictureWindow>* resolver) {
++    ScriptPromiseResolver<PictureInPictureWindow>* resolver,
++    std::optional<base::UnguessableToken> automatic_ticket) {
++  // An empty ticket retains automatic lineage but cannot cross the required
++  // Mojo token field or fall back to manual entry.
++  if (automatic_ticket && automatic_ticket->is_empty()) {
++    if (resolver) {
++      resolver->RejectWithDOMException(DOMExceptionCode::kNotSupportedError,
++                                       "Picture-in-Picture is not available.");
++    }
++    return;
++  }
++
+   if (!video_element->GetWebMediaPlayer()) {
+     if (resolver) {
+       // TODO(crbug.com/1293949): Add an error message.
+@@ -206,17 +243,32 @@ void PictureInPictureControllerImpl::EnterPictureInPictureInternal(
+     video_bounds = video_element->BoundsInWidget();
+   }
+ 
+-  picture_in_picture_service_->StartSession(
+-      video_element->GetWebMediaPlayer()->GetPlayerId(),
+-      std::move(media_player_remote),
+-      video_element->GetWebMediaPlayer()->GetSurfaceId().value(),
+-      video_element->GetWebMediaPlayer()->NaturalSize(),
+-      ShouldShowPlayPauseButton(*video_element), std::move(session_observer),
+-      video_bounds, request_immersive,
+-      video_element->GetWebMediaPlayer()->GetSpatialFormat(),
+-      BindOnce(&PictureInPictureControllerImpl::OnEnteredPictureInPicture,
+-               WrapPersistent(this), WrapPersistent(video_element),
+-               request_immersive, WrapPersistent(resolver)));
++  if (automatic_ticket) {
++    picture_in_picture_service_->StartAutomaticSession(
++        *automatic_ticket,
++        video_element->GetWebMediaPlayer()->GetPlayerId(),
++        std::move(media_player_remote),
++        video_element->GetWebMediaPlayer()->GetSurfaceId().value(),
++        video_element->GetWebMediaPlayer()->NaturalSize(),
++        ShouldShowPlayPauseButton(*video_element), std::move(session_observer),
++        video_bounds,
++        video_element->GetWebMediaPlayer()->GetSpatialFormat(),
++        BindOnce(&PictureInPictureControllerImpl::OnEnteredPictureInPicture,
++                 WrapPersistent(this), WrapPersistent(video_element),
++                 request_immersive, WrapPersistent(resolver)));
++  } else {
++    picture_in_picture_service_->StartSession(
++        video_element->GetWebMediaPlayer()->GetPlayerId(),
++        std::move(media_player_remote),
++        video_element->GetWebMediaPlayer()->GetSurfaceId().value(),
++        video_element->GetWebMediaPlayer()->NaturalSize(),
++        ShouldShowPlayPauseButton(*video_element), std::move(session_observer),
++        video_bounds, request_immersive,
++        video_element->GetWebMediaPlayer()->GetSpatialFormat(),
++        BindOnce(&PictureInPictureControllerImpl::OnEnteredPictureInPicture,
++                 WrapPersistent(this), WrapPersistent(video_element),
++                 request_immersive, WrapPersistent(resolver)));
++  }
+ }
+ 
+ void PictureInPictureControllerImpl::OnEnteredPictureInPicture(
+@@ -429,7 +481,11 @@ void PictureInPictureControllerImpl::CreateDocumentPictureInPictureWindow(
+   const bool consumed_pip_request_token = ConsumePictureInPictureRequestToken();
+   const bool has_user_activation =
+       LocalFrame::HasTransientUserActivation(opener.GetFrame());
+-  if (!consumed_pip_request_token && !has_user_activation) {
++  // Automatic handler context has no final Document-PiP authority transport.
++  // Preexisting activation cannot relabel that request as manual; a newer
++  // genuine platform activation retains the original manual Document-PiP path.
++  if (AutomaticPictureInPictureContext() ||
++      (!consumed_pip_request_token && !has_user_activation)) {
+     resolver->RejectWithDOMException(DOMExceptionCode::kNotAllowedError,
+                                      "Document PiP requires user activation");
+     return;

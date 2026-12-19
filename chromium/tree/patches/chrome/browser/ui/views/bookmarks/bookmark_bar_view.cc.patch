@@ -1,0 +1,217 @@
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
+index 515e31ba90eb3a69d7eb6416c2116475c0c183a2..6e1998e9cff728298a26ad7c0e2be7fadb552584 100644
+--- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
++++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
+@@ -50,6 +50,7 @@
+ #include "chrome/browser/ui/bookmarks/bookmark_utils.h"
+ #include "chrome/browser/ui/bookmarks/bookmark_utils_desktop.h"
+ #include "chrome/browser/ui/bookmarks/controllers/bookmark_bar_node_id_conversions.h"
++#include "chrome/browser/ui/bookmarks/controllers/desktop_bookmark_bar_injector.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+@@ -434,7 +435,9 @@ BookmarkBarView::BookmarkBarView(
+ }
+ 
+ BookmarkBarView::~BookmarkBarView() {
+-  controller_->RemoveObserver(this);
++  if (controller_) {
++    controller_->RemoveObserver(this);
++  }
+ 
+   if (bookmark_service_) {
+     bookmark_service_->RemoveObserver(this);
+@@ -450,6 +453,113 @@ BookmarkBarView::~BookmarkBarView() {
+   StopShowFolderDropMenuTimer();
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void BookmarkBarView::PrepareForAuxProfileSwitch() {
++  CHECK(!aux_profile_switch_prepared_);
++  CHECK_EQ(browser_->GetType(), BrowserWindowInterface::TYPE_NORMAL);
++  CHECK(browser_->GetProfile()->IsRegularProfile());
++  aux_profile_switch_prepared_ = true;
++  aux_profile_switch_previous_enabled_ = GetEnabled();
++  SetEnabled(false);
++  drop_weak_ptr_factory_.InvalidateWeakPtrs();
++  StopShowFolderDropMenuTimer();
++  drop_info_.reset();
++  // Menus can outlive cancellation. Detach their raw View/observer pointers
++  // BEFORE cancelling, while their actual old profile is still retained.
++  if (bookmark_menu_) {
++    BookmarkMenuController* menu = bookmark_menu_;
++    bookmark_menu_ = nullptr;
++    menu->set_observer(nullptr);
++    menu->clear_bookmark_bar();
++    menu->Cancel();
++  }
++  if (bookmark_drop_menu_) {
++    BookmarkMenuController* menu = bookmark_drop_menu_;
++    bookmark_drop_menu_ = nullptr;
++    menu->set_observer(nullptr);
++    menu->clear_bookmark_bar();
++    menu->Cancel();
++  }
++  // This private controller owns old pref/model adapters, async clipboard
++  // checks and its context menu. Destroy those sources before identity moves.
++  if (controller_) {
++    controller_->RemoveObserver(this);
++    controller_.reset();
++  }
++  context_menu_highlight_.reset();
++  if (bookmark_service_) {
++    bookmark_service_->RemoveObserver(this);
++    bookmark_service_ = nullptr;
++  }
++  managed_ = nullptr;
++  RemoveAllBookmarkButtons();
++  if (saved_tab_group_bar_) {
++    saved_tab_group_bar_->PrepareForAuxProfileSwitch();
++    saved_tab_group_bar_->SetVisible(false);
++    saved_tab_groups_separator_view_->SetVisible(false);
++  }
++  bookmark_service_loaded_signal_processed_ = false;
++  extensive_bookmarks_changes_ongoing_ = false;
++  needs_layout_update_after_extensive_changes_ = false;
++  managed_bookmarks_pref_visible_ = false;
++  managed_bookmarks_button_->SetText(std::u16string());
++  managed_bookmarks_button_->GetViewAccessibility().SetName(std::u16string());
++  managed_bookmarks_button_->SetVisible(false);
++  managed_bookmarks_button_->SetEnabled(false);
++  all_bookmarks_button_->SetVisible(false);
++  all_bookmarks_button_->SetEnabled(false);
++  overflow_button_->SetVisible(false);
++  UpdateBookmarksSeparatorVisibility();
++  LayoutAndPaint();
++}
++
++void BookmarkBarView::RebindForAuxProfileSwitch() {
++  CHECK(aux_profile_switch_prepared_);
++  CHECK(browser_->GetProfile()->IsRegularProfile());
++  CHECK_EQ(browser_->GetTabStripModel()->profile(), browser_->GetProfile());
++  // Constructs REAL target-pref/model/action adapters from the
++  // now-authoritative profile.
++  auto controller =
++      DesktopBookmarkBarInjector::CreateBookmarkBarUIController(browser_);
++  CHECK(controller);
++  bookmark_service_ = BookmarkMergedSurfaceServiceFactory::GetForProfile(
++      browser_->GetProfile());
++  managed_ =
++      ManagedBookmarkServiceFactory::GetForProfile(browser_->GetProfile());
++  CHECK(bookmark_service_);
++  CHECK(managed_);
++  if (tab_groups::SavedTabGroupUtils::IsEnabledForProfile(
++          browser_->GetProfile())) {
++    if (saved_tab_group_bar_) {
++      saved_tab_group_bar_->RebindForAuxProfileSwitch();
++    } else {
++      size_t index = GetIndexOf(managed_bookmarks_button_).value() + 1;
++      saved_tab_group_bar_ = AddChildViewAt(
++          std::make_unique<tab_groups::SavedTabGroupBar>(browser_,
++                                                        animations_enabled),
++          index++);
++      saved_tab_groups_separator_view_ =
++          AddChildViewAt(std::make_unique<ButtonSeparatorView>(), index);
++    }
++    saved_tab_group_bar_->SetVisible(
++        chrome::ShouldShowTabGroupsInBookmarkBar(browser_->GetProfile()));
++    saved_tab_groups_separator_view_->SetVisible(true);
++  }
++  // Keep the original static controls and child order. Never call Init again.
++  bookmark_service_->AddObserver(this);
++  if (bookmark_service_->loaded()) {
++    BookmarkMergedSurfaceServiceLoaded();
++  }
++  controller_ = std::move(controller);
++  controller_->AddObserver(this);
++  aux_profile_switch_prepared_ = false;
++  OnDisplayOptionsChanged(*controller_->GetDisplayOptionsWithoutObservation());
++  SetEnabled(aux_profile_switch_previous_enabled_);
++  UpdateAppearanceForTheme();
++  LayoutAndPaint();
++}
++#endif
++
+ // static
+ bool BookmarkBarView::GetAnimationsEnabled() {
+   return animations_enabled;
+@@ -1080,6 +1190,9 @@ int BookmarkBarView::OnDragUpdated(const ui::DropTargetEvent& event) {
+ }
+ 
+ void BookmarkBarView::OnDragExited() {
++  if (!drop_info_) {
++    return;
++  }
+   StopShowFolderDropMenuTimer();
+ 
+   // NOTE: we don't hide the menu on exit as it's possible the user moved the
+@@ -1448,11 +1561,18 @@ bool BookmarkBarView::CanStartDragForView(views::View* sender,
+ }
+ 
+ void BookmarkBarView::AppsPageShortcutPressed(const ui::Event& event) {
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++  CHECK(controller_);
+   std::ignore = controller_->OnAppsShortcutPressed(event.flags());
+ }
+ 
+ void BookmarkBarView::OnButtonPressed(const bookmarks::BookmarkNode* node,
+                                       const ui::Event& event) {
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
+   // Only URL nodes have regular buttons on the bookmarks bar; folder clicks
+   // are directed to ::OnMenuButtonPressed().
+   CHECK(node->is_url(), base::NotFatalUntil::M162);
+@@ -1461,6 +1581,10 @@ void BookmarkBarView::OnButtonPressed(const bookmarks::BookmarkNode* node,
+ 
+ void BookmarkBarView::OnMenuButtonPressed(const BookmarkParentFolder& folder,
+                                           const ui::Event& event) {
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
++  CHECK(controller_);
+   std::ignore = controller_->OnFolderPressed(
+       ToMojoNodeId(bookmarks::ToNodeId(folder)), event.flags());
+ }
+@@ -1468,6 +1592,9 @@ void BookmarkBarView::OnMenuButtonPressed(const BookmarkParentFolder& folder,
+ bool BookmarkBarView::OnMenuButtonAccessibleAction(
+     const BookmarkParentFolder& folder,
+     const ui::AXActionData& action_data) {
++  if (aux_profile_switch_prepared_) {
++    return false;
++  }
+   if (action_data.action == ax::mojom::Action::kExpand) {
+     std::ignore = controller_->OnFolderPressed(
+         ToMojoNodeId(bookmarks::ToNodeId(folder)), ui::EF_NONE);
+@@ -1484,7 +1611,8 @@ void BookmarkBarView::ShowContextMenuForViewImpl(
+     views::View* source,
+     const gfx::Point& point,
+     ui::mojom::MenuSourceType source_type) {
+-  if (!bookmark_service_->loaded()) {
++  if (aux_profile_switch_prepared_ || !bookmark_service_ ||
++      !bookmark_service_->loaded()) {
+     // Don't do anything if the model isn't loaded.
+     return;
+   }
+@@ -2394,6 +2522,9 @@ bool BookmarkBarView::HasDropInfo() const {
+ 
+ void BookmarkBarView::OnDisplayOptionsChanged(
+     const bookmark_bar_api::mojom::DisplayOptions& options) {
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
+   SetAppsPageShortcutVisibility(options.apps_shortcut_enabled);
+   SetSavedTabGroupsVisibility(options.tab_groups_enabled);
+   SetManagedBookmarksFolderVisibility(options.managed_bookmarks_enabled);
+@@ -2401,6 +2532,9 @@ void BookmarkBarView::OnDisplayOptionsChanged(
+ 
+ void BookmarkBarView::ShowFolderMenu(
+     const bookmark_bar_api::mojom::NodeId& folder_id) {
++  if (aux_profile_switch_prepared_) {
++    return;
++  }
+   const BookmarkParentFolder folder = bookmarks::ToFolder(
+       FromMojoNodeId(folder_id), bookmark_service_->bookmark_model());
+   const size_t start_index =

@@ -1,0 +1,46 @@
+diff --git a/chrome/test/data/webui/side_panel/read_anything/app_style_updater_test.ts b/chrome/test/data/webui/side_panel/read_anything/app_style_updater_test.ts
+index dd02e9554c1f2f6b1101d63db765ab94f8dc097a..6c5d3b0725a20f6041de7fb3e7a9db4d7005ba9d 100644
+--- a/chrome/test/data/webui/side_panel/read_anything/app_style_updater_test.ts
++++ b/chrome/test/data/webui/side_panel/read_anything/app_style_updater_test.ts
+@@ -1215,4 +1215,41 @@ suite('AppStyleUpdater', () => {
+         expectedLowContrastDarkFullPageScrollbar,
+         computeStyle('--color-read-anything-full-page-scrollbar'));
+   });
++
++  test('setFont maps generic serif and sans-serif to native UI stacks', () => {
++    visualBrowserProxy.fontName = 'serif';
++    updater.setFont();
++    assertStringContains(app.style.getPropertyValue('--font-family'), 'ui-serif');
++
++    visualBrowserProxy.fontName = 'sans-serif';
++    updater.setFont();
++    assertStringContains(
++        app.style.getPropertyValue('--font-family'), 'system-ui');
++  });
++
++  test('setTheme reflects data-theme attribute for Match Space vs explicit themes',
++       () => {
++         visualBrowserProxy.colorTheme = visualBrowserProxy.defaultTheme;
++         updater.setTheme();
++         assertEquals('default', app.getAttribute('data-theme'));
++
++         visualBrowserProxy.colorTheme = visualBrowserProxy.yellowTheme;
++         updater.setTheme();
++         assertEquals('yellow', app.getAttribute('data-theme'));
++
++         visualBrowserProxy.colorTheme = visualBrowserProxy.highContrastTheme;
++         updater.setTheme();
++         assertEquals('high-contrast', app.getAttribute('data-theme'));
++       });
++
++  test('updateSpaceLinkColors rejects non-sRGB channels as RGB', () => {
++    app.style.setProperty('--color-sys-base-container-elevated', '#1c1f2b');
++    app.style.setProperty('--color-toolbar-text', '#eceef5');
++    app.style.setProperty('--color-sys-primary', 'oklch(0.72 0.15 245)');
++    updater.updateSpaceLinkColors();
++    // Must fall back to spaceInk (rgb(236, 238, 245)), never misread oklch
++    // channels (0.72, 0.15, 245) as blue RGB.
++    assertEquals(
++        'rgb(236, 238, 245)', app.style.getPropertyValue('--aux-space-link'));
++  });
+ });

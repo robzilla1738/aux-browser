@@ -1,0 +1,41 @@
+diff --git a/chrome/services/mac_notifications/mac_notification_service_utils.mm b/chrome/services/mac_notifications/mac_notification_service_utils.mm
+index 4b95e37f2b3af9dc6d3e6c83daf67835ae4b3e4a..82a561f928fe96b284df1bdd505a0f383054e9fc 100644
+--- a/chrome/services/mac_notifications/mac_notification_service_utils.mm
++++ b/chrome/services/mac_notifications/mac_notification_service_utils.mm
+@@ -4,11 +4,36 @@
+ 
+ #import "chrome/services/mac_notifications/mac_notification_service_utils.h"
+ 
++#import <UserNotifications/UserNotifications.h>
++
+ #include "base/strings/strcat.h"
+ #include "base/strings/sys_string_conversions.h"
++#include "base/task/bind_post_task.h"
+ 
+ namespace mac_notifications {
+ 
++void GetMacNotificationPermission(
++    UNUserNotificationCenter* center,
++    base::OnceCallback<void(mojom::PermissionStatus)> callback) {
++  __block auto reply = base::BindPostTaskToCurrentDefault(std::move(callback));
++  [center getNotificationSettingsWithCompletionHandler:^(
++              UNNotificationSettings* settings) {
++    mojom::PermissionStatus status = mojom::PermissionStatus::kNotDetermined;
++    switch (settings.authorizationStatus) {
++      case UNAuthorizationStatusAuthorized:
++      case UNAuthorizationStatusProvisional:
++        status = mojom::PermissionStatus::kGranted;
++        break;
++      case UNAuthorizationStatusDenied:
++        status = mojom::PermissionStatus::kDenied;
++        break;
++      default:
++        break;
++    }
++    std::move(reply).Run(status);
++  }];
++}
++
+ NSDictionary* GetMacNotificationUserInfo(
+     const mojom::NotificationPtr& notification) {
+   const mojom::NotificationMetadataPtr& meta = notification->meta;

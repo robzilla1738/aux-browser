@@ -1,0 +1,40 @@
+diff --git a/chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.h b/chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.h
+index 6816d1517d121cfa91fe069745d68f5ef9e22ca7..f43e03923e6224f3691ac63178fa1c30d9fee72a 100644
+--- a/chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.h
++++ b/chrome/browser/ui/views/side_panel/history/history_side_panel_coordinator.h
+@@ -8,9 +8,11 @@
+ #include <memory>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "chrome/browser/buildflags.h"
+ #include "components/prefs/pref_change_registrar.h"
+ #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+ 
++class SidePanelRegistry;
+ class BrowserWindowInterface;
+ class SidePanelEntryScope;
+ 
+@@ -33,6 +35,12 @@ class HistorySidePanelCoordinator {
+   // panel registry.
+   static bool IsSupported();
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  void PrepareForAuxProfileSwitch();
++  void RebindForAuxProfileSwitch();
++#endif
++  void CreateAndRegisterEntry(SidePanelRegistry* global_registry);
++
+   std::unique_ptr<views::View> CreateHistoryWebView(SidePanelEntryScope& scope);
+ 
+   // Shows the History side panel with `query` pre-populated. Returns true if
+@@ -44,6 +52,10 @@ class HistorySidePanelCoordinator {
+   void OnHistoryClustersPreferenceChanged();
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  bool aux_profile_switch_paused_ = false;
++  bool aux_profile_switch_had_entry_ = false;
++#endif
+   raw_ptr<BrowserWindowInterface> browser_;
+ 
+   // Used to store the initial query for the next-created WebUI instance.

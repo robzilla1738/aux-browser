@@ -1,0 +1,53 @@
+diff --git a/components/browser_apis/tab_strip/tab_strip_service_impl.cc b/components/browser_apis/tab_strip/tab_strip_service_impl.cc
+index 795b6d9e490faf19876dc85b014fa6521caf1041..90a952e3962f717ca7304b8261000933bf3eb0a7 100644
+--- a/components/browser_apis/tab_strip/tab_strip_service_impl.cc
++++ b/components/browser_apis/tab_strip/tab_strip_service_impl.cc
+@@ -9,6 +9,7 @@
+ #include <utility>
+ 
+ #include "base/containers/adapters.h"
++#include "base/logging.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/to_string.h"
+ #include "base/types/expected.h"
+@@ -63,6 +64,8 @@ class SessionControllerImpl : public TabStripServiceImpl::SessionController {
+     return std::move(session);
+   }
+ 
++  bool IsSessionInProgress() const override { return session_in_progress_; }
++
+   void EndSession() {
+     recorder_->PlayRecordingsAndStartNotification();
+     session_in_progress_ = false;
+@@ -91,6 +94,31 @@ TabStripServiceImpl::~TabStripServiceImpl() {
+   adapters_provider_->event_bridge().RemoveObserver(recorder_.get());
+ }
+ 
++bool TabStripServiceImpl::HasExternalBindingsOrActiveInvocation() const {
++  // This query is used only by explicit profile-transition admission. Report
++  // counts, never receiver identities or profile/tab data, before rejecting.
++  size_t external_observers = 0;
++  for (const auto& observer : observers_) {
++    if (&observer != this) {
++      ++external_observers;
++    }
++  }
++  const bool active_session = session_controller_->IsSessionInProgress();
++  const bool rejected = !mojo_clients_.empty() ||
++                        !mojo_experiment_clients_.empty() ||
++                        !mojo_observers_.empty() || active_session ||
++                        external_observers != 0;
++  if (rejected) {
++    LOG(ERROR) << "Aux profile transition rejected: tab-strip-service-bindings"
++               << " mojo_clients=" << mojo_clients_.size()
++               << " mojo_experimental=" << mojo_experiment_clients_.size()
++               << " mojo_observers=" << mojo_observers_.size()
++               << " native_external=" << external_observers
++               << " active_session=" << active_session;
++  }
++  return rejected;
++}
++
+ TabStripModelAdapter& TabStripServiceImpl::tab_strip_model_adapter() {
+   return adapters_provider_->tab_strip_model_adapter();
+ }

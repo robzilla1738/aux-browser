@@ -1,0 +1,55 @@
+diff --git a/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.cc b/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.cc
+index 72ea77b51199630714f7985529da89c6e15bec8c..c92d58bf36b760fc5fdd95fa12f7e390fdf1c868 100644
+--- a/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.cc
++++ b/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.cc
+@@ -6,6 +6,9 @@
+ 
+ #include <string>
+ 
++#include "base/auto_reset.h"
++#include "base/check.h"
++#include "base/check_op.h"
+ #include "base/check_deref.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+@@ -380,6 +383,29 @@ DeletionDialogController::DeletionDialogController(
+ 
+ DeletionDialogController::~DeletionDialogController() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool DeletionDialogController::CanRebindForAuxProfileSwitch() const {
++  return !state_ && !widget_ && !aux_showing_dialog_model_;
++}
++
++void DeletionDialogController::RebindForAuxProfileSwitch(
++    BrowserWindowInterface* browser,
++    Profile* target_profile) {
++  CHECK(CanRebindForAuxProfileSwitch());
++  CHECK(browser);
++  CHECK_EQ(From(browser), this);
++  CHECK_EQ(browser->GetType(), BrowserWindowInterface::TYPE_NORMAL);
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  CHECK_EQ(browser->GetProfile(), target_profile);
++  CHECK_EQ(browser->GetTabStripModel(), &tab_strip_model_.get());
++  CHECK(tab_strip_model_->empty());
++  // Keep the same model observation, injected callback and weak factory. The
++  // permanent production show callback itself captures one of those WeakPtrs.
++  profile_ = raw_ref<Profile>(*target_profile);
++}
++#endif
++
+ bool DeletionDialogController::CanShowDialog() const {
+   return !IsShowingDialog();
+ }
+@@ -391,6 +417,10 @@ bool DeletionDialogController::IsShowingDialog() const {
+ void DeletionDialogController::CreateDialogFromBrowser(
+     BrowserWindowInterface* browser,
+     std::unique_ptr<ui::DialogModel> dialog_model) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // ShowBrowserModal can enter a nested run loop before widget_ is assigned.
++  base::AutoReset<bool> showing(&aux_showing_dialog_model_, true);
++#endif
+   // Showing a modal dialog can spin a nested run loop on macOS, during which
+   // the owning browser and controller may be torn down. Guard the post-show
+   // write with a weak pointer to avoid a use-after-free write if `this` is

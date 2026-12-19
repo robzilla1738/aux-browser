@@ -1,0 +1,45 @@
+diff --git a/ui/views/controls/menu/menu_config.cc b/ui/views/controls/menu/menu_config.cc
+index a711c503287a7e58e4719a6c061bc7b70641f336..71237fae362916b9910d5549108fbbc45c5d1b56 100644
+--- a/ui/views/controls/menu/menu_config.cc
++++ b/ui/views/controls/menu/menu_config.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "ui/views/controls/menu/menu_config.h"
+ 
++#include <algorithm>
++
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/no_destructor.h"
+ #include "ui/base/ui_base_features.h"
+@@ -32,16 +34,27 @@ int MenuConfig::CornerRadiusForMenu(const MenuController* controller) const {
+     return 0;
+   }
+ #endif
++  const LayoutProvider* const layout = LayoutProvider::Get();
+   if (controller && controller->use_ash_system_ui_layout()) {
+-    return controller->rounded_corners().has_value() ? 0
+-                                                     : touchable_corner_radius;
++    return controller->rounded_corners().has_value()
++               ? 0
++               : layout->GetCornerRadiusMetric(
++                     ShapeContextTokens::kMenuTouchRadius);
+   }
+ 
+   if (controller && (controller->IsCombobox() ||
+                      (!use_bubble_border && controller->IsContextMenu()))) {
+-    return auxiliary_corner_radius;
++    return layout->GetCornerRadiusMetric(ShapeContextTokens::kMenuAuxRadius);
++  }
++  return layout->GetCornerRadiusMetric(ShapeContextTokens::kMenuRadius);
++}
++
++int MenuConfig::ItemCornerRadiusForMenu(
++    const MenuController* controller) const {
++  if (!item_highlight_inset) {
++    return item_corner_radius;
+   }
+-  return corner_radius;
++  return std::max(0, CornerRadiusForMenu(controller) - item_highlight_inset);
+ }
+ 
+ bool MenuConfig::ShouldShowAcceleratorText(const MenuItemView* item,

@@ -1,0 +1,77 @@
+diff --git a/chrome/browser/extensions/api/tab_capture/tab_capture_api.cc b/chrome/browser/extensions/api/tab_capture/tab_capture_api.cc
+index 723730411d7885afbb2c00cb49f22fd59921d13a..e2f40845e9ae53a08b3c9f2ed83d5fcd31e0f7d5 100644
+--- a/chrome/browser/extensions/api/tab_capture/tab_capture_api.cc
++++ b/chrome/browser/extensions/api/tab_capture/tab_capture_api.cc
+@@ -6,6 +6,8 @@
+ 
+ #include "chrome/browser/extensions/api/tab_capture/tab_capture_api.h"
+ 
++#include "chrome/browser/aux/component_bootstrap.h"
++
+ #include <algorithm>
+ #include <set>
+ #include <string>
+@@ -15,6 +17,7 @@
+ #include "base/command_line.h"
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/extensions/api/tab_capture/tab_capture_registry.h"
+ #include "chrome/browser/extensions/browser_window_util.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -30,6 +33,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "extensions/browser/extension_util.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/features/feature.h"
+ #include "extensions/common/features/feature_provider.h"
+@@ -149,6 +153,12 @@ ExtensionFunction::ResponseAction TabCaptureCaptureFunction::Run() {
+   if (!target_contents) {
+     return RespondNow(Error(tab_capture_errors::kFindingTabError));
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (ExtensionTabUtil::IsGhostHiddenFrom(target_contents, extension(),
++                                          browser_context())) {
++    return RespondNow(Error(tab_capture_errors::kGrantError));
++  }
++#endif
+ 
+   content::WebContents* const extension_web_contents = GetSenderWebContents();
+   EXTENSION_FUNCTION_VALIDATE(extension_web_contents);
+@@ -175,7 +185,9 @@ ExtensionFunction::ResponseAction TabCaptureCaptureFunction::Run() {
+   if (!extension()->permissions_data()->HasAPIPermissionForTab(
+           sessions::SessionTabHelper::IdForTab(target_contents).id(),
+           mojom::APIPermissionID::kTabCaptureForTab) &&
+-      (GetAllowlistedExtensionID() != extension_id)) {
++      GetAllowlistedExtensionID() != extension_id &&
++      // Aux's agent previews the tabs it works in, which the user never clicks it on.
++      !util::IsTrustedAuxAgentExtension(extension())) {
+     return RespondNow(Error(tab_capture_errors::kGrantError));
+   }
+ 
+@@ -251,6 +263,12 @@ ExtensionFunction::ResponseAction TabCaptureGetMediaStreamIdFunction::Run() {
+   if (!target_contents) {
+     return RespondNow(Error(tab_capture_errors::kFindingTabError));
+   }
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (ExtensionTabUtil::IsGhostHiddenFrom(target_contents, extension(),
++                                          browser_context())) {
++    return RespondNow(Error(tab_capture_errors::kGrantError));
++  }
++#endif
+ 
+   const std::string& extension_id = extension()->id();
+ 
+@@ -259,7 +277,9 @@ ExtensionFunction::ResponseAction TabCaptureGetMediaStreamIdFunction::Run() {
+   if (!extension()->permissions_data()->HasAPIPermissionForTab(
+           sessions::SessionTabHelper::IdForTab(target_contents).id(),
+           mojom::APIPermissionID::kTabCaptureForTab) &&
+-      (GetAllowlistedExtensionID() != extension_id)) {
++      GetAllowlistedExtensionID() != extension_id &&
++      // Aux's agent previews the tabs it works in, which the user never clicks it on.
++      !util::IsTrustedAuxAgentExtension(extension())) {
+     return RespondNow(Error(tab_capture_errors::kGrantError));
+   }
+ 

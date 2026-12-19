@@ -1,0 +1,110 @@
+
+.kit-menu {
+  --aux-menu-trigger-x: 20px;
+  --aux-menu-trigger-width: max-content;
+  position: fixed;
+  inset: auto;
+  top: calc(anchor(bottom) + 4px);
+  inset-inline-start: anchor(start);
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline, --kit-menu-scroll-below, --kit-menu-scroll-above;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-width: min(180px, calc(100vw - 16px));
+  max-width: min(280px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow-wrap: anywhere;
+  margin: 0;
+  flex-direction: column;
+  padding: calc(var(--aux-pane-inset) - 1px);
+  font: var(--aux-text-small);
+  /* Unanchored lists can cross composited panes that cannot blur one another. */
+  background: var(--aux-pane-background-solid);
+  backdrop-filter: none;
+}
+
+.kit-menu:is([data-trigger-edge], .kit-menu--side) {
+  background: var(--aux-pane-background);
+  backdrop-filter: var(--aux-pane-blur);
+}
+
+.kit-menu:popover-open { display: flex; }
+/* A cold first click can precede the menu body. Reveal the whole pane at once. */
+.kit-menu:popover-open:has(> .kit-menu__body:empty) { display: none; }
+
+.kit-menu__body {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+/* Zoom the glass around the control. The control itself stays at 1:1,
+   including when opening reverses before the first animation finishes. */
+@property --aux-menu-scale {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kit-menu { --aux-menu-scale: 1; scale: var(--aux-menu-scale); }
+  .kit-menu:popover-open {
+    transition: --aux-menu-scale 160ms var(--aux-ease-settle), opacity 110ms ease-out;
+  }
+  :is([data-trigger-edge], .kit-menu--side):not(:popover-open) {
+    interactivity: inert;
+    --aux-menu-scale: .95;
+    opacity: 0;
+    transition: --aux-menu-scale 120ms ease-in, opacity 120ms ease-in, display 120ms allow-discrete, overlay 120ms allow-discrete;
+  }
+  @starting-style {
+    .kit-menu:popover-open {
+      --aux-menu-scale: .92;
+      opacity: 0;
+    }
+  }
+  .kit-menu__toggle {
+    transform-origin: calc(var(--aux-menu-trigger-x) - var(--aux-pane-inset)) center;
+    scale: calc(1 / var(--aux-menu-scale));
+  }
+}
+
+/* The side between the trigger and 8 px from the window's edge, filled (a popover's own height fits its content), below
+   while that side has about half the window. The menu is taller than either side whenever these are tried. */
+@position-try --kit-menu-scroll-below {
+  inset: calc(anchor(bottom) + 4px) 8px 8px;
+  justify-self: anchor-center;
+  height: auto;
+  min-height: calc(50dvh - 24px);
+}
+
+@position-try --kit-menu-scroll-above {
+  inset: 8px 8px calc(anchor(top) + 4px);
+  justify-self: anchor-center;
+  height: auto;
+}
+
+:is(.kit-menu, .kit-menu__body) > :not(.kit-menu__list, .kit-menu__body) { flex-shrink: 0; }
+
+.kit-menu > .kit-menu__toggle {
+  position: relative;
+  flex: none;
+  height: 32px;
+  font-weight: var(--aux-weight-medium);
+}
+.kit-menu__toggle > span:first-child {
+  position: absolute;
+  display: grid;
+  left: calc(var(--aux-menu-trigger-x) - var(--aux-pane-inset));
+  transform: translateX(-50%);
+}
+.kit-menu__toggle > span:only-child {
+  display: flex;
+  width: var(--aux-menu-trigger-width);
+  color: inherit;
+  background: none;
+  pointer-events: none;
+}
+.kit-menu__toggle > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-trigger-side='left'] > .kit-menu__toggle { padding-left: calc(var(--aux-menu-trigger-x) + 14px); }
+[data-trigger-side='right'] > .kit-menu__toggle { padding-right: calc(100% - var(--aux-menu-trigger-x) + 22px); }
+[data-trigger-edge='bottom'] > .kit-menu__toggle { order: 1; }

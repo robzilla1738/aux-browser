@@ -1,0 +1,58 @@
+diff --git a/chrome/browser/ui/browser_tab_menu_model_delegate.cc b/chrome/browser/ui/browser_tab_menu_model_delegate.cc
+index 427b13cf51a9d50486634a75ac40f58484bc9e2e..9f2fb85d80a818a54888feceff9add1c10103546 100644
+--- a/chrome/browser/ui/browser_tab_menu_model_delegate.cc
++++ b/chrome/browser/ui/browser_tab_menu_model_delegate.cc
+@@ -7,6 +7,15 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "base/check.h"
++#include "base/check_op.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "ui/views/controls/menu/menu_controller.h"
++#endif
+ #include "components/sessions/core/session_id.h"
+ 
+ namespace chrome {
+@@ -25,6 +34,37 @@ BrowserTabMenuModelDelegate::BrowserTabMenuModelDelegate(
+ 
+ BrowserTabMenuModelDelegate::~BrowserTabMenuModelDelegate() = default;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++bool BrowserTabMenuModelDelegate::CanRebindForAuxProfileSwitch(
++    BrowserWindowInterface* browser) const {
++  if (!browser || TabMenuModelDelegate::From(browser) != this ||
++      browser->GetSessionID() != session_id_ || app_controller_ ||
++      browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
++      !profile_ || !profile_->IsRegularProfile() ||
++      !browser->GetProfile()->IsRegularProfile()) {
++    return false;
++  }
++  auto* view = BrowserView::GetBrowserViewForBrowser(browser);
++  // Query only this actual window's showing Views menu, not unrelated windows.
++  return view && view->GetWidget() &&
++         !views::MenuController::GetForOwnerWidget(view->GetWidget());
++}
++
++void BrowserTabMenuModelDelegate::RebindForAuxProfileSwitch(
++    BrowserWindowInterface* browser,
++    Profile* target_profile) {
++  CHECK(CanRebindForAuxProfileSwitch(browser));
++  CHECK(target_profile);
++  CHECK(target_profile->IsRegularProfile());
++  CHECK_EQ(browser->GetProfile(), target_profile);
++  CHECK(browser->GetTabStripModel());
++  CHECK(browser->GetTabStripModel()->empty());
++  profile_ = target_profile;
++  tab_group_sync_service_ =
++      tab_groups::TabGroupSyncServiceFactory::GetForProfile(target_profile);
++}
++#endif
++
+ std::vector<BrowserWindowInterface*>
+ BrowserTabMenuModelDelegate::GetOtherBrowserWindows(bool is_app) {
+   std::vector<BrowserWindowInterface*> browsers;

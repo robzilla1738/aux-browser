@@ -1,0 +1,233 @@
+diff --git a/chrome/browser/ui/tabs/split_tab_menu_model.cc b/chrome/browser/ui/tabs/split_tab_menu_model.cc
+index dec4bf8a82a60e67da8010c6db37aee5adda36df..293ee0d31e46ba954832da466ba7e6fbffe5625c 100644
+--- a/chrome/browser/ui/tabs/split_tab_menu_model.cc
++++ b/chrome/browser/ui/tabs/split_tab_menu_model.cc
+@@ -17,6 +17,11 @@
+ #include "chrome/app/vector_icons/vector_icons.h"
+ #include "chrome/browser/feedback/show_feedback_page.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/ui/aux_preview/aux_ghost.h"
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+@@ -83,9 +88,29 @@ std::string_view GetMetricsSuffixForCommand(
+       return "SendFeedback";
+     case SplitTabMenuModel::CommandId::kToggleOrientation:
+       return "ToggleOrientation";
++    case SplitTabMenuModel::CommandId::kOpenGhostNormally:
++      return "OpenGhostNormally";
+   }
+ }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++tabs::TabInterface* FindGhostTabInSplit(const split_tabs::SplitTabData* split,
++                                        tabs::TabInterface* preferred) {
++  if (preferred && aux::ghost::IsGhost(preferred->GetContents())) {
++    return preferred;
++  }
++  if (!split) {
++    return nullptr;
++  }
++  for (tabs::TabInterface* member : split->ListTabs()) {
++    if (member && aux::ghost::IsGhost(member->GetContents())) {
++      return member;
++    }
++  }
++  return nullptr;
++}
++#endif
++
+ BrowserWindowInterface* GetBrowserWithTabStripModel(
+     TabStripModel* tab_strip_model) {
+   BrowserWindowInterface* result = nullptr;
+@@ -118,13 +143,31 @@ SplitTabMenuModel::SplitTabMenuModel(TabStripModel* tab_strip_model,
+       tab_strip_model_(tab_strip_model),
+       menu_source_(menu_source),
+       split_tab_(split_tab) {
++  // Toolbar construction can precede the first tab; an empty model has no
++  // split-specific actions. The toolbar rebuilds this menu when it opens.
++  const auto* tab =
++      split_tab_.Get() ? split_tab_.Get() : tab_strip_model_->GetActiveTab();
++  const auto* split = tab && tab->IsSplit()
++                          ? tab_strip_model_->GetSplitData(*tab->GetSplit())
++                          : nullptr;
++  const bool is_pair = split && split->ListTabs().size() == 2;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (tabs::TabInterface* ghost = FindGhostTabInSplit(
++          split, split_tab_.Get() ? split_tab_.Get() : tab_strip_model_->GetActiveTab());
++      ghost && aux::preview::CanOpenGhostNormally(*ghost)) {
++    AddItemWithStringId(GetCommandIdInt(CommandId::kOpenGhostNormally),
++                        IDS_AUX_GHOST_OPEN_NORMALLY);
++    AddSeparator(ui::MenuSeparatorType::NORMAL_SEPARATOR);
++  }
++#endif
+   AddItemWithStringIdAndIcon(
+       GetCommandIdInt(CommandId::kExitSplit), IDS_SPLIT_TAB_SEPARATE_VIEWS,
+       ui::ImageModel::FromVectorIcon(
+           features::IsRoundedIconsEnabled() ? kOpenInFullIcon
+                                             : kOpenInFullOldIcon,
+           ui::kColorMenuIcon, ui::SimpleMenuModel::kDefaultIconSize));
+-  AddSeparator(ui::MenuSeparatorType::NORMAL_SEPARATOR);
++  if (is_pair || menu_source == MenuSource::kMiniToolbar)
++    AddSeparator(ui::MenuSeparatorType::NORMAL_SEPARATOR);
+ 
+   if (menu_source == MenuSource::kMiniToolbar) {
+     CHECK(split_tab_.Get());
+@@ -139,8 +182,8 @@ SplitTabMenuModel::SplitTabMenuModel(TabStripModel* tab_strip_model,
+         GetIndexOfCommandId(GetCommandIdInt(CommandId::kCloseSpecifiedTab))
+             .value(),
+         kCloseMenuItem);
+-  } else if (menu_source == MenuSource::kTabContextMenu ||
+-             menu_source == MenuSource::kToolbarButton) {
++  } else if (is_pair && (menu_source == MenuSource::kTabContextMenu ||
++                         menu_source == MenuSource::kToolbarButton)) {
+     AddItem(GetCommandIdInt(CommandId::kCloseStartTab), std::u16string());
+     AddItem(GetCommandIdInt(CommandId::kCloseEndTab), std::u16string());
+     AddSeparator(ui::MenuSeparatorType::NORMAL_SEPARATOR);
+@@ -151,35 +194,27 @@ SplitTabMenuModel::SplitTabMenuModel(TabStripModel* tab_strip_model,
+     SetElementIdentifierAt(
+         GetIndexOfCommandId(GetCommandIdInt(CommandId::kCloseEndTab)).value(),
+         kCloseEndTabMenuItem);
+-  } else {
+-    NOTREACHED() << "Unknown close menu item option";
+   }
+ 
+-  AddItem(GetCommandIdInt(CommandId::kToggleOrientation), std::u16string());
+-  SetElementIdentifierAt(
+-      GetIndexOfCommandId(GetCommandIdInt(CommandId::kToggleOrientation))
+-          .value(),
+-      kToggleOrientationMenuItem);
+-
+-  AddItem(GetCommandIdInt(CommandId::kReversePosition), std::u16string());
++  if (is_pair) {
++    AddItem(GetCommandIdInt(CommandId::kToggleOrientation), std::u16string());
++    SetElementIdentifierAt(
++        GetIndexOfCommandId(GetCommandIdInt(CommandId::kToggleOrientation))
++            .value(),
++        kToggleOrientationMenuItem);
++  }
+ 
+-  SetElementIdentifierAt(
+-      GetIndexOfCommandId(GetCommandIdInt(CommandId::kReversePosition)).value(),
+-      kReversePositionMenuItem);
++  if (is_pair) {
++    AddItem(GetCommandIdInt(CommandId::kReversePosition), std::u16string());
++    SetElementIdentifierAt(
++        GetIndexOfCommandId(GetCommandIdInt(CommandId::kReversePosition)).value(),
++        kReversePositionMenuItem);
++  }
+   SetElementIdentifierAt(
+       GetIndexOfCommandId(GetCommandIdInt(CommandId::kExitSplit)).value(),
+       kExitSplitMenuItem);
+ 
+-  // Only render feedback in the toolbar button menu.
+-  if (menu_source == MenuSource::kToolbarButton &&
+-      chrome::CanShowFeedback(tab_strip_model->profile())) {
+-    AddSeparator(ui::MenuSeparatorType::NORMAL_SEPARATOR);
+-    AddItemWithStringIdAndIcon(
+-        GetCommandIdInt(CommandId::kSendFeedback), IDS_SPLIT_TAB_SEND_FEEDBACK,
+-        ui::ImageModel::FromVectorIcon(features::IsRoundedIconsEnabled()
+-                                           ? kFeedbackIcon
+-                                           : kReportOldIcon));
+-  }
++  // Aux: no upstream Chrome "Send Feedback" entry; it would report to Google.
+ }
+ 
+ SplitTabMenuModel::SplitTabMenuModel(TabStripModel* tab_strip_model,
+@@ -196,6 +231,27 @@ SplitTabMenuModel::SplitTabMenuModel(TabStripModel* tab_strip_model,
+ 
+ SplitTabMenuModel::~SplitTabMenuModel() = default;
+ 
++bool SplitTabMenuModel::IsCommandIdEnabled(int command_id) const {
++  const auto* tab =
++      split_tab_.Get() ? split_tab_.Get() : tab_strip_model_->GetActiveTab();
++  const auto* split = tab && tab->IsSplit()
++      ? tab_strip_model_->GetSplitData(*tab->GetSplit()) : nullptr;
++  if (!split) return false;
++  const auto id = GetCommandIdEnum(command_id);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (id == CommandId::kOpenGhostNormally) {
++    tabs::TabInterface* ghost = FindGhostTabInSplit(
++        split, split_tab_.Get() ? split_tab_.Get() : tab_strip_model_->GetActiveTab());
++    return ghost && aux::preview::CanOpenGhostNormally(*ghost);
++  }
++#endif
++  if (id == CommandId::kReversePosition || id == CommandId::kCloseStartTab ||
++      id == CommandId::kCloseEndTab || id == CommandId::kToggleOrientation) {
++    return split->ListTabs().size() == 2;
++  }
++  return true;
++}
++
+ bool SplitTabMenuModel::IsItemForCommandIdDynamic(int command_id) const {
+   const CommandId id = GetCommandIdEnum(command_id);
+   return id == CommandId::kReversePosition || id == CommandId::kCloseStartTab ||
+@@ -229,13 +285,10 @@ std::u16string SplitTabMenuModel::GetLabelForCommandId(int command_id) const {
+ }
+ 
+ ui::ImageModel SplitTabMenuModel::GetIconForCommandId(int command_id) const {
+-  const split_tabs::SplitTabActiveLocation active_split_tab_location =
+-      split_tabs::GetLastActiveTabLocation(tab_strip_model_, GetSplitTabId());
+-
+   const CommandId id = GetCommandIdEnum(command_id);
+   const gfx::VectorIcon* icon = nullptr;
+   if (id == CommandId::kReversePosition) {
+-    icon = &GetReversePositionIcon(active_split_tab_location);
++    icon = &GetReversePositionIcon(split_tabs::GetLastActiveTabLocation(tab_strip_model_, GetSplitTabId()));
+   } else if (id == CommandId::kCloseStartTab) {
+     icon =
+         GetSplitLayout() == split_tabs::SplitTabLayout::kSideBySide
+@@ -263,11 +316,11 @@ ui::ImageModel SplitTabMenuModel::GetIconForCommandId(int command_id) const {
+ }
+ 
+ void SplitTabMenuModel::ExecuteCommand(int command_id, int event_flags) {
++  if (!IsCommandIdEnabled(command_id)) return;
+   const split_tabs::SplitTabId split_id = GetSplitTabId();
+   split_tabs::SplitTabData* const split_tab_data =
+       tab_strip_model_->GetSplitData(split_id);
+-  std::vector<tabs::TabInterface*> tabs_in_split = split_tab_data->ListTabs();
+-  CHECK_EQ(tabs_in_split.size(), 2U);
++  const auto tabs_in_split = split_tabs::GetTabsInVisualOrder(*split_tab_data);
+   CommandId split_command_id = GetCommandIdEnum(command_id);
+   switch (split_command_id) {
+     case CommandId::kReversePosition:
+@@ -295,6 +348,16 @@ void SplitTabMenuModel::ExecuteCommand(int command_id, int event_flags) {
+     case CommandId::kSendFeedback:
+       SendFeedback();
+       break;
++    case CommandId::kOpenGhostNormally: {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      if (tabs::TabInterface* ghost = FindGhostTabInSplit(
++              split_tab_data,
++              split_tab_.Get() ? split_tab_.Get() : tab_strip_model_->GetActiveTab())) {
++        aux::preview::OpenGhostNormally(ghost);
++      }
++#endif
++      break;
++    }
+     case CommandId::kToggleOrientation: {
+       split_tabs::SplitTabLayout new_layout =
+           GetSplitLayout() == split_tabs::SplitTabLayout::kSideBySide
+@@ -350,12 +413,18 @@ const gfx::VectorIcon& SplitTabMenuModel::GetReversePositionIcon(
+     case split_tabs::SplitTabActiveLocation::kBottom:
+       return features::IsRoundedIconsEnabled() ? kSplitSceneUpIcon
+                                                : kSplitSceneUpOldIcon;
++    case split_tabs::SplitTabActiveLocation::kMultiple:
++      return features::IsRoundedIconsEnabled() ? kSplitSceneIcon : kSplitSceneOldIcon;
+   }
+ }
+ 
+ split_tabs::SplitTabLayout SplitTabMenuModel::GetSplitLayout() const {
+   split_tabs::SplitTabVisualData* const visual_data =
+       tab_strip_model_->GetSplitData(GetSplitTabId())->visual_data();
++  if (const auto& tree = visual_data->pane_tree()) {
++    return tree->Find(tree->root())->axis == split_tabs::SplitPaneTree::Axis::kHorizontal
++        ? split_tabs::SplitTabLayout::kSideBySide : split_tabs::SplitTabLayout::kStacked;
++  }
+   return visual_data->split_layout();
+ }
+ 

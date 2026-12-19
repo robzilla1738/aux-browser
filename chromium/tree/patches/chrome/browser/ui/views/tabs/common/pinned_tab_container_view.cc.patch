@@ -1,0 +1,57 @@
+diff --git a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
+index ec4a1401484f94735ee823c9c65f752c59efe2ef..b50e8ea2d5f42fb4f9c4dada0921e33272a8092a 100644
+--- a/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
++++ b/chrome/browser/ui/views/tabs/common/pinned_tab_container_view.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
+ 
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++#include "base/check.h"
+ #include "base/i18n/rtl.h"
+ #include "chrome/browser/ui/views/tabs/common/dragged_tabs_container.h"
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view_horizontal_layout.h"
+@@ -14,6 +19,8 @@
+ #include "chrome/browser/ui/views/tabs/common/tab_drag_handler.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_view.h"
++#include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
++#include "chrome/browser/ui/views/tabs/common/tab_strip_utils.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -142,7 +149,7 @@ PinnedTabContainerView::GetLinkDropIndex(const gfx::Point& loc_in_container) {
+       return index;
+     }
+   } else {
+-    auto collapse_state = GetTabStripCollapseState();
++    auto collapse_state = GetEffectiveCollapseState();
+     if (collapse_state != tabs::VerticalTabStripCollapseState::kExpanded) {
+       if (auto index = GetLinkDropIndexForCollapsed(loc_in_container)) {
+         return index;
+@@ -303,5 +310,22 @@ const TabCollectionNode* PinnedTabContainerView::GetCollectionNodeFromView(
+   return nullptr;
+ }
+ 
++void PinnedTabContainerView::SetShowEmptyPlaceholder(bool show) {
++  if (show_empty_placeholder_ == show) return;
++  show_empty_placeholder_ = show;
++  InvalidateLayout();
++  PreferredSizeChanged();
++}
++
++tabs::VerticalTabStripCollapseState
++PinnedTabContainerView::GetEffectiveCollapseState() const {
++  const auto* strip = tab_strip_view_owner_
++      ? tab_strip_view_owner_.get()
++      : GetTabStripView(const_cast<PinnedTabContainerView*>(this));
++  if (strip && !strip->is_collapsed())
++    return tabs::VerticalTabStripCollapseState::kExpanded;
++  return GetTabStripCollapseState();
++}
++
+ BEGIN_METADATA(PinnedTabContainerView)
+ END_METADATA

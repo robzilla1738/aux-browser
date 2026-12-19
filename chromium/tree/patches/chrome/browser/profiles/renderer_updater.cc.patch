@@ -1,0 +1,41 @@
+diff --git a/chrome/browser/profiles/renderer_updater.cc b/chrome/browser/profiles/renderer_updater.cc
+index 6d86030c8d785e777a6fa216abb1f2a4c79b72f5..f86c712372ef6077b92b5492cd5a961661a8fc56 100644
+--- a/chrome/browser/profiles/renderer_updater.cc
++++ b/chrome/browser/profiles/renderer_updater.cc
+@@ -11,6 +11,7 @@
+ #include "base/functional/callback.h"
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/content_settings/content_settings_manager_delegate.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/global_features.h"
+@@ -32,6 +33,10 @@
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "services/network/public/cpp/features.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/ash/login/signin/merge_session_throttling_utils.h"
+ #include "chrome/browser/ash/login/signin/oauth2_login_manager_factory.h"
+@@ -161,9 +166,16 @@ void RendererUpdater::InitializeRenderer(
+             bound_session_request_throttled_handler
+                 .InitWithNewPipeAndPassReceiver());
+   }
++#endif
++  bool is_incognito_process = is_off_the_record_;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // A Ghost's renderer is an Incognito one: it runs only the content scripts
++  // of extensions allowed in Incognito, tells them they are in Incognito, and
++  // keeps no persistent media licenses.
++  is_incognito_process |= aux::ghost::IsGhost(render_process_host);
+ #endif
+   renderer_configuration->SetInitialConfiguration(
+-      is_off_the_record_, std::move(chromeos_listener_receiver),
++      is_incognito_process, std::move(chromeos_listener_receiver),
+       std::move(content_settings_manager),
+       std::move(bound_session_request_throttled_handler));
+ 
