@@ -2,7 +2,7 @@
 """Notarize, staple and package a signed Aux release. Stops before anything is uploaded.
 
     package.py --release DIR --notes NOTES.md (--sparkle-archive Sparkle-2.10.0.tar.xz | --sparkle-bin DIR)
-               [--previous DIR ...] [--critical] [--downloads URL] [--upload-symbols]
+               --symbols OUT [--previous DIR ...] [--critical] [--downloads URL] [--upload-symbols]
                [--pq-acceptance FILE] [--skip-notarize] [--override-release-checks]
 
 DIR is the output of scripts/release/sign.py: the signed Aux.app and sign-receipt.json. Packaging writes, beside
@@ -26,6 +26,9 @@ browser (stage unsigned-release) for the production service, made from one clean
 which is fetched to check. --override-release-checks is the deliberate exception (a dry run of a development or
 ad hoc signed assembly): what it overrode is printed and recorded in package-receipt.json. --skip-notarize
 packages without Apple or symbols, for a dry run; its archives are never reused by a real run.
+
+--symbols is the official browser build's out folder (<chromium>/out/AuxRelease). A notarized release needs the
+dSYMs the assembly recorded there, each with the UUIDs it recorded, the framework's matching the shipped one.
 
 A notarized release that carries the post-quantum updater also needs its acceptance (--pq-acceptance, default
 <DIR>/pq-acceptance.json): the record of a guest that installed this build and let its own updater take a later
@@ -376,14 +379,20 @@ def dsym_uuids(path: Path) -> set:
     return set(re.findall(r'UUID: ([0-9A-F-]{36})', run(['dwarfdump', '--uuid', path]).stdout))
 
 
-def check_symbols(assembly: dict, app: Path) -> list:
-    """The official build's dSYMs as the assembly recorded them, after matching the framework's to the shipped one."""
-    native = Path(assembly.get('native') or '')
-    dsyms = [native / row['name'] for row in assembly.get('symbols', [])]
-    framework = native / 'Aux Framework.dSYM'
-    if framework not in dsyms or not framework.is_dir():
-        raise SystemExit(f'{native}: no Aux Framework.dSYM; assemble the official build (build.py --release)')
-    if not dsym_uuids(app / 'Contents/Frameworks/Aux Framework.framework/Aux Framework') <= dsym_uuids(framework):
+def check_symbols(assembly: dict, app: Path, folder: Path) -> list:
+    """The dSYMs the assembly recorded, found in the build's out folder with the UUIDs it recorded; the framework's
+    must match the shipped framework."""
+    rows = assembly.get('symbols', [])
+    if 'Aux Framework.dSYM' not in {row['name'] for row in rows}:
+        raise SystemExit('the assembly recorded no Aux Framework.dSYM; assemble the official build (build.py --release)')
+    dsyms = []
+    for row in rows:
+        path = folder / row['name']
+        if not path.is_dir() or dsym_uuids(path) != set(row['uuids']):
+            raise SystemExit(f'{path}: not the {row["name"]} the assembly recorded; give the out folder of the build '
+                             'that made this assembly')
+        dsyms.append(path)
+    if not dsym_uuids(app / 'Contents/Frameworks/Aux Framework.framework/Aux Framework') <= dsym_uuids(folder / 'Aux Framework.dSYM'):
         raise SystemExit('Aux Framework.dSYM does not match the framework in Aux.app')
     return dsyms
 
@@ -448,6 +457,8 @@ def main() -> int:
                         help='an earlier packaged release folder; a delta from its update archive is made (repeatable)')
     parser.add_argument('--critical', action='store_true',
                         help='a security release: critical for every earlier build, no phased rollout')
+    parser.add_argument('--symbols', type=Path,
+                        help="the official browser build's out folder with its dSYMs (needed to notarize)")
     parser.add_argument('--upload-symbols', action='store_true', help='send the dSYMs to Sentry')
     parser.add_argument('--pq-acceptance', type=Path, help='default: <release>/pq-acceptance.json')
     parser.add_argument('--skip-notarize', action='store_true', help='local dry run: package without Apple or dSYMs')
@@ -456,6 +467,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.skip_notarize and args.upload_symbols:
         parser.error('--upload-symbols needs a notarized release')
+    if not args.skip_notarize and not args.symbols:
+        parser.error("a notarized release needs --symbols, the official browser build's out folder")
 
     release = args.release.resolve()
     app = release / 'Aux.app'
@@ -518,7 +531,7 @@ def main() -> int:
         work = Path(work)
         sparkle_bin = args.sparkle_bin.resolve() if args.sparkle_bin else sparkle_tools(args.sparkle_archive, work)
         require_update_settings(info, sparkle_public_key(ed_key, sparkle_bin))
-        dsyms = [] if args.skip_notarize else check_symbols(assembly, app)
+        dsyms = [] if args.skip_notarize else check_symbols(assembly, app, args.symbols.resolve())
         run(['codesign', '--verify', '--deep', '--strict', app])
         # A notarized file is never rebuilt: a rerun picks up where the last one stopped.
         fresh = args.skip_notarize or not stapled(app)

@@ -120,6 +120,38 @@ class ReleaseGate(unittest.TestCase):
                 package.require_update_settings({**info, **change}, 'key')
 
 
+class Symbols(unittest.TestCase):
+    """The dSYMs come from the out folder given, by the names and UUIDs the assembly recorded."""
+
+    def check(self, recorded, on_disk, shipped):
+        rows = [{'name': name, 'uuids': uuids} for name, uuids in recorded.items()]
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name in on_disk:
+                (folder / name).mkdir()
+            uuids = {**{str(folder / name): set(ids) for name, ids in on_disk.items()}, 'app': set(shipped)}
+            original = package.dsym_uuids
+            package.dsym_uuids = lambda path: uuids['app' if 'Aux.app' in str(path) else str(path)]
+            try:
+                return [path.name for path in package.check_symbols({'symbols': rows}, folder / 'Aux.app', folder)]
+            finally:
+                package.dsym_uuids = original
+
+    def test_recorded_symbols_with_their_uuids(self):
+        recorded = {'Aux Framework.dSYM': ['F'], 'Aux Helper.dSYM': ['H']}
+        self.assertEqual(self.check(recorded, recorded, ['F']), ['Aux Framework.dSYM', 'Aux Helper.dSYM'])
+
+    def test_refuses_missing_rebuilt_or_mismatched_symbols(self):
+        recorded = {'Aux Framework.dSYM': ['F'], 'Aux Helper.dSYM': ['H']}
+        for on_disk, shipped in (({'Aux Framework.dSYM': ['F']}, ['F']),
+                                 ({'Aux Framework.dSYM': ['F'], 'Aux Helper.dSYM': ['X']}, ['F']),
+                                 (recorded, ['G'])):
+            with self.subTest(on_disk=on_disk, shipped=shipped), self.assertRaises(SystemExit):
+                self.check(recorded, on_disk, shipped)
+        with self.assertRaises(SystemExit):
+            self.check({'Aux Helper.dSYM': ['H']}, {'Aux Helper.dSYM': ['H']}, ['F'])
+
+
 class Acceptance(unittest.TestCase):
     def problem(self, **receipt):
         with tempfile.TemporaryDirectory() as directory:
