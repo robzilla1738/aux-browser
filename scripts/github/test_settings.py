@@ -44,12 +44,12 @@ class Settings(unittest.TestCase):
         self.assertEqual([check['context'] for check in checks], check_names('checks.yml'))
         self.assertTrue(all(check['integration_id'] == ACTIONS_APP for check in checks))
 
-    def test_release_tags_change_only_through_the_admin_or_actions(self):
+    def test_only_the_admin_moves_or_deletes_release_tags(self):
+        # The release workflow creates them; a personal repository can't name GitHub Actions as a bypass.
         ruleset = load('ruleset-release-tags.json')
         self.assertEqual(ruleset['target'], 'tag')
-        self.assertEqual({(a['actor_type'], a['actor_id']) for a in ruleset['bypass_actors']},
-                         {('RepositoryRole', 5), ('Integration', ACTIONS_APP)})
-        self.assertEqual({rule['type'] for rule in ruleset['rules']}, {'creation', 'update', 'deletion', 'non_fast_forward'})
+        self.assertEqual({(a['actor_type'], a['actor_id']) for a in ruleset['bypass_actors']}, {('RepositoryRole', 5)})
+        self.assertEqual({rule['type'] for rule in ruleset['rules']}, {'update', 'deletion', 'non_fast_forward'})
         tag = re.search(r'gh release create "(v)', (ROOT / source.RELEASE_WORKFLOW).read_text())
         self.assertTrue(tag and ruleset['conditions']['ref_name']['include'] == ['refs/tags/v*'])
 
