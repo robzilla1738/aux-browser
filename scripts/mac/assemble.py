@@ -718,7 +718,7 @@ def assemble(inputs, output):
     receipt = {
         "commit": commit, "stage": "unsigned-release" if inputs.release else "unsigned-development",
         "version": inputs.version, "build": inputs.build, "cloudProfile": inputs.cloud,
-        "native": str(inputs.native), "symbols": symbols,
+        "symbols": symbols,
         "team": inputs.team, "components": components, "updater": updater_record, "daemon": daemon_record,
         "pages": pages, "bootstrap": sha256(app / DAEMON_POLICY),
         # The signed memory helper and model the daemon was compiled for; signing writes them into its launch policy.
