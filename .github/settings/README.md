@@ -6,7 +6,7 @@ The GitHub settings this repository relies on, applied with [apply-settings.sh](
 | --- | --- |
 | `repository.json` | Pull requests merge by squash or rebase, never with a merge commit, so `main` keeps the linear history its ruleset requires. Merged branches are deleted, auto-merge is off, and web commits need no sign-off. |
 | `ruleset-main.json` | The default branch takes changes only through pull requests with one approving review from a code owner ([CODEOWNERS](../CODEOWNERS)), the `browser` and `helper` checks of the [Browser workflow](../workflows/checks.yml) passing and a linear history. A new push dismisses earlier approvals. Nobody can force-push or delete it. Only the repository admin role bypasses these rules. |
-| `ruleset-release-tags.json` | `v*` tags can only be created, moved or deleted by the admin role and by GitHub Actions. Only the reviewed publish job of the [Release workflow](../workflows/release.yml) can write to the repository, so it is the only workflow that creates them. |
+| `ruleset-release-tags.json` | `v*` tags can only be moved or deleted by the admin role. They are created by the admin role or the reviewed publish job of the [Release workflow](../workflows/release.yml), the only workflow that can write to the repository. A personal repository can't name GitHub Actions as a ruleset bypass, so creation is left to who can write. |
 | `environment-release.json` | The `release` environment waits for `robzilla1738` to approve, deploys only from `main`, and lets him approve his own run, since he is the only reviewer. |
 | `actions.json` | Workflows from forks wait for approval when the contributor is new to the repository. The default `GITHUB_TOKEN` can only read, and workflows can't approve pull requests. |
 
