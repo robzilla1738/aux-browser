@@ -184,10 +184,17 @@ enum AttachmentFile {
         try? FileManager.default.removeItem(at: attachment.file.deletingLastPathComponent())
     }
 
+    /// The type's MIME name. Markdown goes by its registered name, text/markdown (RFC 7763), which some iOS versions
+    /// still give as text/x-markdown.
+    static func mimeType(of type: UTType?) -> String {
+        let name = type?.preferredMIMEType ?? "application/octet-stream"
+        return name == "text/x-markdown" ? "text/markdown" : name
+    }
+
     static func attachment(for file: URL) throws -> PendingAttachment {
         guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw CocoaError(.fileReadUnknown) }
         let type = UTType(filenameExtension: file.pathExtension)
-        var attachment = PendingAttachment(id: UUID().uuidString, name: file.lastPathComponent, mimeType: type?.preferredMIMEType ?? "application/octet-stream",
+        var attachment = PendingAttachment(id: UUID().uuidString, name: file.lastPathComponent, mimeType: mimeType(of: type),
                                            size: size, file: file)
         if type?.conforms(to: .image) == true, let source = CGImageSourceCreateWithURL(file as CFURL, nil), let small = picture(of: source, side: 96) {
             attachment.thumbnail = UIImage(cgImage: small)
