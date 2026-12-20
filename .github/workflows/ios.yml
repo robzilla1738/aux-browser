@@ -47,12 +47,10 @@ jobs:
       - name: Pair the Swift client with the local fixture server
         run: node tools/test-link.mjs
 
-  simulator:
-    name: iOS Simulator (${{ matrix.device }})
-    strategy:
-      fail-fast: false
-      matrix:
-        device: ['iPhone 17', 'iPad Pro 13-inch', 'iPad (A16)']
+  app:
+    # Builds the app, its extensions and both test bundles. The app and UI suites run on a Mac with
+    # tools/simulator-tests.sh: GitHub's shared simulators are too slow for their timing.
+    name: iOS app build
     runs-on: macos-26
     timeout-minutes: 40
     steps:
@@ -63,47 +61,18 @@ jobs:
         run: |
           if ! bash tools/check-app-inputs.sh; then
             echo '::error::App artwork is missing or invalid. See apps/ios/README.md.'
-            echo 'Simulator build and tests blocked by the required app artwork.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Simulator build blocked by the required app artwork.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-      - name: Select an available simulator
-        env:
-          MODEL: ${{ matrix.device }}
-        run: |
-          python3 - <<'PYTHON'
-          import json, os, subprocess
-          devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
-          model = os.environ["MODEL"]
-          candidates = []
-          for runtime, group in devices["devices"].items():
-              version = runtime.split(".")[-1].split("-")
-              if version[0] != "iOS" or int(version[1]) < 26:
-                  continue
-              for device in group:
-                  name = device["name"]
-                  if name == model or (model == "iPad Pro 13-inch" and name.startswith(model + " (")):
-                      candidates.append((tuple(map(int, version[1:])), name, device["udid"]))
-          if not candidates:
-              raise SystemExit(f"No available {model} running iOS 26 or newer")
-          version, name, udid = max(candidates)
-          print(f"Running {name} on iOS {'.'.join(map(str, version))}")
-          with open(os.environ["GITHUB_ENV"], "a") as env:
-              print(f"DESTINATION=platform=iOS Simulator,id={udid}", file=env)
-          PYTHON
       - name: Generate the Xcode project
         run: |
           xcodebuild -version
           command -v xcodegen || brew install xcodegen
           xcodegen --version
           xcodegen generate
-      - name: Build app and extensions and run app tests
-        # The agent timing benchmarks hold reads to the phone's own deadlines, which shared simulators can't keep.
+      - name: Build the app, extensions and tests
         run: |
-          xcodebuild test -scheme Aux -configuration Debug \
-            -destination "$DESTINATION" -skip-testing:AuxTests/AgentBenchTests \
-            -collect-test-diagnostics never -parallel-testing-enabled NO CODE_SIGN_IDENTITY=-
-      - name: Run the UI suite
-        run: |
-          xcodebuild test -scheme AuxUITests -configuration Debug \
-            -destination "$DESTINATION" \
-            -collect-test-diagnostics never -parallel-testing-enabled NO CODE_SIGN_IDENTITY=-
+          for scheme in Aux AuxUITests; do
+            xcodebuild build-for-testing -scheme "$scheme" -configuration Debug \
+              -destination 'generic/platform=iOS Simulator' CODE_SIGN_IDENTITY=-
+          done

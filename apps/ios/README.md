@@ -35,7 +35,13 @@ After generating the project, run the app tests.
 xcodebuild test -scheme Aux -destination 'platform=iOS Simulator,name=iPhone 17' -parallel-testing-enabled NO CODE_SIGN_IDENTITY=-
 ```
 
-Use the name of an installed simulator. The **Aux** scheme runs app unit tests. The separate **AuxUITests** scheme drives the interface. CI runs app tests and the full UI suite in separate iPhone and iPad jobs. Each job reports its own failures and device-specific skips. CI keeps XCTest results in the runner workspace and disables system diagnostic collection on failure. To repeat it, use `-scheme AuxUITests` and run the command for each device. These tests use sample data and local web fixtures. CI skips `AgentBenchTests`, the agent timing benchmarks: run them on a Mac with `-only-testing:AuxTests/AgentBenchTests` and compare their `[bench]` lines across changes. For layout changes, check narrow and wide screens, large text and both appearances.
+Use the name of an installed simulator. The **Aux** scheme runs app unit tests. The separate **AuxUITests** scheme drives the interface. These tests use sample data and local web fixtures. GitHub builds the app, its extensions and both test bundles, but its shared simulators are too slow to run them, so run both suites on a Mac before a release and after changing the interface or the agent:
+
+```sh
+tools/simulator-tests.sh
+```
+
+It creates a new iPhone 17 and iPad Pro simulator, runs both schemes on each, including the `AgentBenchTests` timing benchmarks, and deletes the simulators. Name other devices as arguments. Compare the benchmarks' `[bench]` lines across changes. For layout changes, check narrow and wide screens, large text and both appearances.
 
 The [local pairing test](tools/aux-link-dev-server/README.md) starts an isolated Swift client, fixture server and web page. The Remote Control integration suites for a paired Mac and the hosted Worker require their own test services. They skip when those services are absent. The default checks still exercise the local protocol, shared test vectors and service trust metadata.
 
