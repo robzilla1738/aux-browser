@@ -921,7 +921,8 @@ struct ForegroundResumeSocketRacingTests {
         await client.installTestChannel(existing, host: "mac-1")
 
         let freshDialed = Mutex(false)
-        let outcome = await client.recoverChannelInternal(host: "mac-1", networkChanged: false, probeTimeout: .seconds(2)) {
+        // The head start covers the whole probe, so only the answer arriving in time decides it, not the machine's speed.
+        let outcome = await client.recoverChannelInternal(host: "mac-1", networkChanged: false, probeTimeout: .seconds(2), probeHeadStart: .seconds(2)) {
             freshDialed.withLock { $0 = true }
             let (fresh, _) = try await Self.makeChannel(holdUntil: 1, route: .sealedRelay)
             return fresh
