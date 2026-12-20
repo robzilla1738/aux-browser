@@ -247,7 +247,7 @@ export function createApi(daemon: Daemon) {
       }
     },
 
-    async callPlain(path: string, parts: {params: Record<string, string>; query: Record<string, string>; body: Record<string, unknown>}, honoCtx: HonoContext, clientKind: ClientKind | undefined): Promise<PlainReply | Response> {
+    async callPlain(path: string, parts: {params: Record<string, string>; query: Record<string, string | undefined>; body: Record<string, unknown>}, honoCtx: HonoContext, clientKind: ClientKind | undefined): Promise<PlainReply | Response> {
       const procedure = await find(path);
       if (!procedure) return {status: 404, body: {error: {code: 'NOT_FOUND', message: 'API not found'}}};
       const definition = procedure._def as unknown as {inputs: z.ZodType[]; meta?: {responseStatusCode?: number}};

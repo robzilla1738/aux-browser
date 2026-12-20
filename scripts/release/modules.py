@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage source-built, signed fixed modules for a release and pin the native add-ons in the source.
 
+    modules.py refresh-memory --archive Aux-1.0.0-833.zip --identity SHA1 OUT
     modules.py stage --pdf aux-pdf.node --utilities aux-macos-utilities.node --runtime RUNTIME --memory MEMORY OUT
     modules.py pin MODULES [--team TEAM] [--note TEXT]
     modules.py check MODULES
@@ -23,11 +24,13 @@ the build generates them from OUT. `check` says whether the source already accep
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -98,6 +101,41 @@ def stage(pdf, utilities, runtime, memory, out, allow_adhoc=False):
     record["runtimePinsSha256"] = sha256(fixed / "runtime-source-pins.json")
     (out / "modules.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
     return record
+
+
+def refresh_memory(archive, identity, out):
+    """Replace the pinned runtime before generating the daemon tables. Retain the verified model and other modules."""
+    sys.path.insert(0, str(HERE))
+    sys.path.insert(0, str(ROOT / "scripts/mac"))
+    import build
+    import sign
+
+    require(not os.path.lexists(out), f"Choose a new output folder, found {out}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as work:
+        work = Path(work).resolve()
+        reference = work / "reference"
+        build.run(sys.executable, "-IB", ROOT / "scripts/mac/reference-inputs.py", archive, reference)
+        binaries = work / "helpers"
+        binaries.mkdir()
+        helper = binaries / "aux-memory"
+        build.run("sh", ROOT / "apps/memory-helper/build.sh", helper, lock=True)
+        sign.check_build_paths(binaries)
+        distribution = work / "memory"
+        keychain = os.environ.get("AUX_SIGN_KEYCHAIN")
+        if identity != "-":
+            identity = sign.Identity("developer-id", TEAM, keychain, identity).sha1
+        build.run(sys.executable, "-EsB", ROOT / "scripts/memory-helper/build-distribution.py",
+                  "--inherit-model", reference / "memory-distribution", "--unsigned-helper", helper,
+                  "--identity", identity, *(["--keychain", keychain] if keychain else []), distribution)
+        sign.check_build_paths(distribution)
+        addons = reference / "release-addons"
+        staged = work / "modules"
+        record = stage(addons / ADDONS["pdf"][0], addons / ADDONS["utilities"][0],
+                       reference / "fixed-runtime", distribution, staged)
+        left = problems(record)
+        require(not left, "\n".join(left))
+        staged.rename(out)
 
 
 def load(modules):
@@ -194,6 +232,10 @@ def pin(modules, team=TEAM, note=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
+    refresh = commands.add_parser("refresh-memory", help="rebuild only the signed memory runtime over the public model")
+    refresh.add_argument("--archive", type=Path, required=True)
+    refresh.add_argument("--identity", required=True, help="Developer ID SHA-1, or - for an ad hoc local check")
+    refresh.add_argument("output", type=Path)
     staging = commands.add_parser("stage")
     for name in ("pdf", "utilities", "runtime", "memory"):
         staging.add_argument(f"--{name}", type=Path, required=True)
@@ -206,7 +248,9 @@ def main():
     checking = commands.add_parser("check")
     checking.add_argument("modules", type=Path)
     args = parser.parse_args()
-    if args.command == "stage":
+    if args.command == "refresh-memory":
+        refresh_memory(args.archive.resolve(), args.identity, args.output.absolute())
+    elif args.command == "stage":
         record = stage(args.pdf.resolve(), args.utilities.resolve(), args.runtime.resolve(), args.memory.resolve(),
                        args.output.absolute(), args.allow_adhoc)
         print(json.dumps(record["addons"], indent=2))

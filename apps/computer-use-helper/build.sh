@@ -22,7 +22,8 @@ if [ -e "$app" ] || [ -L "$app" ]; then rm -rf "$app"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 sed -e "s/@VERSION@/${VERSION:-1.0.0}/" -e "s/@BUILD@/${BUILD:-1}/" "$here/Bundle/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
-cp "$binary" "$app/Contents/MacOS/aux-computer-use"
+# Keep debug maps with the Swift build products, out of the shipped executable.
+xcrun strip -S -o "$app/Contents/MacOS/aux-computer-use" "$binary"
 chmod 755 "$app/Contents/MacOS/aux-computer-use"
 cp "$brand/Aux.icns" "$app/Contents/Resources/AppIcon.icns"
 cp "$brand/slipstream-white.png" "$app/Contents/Resources/SlipstreamMark.png"

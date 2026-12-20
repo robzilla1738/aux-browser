@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync} from 'node:fs';
 import {SQL} from 'drizzle-orm';
-import {getTableConfig, SQLiteSyncDialect} from 'drizzle-orm/sqlite-core';
+import {getTableConfig, SQLiteDialect} from 'drizzle-orm/sqlite-core';
 import * as state from '../src/data/schema/state.ts';
 import * as ledger from '../src/data/schema/ledger.ts';
 import api from '../src/contract/api.json' with {type: 'json'};
@@ -14,7 +14,7 @@ import projectIcons from './contracts/project-icons.json' with {type: 'json'};
 import settings from './contracts/settings.mjs';
 import tools from './contracts/tools.mjs';
 
-const dialect = new SQLiteSyncDialect();
+const dialect = new SQLiteDialect();
 const quote = name => dialect.escapeName(name);
 const columns = list => '(' + list.map(column => quote(column.name)).join(', ') + ')';
 

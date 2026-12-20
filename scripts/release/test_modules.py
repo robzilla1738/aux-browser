@@ -68,6 +68,16 @@ class ModulesTests(unittest.TestCase):
             value["adhoc"] = False
         record_path.write_text(json.dumps(record))
 
+    def test_refresh_checks_the_public_archive_before_building_or_signing(self):
+        archive = self.work / "unverified.zip"
+        archive.write_bytes(b"unverified")
+        output = self.work / "modules"
+        result = subprocess.run([sys.executable, "-IB", modules.__file__, "refresh-memory",
+                                 "--archive", archive, "--identity", "-", output], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Expected the pinned Aux 833 ZIP archive", result.stderr)
+        self.assertFalse(output.exists())
+
     def test_stage_lays_out_what_the_build_reads(self):
         record = self.stage(allow_adhoc=True)
         out = self.work / "modules"

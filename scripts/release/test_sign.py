@@ -24,6 +24,26 @@ def identity(kind="developer-id"):
 
 
 class SignTests(unittest.TestCase):
+    def test_build_path_check_reports_each_binary_without_printing_the_paths_inside(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            (app / "memory-runtimes").mkdir()
+            magic = b"\xcf\xfa\xed\xfe"
+            (app / "memory-runtimes/aux-memory").write_bytes(magic + b"\0/Users/fixture/work/obj.o")
+            (app / "Sparkle").write_bytes(magic + b"/Users/other.test/src/mem.cc")
+            with self.assertRaises(ValueError) as raised:
+                sign.check_build_paths(app)
+            self.assertIn("memory-runtimes/aux-memory", str(raised.exception))
+            self.assertIn("Sparkle", str(raised.exception))
+            self.assertNotIn("/Users/", str(raised.exception))
+
+    def test_build_path_check_ignores_documentation_and_system_locations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            (app / "NOTICE").write_text("/Users/example/README")
+            (app / "binary").write_bytes(b"\xcf\xfa\xed\xfe/Users/Shared/\0boringssl/crypto/mem.cc")
+            sign.check_build_paths(app)
+
     def test_identity_is_chosen_by_kind_and_team(self):
         listing = (f'  1) {"A" * 40} "Apple Development: Someone (XYZ9876543)"\n'
                    f'  2) {"B" * 40} "Developer ID Application: Other (ZZZZZ99999)"\n'

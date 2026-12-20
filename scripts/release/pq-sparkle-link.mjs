@@ -76,9 +76,12 @@ export async function planPqSparkleLink({prepared, roots, boringSslSource, work,
   const cryptoBuild = join(paths.work, 'boringssl-build');
   const crypto = join(cryptoBuild, 'libcrypto.a');
   const derived = join(paths.work, 'derived');
+  // BoringSSL's diagnostic strings include __FILE__ even after stripping debug symbols.
+  const mapSource = `-ffile-prefix-map=${JSON.stringify(sourceClone)}=boringssl`;
   return {paths: {...paths, sourceClone, crypto, derived}, commands: [
     ['git', 'clone', '--quiet', '--no-hardlinks', paths.boringSslSource, sourceClone],
     ['cmake', '-S', sourceClone, '-B', cryptoBuild,
+      `-DCMAKE_C_FLAGS=${mapSource}`, `-DCMAKE_CXX_FLAGS=${mapSource}`,
       '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_OSX_ARCHITECTURES=arm64',
       '-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0', '-DBUILD_SHARED_LIBS=OFF'],
     ['cmake', '--build', cryptoBuild, '--target', 'crypto', '--parallel', '2'],
