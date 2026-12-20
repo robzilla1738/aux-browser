@@ -55,7 +55,7 @@ export const loadSkills = lazy('skills', async () => ({...await import('./skills
 export const loadEngine = lazy('engine', () => import('./engine/index.ts'));
 /** The model catalog and provider clients. */
 /** The sync and Remote Control wiring (chat sync's store view, agent sync, the phone's in-process calls and streams). */
-export const loadSync = lazy('sync-wiring', async () => ({chatSyncStore: (await import('./namespaces/chat-stores.ts')).chatSyncStore, chats: (await import('./namespaces/chat-stores.ts')).chats,
+export const loadSync = lazy('sync-wiring', async () => ({...await import('./namespaces/chat-stores.ts').then(({chatSyncStore, chats, settledAgentServer}) => ({chatSyncStore, chats, settledAgentServer})),
   ...await import('./namespaces/remote-control.ts').then(({callProcedure, openLocal, NO_DEVICE}) => ({callProcedure, openLocal, NO_DEVICE}))}));
 export const loadModels = lazy('models', async () => ({...await import('./models/registry.ts'), rules: await import('./models/rules.ts'), modelManagers: (await import('./namespaces/models.ts')).modelManagers,
   createModelManagers: (await import('./models/manager.ts')).createModelManagers}));

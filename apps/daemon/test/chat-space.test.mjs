@@ -190,6 +190,8 @@ test('Project lists, links and moves follow the creating Space, even before the 
 test('mixed legacy Projects leave the other Space’s chats loose, visible and intact on deletion', async () => {
   const projectId = 'my-holiday', sessionId = 'forecast';
   await make(work, sessionId);
+  // A chat just made can't move while the engine loads it; here, with no model connected, that load ends in a failure.
+  await (await (await server.bundle.loadSync()).settledAgentServer(server.running.daemon))?.prewarm(0, sessionId).catch(() => {});
   await call(undefined, 'sessions.moveToProject', {sessionId, projectId}, true);
   assert.equal((await call(work, 'sessions.get', {sessionId})).projectId, null);
   assert.equal((await call(work, 'sessions.listPreviewItems', {sessionIds: [sessionId]}))[0].projectId, null);
