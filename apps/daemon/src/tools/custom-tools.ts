@@ -11,7 +11,7 @@
 //   - Git-tracked tool files inside a third-party repo with a remote stay unloaded until the owner approves
 //     a 1-time trust prompt (or toggles trust via `code.setCustomToolsTrust`).
 import {createHash} from 'node:crypto';
-import {mkdirSync, readdirSync, readFileSync, realpathSync, statSync} from 'node:fs';
+import {lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -213,33 +213,49 @@ export function setCustomToolsWorkspaceTrust(
   return {cwd: key, trusted, fingerprint};
 }
 
-/** True only when `cwd` is inside a git repository with a remote AND at least one project tool file is tracked in git.
- * Local non-git folders, local-only repos without remotes, and untracked local tool files stay owner-trusted. */
-async function isThirdPartyTrackedRepo(
+/** A checkout can have a .git directory or a worktree file. Ordinary folders need no Git process. */
+function checkoutRoot(canonicalCwd: string): string | undefined {
+  for (let dir = canonicalCwd; ; dir = path.dirname(dir)) {
+    if (lstatSync(path.join(dir, '.git'), {throwIfNoEntry: false})) return dir;
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
+
+/** Only a successful, empty Git result establishes no remotes or no tracked tools.
+ * Keep project tools unloaded when the repository cannot be inspected. */
+async function needsProjectTrust(
   cwd: string,
   projectFiles: readonly DiscoveredCustomToolFile[],
   launcher?: Launcher | undefined,
 ): Promise<boolean> {
-  if (!projectFiles.length) return false;
+  const run = captureWith(launcher ?? directLauncher);
   try {
-    const run = captureWith(launcher ?? directLauncher);
-    const topRes = await run('/usr/bin/git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {timeoutMs: 2000});
-    const topLevel = topRes.exitCode === 0 ? topRes.stdout.trim() : '';
-    if (!topLevel) return false;
-    const remotesRes = await run('/usr/bin/git', ['-C', topLevel, 'remote'], {timeoutMs: 2000});
-    const remotes = remotesRes.exitCode === 0 ? remotesRes.stdout.trim() : '';
-    if (!remotes) return false;
-    const canonicalTop = realpathSync(topLevel);
+    const base = realpathSync(cwd);
+    const root = checkoutRoot(base);
+    if (!root) return false;
+    const query = async (...args: string[]) => {
+      // Cold Git launches can exceed the interactive deadline under load. Retry once before
+      // falling back to the existing workspace decision, without caching a temporary failure.
+      for (const timeoutMs of [2000, 10000]) {
+        const result = await run('/usr/bin/git', ['-C', root, ...args], {timeoutMs});
+        if (result.exitCode === 0) return result.stdout;
+      }
+      return undefined;
+    };
+    const remotes = await query('remote');
+    if (remotes === undefined) return true;
+    if (!remotes.trim()) return false;
+    // Check both the tracked entry and any in-repository target of a local symlink.
+    const paths = new Set<string>();
     for (const file of projectFiles) {
-      const canonicalFile = realpathSync(file.filePath);
-      const rel = path.relative(canonicalTop, canonicalFile);
-      if (rel.startsWith('..')) continue;
-      const tracked = await run('/usr/bin/git', ['-C', canonicalTop, 'ls-files', '--error-unmatch', '--', rel], {timeoutMs: 2000});
-      if (tracked.exitCode === 0) return true;
+      paths.add(path.relative(root, path.join(base, file.relativePath)));
+      const target = path.relative(root, realpathSync(file.filePath));
+      if (target !== '..' && !target.startsWith('..' + path.sep)) paths.add(target);
     }
-    return false;
+    const tracked = await query('--literal-pathspecs', 'ls-files', '-z', '--', ...paths);
+    return tracked !== '';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -261,7 +277,7 @@ export async function evaluateCustomToolsTrust(
       ? {status: 'trusted', trusted: true, fingerprint}
       : {status: 'untrusted', trusted: false, fingerprint};
   }
-  if (!await isThirdPartyTrackedRepo(key, projectFiles, launcher)) {
+  if (!await needsProjectTrust(key, projectFiles, launcher)) {
     return {status: 'owner', trusted: true, fingerprint};
   }
   return {status: 'untrusted', trusted: false, fingerprint};
