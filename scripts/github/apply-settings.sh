@@ -33,9 +33,11 @@ call() {
   [ -z "$body" ] || [ "$apply" = 1 ] || sed 's/^/    /' "$body"
 }
 
-# Merge settings: squash or rebase only, as the linear history rule on main requires.
+# About, features and merge settings: squash or rebase only, as the linear history rule on main requires.
 cp "$settings/repository.json" "$work/repository.json"
 call PATCH "repos/$repo" "$work/repository.json"
+cp "$settings/topics.json" "$work/topics.json"
+call PUT "repos/$repo/topics" "$work/topics.json"
 
 # Rulesets are matched by name: an existing one is replaced, a missing one is created.
 for file in "$settings"/ruleset-*.json; do

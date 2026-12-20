@@ -68,17 +68,26 @@ class Settings(unittest.TestCase):
             'fork_pr_contributor_approval': {'approval_policy': 'first_time_contributors'}})
 
     def test_merges_keep_history_linear(self):
-        self.assertEqual(load('repository.json'), {
+        settings = load('repository.json')
+        self.assertEqual({key: settings[key] for key in settings if key.startswith(('allow_', 'delete_', 'web_'))}, {
             'allow_squash_merge': True, 'allow_merge_commit': False, 'allow_rebase_merge': True,
             'delete_branch_on_merge': True, 'allow_auto_merge': False, 'web_commit_signoff_required': False})
         rules = {rule['type'] for rule in load('ruleset-main.json')['rules']}
         self.assertIn('required_linear_history', rules)
+
+    def test_the_page_names_the_project(self):
+        settings = load('repository.json')
+        self.assertTrue(settings['description'] and settings['homepage'].startswith('https://'))
+        self.assertEqual((settings['has_projects'], settings['has_wiki']), (False, False))
+        topics = load('topics.json')['names']
+        self.assertTrue(topics and all(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,49}', topic) for topic in topics))
 
     def test_the_dry_run_changes_nothing(self):
         env = dict(os.environ, PATH='/usr/bin:/bin')  # without gh, a request would fail
         result = subprocess.run(['sh', ROOT / 'scripts/github/apply-settings.sh', '--repo', 'owner/name'],
                                 capture_output=True, text=True, env=env, check=True)
         self.assertIn('PATCH repos/owner/name < repository.json', result.stdout)
+        self.assertIn('PUT repos/owner/name/topics < topics.json', result.stdout)
         self.assertTrue(result.stdout.rstrip().endswith('Dry run: nothing was changed. Run again with --apply.'))
         self.assertIn('PUT repos/owner/name/environments/release', result.stdout)
 
