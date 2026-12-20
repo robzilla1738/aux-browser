@@ -1,8 +1,24 @@
-# Aux
+<p align="center">
+  <img src="assets/brand/Aux.iconset/icon_256x256.png" width="128" height="128" alt="Aux app icon">
+</p>
+
+<h1 align="center">Aux</h1>
+
+<p align="center">One place for all the work you do: a fast Chromium browser for Apple silicon Macs, with the AI tools you already use.</p>
+
+<p align="center">
+  <a href="https://withaux.com/download"><img src="https://img.shields.io/github/v/release/robzilla1738/aux-browser?include_prereleases&label=download&color=5b3df5" alt="Latest release"></a>
+  <a href="https://github.com/robzilla1738/aux-browser/actions/workflows/checks.yml"><img src="https://github.com/robzilla1738/aux-browser/actions/workflows/checks.yml/badge.svg?branch=main" alt="Browser checks"></a>
+  <a href="https://github.com/robzilla1738/aux-browser/actions/workflows/ios.yml"><img src="https://github.com/robzilla1738/aux-browser/actions/workflows/ios.yml/badge.svg?branch=main" alt="iOS checks"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0 license"></a>
+  <img src="https://img.shields.io/badge/macOS-15%2B%20%C2%B7%20Apple%20silicon-black?logo=apple" alt="macOS 15 or later on Apple silicon">
+</p>
+
+<p align="center">
+  <a href="https://withaux.com">Website</a> · <a href="https://withaux.com/download">Download</a> · <a href="https://withaux.com/docs">Docs</a> · <a href="docs/architecture.md">Architecture</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="SECURITY.md">Security</a>
+</p>
 
 Aux is a Chromium browser for Apple silicon Macs. Group tabs, pins and bookmarks into Spaces, work with an agent in the sidebar, and pick up a session from your iPhone or iPad. Connect a provider with your own API key or use a CLI you already have. Accounts and sync are optional.
-
-[Website](https://withaux.com) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## What you can build
 
