@@ -37,9 +37,22 @@ struct AgentBenchTests {
         }
     }
 
+    /// A run warms the reader pool before it reads (Runs.swift). On a just-booted simulator WebKit's first
+    /// process launch alone can outlast a read's deadline, so the bench starts from the same warm pool.
+    static func warmReaders() async throws {
+        ReaderPool.shared.warm()
+        let view = ReaderPool.shared.take()
+        defer { ReaderPool.shared.give(view) }
+        for _ in 0..<600 {
+            if (try? await view.evaluateJavaScript("1")) != nil { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     @Test func readsArticlesQuickly() async throws {
         let server = try await Self.server()
         defer { server.stop() }
+        try await Self.warmReaders()
         let reader = HeadlessReader()
         let clock = ContinuousClock()
 
