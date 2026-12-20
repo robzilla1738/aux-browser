@@ -123,10 +123,14 @@ class R2:
                 raise
 
 
+def download_request(url: str) -> urllib.request.Request:
+    return urllib.request.Request(url, headers={'Cache-Control': 'no-cache', 'User-Agent': USER_AGENT})
+
+
 def read_back(url: str, want: str) -> str | None:
     """Why the public copy isn't shown to be the file with SHA-256 want; None when it is."""
     digest = hashlib.sha256()
-    request = urllib.request.Request(url, headers={'Cache-Control': 'no-cache', 'User-Agent': USER_AGENT})
+    request = download_request(url)
     try:
         with urllib.request.urlopen(request, timeout=600) as response:
             while chunk := response.read(PART):

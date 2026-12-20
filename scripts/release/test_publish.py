@@ -43,6 +43,8 @@ class GitHubAssets(unittest.TestCase):
             fetch.side_effect = lambda *args, **kw: io.BytesIO(b'')
             self.assertEqual(github_assets.stage(sums, Path(d)/'ok'), '1.2.3-55')
             self.assertEqual((Path(d)/'ok/SHA256SUMS').read_text(), sums)
+            for call in fetch.call_args_list:
+                self.assertEqual(call.args[0].get_header('User-agent'), publish.USER_AGENT)
             fetch.side_effect = lambda *args, **kw: io.BytesIO(b'wrong')
             with self.assertRaisesRegex(ValueError, 'digest mismatch'):
                 github_assets.stage(sums, Path(d)/'wrong')

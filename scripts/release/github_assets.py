@@ -7,6 +7,9 @@ import shutil
 import sys
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from publish import download_request  # noqa: E402
+
 
 def manifest(text):
     rows = {}
@@ -36,7 +39,7 @@ def stage(text, directory):
     for name, expected in rows.items():
         path = directory / name
         url = f'https://withaux.com/downloads/{name}'
-        with urllib.request.urlopen(url, timeout=120) as response, path.open('xb') as output:
+        with urllib.request.urlopen(download_request(url), timeout=600) as response, path.open('xb') as output:
             shutil.copyfileobj(response, output)
         with path.open('rb') as file:
             if hashlib.file_digest(file, 'sha256').hexdigest() != expected:
