@@ -1,16 +1,16 @@
-// On macOS, first build the daemon and run swift test in the iOS checkout's Packages/AuxKit.
-// node apps/daemon/scripts/remote-contract.mjs <ios-checkout>
-// Reuse its compiled AuxRemote library. No phone, linked account, installed CLI or real update is needed.
+// On macOS, first build the daemon, then: node apps/daemon/scripts/remote-contract.mjs <ios-checkout>
+// Builds the iOS checkout's AuxRemote module and runs it against this daemon. No phone, linked account, installed CLI or
+// real update is needed.
 import {execFileSync} from 'node:child_process';
-import {existsSync} from 'node:fs';
+import {readdirSync} from 'node:fs';
 import path from 'node:path';
 import {startTestDaemon, REPO} from '../test/helpers.mjs';
 import {seedLongChat} from '../test/long-chat-fixture.mjs';
 import {createUpdateJobs} from '../src/namespaces/updates.ts';
 
 if (!process.argv[2]) throw Error('Usage: node apps/daemon/scripts/remote-contract.mjs <ios-checkout>');
-const library = path.resolve(process.argv[2], 'Packages/AuxKit/.build/debug');
-if (!existsSync(path.join(library, 'libAuxRemote.a'))) throw Error('First run swift test in the iOS checkout’s Packages/AuxKit.');
+const sources = path.resolve(process.argv[2], 'Packages/AuxKit/Sources/AuxRemote');
+const swift = () => readdirSync(sources).filter(name => name.endsWith('.swift')).map(name => path.join(sources, name));
 
 const server = await startTestDaemon();
 try {
@@ -36,9 +36,13 @@ try {
   await new Promise(resolve => setImmediate(resolve));
   const done = {jobs: createUpdateJobs(daemon).list(0)};
 
-  const check = path.join(server.home, 'remote-contract');
-  execFileSync('xcrun', ['swiftc', '-target', 'arm64-apple-macos26.0', '-I', library, '-L', library, '-lAuxRemote',
-    '-module-cache-path', path.join(server.home, 'modules'), path.join(import.meta.dirname, 'remote-contract.swift'), '-o', check]);
+  const check = path.join(server.home, 'remote-contract'), library = path.join(server.home, 'aux-remote');
+  const swiftc = (...args) => execFileSync('xcrun', ['swiftc', '-target', 'arm64-apple-macos26.0', '-swift-version', '6',
+    '-module-cache-path', path.join(server.home, 'modules'), ...args]);
+  // The package's AuxRemote target as a static library, the same way on every Swift toolchain.
+  swiftc('-parse-as-library', '-module-name', 'AuxRemote', '-emit-module', '-emit-module-path', path.join(library, 'AuxRemote.swiftmodule'),
+    '-emit-library', '-static', '-o', path.join(library, 'libAuxRemote.a'), ...swift());
+  swiftc('-I', library, '-L', library, '-lAuxRemote', path.join(import.meta.dirname, 'remote-contract.swift'), '-o', check);
   execFileSync(check, [], {input: JSON.stringify({page, earlier, start, progress, unknown, done}), stdio: ['pipe', 'inherit', 'inherit']});
 } finally {
   await server.close();
