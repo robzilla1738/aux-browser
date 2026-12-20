@@ -13,7 +13,7 @@ export * as chats from './chat-store.ts';
 /** The query operators Aux's stores take as bindings (eq, and, or, inArray, sql, desc …). */
 export {operators};
 
-export const wrapState = (client: DatabaseSync) => drizzle({client});
-export const wrapLedger = (client: DatabaseSync) => drizzle({client});
+export const wrapState = (client: DatabaseSync) => drizzle({client, schema: state});
+export const wrapLedger = (client: DatabaseSync) => drizzle({client, schema: ledger});
 export type StateDb = ReturnType<typeof wrapState>;
 export type LedgerDb = ReturnType<typeof wrapLedger>;

@@ -1,5 +1,5 @@
 import {desc, eq} from 'drizzle-orm';
-import type {NodeSQLiteDatabase as Database} from 'drizzle-orm/node-sqlite';
+import type {BaseSQLiteDatabase} from 'drizzle-orm/sqlite-core';
 import {SessionTurnTable} from './schema/state.ts';
 import {codexImageReceipts} from './codex-image-receipts.ts';
 import {appendTurnActivity} from './turn-activity.ts';
@@ -165,6 +165,8 @@ export function normalizeSessionTurnProjection<T extends Partial<Turn>>(turn: T)
     ...'activityMessages' in turn ? {activityMessages: Array.isArray(turn.activityMessages) ? turn.activityMessages : null} : {}} as T;
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Database = BaseSQLiteDatabase<'sync', any, any>;
 /** The incremental path: `row` was just appended to the chat's transcript; the chat's newest turn follows it. */
 export function updateOpenSessionTurnForNewMessage(database: Database, sessionId: string, row: TranscriptRow): void {
   const message = row.msg;
