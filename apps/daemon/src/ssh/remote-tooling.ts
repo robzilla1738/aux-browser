@@ -103,11 +103,12 @@ export async function formatOnHost(access: HostAccess, file: string, text: strin
     // The copy: a new file of the same name's extension beside it, made only if no such file is there (noclobber), gone after.
     const copy = buffer ? path.posix.join(path.posix.dirname(file), `.aux-format-${createHash('sha256').update(`${file}\0${Date.now()}\0${Math.random()}`).digest('hex').slice(0, 12)}${path.extname(file)}`) : file;
     const args = found.args.map(arg => arg === '$FILE' ? copy : arg);
-    // The formatter runs in its own group, ended by a timer of its own there when it runs too long.
+    // The formatter runs in its own group, ended by a timer of its own there when it runs too long. Both are reaped with
+    // the shell's stderr closed off, so its "Terminated" report of either stays out of the answer.
     const script = [`f=${q(copy)}`, ...buffer ? ['trap \'rm -f -- "$f"\' EXIT', '( set -C; cat > "$f" ) || exit 4'] : [],
       ...mark ? ['t=$(mktemp) && tail -c +4 -- "$f" > "$t" && cat -- "$t" > "$f"; rm -f -- "$t"'] : [],
       `cd ${q(found.cwd)} || exit 4`, 'set -m', `${[found.executable, ...args].map(q).join(' ')} </dev/null >/dev/null 2>&1 &`, 'c=$!',
-      `( sleep ${seconds}; kill -TERM -"$c" 2>/dev/null ) >/dev/null 2>&1 &`, 'k=$!', 'wait "$c"; s=$?', 'kill -TERM -"$k" 2>/dev/null',
+      `( sleep ${seconds}; kill -TERM -"$c" 2>/dev/null ) >/dev/null 2>&1 &`, 'k=$!', 'wait "$c" 2>/dev/null; s=$?', '{ kill -TERM -"$k"; wait "$k"; } 2>/dev/null',
       '[ "$s" = 0 ] || exit 4', 'cat -- "$f"'].join('\n');
     const result = await access.run(script, {timeoutMs: DEFAULT_FORMATTER_TIMEOUT_MS + 15_000, ...signal ? {signal} : {}, ...buffer ? {input: text} : {}});
     if (result.exitCode !== 0) {
