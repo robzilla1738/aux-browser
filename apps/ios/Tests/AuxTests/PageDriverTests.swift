@@ -233,6 +233,11 @@ struct PageDriverTests {
 
     /// A driver on `html`, loaded in place like the shop page.
     private func driver(html: String, readyWhen id: String, window: UIWindow? = nil) async throws -> PageDriver {
+        try await driver(html: html, readyWhen: "document.getElementById('\(id)')", named: id, window: window)
+    }
+
+    /// A driver once the page's `condition` holds, as a script expression.
+    private func driver(html: String, readyWhen condition: String, named name: String, window: UIWindow? = nil) async throws -> PageDriver {
         let session = TabSession(tab: SavedTab(spaceID: "test", kind: .web(URL(string: "about:blank")!)))
         let webView = session.makeWebView()
         webView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
@@ -241,11 +246,11 @@ struct PageDriverTests {
         let deadline = Date.now.addingTimeInterval(10)
         while Date.now < deadline {
             try await Task.sleep(for: .milliseconds(100))
-            if let ready = try? await webView.evaluateJavaScript("document.getElementById('\(id)') ? 'yes' : 'no'") as? String, ready == "yes" {
+            if let ready = try? await webView.evaluateJavaScript("(\(condition)) ? 'yes' : 'no'") as? String, ready == "yes" {
                 return PageDriver(session: session)
             }
         }
-        throw PageDriver.Failure(message: "The fixture did not load element \(id).")
+        throw PageDriver.Failure(message: "The fixture did not load \(name).")
     }
 
     /// A driver on a page from the fixture server, in a window so WebKit doesn't throttle it.
@@ -587,7 +592,8 @@ struct PageDriverTests {
         """
         let window = try window()
         defer { window.isHidden = true }
-        let driver = try await driver(html: html, readyWhen: "child", window: window)
+        // The frame loads its own document after the parent's, so wait for the frame's text.
+        let driver = try await driver(html: html, readyWhen: "document.getElementById('child')?.contentDocument?.getElementById('msg')", named: "the frame", window: window)
         let webView = try #require(driver.session.webView)
         let first = try await driver.state(delta: true)
         #expect(first.text.contains("Initial"))
