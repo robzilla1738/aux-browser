@@ -107,10 +107,13 @@ export function commandScript(argv: readonly string[], {cwd, tty = false, input 
     'fi',
   ];
   // The watcher stays in the shell's group and reads from fd 3 because a
-  // background job can be given /dev/null as its standard input.
+  // background job can be given /dev/null as its standard input. Both jobs are
+  // reaped by `wait` with the shell's own stderr closed off: bash reports a job a
+  // signal ended ("Terminated: 15") on stderr whenever it notices, so the watcher
+  // ended here, or a job a Stop ended, never adds a line to the command's stderr.
   return [...head, 'exec 3<&0', ...launch, 'c=$!', 'set +m 2>/dev/null',
     '{ cat <&3; kill -TERM -"$c" 2>/dev/null || kill -TERM "$c" 2>/dev/null; } >/dev/null 2>&1 &', 'w=$!',
-    'wait "$c"; s=$?', 'kill "$w" 2>/dev/null', 'exit "$s"'].join('\n');
+    'wait "$c" 2>/dev/null; s=$?', '{ kill "$w"; wait "$w"; } 2>/dev/null', 'exit "$s"'].join('\n');
 }
 
 /** A host's sha256 of its input, as 64 hex digits: coreutils, else macOS's shasum, else OpenSSL. */

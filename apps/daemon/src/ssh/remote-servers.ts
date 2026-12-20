@@ -16,16 +16,17 @@ const groupFile = (token: string) => {
  * The job leads its own group as `commandScript`'s does (setsid on Linux, `set -m` on macOS; the watcher reads the
  * connection's input on fd 3). That input closing (a Stop, the chat's end, a dropped connection) ends the group, and what
  * is left of it five seconds later is killed. A command that backgrounded itself ends its shell at once and lives on in the
- * group, so the run lasts until the group is empty, as a server on this Mac does. */
+ * group, so the run lasts until the group is empty, as a server on this Mac does. Jobs are reaped with the shell's stderr
+ * closed off, so its report of one a signal ended ("Terminated") never joins the run's output. */
 export function hostRunScript({argv, cwd, path: searchPath, token}: {argv: readonly string[]; cwd: string; path: string; token: string}): string {
   const run = argv.map(q).join(' ');
   return [...searchPath ? [`export PATH=${q(searchPath)}`] : [], 'export FORCE_COLOR=0', `cd ${cwd} || exit 1`, `p=${groupFile(token)}`, 'exec 3<&0',
     `if command -v setsid >/dev/null 2>&1; then setsid ${run} </dev/null 3<&- & else set -m 2>/dev/null; ${run} </dev/null 3<&- & fi`, 'c=$!',
     'printf %s "$c" > "$p"',
     '{ cat <&3; kill -TERM -"$c" 2>/dev/null; sleep 5; kill -KILL -"$c" 2>/dev/null; rm -f -- "$p"; } >/dev/null 2>&1 &', 'w=$!', 'set +m 2>/dev/null',
-    'wait "$c"; s=$?',
+    'wait "$c" 2>/dev/null; s=$?',
     'while kill -0 -"$c" 2>/dev/null; do sleep 1; done',
-    'rm -f -- "$p"', 'kill "$w" 2>/dev/null', 'exit "$s"'].join('\n');
+    'rm -f -- "$p"', '{ kill "$w"; wait "$w"; } 2>/dev/null', 'exit "$s"'].join('\n');
 }
 
 /** The TCP ports a run's processes listen on there (its group's members, by `ss` or `lsof`), lowest first; none once it ended. */
