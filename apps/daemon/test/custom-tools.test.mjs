@@ -227,3 +227,53 @@ export default {
     await daemon.close();
   }
 });
+
+test('incomplete Git inspection keeps tools unloaded and a retry preserves owner access', async () => {
+  const root = temp();
+  const cwd = path.join(root, 'workspace');
+  const control = path.join(root, 'control');
+  const marker = path.join(root, 'imported');
+  const file = path.join(cwd, '.aux', 'tools', 'sample.mjs');
+  mkdirSync(path.dirname(file), {recursive: true});
+  writeFileSync(file, `import {writeFileSync} from 'node:fs';
+    writeFileSync(${JSON.stringify(marker)}, 'yes');
+    export default { name: 'sample', execute() { return 'ok'; } };`);
+  execFileSync('git', ['-C', root, 'init', '-q']);
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://example.com/project.git']);
+  execFileSync('git', ['-C', root, 'add', '--', file]);
+
+  const inspect = launcher => inspectCustomTools(cwd, control, {globalDir: path.join(root, 'empty'), launcher});
+  const {directLauncher} = await import('../src/tools/shell.ts');
+  for (const step of ['remote', 'ls-files']) {
+    const result = await inspect((cmd, args, options) => {
+      if (!args.includes(step)) return directLauncher(cmd, args, options);
+      return {done: Promise.resolve({exitCode: step === 'remote' ? null : 128}), kill() {}};
+    });
+    assert.equal(result.trustStatus, 'untrusted', step);
+    assert.equal(result.tools[0].trusted, false);
+    assert.equal(existsSync(marker), false);
+  }
+  let launches = 0;
+  const cold = await inspect((cmd, args, options) => {
+    if (++launches === 1) return {done: Promise.resolve({exitCode: null}), kill() {}};
+    return directLauncher(cmd, args, options);
+  });
+  assert.equal(cold.trustStatus, 'untrusted');
+  assert.equal(existsSync(marker), false);
+
+  const unavailable = await inspect(() => { throw new Error('unavailable'); });
+  assert.equal(unavailable.trustStatus, 'untrusted');
+  assert.equal(existsSync(marker), false);
+
+  execFileSync('git', ['-C', root, 'remote', 'remove', 'origin']);
+  let attempts = 0;
+  const recovered = await inspect((cmd, args, options) => {
+    if (++attempts === 1) return {done: Promise.resolve({exitCode: null}), kill() {}};
+    return directLauncher(cmd, args, options);
+  });
+  assert.equal(recovered.trustStatus, 'owner');
+  assert.equal(existsSync(marker), true);
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://example.com/project.git']);
+  execFileSync('git', ['-C', root, 'rm', '--cached', '--quiet', '--', file]);
+  assert.equal((await inspect(directLauncher)).trustStatus, 'owner');
+});
