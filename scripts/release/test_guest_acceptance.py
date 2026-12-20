@@ -4,6 +4,7 @@ import io
 import json
 import plistlib
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -202,6 +203,24 @@ class Run(unittest.TestCase):
         code, message = self.run_tool(FakeTart(), earlier=self.earlier / 'Aux-1.0.0-901.zip')
         self.assertEqual(code, 0, message)
         self.assertTrue(self.output.exists())
+
+    def test_waits_for_a_complete_signed_delta_before_quitting(self):
+        with tempfile.TemporaryDirectory() as home:
+            app = Path(home, 'Library/Caches/dev.aux.browser/org.sparkle-project.Sparkle/Installation/a/b/Aux.app')
+            app.mkdir(parents=True)
+            result = subprocess.run(['/bin/sh', '-c', """
+                HOME=$1
+                . "$2"
+                codesign() {
+                    if [ "$1" = --verify ]; then [ "$complete" = yes ]; else echo CDHash=abc; fi
+                }
+                complete=no
+                staged_update dev.aux.browser abc && exit 1
+                complete=yes
+                staged_update dev.aux.browser def && exit 2
+                staged_update dev.aux.browser abc || exit 3
+            """, 'test', home, HERE / 'guest-acceptance/lib.sh'], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_refuses_when_the_delta_was_not_fetched(self):
         tart = FakeTart()

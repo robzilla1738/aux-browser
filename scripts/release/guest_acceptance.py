@@ -66,7 +66,6 @@ KIT = HERE / 'guest-acceptance'
 PREFIX = 'aux-acceptance-'
 CA_DIR = '$HOME/aux-acceptance-ca'
 ORIGIN_DIR = '$HOME/aux-acceptance-origin'
-ORIGIN_LABEL = 'dev.aux.release.acceptance-origin'
 TRUST = ('sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain '
          '~/aux-acceptance-ca/ca.pem')
 HOST_NAME = re.compile(r'[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+')
@@ -351,11 +350,14 @@ class Acceptance:
             printf '127.0.0.1 {host}\\n::1 {host}\\n' | sudo -n tee -a /etc/hosts >/dev/null
             sudo -n mkdir -p /etc/resolver
             printf 'nameserver 127.0.0.1\\n' | sudo -n tee /etc/resolver/{host} >/dev/null
-            sudo -n launchctl remove {ORIGIN_LABEL} 2>/dev/null || true
-            sudo -n launchctl submit -l {ORIGIN_LABEL} -o "$origin/server.log" -e "$origin/server.log" -- \
-                /usr/bin/python3 "$origin/origin.py" --root "$origin/site" --cert "$origin/leaf.pem" \
-                --key "$origin/leaf.key" --log "$origin/requests.log" --dns-name {host}
-            sleep 2
+            # launchctl submit in a login session can drop privileges before binding ports 53 and 443.
+            sudo -n /bin/sh -c '
+                nohup /usr/bin/python3 ./origin.py --root ./site --cert ./leaf.pem --key ./leaf.key \
+                    --log ./requests.log --dns-name {host} >server.log 2>&1 </dev/null &
+                echo $! >server.pid
+                sleep 2
+                kill -0 "$!"
+            ' || {{ cat server.log; echo "ORIGIN: FAIL server exited"; exit 1; }}
             sudo -n dscacheutil -flushcache; sudo -n killall -HUP mDNSResponder
             sleep 1
             echo "ORIGIN: STARTED"
@@ -382,10 +384,17 @@ class Acceptance:
     def update(self):
         launched = self.kit('launch-earlier', 'launch.sh')
         self.gate('gate-earlier', launched)
-        rc, waited = self.sh('installer', f'. {sh_quote(KIT_SH + "/lib.sh")}; '
-                             f'for i in $(seq 1 {self.update_timeout}); do installer_running && '
-                             '{ echo "installer ready after ${i}s"; exit 0; }; sleep 1; done; '
-                             'echo "no installer"; exit 1', self.update_timeout + 60)
+        # Autoupdate starts before extraction. Quitting during extraction cancels the install.
+        rc, waited = self.sh('installer', f"""
+            . {sh_quote(KIT_SH + '/lib.sh')}
+            for i in $(seq 1 {self.update_timeout}); do
+                if installer_running && staged_update {self.later.bundle} {self.package_hash}; then
+                    echo "installer ready after ${{i}}s"; exit 0
+                fi
+                sleep 1
+            done
+            echo "installer did not stage a verified app"; exit 1
+        """, self.update_timeout + 60)
         self.evidence.step('installer', rc == 0, f'{waited.strip()}: Sparkle downloaded an update and waits to install',
                            waited)
         log = self.requests()
@@ -432,7 +441,14 @@ class Acceptance:
 def stop_origin(guest: DisposableGuest):
     """Best effort: the clone is stopped next anyway, and a failure here must not hide why the run stopped."""
     try:
-        guest.sh('stop-origin', f'sudo -n launchctl remove {ORIGIN_LABEL} 2>/dev/null; true', 60)
+        guest.sh('stop-origin', f"""
+            cd "{ORIGIN_DIR}" || exit 0
+            pid=$(cat server.pid 2>/dev/null)
+            case "$pid" in ''|*[!0-9]*) exit 0;; esac
+            if ps -p "$pid" -o command= | grep -Fq ' ./origin.py --root ./site '; then
+                sudo -n kill "$pid" || true
+            fi
+        """, 60)
     except GuestError:
         pass
 
