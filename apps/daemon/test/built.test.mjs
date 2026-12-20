@@ -58,13 +58,13 @@ test('every file is recorded with its size, its hash and the packages in it', ()
   }
 });
 
-test('the libraries keep the ledger versions or recorded security patches, and their notices ship', () => {
+test('the libraries keep their reviewed versions, and their notices ship', () => {
   const lock = readFileSync(path.join(DIST, '../pnpm-lock.yaml'), 'utf8'), notices = readFileSync(path.join(DIST, 'THIRD-PARTY-NOTICES.txt'), 'utf8');
   const memory = readFileSync(new URL('../../memory-helper/THIRD-PARTY-NOTICES.txt', import.meta.url), 'utf8').trim();
   assert.ok(memory && notices.includes(memory), 'missing memory search notices');
   const versions = Object.fromEntries(record.packages.map(({name, version}) => [name, version]));
-  const ledger = {hono: '4.13.16', '@hono/node-server': '2.1.6', undici: '8.12.2', '@trpc/server': '11.19.0', zod: '4.6.6', 'drizzle-orm': '1.0.0-beta.23-30b8880', '@earendil-works/pi-ai': '0.87.1',
-    ws: '8.23.0', jose: '6.2.12', '@anthropic-ai/sdk': '0.124.0', openai: '6.40.0'};
+  const ledger = {hono: '5.0.3', '@hono/node-server': '2.1.6', undici: '8.14.1', '@trpc/server': '11.36.15', zod: '4.6.7', 'drizzle-orm': '1.0.0-rc.6', '@earendil-works/pi-ai': '0.87.1',
+    ws: '8.23.3', jose: '6.2.12', '@anthropic-ai/sdk': '0.124.0', openai: '6.40.0'};
   for (const [name, version] of Object.entries(ledger)) assert.equal(versions[name], version, name);
   for (const {name, version, license} of record.packages) {
     assert.ok(lock.includes(`${name}@${version}`), `${name}@${version} is not in the lockfile`);

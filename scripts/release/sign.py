@@ -31,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 import fnmatch
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import plistlib
@@ -200,6 +201,19 @@ def macho(path):
         return False
     with path.open("rb") as stream:
         return stream.read(4) in MACHO_MAGIC
+
+
+def check_build_paths(root):
+    """Inspect executable bytes, including already signed copies whose digests the daemon pins."""
+    leaked = []
+    homes = re.compile(rb"/Users/(?!Shared/)[A-Za-z0-9_.-]+/|" + re.escape(os.fsencode(Path.home()) + b"/"))
+    for path in root.rglob("*"):
+        if macho(path):
+            with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                if homes.search(data):
+                    leaked.append(str(path.relative_to(root)))
+    require(not leaked, "Local build paths in " + ", ".join(sorted(leaked)) +
+            ". Rebuild affected files before signing. For the pinned memory runtime use modules.py refresh-memory.")
 
 
 def main_executable(app, target):
@@ -486,6 +500,8 @@ def sign(assembly, identity, out, daemon_profile=None, broker_profile=None, cras
     bound = anchored(identity, release)
     rights = entitlements(identity.team, bound)
     chosen = targets(app, release)
+    if identity.release:
+        check_build_paths(app)
     profiles = {}
     if daemon_profile:
         if identity.kind != "adhoc":

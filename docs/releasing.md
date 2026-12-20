@@ -1,6 +1,6 @@
 # Releasing the Mac app
 
-A release goes through four scripts. The [Release workflow](../.github/workflows/release.yml) runs them one step at a time on the release Mac, and you can run the same commands by hand.
+Build, sign and notarize on a private release Mac. The public [Release workflow](../.github/workflows/release.yml) mirrors the verified downloads to GitHub after approval. The Mac never accepts jobs from this public repository.
 
 | Step | Script | Output |
 | --- | --- | --- |
@@ -13,45 +13,13 @@ Only a release build compiles in the update feed and its key ([flags.release.gn]
 
 ## The release Mac
 
-Register a self-hosted runner on an Apple silicon Mac running macOS 15 or later, with the labels `self-hosted`, `macOS`, `ARM64` and `aux-release`. The Mac needs:
+Use a dedicated Apple silicon build workspace, the [Mac toolchain and release configuration](../scripts/mac/README.md#release-build), zstd and a directory for earlier published builds. If using Actions, restrict the runner to an owner-only private repository with manual dispatch. Keep signing identities, provisioning profiles, upload credentials and persistent build outputs off public runners.
 
-- The tools `build.py check` asks for: Xcode and its command line tools, Python 3.14 or later, Node.js 26, pnpm 11.27.1, CMake, `zstd` and Chromium's headless shell. The jobs use these from the Mac rather than installing their own.
-- A dedicated Chromium checkout made as [scripts/mac/README.md](../scripts/mac/README.md#release-build) describes, with `checkout_pgo_profiles` set in its `.gclient`.
-- A folder for release outputs that persists between runs. Earlier releases stay there so later builds can make deltas from them.
+### Local credentials
 
-Give the runner its own macOS user. The workflow imports the signing identity into a temporary keychain and puts that keychain on the user's search list for the length of the job, then removes it ([ci-secrets.sh](../scripts/release/ci-secrets.sh)).
+Supply credentials only to the step that needs them. Keep key files in an access-restricted temporary directory. The [signing script](../scripts/release/sign.py) accepts a Developer ID Application identity through the local keychain or an explicit `AUX_SIGN_KEYCHAIN` and `AUX_SIGN_IDENTITY`. Set `AUX_DAEMON_PROFILE` and `AUX_PQ_BROKER_PROFILE` to the provisioning profile paths and `AUX_CRASH_DSN` to the crash reporting DSN.
 
-## Repository settings
-
-Add these under **Settings → Secrets and variables → Actions**.
-
-### Secrets
-
-| Secret | What it holds | Used by |
-| --- | --- | --- |
-| `AUX_DEVELOPER_ID_P12` | Base64 of a `.p12` export of the team's **Developer ID Application** certificate and its private key | build (sign), package (DMG signature) |
-| `AUX_DEVELOPER_ID_P12_PASSWORD` | The password of that `.p12` | build, package |
-| `AUX_DAEMON_PROFILE` | Base64 of the Developer ID provisioning profile for App ID `dev.aux.browser.daemon`, with keychain group `<TEAM>.dev.aux.local` | build |
-| `AUX_PQ_BROKER_PROFILE` | Base64 of the Developer ID provisioning profile for App ID `dev.aux.browser.pq-floor-broker`, with keychain group and app group `<TEAM>.dev.aux.pq.release-floor`. It must be valid for at least two more years. | build |
-| `AUX_CRASH_DSN` | The Sentry DSN that crash reports go to (`https://KEY@HOST/PROJECT`) | build |
-| `AUX_NOTARY_KEY` | The App Store Connect API key (`.p8` contents), with the Developer role | package |
-| `AUX_NOTARY_KEY_ID` | That key's ID | package |
-| `AUX_NOTARY_ISSUER` | The issuer ID of the App Store Connect team | package |
-| `AUX_SPARKLE_ED_KEY` | Sparkle's EdDSA private key, as `generate_keys -x` exports it. Its public key is `aux_sparkle_public_ed_key` in flags.release.gn. | package |
-| `AUX_PQ_RELEASE_KEY` | The ML-DSA-65 release root's PKCS#8 PEM ([pq-release-trust.md](../scripts/release/pq-release-trust.md)) | package |
-| `SENTRY_AUTH_TOKEN` | A Sentry token that can upload debug files | package |
-| `AUX_R2_ACCOUNT_ID` | The Cloudflare account that holds the downloads bucket | publish |
-| `AUX_R2_ACCESS_KEY_ID` | An R2 API token with Object Read & Write on that bucket | publish |
-| `AUX_R2_SECRET_ACCESS_KEY` | That token's secret | publish |
-
-### Variables
-
-| Variable | Value |
-| --- | --- |
-| `AUX_RELEASE_ROOT` | The release Mac's persistent output folder |
-| `AUX_CHROMIUM_SRC` | The release Mac's Chromium `src` |
-| `SENTRY_ORG`, `SENTRY_PROJECT` | Where dSYMs are uploaded |
-| `AUX_R2_BUCKET` | The downloads bucket (`aux-downloads` when unset) |
+For packaging use `AUX_NOTARY_PROFILE` for notarytool and `AUX_SPARKLE_ED_KEY_FILE` and `AUX_PQ_RELEASE_KEY_FILE` for the existing update keys. Use `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT` with `--upload-symbols`. The [publishing script](../scripts/release/publish.py) uses `AUX_R2_ACCOUNT_ID`, `AUX_R2_ACCESS_KEY_ID` and `AUX_R2_SECRET_ACCESS_KEY` for the downloads bucket. Only that step needs bucket access.
 
 ### Branch, tag, environment and Actions settings
 
@@ -62,7 +30,7 @@ sh scripts/github/apply-settings.sh --repo OWNER/NAME          # print the plan
 sh scripts/github/apply-settings.sh --repo OWNER/NAME --apply  # apply it
 ```
 
-Every Release job runs only when `robzilla1738` starts it from `main`, and publish also waits for his approval of the `release` environment. `scripts/source.py` checks that the workflow keeps to this.
+The release mirror requires a maintainer dispatch from `main` and approval in the `release` environment. `scripts/source.py` checks that the workflow keeps to this.
 
 ## Guest acceptance
 
@@ -79,13 +47,12 @@ When N brings a new updater, accept N's own instead: package a later build again
 
 ## Make a release
 
-Run **Release** from the Actions tab. Use the same build number for every step, and pick the next number after the last published build.
-
-1. **build**: builds the release app into `builds/N` and signs it into `releases/N`. Signing refuses a browser that wasn't built from flags.release.gn, a provisioning profile that doesn't match the team, certificate, groups or two-year minimum, and any Mach-O the team didn't sign. It runs the signed floor broker once so macOS accepts its signature, entitlements and profile together.
-2. **Guest acceptance**: as [above](#guest-acceptance).
-3. **package**: put the release notes in the checkout, for example `release-notes/N.md`, and pass that path as `notes`. List the earlier builds to make deltas from in `previous`. Packaging notarizes and staples the app and the DMG, makes the update ZIP and deltas, and signs the feed. It uploads the dSYMs to Sentry and keeps `appcast.xml`, `latest.json` and the receipt as a workflow artifact. A phased rollout is the default; `critical` offers the update to everyone at once.
-4. **publish**: once approved, uploads the DMG, ZIP and deltas create-only, so a published file is never replaced. It then reads each one back from its public URL and creates the GitHub pre-release `v<version>-N` with every file and `SHA256SUMS`. Last, it opens a pull request that points the [Homebrew cask](../packaging/homebrew/Casks/aux.rb) at the new DMG.
-5. **Website**: deploy the artifact's `appcast.xml` to `/updates/appcast.xml` and `latest.json` to the download page's `release/latest.json`, only after publish has read the downloads back. People get the update when the feed changes.
+1. Build the reviewed commit with a fresh build number. [Refresh the embedded memory helper](../scripts/mac/README.md#prepare-a-build-for-developer-id-signing) first. Sign using Developer ID. Signing and packaging reject Mach-O binaries with local home paths.
+2. Complete guest acceptance as described above. Package with the release notes, the previous releases for deltas, and the matching symbol directory. Verify the final DMG in a clean guest before publishing. Keep staged files private until approved.
+3. After approval, run `python3 -IB scripts/release/publish.py --release "$release"` on the Mac. It uploads each file once and verifies the public copies. Keep the resulting SHA256SUMS with the signed assembly receipt.
+4. Run **Release** from main with the full commit from `sign-receipt.json` under `assembly.commit` and the contents of SHA256SUMS as `checksums`. The hosted Mac validates the revision, downloads and hashes every file, checks the DMG with stapler and Gatekeeper, then creates the GitHub pre-release. The job has no signing keys or pull request permissions.
+5. Run `node scripts/release/propose-homebrew-cask.mjs "$release/latest.json" --check` on the release Mac. After verification, omit `--check` to propose the cask change using the maintainer’s GitHub CLI login. This step checks the published release and DMG, runs independently of uploading, and can resume an interrupted proposal.
+6. Deploy `latest.json` for the download page and then the signed `updates/appcast.xml`. The feed starts the staged rollout.
 
 Packaging refuses unless the sign receipt shows the Developer ID identity, a release assembly for the production service, and one clean commit that is on `origin/main`. `--override-release-checks` overrides that and records what it overrode.
 
@@ -137,4 +104,4 @@ python3 -IB scripts/release/modules.py pin $out/modules --note "what changed"
 python3 -IB scripts/mac/build.py all --release --build N --from-source-modules $out/modules --chromium $src --output $build
 ```
 
-The runtime and memory tables need no source change: the build generates them from the staged modules. `build.py check` stops if the committed pins don't accept them (`modules.py check` gives the reason). Earlier pins stay, so a build that keeps a previous signed copy still works. In the Release workflow, put the staged folder on the release Mac and pass its path as `modules`.
+The runtime and memory tables need no source change: the build generates them from the staged modules. `build.py check` stops if the committed pins don't accept them (`modules.py check` gives the reason). Earlier pins stay, so a build that keeps a previous signed copy still works. Keep the staged folder on the release Mac and pass its path with `--from-source-modules`.

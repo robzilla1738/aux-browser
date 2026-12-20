@@ -162,7 +162,7 @@ private final class Fixture: WindowDriver, ControlNode {
 @Test func cHandleCanInspectAndDispatchToTheSameSession() throws {
     let window = Fixture()
     let session = try window.session()
-    let handle = Unmanaged.passRetained(session).toOpaque()
+    let handle = OpaquePointer(Unmanaged.passRetained(session).toOpaque())
     defer { auxcuDestroy(handle) }
     var json: UnsafeMutablePointer<CChar>?
     #expect(auxcuSnapshot(handle, 10, &json) == 0)
@@ -187,7 +187,7 @@ private final class Fixture: WindowDriver, ControlNode {
     let window = Fixture()
     window.actions = actions
     let session = try window.session(Set(actions))
-    let handle = Unmanaged.passRetained(session).toOpaque()
+    let handle = OpaquePointer(Unmanaged.passRetained(session).toOpaque())
     defer { auxcuDestroy(handle) }
     let bits = [
         AUXCU_PRESS, AUXCU_CONFIRM, AUXCU_INCREMENT, AUXCU_DECREMENT, AUXCU_SHOW_MENU,
@@ -196,17 +196,16 @@ private final class Fixture: WindowDriver, ControlNode {
         AUXCU_SCROLL_RIGHT, AUXCU_SCROLL_TO_VISIBLE,
     ]
     #expect(bits.count == actions.count)
-    let pointer = OpaquePointer(handle)
     for (index, action) in actions.enumerated() {
         let id = try session.snapshot().controls[0].id.uuidString
         let bit = UInt32(bits[index])
         #expect(bit == 1 << index)
-        let status = action == .replaceText ? auxcu_v1_perform(pointer, id, bit, "example")
-                                            : auxcu_v1_perform(pointer, id, bit, nil)
+        let status = action == .replaceText ? auxcu_v1_perform(handle, id, bit, "example")
+                                            : auxcu_v1_perform(handle, id, bit, nil)
         #expect(status == 0)
         #expect(window.sent.last?.0 == action)
     }
-    var result: UnsafeMutableRawPointer?
+    var result: OpaquePointer?
     #expect(auxcuCreate(42, 7, 1 << 31, &result) == ComputerError.invalidArgument.rawValue)
     #expect(result == nil)
 }

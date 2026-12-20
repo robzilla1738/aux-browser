@@ -13,12 +13,39 @@ import urllib.error
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import publish  # noqa: E402
+import github_assets  # noqa: E402
 
 # AWS's published Signature Version 4 examples for S3 (the GET with a Range header and the PUT of
 # "Welcome to Amazon S3."), with their documented signatures.
 KEY_ID, SECRET = 'AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
 WHEN = datetime.datetime(2013, 5, 24, tzinfo=datetime.timezone.utc)
 EMPTY = hashlib.sha256(b'').hexdigest()
+
+
+class GitHubAssets(unittest.TestCase):
+    image = 'Aux-1.2.3-55.dmg'
+    archive = 'Aux-1.2.3-55.zip'
+
+    def sums(self, *files):
+        return ''.join(f'{EMPTY}  {name}\n' for name in files)
+
+    def test_rejects_mixed_builds_duplicates_and_non_archives(self):
+        for extra in [self.image, 'Aux-1.2.3-54.zip', '../secret', 'Aux55-55.delta', 'Aux54-53.delta']:
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                github_assets.manifest(self.sums(self.image, self.archive, extra))
+        with self.assertRaises(ValueError):
+            github_assets.manifest(self.sums(self.image))
+
+    @patch('github_assets.urllib.request.urlopen')
+    def test_every_asset_must_match(self, fetch):
+        sums = self.sums(self.image, self.archive, 'Aux55-54.delta')
+        with tempfile.TemporaryDirectory() as d:
+            fetch.side_effect = lambda *args, **kw: io.BytesIO(b'')
+            self.assertEqual(github_assets.stage(sums, Path(d)/'ok'), '1.2.3-55')
+            self.assertEqual((Path(d)/'ok/SHA256SUMS').read_text(), sums)
+            fetch.side_effect = lambda *args, **kw: io.BytesIO(b'wrong')
+            with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+                github_assets.stage(sums, Path(d)/'wrong')
 
 
 class Signing(unittest.TestCase):

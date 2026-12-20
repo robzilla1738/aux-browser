@@ -65,6 +65,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'chromium'))
 import dmg_layout  # noqa: E402
 import prepare_sparkle  # noqa: E402
+from sign import check_build_paths  # noqa: E402
 
 SPARKLE_ACCOUNT = 'dev.aux.browser.sparkle'
 BUNDLE_ID = 'dev.aux.browser'
@@ -482,6 +483,8 @@ def main() -> int:
         raise SystemExit('only a Developer ID signature can be notarized; pass --skip-notarize for a dry run')
     for reason in overridden:
         print(f'package: overridden by --override-release-checks: {reason}', file=sys.stderr)
+    if signature['identity'] == 'developer-id':
+        check_build_paths(app)
     pq = signature.get('pqRelease')
     acceptance_path = args.pq_acceptance or release / 'pq-acceptance.json'
     unaccepted = None if args.skip_notarize or not pq else pq_acceptance_problem(signature, acceptance_path)

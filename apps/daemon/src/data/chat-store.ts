@@ -1,11 +1,9 @@
 import {eq, sql} from 'drizzle-orm';
-import type {BaseSQLiteDatabase} from 'drizzle-orm/sqlite-core';
+import type {NodeSQLiteDatabase as Database} from 'drizzle-orm/node-sqlite';
 import {SessionTable, SessionTurnTable} from './schema/state.ts';
 import {updateOpenSessionTurnForNewMessage, type TranscriptRow} from './turns.ts';
 import type {CommitPriority, ProviderCommitBatch} from './commit-batch.ts';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Database = BaseSQLiteDatabase<'sync', any, any>;
 type Message = Record<string, unknown> & {role?: string; timestamp?: number};
 
 export interface StateChatStoreOptions {
@@ -39,7 +37,7 @@ export function createStateChatStore({database, sessionId, append, commitBatch, 
           return id;
         }, commitPriority);
       }
-      database.transaction(tx => applyMessageRow(row, message, tx as unknown as Database));
+      database.transaction(tx => applyMessageRow(row, message, tx));
       return id;
     },
     setStatus: (status: string) => void update({status}),

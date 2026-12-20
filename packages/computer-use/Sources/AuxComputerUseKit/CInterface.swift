@@ -35,9 +35,11 @@ private func exportJSON<T: Encodable>(
     }
 }
 
-private func session(_ pointer: UnsafeMutableRawPointer?) -> ComputerSession? {
+// Session handles use OpaquePointer, the type Swift gives `auxcu_session *` when it imports
+// include/aux_computer_use.h, so each definition matches the header's declaration exactly.
+private func session(_ pointer: OpaquePointer?) -> ComputerSession? {
     guard let pointer else { return nil }
-    return Unmanaged<ComputerSession>.fromOpaque(pointer).takeUnretainedValue()
+    return Unmanaged<ComputerSession>.fromOpaque(UnsafeRawPointer(pointer)).takeUnretainedValue()
 }
 
 @_cdecl("auxcu_v1_abi_version")
@@ -61,7 +63,7 @@ public func auxcuFree(_ buffer: UnsafeMutablePointer<CChar>?) {
 
 @_cdecl("auxcu_v1_create")
 public func auxcuCreate(_ pid: Int32, _ windowID: UInt32, _ allowed: UInt32,
-                        _ output: UnsafeMutablePointer<UnsafeMutableRawPointer?>?) -> Int32 {
+                        _ output: UnsafeMutablePointer<OpaquePointer?>?) -> Int32 {
     guard let output else { return ComputerError.invalidArgument.rawValue }
     output.pointee = nil
     return checkStatus {
@@ -69,12 +71,12 @@ public func auxcuCreate(_ pid: Int32, _ windowID: UInt32, _ allowed: UInt32,
         let actions = Set(actionBits.compactMap { allowed & $0.key != 0 ? $0.value : nil })
         let target = try ComputerWindow(pid: pid, windowID: windowID)
         let created = try ComputerSession(window: target, allowedActions: actions)
-        output.pointee = Unmanaged.passRetained(created).toOpaque()
+        output.pointee = OpaquePointer(Unmanaged.passRetained(created).toOpaque())
     }
 }
 
 @_cdecl("auxcu_v1_snapshot")
-public func auxcuSnapshot(_ pointer: UnsafeMutableRawPointer?, _ limit: UInt32,
+public func auxcuSnapshot(_ pointer: OpaquePointer?, _ limit: UInt32,
                           _ output: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 {
     exportJSON(to: output) {
         guard let current = session(pointer) else { throw ComputerError.invalidArgument }
@@ -83,7 +85,7 @@ public func auxcuSnapshot(_ pointer: UnsafeMutableRawPointer?, _ limit: UInt32,
 }
 
 @_cdecl("auxcu_v1_perform")
-public func auxcuPerform(_ pointer: UnsafeMutableRawPointer?, _ token: UnsafePointer<CChar>?,
+public func auxcuPerform(_ pointer: OpaquePointer?, _ token: UnsafePointer<CChar>?,
                          _ bit: UInt32, _ value: UnsafePointer<CChar>?) -> Int32 {
     checkStatus {
         guard let current = session(pointer), let action = actionBits[bit],
@@ -96,17 +98,17 @@ public func auxcuPerform(_ pointer: UnsafeMutableRawPointer?, _ token: UnsafePoi
 }
 
 @_cdecl("auxcu_v1_cancel")
-public func auxcuCancel(_ pointer: UnsafeMutableRawPointer?) {
+public func auxcuCancel(_ pointer: OpaquePointer?) {
     session(pointer)?.cancel()
 }
 
 @_cdecl("auxcu_v1_close")
-public func auxcuClose(_ pointer: UnsafeMutableRawPointer?) {
+public func auxcuClose(_ pointer: OpaquePointer?) {
     session(pointer)?.close()
 }
 
 @_cdecl("auxcu_v1_destroy")
-public func auxcuDestroy(_ pointer: UnsafeMutableRawPointer?) {
+public func auxcuDestroy(_ pointer: OpaquePointer?) {
     guard let pointer else { return }
-    Unmanaged<ComputerSession>.fromOpaque(pointer).takeRetainedValue().close()
+    Unmanaged<ComputerSession>.fromOpaque(UnsafeRawPointer(pointer)).takeRetainedValue().close()
 }

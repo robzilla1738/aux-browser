@@ -73,6 +73,17 @@ python3 -IB scripts/mac/build.py all --release --sync --chromium $src --output $
 
 The `check` step stops if the profile is missing. A first official build takes several hours and about 100 GB for its build folder. Assembly checks that the browser came from those flags and that `Aux Framework.dSYM` matches the shipped framework, and records every dSYM for crash symbolication. The result is still unsigned; [releasing](../../docs/releasing.md) covers signing, notarization and the update feed.
 
+### Prepare a build for Developer ID signing
+
+The default unsigned build uses the public 833 memory runtime, which contains a local build path. Before building a release for distribution, refresh that runtime. The command below builds the helper from source, signs the runtime, keeps the verified model and the other pinned modules, and stages a new module folder. It needs the 833 ZIP in the download cache and the SHA-1 of your Developer ID Application identity. A maintainer who already has a complete set of clean signed modules can use those directly.
+
+```fish
+python3 -IB scripts/release/modules.py refresh-memory --archive ~/aux-downloads/Aux-1.0.0-833.zip --identity "$sha1" "$modules"
+python3 -IB scripts/mac/build.py all --release --build $number --sync --chromium $src --output $out --downloads ~/aux-downloads --from-source-modules "$modules"
+```
+
+Use a fresh folder for each output. For a local dry run, pass `--identity -` to sign the runtime ad hoc. The Mac build itself stays unsigned. Developer ID signing and packaging both check the app's Mach-O files for local build paths.
+
 ## Inputs
 
 | Input | Source |

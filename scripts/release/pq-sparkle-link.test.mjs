@@ -26,6 +26,10 @@ test('source-only Sparkle link plan pins both inputs and disables signing',
     assert.equal(plan.commands.length, 4);
     assert.ok(plan.commands[0].includes('--no-hardlinks'));
     assert.ok(plan.commands[1].includes('-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0'));
+    for (const language of ['C', 'CXX']) {
+      const map = `-ffile-prefix-map=${JSON.stringify(plan.paths.sourceClone)}=boringssl`;
+      assert.ok(plan.commands[1].includes(`-DCMAKE_${language}_FLAGS=${map}`));
+    }
     assert.ok(plan.commands[2].includes('crypto'));
     assert.ok(plan.commands[3].includes('CODE_SIGNING_ALLOWED=NO'));
     assert.ok(plan.commands[3].includes('OTHER_CFLAGS=$(inherited) -DAUX_SIGNING_TEAM=\\"ABCDE12345\\"'));

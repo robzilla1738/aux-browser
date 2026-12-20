@@ -19,48 +19,31 @@ SUFFIXES = {'.p8', '.p12', '.key', '.pem', '.mobileprovision', '.provisionprofil
 ACTIONS = re.compile(r'^\s*(?:-\s*)?uses:\s*(\S+)', re.M)
 
 
-# The one workflow that holds release credentials: it runs only when someone dispatches it (docs/releasing.md).
+# Only the reviewed, manually dispatched mirror job can write to GitHub.
 RELEASE_WORKFLOW = '.github/workflows/release.yml'
 # The only person who may start or re-run it, and only from main (.github/settings/README.md).
 MAINTAINER = 'robzilla1738'
 RELEASE_GUARD = re.compile(r'^    if: ' + re.escape(
     f"github.actor == '{MAINTAINER}' && github.triggering_actor == '{MAINTAINER}' && github.ref == 'refs/heads/main'")
     + r'(?: && [^|\n]+)?[ \t]*$', re.M)
-# Secrets its build and package jobs may read without a reviewer: signing, notarization, feed keys and the crash
-# reporter. Anything else, publishing included, waits for the release environment's reviewers.
-UNREVIEWED_SECRETS = {
-    'AUX_DEVELOPER_ID_P12', 'AUX_DEVELOPER_ID_P12_PASSWORD', 'AUX_DAEMON_PROFILE', 'AUX_PQ_BROKER_PROFILE',
-    'AUX_CRASH_DSN', 'AUX_NOTARY_KEY', 'AUX_NOTARY_KEY_ID', 'AUX_NOTARY_ISSUER', 'AUX_SPARKLE_ED_KEY',
-    'AUX_PQ_RELEASE_KEY', 'SENTRY_AUTH_TOKEN'}
 
 
 def manual_only(text):
-    """Whether a workflow runs only on a manual dispatch with read-only defaults, every job runs only for the maintainer
-    on main, and every job that can write to the repository or read a publishing secret waits for the release
-    environment's reviewers."""
+    """Only the maintainer can mirror a release from main after environment approval."""
     text = re.sub(r'(?m)^[ \t]*#.*\n|[ \t]+#.*$', '', text)
-    triggers = re.search(r'^on:\n((?:[ \t]+.*\n|\n)*)', text, re.M)
-    events = re.findall(r'^  (\w+):', triggers.group(1), re.M) if triggers else []
-    head, jobs_header, body = text.partition('\njobs:\n')
-    defaults = re.search(r'^permissions:\n((?:[ \t]+.*\n)+)', head, re.M)
-    rest = head.replace(defaults.group(0), '') if defaults else head
-    if (events != ['workflow_dispatch'] or not jobs_header or re.search(r'pull_request_target|write-all', text)
-            or not defaults or 'write' in defaults.group(1) or re.search(r'\$\{\{[^}]*\bsecrets\b|:\s*write\b', rest)):
+    head, jobs, body = text.partition('\njobs:\n')
+    if not jobs or re.search(r'pull_request_target|self-hosted|write-all|\bsecrets\b', text):
         return False
-    jobs = re.split(r'^  (?=[\w-]+:\s*$)', body, flags=re.M)
-    if jobs[0].strip():
+    triggers = re.search(r'^on:\n((?:[ \t]+.*\n|\n)*)', head, re.M)
+    if not triggers or re.findall(r'^  (\w+):', triggers[1], re.M) != ['workflow_dispatch']:
         return False
-    for job in jobs[1:]:
-        # Every job starts only for the maintainer on main. An `||` after the guard could reopen it, so none may follow.
-        if len(re.findall(r'^    if:', job, re.M)) != 1 or not RELEASE_GUARD.search(job):
-            return False
-        if re.search(r'^    environment: release[ \t]*$', job, re.M):
-            continue
-        used = [name for expression in re.findall(r'\$\{\{(.*?)\}\}', job, re.S)
-                for name in re.findall(r'\bsecrets\b(?:\.(\w+))?', expression)]
-        if re.search(r':\s*write\b', job) or any(name not in UNREVIEWED_SECRETS for name in used):
-            return False
-    return True
+    return bool(
+        'permissions:\n  contents: read\n' in head and not re.search(r':\s*write\b', head)
+        and re.findall(r'^  (\w[\w-]*):', body, re.M) == ['publish']
+        and len(re.findall(r'^    if:', body, re.M)) == 1 and RELEASE_GUARD.search(body)
+        and re.search(r'^    environment: release$', body, re.M)
+        and re.findall(r'^ +([\w-]+):\s*write$', body, re.M) == ['contents']
+    )
 
 
 def git(*args):
@@ -87,7 +70,7 @@ def files():
             for action in ACTIONS.findall(text):
                 if not re.fullmatch(r'[\w./-]+@[0-9a-f]{40}', action):
                     raise ValueError('Pin the action to a commit in ' + name)
-            privileged = re.search(r'pull_request_target|self-hosted|secrets\.|write-all|contents:\s*write', text)
+            privileged = re.search(r'pull_request_target|self-hosted|\bsecrets\b|write-all|:\s*write\b', text)
             if privileged and not (name == RELEASE_WORKFLOW and manual_only(text)):
                 raise ValueError('Unprivileged source checks only in ' + name)
         yield name, f

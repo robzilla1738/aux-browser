@@ -97,7 +97,8 @@ export async function buildPqFloorBroker({roots, include, crypto, origin, build,
     '-mmacosx-version-min=15.0', '-I', paths.include, '-I', paths.work, '-I', here,
     `-DAUX_PQ_RELEASE_ORIGIN=${JSON.stringify(origin)}`,
     '-framework', 'Foundation', '-framework', 'Security', '-framework', 'LocalAuthentication',
-    ...brokerSources.map(source => join(here, source)), ...objects, paths.crypto,
+    // Omit the linker's debug map, which records the absolute paths of archive members.
+    '-Wl,-S', ...brokerSources.map(source => join(here, source)), ...objects, paths.crypto,
     '-o', linked]);
   const buildInfo = execFileSync('vtool', ['-show-build', linked], {encoding: 'utf8'});
   if (!/minos 15\.0(?:\s|$)/.test(buildInfo)) throw new Error('Broker executable exceeds macOS 15');

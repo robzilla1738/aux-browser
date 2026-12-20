@@ -30,5 +30,6 @@ fi
 swift build -c release --arch arm64 \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __deunicode -Xlinker "$tables"
 out="${1:-.build/aux-memory}"
-cp "$(swift build -c release --arch arm64 --show-bin-path)/aux-memory" "$out"
+# The release executable is also embedded in the signed memory distribution.
+xcrun strip -S -o "$out" "$(swift build -c release --arch arm64 --show-bin-path)/aux-memory"
 echo "$out"
