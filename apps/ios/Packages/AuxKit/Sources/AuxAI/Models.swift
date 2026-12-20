@@ -133,15 +133,13 @@ extension AIService {
                 type = try? c.decodeIfPresent(String.self, forKey: .type)
                 name = (try? c.decodeIfPresent(String.self, forKey: .displayName)) ?? (try? c.decodeIfPresent(String.self, forKey: .name))
                 ownedBy = try? c.decodeIfPresent(String.self, forKey: .ownedBy)
-                contextWindow = (try? c.decodeIfPresent(Int.self, forKey: .contextWindow))
-                    ?? (try? c.decodeIfPresent(Int.self, forKey: .contextLength))
-                    ?? (try? c.decodeIfPresent(Int.self, forKey: .inputTokenLimit))
-                    ?? (try? c.decodeIfPresent(Int.self, forKey: .maxInputTokens))
+                func firstInt(_ keys: CodingKeys...) -> Int? {
+                    keys.lazy.compactMap { (key: CodingKeys) -> Int? in try? c.decodeIfPresent(Int.self, forKey: key) }.first
+                }
+                contextWindow = firstInt(.contextWindow, .contextLength, .inputTokenLimit, .maxInputTokens)
                 let top = try? c.nestedContainer(keyedBy: CodingKeys.self, forKey: .topProvider)
                 maxOutput = (try? top?.decodeIfPresent(Int.self, forKey: .maxCompletionTokens))
-                    ?? (try? c.decodeIfPresent(Int.self, forKey: .maxCompletionTokens))
-                    ?? (try? c.decodeIfPresent(Int.self, forKey: .maxTokens))
-                    ?? (try? c.decodeIfPresent(Int.self, forKey: .outputTokenLimit))
+                    ?? firstInt(.maxCompletionTokens, .maxTokens, .outputTokenLimit)
                 tags = try? c.decodeIfPresent([String].self, forKey: .tags)
                 supportedParameters = try? c.decodeIfPresent([String].self, forKey: .supportedParameters)
                 let seconds = (try? c.decodeIfPresent(Double.self, forKey: .released)) ?? (try? c.decodeIfPresent(Double.self, forKey: .created))

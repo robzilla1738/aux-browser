@@ -877,12 +877,15 @@ actor RemoteSealedConnection {
     private static func deadlined<T: Sendable>(_ wire: any RemoteWire, timeout: TimeInterval, helloWithin: TimeInterval?,
                                                _ body: (_ helloArrived: @Sendable () -> Void, _ expired: @Sendable () -> Bool) async throws -> T) async throws -> T {
         let expired = Mutex(false)
+        let expire: @Sendable () -> Void = {
+            expired.withLock { $0 = true }
+            wire.close()
+        }
         let deadline: @Sendable (TimeInterval) -> Task<Void, Never> = { seconds in
             Task {
                 try? await Task.sleep(for: .seconds(seconds))
                 guard !Task.isCancelled else { return }
-                expired.withLock { $0 = true }
-                wire.close()
+                expire()
             }
         }
         let timeoutTask = deadline(timeout), helloTask = helloWithin.map(deadline)

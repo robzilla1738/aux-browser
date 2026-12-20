@@ -125,13 +125,14 @@ struct AttachmentTests {
             progress.withLock { $0.append(received) }
         }
         #expect(attachment == RemoteAttachment(id: "u1", name: "my_photo.jpg", mimeType: "image/jpeg", path: "./attachments/my_photo.jpg"))
-        #expect(mac.sent == [
+        let expected: [JSONValue] = [
             ["op": "put", "id": "u1", "name": "my:photo.jpg", "mimeType": "image/jpeg", "size": 100_000],
             ["op": "chunk", "id": "u1", "data": .string(bytes[0..<49_152].base64EncodedString())],
             ["op": "chunk", "id": "u1", "data": .string(bytes[49_152..<98_304].base64EncodedString())],
             ["op": "chunk", "id": "u1", "data": .string(bytes[98_304...].base64EncodedString())],
             ["op": "end", "id": "u1"],
-        ])
+        ]
+        #expect(mac.sent == expected)
         #expect(progress.withLock { $0 } == [49_152, 98_304, 100_000])
         #expect(mac.stored == ["my_photo.jpg": bytes])
     }

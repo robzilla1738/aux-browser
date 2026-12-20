@@ -17,6 +17,69 @@ struct RootView: View {
         let systemDark = (model.hasCompletedOnboarding && theme.mode == .auto) ? (colorScheme == .dark) : model.systemIsDark
         let palette = model.showsPrivateLook ? .privateBrowsing : AuxPalette(theme: theme, systemIsDark: systemDark)
 
+        let screen = stage(palette)
+            .onChange(of: model.outsideLink?.id) { model.showNextConfirmation() }
+            .alert(
+                "Run This Link?",
+                isPresented: Binding(
+                    get: { model.presentedTabID == nil && model.outsideLink != nil },
+                    set: { if !$0, model.presentedTabID == nil { model.outsideLink = nil } }
+                ),
+                presenting: model.outsideLink
+            ) { link in
+                Button("Run") { model.handle(link.url, from: .confirmed) }
+                Button("Just Fill It In") { model.handle(link.url, from: .fillIn) }
+                Button("Cancel", role: .cancel) {}
+            } message: { link in
+                Text("Another app or a web page opened Aux to do this:\n\(link.action)")
+            }
+            // Track the OS appearance independently so fixed-mode Spaces and Onboarding never stale-out `systemIsDark`.
+            .background {
+                SystemAppearanceObserver { dark in
+                    if model.systemIsDark != dark {
+                        model.systemIsDark = dark
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            // A toast drops in over the screen, so beside the sidebar's column it centers on what's left.
+            .onPreferenceChange(ToastFloor.self) { toastFloor = $0 }
+            .overlayPreferenceValue(ScreenInset.self) { inset in
+                ToastHost(floor: toastFloor).padding(.leading, inset)
+            }
+            .environment(\.palette, palette)
+            .tint(palette.ink)
+            .preferredColorScheme(model.hasCompletedOnboarding ? palette.preferredScheme : .dark)
+
+        screen
+            .onChange(of: colorScheme, initial: true) {
+                // Only an Auto Space outside Onboarding leaves the window to the system.
+                guard model.hasCompletedOnboarding, palette.followsSystem, model.systemIsDark != (colorScheme == .dark) else { return }
+                model.systemIsDark = colorScheme == .dark
+            }
+            .onChange(of: palette.followsSystem) { _, follows in
+                guard follows else { return }
+                model.refreshSystemAppearance(animated: true)
+            }
+            .onChange(of: model.sheet) { old, new in
+                if case .agent = old, new == nil { model.chatDidDismiss() }
+            }
+            .onChange(of: model.remote.spaceOwner) {
+                if model.macWidgets.owner != model.remote.spaceOwner { model.macWidgets.clear() }
+            }
+            .onChange(of: model.darkPagesByDefault) { model.refreshPageAppearance() }
+            .animation(Motion.glide, value: model.hasCompletedOnboarding)
+            .fullScreenCover(isPresented: browsingBinding, onDismiss: { model.browserDidDismiss() }) {
+                BrowserScreen()
+                    .environment(model)
+                    .environment(\.palette, palette)
+                    .navigationTransition(.zoom(sourceID: model.lastPresentedTabID ?? UUID(), in: zoom))
+            }
+            .modifier(SheetHost(isActive: model.presentedTabID == nil))
+    }
+
+    private func stage(_ palette: AuxPalette) -> some View {
         ZStack {
             SpaceBackdrop(palette: palette, lit: true)
                 .onAppear(perform: SpeedMarks.frame)
@@ -70,63 +133,6 @@ struct RootView: View {
                 .accessibilityHidden(true)
             }
         }
-        .onChange(of: model.outsideLink?.id) { model.showNextConfirmation() }
-        .alert(
-            "Run This Link?",
-            isPresented: Binding(
-                get: { model.presentedTabID == nil && model.outsideLink != nil },
-                set: { if !$0, model.presentedTabID == nil { model.outsideLink = nil } }
-            ),
-            presenting: model.outsideLink
-        ) { link in
-            Button("Run") { model.handle(link.url, from: .confirmed) }
-            Button("Just Fill It In") { model.handle(link.url, from: .fillIn) }
-            Button("Cancel", role: .cancel) {}
-        } message: { link in
-            Text("Another app or a web page opened Aux to do this:\n\(link.action)")
-        }
-        // Track the OS appearance independently so fixed-mode Spaces and Onboarding never stale-out `systemIsDark`.
-        .background {
-            SystemAppearanceObserver { dark in
-                if model.systemIsDark != dark {
-                    model.systemIsDark = dark
-                }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-        // A toast drops in over the screen, so beside the sidebar's column it centers on what's left.
-        .onPreferenceChange(ToastFloor.self) { toastFloor = $0 }
-        .overlayPreferenceValue(ScreenInset.self) { inset in
-            ToastHost(floor: toastFloor).padding(.leading, inset)
-        }
-        .environment(\.palette, palette)
-        .tint(palette.ink)
-        .preferredColorScheme(model.hasCompletedOnboarding ? palette.preferredScheme : .dark)
-        .onChange(of: colorScheme, initial: true) {
-            // Only an Auto Space outside Onboarding leaves the window to the system.
-            guard model.hasCompletedOnboarding, palette.followsSystem, model.systemIsDark != (colorScheme == .dark) else { return }
-            model.systemIsDark = colorScheme == .dark
-        }
-        .onChange(of: palette.followsSystem) { _, follows in
-            guard follows else { return }
-            model.refreshSystemAppearance(animated: true)
-        }
-        .onChange(of: model.sheet) { old, new in
-            if case .agent = old, new == nil { model.chatDidDismiss() }
-        }
-        .onChange(of: model.remote.spaceOwner) {
-            if model.macWidgets.owner != model.remote.spaceOwner { model.macWidgets.clear() }
-        }
-        .onChange(of: model.darkPagesByDefault) { model.refreshPageAppearance() }
-        .animation(Motion.glide, value: model.hasCompletedOnboarding)
-        .fullScreenCover(isPresented: browsingBinding, onDismiss: { model.browserDidDismiss() }) {
-            BrowserScreen()
-                .environment(model)
-                .environment(\.palette, palette)
-                .navigationTransition(.zoom(sourceID: model.lastPresentedTabID ?? UUID(), in: zoom))
-        }
-        .modifier(SheetHost(isActive: model.presentedTabID == nil))
     }
 
     #if DEBUG

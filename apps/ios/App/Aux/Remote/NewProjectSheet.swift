@@ -381,9 +381,10 @@ struct NewProjectSheet: View {
 
     /// The folders the Mac's Projects already sit in, most used first: where a new one most likely is.
     private var suggestions: [String] {
-        let parents = remote.projects.flatMap { [$0.workspacePath].compactMap { $0 } + $0.additionalFolders }
-            .map { ($0 as NSString).deletingLastPathComponent }
-            .filter { $0.count > 1 }
+        let folders = remote.projects.flatMap { (project: RemoteProject) -> [String] in
+            [project.workspacePath].compactMap { $0 } + project.additionalFolders
+        }
+        let parents = folders.map { ($0 as NSString).deletingLastPathComponent }.filter { $0.count > 1 }
         let counts = Dictionary(parents.map { ($0, 1) }, uniquingKeysWith: +)
         return counts.keys.sorted { (counts[$0]!, $1) > (counts[$1]!, $0) }.prefix(4).map { $0 }
     }
