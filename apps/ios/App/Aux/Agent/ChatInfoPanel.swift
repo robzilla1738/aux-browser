@@ -272,7 +272,7 @@ struct ChatHeaderControls: View {
                     Button("Files", systemImage: "folder") { browsing = session }
                 }
                 if agent.canChangeRemotePlan {
-                    Toggle(isOn: Binding(get: { agent.remotePlanMode }, set: agent.setRemotePlanMode)) {
+                    Toggle(isOn: Binding(get: { agent.remotePlanMode }, set: { agent.setRemotePlanMode($0) })) {
                         Label("Plan", systemImage: "list.clipboard")
                     }
                     .disabled(agent.changingRemotePlan)

@@ -1309,7 +1309,7 @@ private struct ComposerAccessMenu: View {
             }
             if agent.canChangeRemotePlan {
                 Section {
-                    Toggle(isOn: Binding(get: { planning }, set: agent.setRemotePlanMode)) {
+                    Toggle(isOn: Binding(get: { planning }, set: { agent.setRemotePlanMode($0) })) {
                         Label("Plan Mode", systemImage: "list.clipboard")
                         Text("Plans first, and asks before it changes anything.")
                     }
