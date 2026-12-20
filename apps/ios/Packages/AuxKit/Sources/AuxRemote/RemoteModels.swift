@@ -1371,8 +1371,7 @@ public struct RemoteMessage: Sendable, Equatable, Codable {
     public init?(json: JSONValue) {
         let payload = json["role"] != nil ? json : (json["msg"] ?? json)
         guard let role = payload["role"]?.text else { return nil }
-        id = json["id"]?.text ?? payload["id"]?.text ?? json["messageId"]?.text ?? payload["messageId"]?.text
-            ?? json["rowId"]?.text ?? payload["rowId"]?.text
+        id = ["id", "messageId", "rowId"].lazy.compactMap { (key: String) -> String? in json[key]?.text ?? payload[key]?.text }.first
         self.role = role
         if let text = payload["content"]?.string {
             parts = [.text(text)]
