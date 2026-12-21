@@ -1,8 +1,16 @@
 diff --git a/third_party/blink/renderer/core/paint/box_painter_base.cc b/third_party/blink/renderer/core/paint/box_painter_base.cc
-index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b80f7c9a46 100644
+index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16e3017444 100644
 --- a/third_party/blink/renderer/core/paint/box_painter_base.cc
 +++ b/third_party/blink/renderer/core/paint/box_painter_base.cc
-@@ -632,7 +632,8 @@ BoxPainterBase::FillLayerInfo::FillLayerInfo(
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/core/paint/box_painter_base.h"
+ 
++#include <algorithm>
+ #include <optional>
+ 
+ #include "base/containers/adapters.h"
+@@ -632,7 +633,8 @@ BoxPainterBase::FillLayerInfo::FillLayerInfo(
                       layer.Clip() == EFillBox::kBorder),
        is_clipped_with_local_scrolling(is_scroll_container &&
                                        layer.Attachment() ==
@@ -12,7 +20,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b8
    // When printing backgrounds is disabled or using economy mode,
    // change existing background colors and images to a solid white background.
    // If there's no bg color or image, leave it untouched to avoid affecting
-@@ -804,6 +805,11 @@ PhysicalRect GetSubsetDestRectForImage(const BackgroundImageGeometry& geometry,
+@@ -804,6 +806,11 @@ PhysicalRect GetSubsetDestRectForImage(const BackgroundImageGeometry& geometry,
  // The tile_size is the total image size. The mapping from this size
  //   to the unsnapped_dest_rect size defines the scaling of the image for
  //   sprite computation.
@@ -24,7 +32,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b8
  void DrawTiledBackground(
      LocalFrame* frame,
      GraphicsContext& context,
-@@ -813,7 +819,8 @@ void DrawTiledBackground(
+@@ -813,7 +820,8 @@ void DrawTiledBackground(
      SkBlendMode op,
      RespectImageOrientationEnum respect_orientation,
      ReportPaintTiming report_paint_timing,
@@ -34,7 +42,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b8
    DCHECK(!geometry.TileSize().IsEmpty());
  
    const PhysicalRect& snapped_dest = geometry.SnappedDestRect();
-@@ -827,8 +834,10 @@ void DrawTiledBackground(
+@@ -827,8 +835,10 @@ void DrawTiledBackground(
                                            geometry.UnsnappedDestRect().size);
    if (std::optional<gfx::RectF> single_tile_src = OptimizeToSingleTileDraw(
            geometry, dest_rect_for_subset, image, respect_orientation)) {
@@ -47,7 +55,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b8
      context.DrawImage(image, Image::kSyncDecode, image_auto_dark_mode,
                        report_paint_timing, dest_rect, &*single_tile_src, op,
                        respect_orientation, Image::kClampImageToSourceRect,
-@@ -872,8 +881,10 @@ void DrawTiledBackground(
+@@ -872,8 +882,10 @@ void DrawTiledBackground(
    tiling_info.scale = {ref_tile_width / tiling_info.image_rect.width(),
                         ref_tile_height / tiling_info.image_rect.height()};
  
@@ -60,7 +68,37 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b8
    // This call takes the unscaled image, applies the given scale, and paints
    // it into the snapped_dest_rect using phase from one_tile_rect and the
    // given repeat spacing. Note the phase is already scaled.
-@@ -1112,8 +1123,11 @@ inline bool PaintFastBottomLayer(const Document& document,
+@@ -1022,6 +1034,18 @@ inline bool CanUseBottomLayerFastPath(
+   return true;
+ }
+ 
++void FillBoxBackground(GraphicsContext& context,
++                       const ComputedStyle& style,
++                       const BoxPainterBase::FillLayerInfo& info,
++                       const FloatRoundedRect& rect) {
++  const bool forced = style.ForceDark() && !context.IsAutoDarkModePaused() &&
++                      !info.is_mask && !info.is_printing;
++  const Color color =
++      forced ? ForcedDarkSurfaceColor(style, info.color) : info.color;
++  context.FillRoundedRect(
++      rect, color, AutoDarkMode(DarkModeFilter::ElementRole::kBackground, forced));
++}
++
+ inline bool PaintFastBottomLayer(const Document& document,
+                                  Node* node,
+                                  const LayoutObject* paint_timing_layout_object,
+@@ -1097,9 +1121,7 @@ inline bool PaintFastBottomLayer(const Document& document,
+     // animated. Otherwise, paint it directly into the context.
+     if (!PaintBGColorWithPaintWorklet(document, info, node, style, color_border,
+                                       context)) {
+-      context.FillRoundedRect(
+-          color_border, info.color,
+-          PaintAutoDarkMode(style, DarkModeFilter::ElementRole::kBackground));
++      FillBoxBackground(context, style, info, color_border);
+     }
+   }
+ 
+@@ -1112,8 +1134,11 @@ inline bool PaintFastBottomLayer(const Document& document,
        inspector_paint_image_event::Data, node, *info.image,
        gfx::RectF(image->Rect()), gfx::RectF(image_border.Rect()));
  
@@ -74,7 +112,19 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b8
  
    Image::ImageClampingMode clamping_mode =
        Image::ImageClampingMode::kClampImageToSourceRect;
-@@ -1277,7 +1291,7 @@ void PaintFillLayerBackground(const Document& document,
+@@ -1252,9 +1277,8 @@ void PaintFillLayerBackground(const Document& document,
+     if (!PaintBGColorWithPaintWorklet(document, info, node, style,
+                                       FloatRoundedRect(background_rect),
+                                       context)) {
+-      context.FillRect(
+-          background_rect, info.color,
+-          PaintAutoDarkMode(style, DarkModeFilter::ElementRole::kBackground));
++      FillBoxBackground(context, style, info,
++                        FloatRoundedRect(background_rect));
+     }
+   }
+ 
+@@ -1277,7 +1301,7 @@ void PaintFillLayerBackground(const Document& document,
                          ComputeReportPaintTiming(
                              paint_timing_layout_object, *image, *info.image,
                              context, gfx::RectF(geometry.SnappedDestRect())),
@@ -83,7 +133,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b8
    }
  }
  
-@@ -1357,6 +1371,12 @@ void BoxPainterBase::PaintFillLayer(
+@@ -1357,6 +1381,12 @@ void BoxPainterBase::PaintFillLayer(
    }
  
    GraphicsContext& context = paint_info.context;
@@ -96,7 +146,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..7a1aca3d423efbf30d5322d7f04f30b8
    GraphicsContextStateSaver clip_with_scrolling_state_saver(
        context, fill_layer_info.is_clipped_with_local_scrolling);
    auto scrolled_paint_rect = rect;
-@@ -1378,8 +1398,12 @@ void BoxPainterBase::PaintFillLayer(
+@@ -1378,8 +1408,12 @@ void BoxPainterBase::PaintFillLayer(
      // Prepare compositing state first so that it's ready in case the layer
      // references an SVG <mask> element.
      if (ShouldApplyBlendOperation(fill_layer_info, bg_layer)) {

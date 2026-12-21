@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/tabs/tab_container.h b/chrome/browser/ui/views/tabs/tab_container.h
-index 680123d02ab04507f134a1017829e6135e2d3b58..6f3225ecfee757748b821c7a2b4f287304f01921 100644
+index 680123d02ab04507f134a1017829e6135e2d3b58..f98417cc613bfbf607c83ce96a9e2f38429c0237 100644
 --- a/chrome/browser/ui/views/tabs/tab_container.h
 +++ b/chrome/browser/ui/views/tabs/tab_container.h
 @@ -117,6 +117,26 @@ class TabContainer : public views::View,
@@ -37,7 +37,24 @@ index 680123d02ab04507f134a1017829e6135e2d3b58..6f3225ecfee757748b821c7a2b4f2873
    void PaintChildren(const views::PaintInfo& paint_info) override;
    gfx::Size GetMinimumSize() const override;
    gfx::Size CalculatePreferredSize(
-@@ -394,6 +415,13 @@ class TabContainer : public views::View,
+@@ -361,12 +382,15 @@ class TabContainer : public views::View,
+   // If no tabs are hit, returns null.
+   Tab* FindTabHitByPoint(const gfx::Point& point);
+ 
++  // For callers that already calculated the ideal bounds in this pass.
++  void UpdateSlotVisibility();
++
+   // Returns true if the tab is not partly or fully clipped (due to overflow),
+   // and the tab couldn't become partly clipped due to changing the selected tab
+   // (for example, if currently the strip has the last tab selected, and
+   // changing that to the first tab would cause `tab` to be pushed over enough
+   // to clip).
+-  bool ShouldTabBeVisible(const Tab* tab) const;
++  bool ShouldTabBeVisible(const Tab* tab, int available_width) const;
+ 
+   // Returns true iff `tab` is a member of a collapsed group and the collapse
+   // animation is finished.
+@@ -394,6 +418,15 @@ class TabContainer : public views::View,
  
    void MarkZOrderCacheDirty() { z_order_cache_dirty_ = true; }
  
@@ -46,6 +63,8 @@ index 680123d02ab04507f134a1017829e6135e2d3b58..6f3225ecfee757748b821c7a2b4f2873
 +  gfx::Rect AuxRoomBounds(size_t index) const;
 +  void PaintAuxFolderLines(gfx::Canvas* canvas);
 +  std::vector<AuxRoom> aux_rooms_;
++  // Measure the destination independently of an in-flight folder animation.
++  bool measuring_aux_rooms_ = false;
 +  int aux_ideal_trailing_x_ = 0;
 +
    // Recalculates the zorder cache if dirty.

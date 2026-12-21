@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/tabs/tab_strip.cc b/chrome/browser/ui/views/tabs/tab_strip.cc
-index 14badf5d9370bfae3fc608b7f5fbfe1d91f82731..60e094375d74f0003ca95dfaf6d2b5d9cde28fb7 100644
+index 14badf5d9370bfae3fc608b7f5fbfe1d91f82731..fbe2fc0184e9c3fbd6de7e5fc0fdd9a904c11e22 100644
 --- a/chrome/browser/ui/views/tabs/tab_strip.cc
 +++ b/chrome/browser/ui/views/tabs/tab_strip.cc
 @@ -4,6 +4,10 @@
@@ -32,7 +32,73 @@ index 14badf5d9370bfae3fc608b7f5fbfe1d91f82731..60e094375d74f0003ca95dfaf6d2b5d9
  #include "chrome/browser/ui/views/tabs/browser_tab_strip_controller.h"
  #include "chrome/browser/ui/views/tabs/dragging/tab_drag_context.h"
  #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
-@@ -477,7 +486,11 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+@@ -157,6 +166,10 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+       : tab_strip_(tab_strip), bounds_animator_(this) {
+     SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
+ 
++    // Track the pointer directly during a drag, then ease into the slot.
++    bounds_animator_.set_tween_type(gfx::Tween::EASE_OUT_3);
++    bounds_animator_.SetAnimationDuration(
++        gfx::Animation::RichAnimationDuration(base::Milliseconds(185)));
+     bounds_animator_.AddObserver(this);
+   }
+   // If a window is closed during a drag session, all our tabs will be taken
+@@ -189,6 +202,10 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+   }
+ 
+   void OnMouseReleased(const ui::MouseEvent& event) override {
++    if (tab_strip_->aux_organization_) {
++      tab_strip_->aux_organization_->DragUpdated(
++          views::View::ConvertPointToScreen(this, event.location()));
++    }
+     // When using a system DnD session for tab dragging, we might receive the
+     // mouse release event that signals we should end the drag, even though
+     // a different tab strip owns `TabDragController`. `EndDrag()` exits early
+@@ -337,6 +354,12 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+            event.type() == ui::EventType::kGestureScrollBegin))
+         << "Event type must be suitable for starting a drag.";
+ 
++    const auto* tab = views::AsViewClass<Tab>(source);
++    SetProperty(&aux::kHasFolderDropTargets,
++                tab && dragging_views.size() == static_cast<size_t>(GetTabCount()) &&
++                    tab_strip_->aux_organization_ &&
++                    tab_strip_->aux_organization_->CanDropInFolder(
++                        tab->tab_handle().Get()));
+     drag_controller_ = std::make_unique<TabDragController>();
+ 
+     // !!! Init may delete `drag_controller_` on some platforms. !!!
+@@ -369,12 +392,16 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+     views::View::ConvertPointToScreen(view, &screen_location);
+ 
+     // Note: `tab_strip_` can be destroyed during drag, also destroying `this`.
+-    const TabDragController::Liveness drag_controller_alive =
+-        drag_controller_->Drag(screen_location);
+-
+-    return drag_controller_alive == TabDragController::Liveness::kAlive
+-               ? Liveness::kAlive
+-               : Liveness::kDeleted;
++    auto weak_this = weak_factory_.GetWeakPtr();
++    if (drag_controller_->Drag(screen_location) ==
++            TabDragController::Liveness::kDeleted ||
++        !weak_this) {
++      return Liveness::kDeleted;
++    }
++    if (tab_strip_->aux_organization_) {
++      tab_strip_->aux_organization_->DragUpdated(screen_location);
++    }
++    return Liveness::kAlive;
+   }
+ 
+   bool EndDrag(EndDragReason reason) {
+@@ -382,6 +409,7 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+       return false;
+     }
+     bool started_drag = drag_controller_->started_drag();
++    released_ = reason == EndDragReason::kComplete;
+     drag_controller_->EndDrag(reason);
+     return started_drag;
+   }
+@@ -477,7 +505,11 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
      }
    }
  
@@ -45,15 +111,16 @@ index 14badf5d9370bfae3fc608b7f5fbfe1d91f82731..60e094375d74f0003ca95dfaf6d2b5d9
  
    std::unique_ptr<TabDragController> ReleaseDragController() override {
      return std::move(drag_controller_);
-@@ -681,6 +694,7 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+@@ -681,6 +713,8 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
  
      // Let the controller know that the user started dragging tabs.
      tab_strip_->controller_->OnStartedDragging();
++    released_ = false;
 +    tab_strip_->AuxDragStarted(views);
  
      // Complete animations to ensure that the previous drag session fully ends
      // before we start the next one. In particular this reparents the dragged
-@@ -723,9 +737,13 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+@@ -723,9 +757,18 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
      // Let the controller know that the user is not dragging this tabstrip's
      // tabs anymore.
      tab_strip_->controller_->OnStoppedDragging();
@@ -62,12 +129,33 @@ index 14badf5d9370bfae3fc608b7f5fbfe1d91f82731..60e094375d74f0003ca95dfaf6d2b5d9
    }
  
    void StoppedDragging() override {
-+    // Aux reads where the dragged tabs were let go before they settle.
-+    tab_strip_->AuxDragStopped(*this);
++    // RevertDrag also calls StoppedDragging. Only a release commits a
++    // bookmark, even when escape leaves the cursor over a folder.
++    if (released_) {
++      tab_strip_->AuxDragStopped(*this);
++    } else {
++      tab_strip_->AuxDragEnded();
++    }
      // Let the controller know that the user stopped dragging tabs.
      tab_strip_->controller_->OnStoppedDragging();
      UpdateDragEventSourceCrashKey({});
-@@ -1194,6 +1212,9 @@ TabStrip::TabStrip(
+@@ -946,6 +989,7 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+       AnimationProgressed(animation);
+       slot_view_->set_animating(false);
+       slot_view_->set_dragging(false);
++      slot_view_->SchedulePaint();
+       tab_container_->ReturnTabSlotView(base::to_address(slot_view_));
+     }
+ 
+@@ -1163,6 +1207,7 @@ class TabStrip::TabDragContextImpl : public TabDragContext,
+   // The controller for a drag initiated from a Tab. Valid for the lifetime of
+   // the drag session.
+   std::unique_ptr<TabDragController> drag_controller_;
++  bool released_ = false;
+ 
+   // Only used in tests.
+   base::OnceCallback<void(TabDragController*)> drag_controller_set_callback_;
+@@ -1194,6 +1239,9 @@ TabStrip::TabStrip(
  }
  
  TabStrip::~TabStrip() {
@@ -77,7 +165,7 @@ index 14badf5d9370bfae3fc608b7f5fbfe1d91f82731..60e094375d74f0003ca95dfaf6d2b5d9
    // Eliminate the hover card first to avoid order-of-operation issues.
    hover_card_controller_.reset();
  
-@@ -1222,10 +1243,67 @@ void TabStrip::Initialize() {
+@@ -1222,10 +1270,67 @@ void TabStrip::Initialize() {
        AddChildViewAt(MakeTabContainer(this, hover_card_controller_.get(),
                                        base::to_address(drag_context_)),
                       0);
@@ -145,7 +233,7 @@ index 14badf5d9370bfae3fc608b7f5fbfe1d91f82731..60e094375d74f0003ca95dfaf6d2b5d9
    RemoveChildViewT(std::exchange(tab_container_, nullptr));
    selected_tabs_.Clear();
  
-@@ -1363,6 +1441,11 @@ void TabStrip::AddTabsAt(const std::vector<AddTabData>& tabs_data) {
+@@ -1363,6 +1468,11 @@ void TabStrip::AddTabsAt(const std::vector<AddTabData>& tabs_data) {
      tab_container_->SchedulePaint();
    }
  
@@ -157,7 +245,18 @@ index 14badf5d9370bfae3fc608b7f5fbfe1d91f82731..60e094375d74f0003ca95dfaf6d2b5d9
    // BrowserWindowInterface can be null during unit tests.
    Profile* const profile = GetBrowserWindowInterface()
                                 ? GetBrowserWindowInterface()->GetProfile()
-@@ -2227,7 +2310,15 @@ gfx::Size TabStrip::CalculatePreferredSize(
+@@ -2070,6 +2180,10 @@ std::vector<Tab*> TabStrip::GetTabsInSplit(const Tab* tab) {
+ 
+ void TabStrip::OnMouseEventInTab(views::View* source,
+                                  const ui::MouseEvent& event) {
++  if (aux_organization_ && event.type() == ui::EventType::kMouseReleased) {
++    aux_organization_->DragUpdated(
++        views::View::ConvertPointToScreen(source, event.location()));
++  }
+   // Record time from cursor entering the tabstrip to first tap on a tab to
+   // switch.
+   if (mouse_entered_tabstrip_time_.has_value() &&
+@@ -2227,7 +2341,15 @@ gfx::Size TabStrip::CalculatePreferredSize(
    // origin), so we need to be able to cover the union of their bounds.
    gfx::Size preferred_size = tab_container_->GetPreferredSize(available_size);
    preferred_size.SetToMax(drag_context_->GetPreferredSize(available_size));

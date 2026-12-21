@@ -1,14 +1,21 @@
 diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
-index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422e13cdab0 100644
+index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..40013945bf0bf1d366aa562f87ea5f6a284a7c9f 100644
 --- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
 +++ b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
-@@ -4,12 +4,20 @@
+@@ -4,12 +4,28 @@
  
  #include "chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h"
  
 +#include <algorithm>
 +
  #include "base/feature_list.h"
++#include "base/functional/callback_helpers.h"
++#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
++#include "cc/paint/paint_flags.h"
++#include "ui/gfx/canvas.h"
++#include "ui/views/background.h"
++#include "ui/views/view_targeter.h"
++#include "ui/views/view_targeter_delegate.h"
  #include "base/functional/bind.h"
 +#include "base/i18n/rtl.h"
 +#include "base/memory/raw_ref.h"
@@ -18,16 +25,19 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
  #include "build/buildflag.h"
 +#include "chrome/browser/browser_process.h"
 +#include "chrome/browser/buildflags.h"
++#include "chrome/browser/themes/aux_theme_editor.h"
  #include "chrome/browser/glic/public/glic_enabling.h"
 +#include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/actions/chrome_action_id.h"
  #include "chrome/browser/ui/browser_actions.h"
  #include "chrome/browser/ui/browser_commands.h"
-@@ -24,6 +32,12 @@
+@@ -24,6 +40,14 @@
  #include "chrome/browser/ui/tabs/tab_strip_prefs.h"
  #include "chrome/browser/ui/tabs/tab_style.h"
  #include "chrome/browser/ui/ui_features.h"
 +#include "chrome/browser/ui/views/frame/aux_agent_tabs_bubble.h"
++#include "chrome/browser/ui/views/frame/aux_compact_tabs.h"
++#include "chrome/browser/ui/views/frame/aux_capsule.h"
 +#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
 +#include "chrome/browser/ui/views/frame/aux_sidebar_view.h"
 +#include "chrome/browser/ui/views/frame/aux_space_switcher.h"
@@ -36,7 +46,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
  #include "chrome/browser/ui/views/frame/browser_view.h"
  #include "chrome/browser/ui/views/frame/safe_invoke/safe_invoke.h"
  #include "chrome/browser/ui/views/tab_search_bubble_host.h"
-@@ -32,6 +46,8 @@
+@@ -32,6 +56,8 @@
  #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
  #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
  #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
@@ -45,7 +55,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
  #include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h"
  #include "chrome/browser/ui/views/tabs/new_tab_button.h"
  #include "chrome/browser/ui/views/tabs/shared/new_tab_button.h"
-@@ -46,7 +62,10 @@
+@@ -46,9 +72,13 @@
  #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
  #include "chrome/browser/ui/web_applications/app_browser_controller.h"
  #include "chrome/common/buildflags.h"
@@ -55,14 +65,18 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
 +#include "components/prefs/pref_service.h"
  #include "components/tab_groups/tab_group_id.h"
  #include "components/vector_icons/vector_icons.h"
++#include "third_party/skia/include/core/SkPath.h"
  #include "ui/base/clipboard/clipboard_constants.h"
-@@ -63,19 +82,176 @@
+ #include "ui/base/dragdrop/drag_drop_types.h"
+ #include "ui/base/dragdrop/os_exchange_data.h"
+@@ -63,24 +93,200 @@
  #include "ui/views/actions/action_view_controller.h"
  #include "ui/views/border.h"
  #include "ui/views/cascading_property.h"
 +#include "ui/views/controls/button/button.h"
 +#include "ui/views/controls/scroll_view.h"
  #include "ui/views/interaction/view_subregion_anchor.h"
++#include "ui/views/layout/box_layout.h"
  #include "ui/views/layout/flex_layout.h"
  #include "ui/views/layout/flex_layout_types.h"
  #include "ui/views/view.h"
@@ -196,8 +210,16 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
 +  }
 +
 +  int GetTabStripAvailableWidth() const {
-+    return ShrinkEnabled() ? scroll_view_->width()
-+                           : tab_strip_->GetPreferredSize({}).width();
++    if (!ShrinkEnabled()) {
++      return tab_strip_->GetPreferredSize({}).width();
++    }
++    // A centered strip can be narrower than its allocation. Let a folder
++    // expand into that space instead of fitting the old viewport and then
++    // jumping to full width once the animation ends.
++    const int allocation =
++        parent() ? parent()->GetAvailableSize(this).width().value_or(width())
++                 : width();
++    return scroll_view_->width() + std::max(0, allocation - width());
 +  }
 +
 +  void OnShrinkChanged() {
@@ -207,6 +229,12 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
 +  }
 +
 +  void OnContentsScrolled() {
++    // Layer scrolling moves the edited slot without changing its view bounds.
++    auto* owner = parent() ? views::AsViewClass<BrowserView>(parent()->parent())
++                           : nullptr;
++    if (aux::UsesCompactTabs(owner) && !parent()->clip_path().isEmpty()) {
++      owner->GetLocationBarView()->InvalidateLayout();
++    }
 +    tab_strip_->UpdateHoverCard(nullptr,
 +        HoverCardUpdateType::kAnimating);
 +  }
@@ -233,7 +261,16 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
  class FrameGrabHandle : public views::View {
    METADATA_HEADER(FrameGrabHandle, views::View)
  
-@@ -152,6 +328,140 @@ void UpdateBorderInsetsIfNeeded(views::View* view,
+  public:
+   FrameGrabHandle() {
++    // Flex reserves this space before the tabs and New Tab are positioned.
++    // Caption hit testing belongs to the region. The empty dialog anchor
++    // must never intercept a control that ends up in its original bounds.
++    SetCanProcessEventsWithinSubtree(false);
+     SetProperty(views::kElementIdentifierKey,
+                 kTabStripFrameGrabHandleElementId);
+   }
+@@ -152,6 +358,153 @@ void UpdateBorderInsetsIfNeeded(views::View* view,
    }
  }
  
@@ -340,7 +377,20 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
 +// traffic lights begin from the other. The margin is what puts the picture's
 +// own edge there, less whatever the region already leaves before the window's.
 +// True when the margin changed and the strip has to lay out again.
-+bool UpdateAuxTrailingInset(views::View& region, views::View* profile) {
++bool UpdateAuxTrailingControls(views::View& region,
++                               bool compact,
++                               views::View* space,
++                               views::View* profile) {
++  // The compact toolbar hosts both actions in the Site controls panel.
++  if (space) {
++    space->SetVisible(!compact);
++  }
++  if (profile) {
++    profile->SetVisible(!compact);
++  }
++  if (compact) {
++    return false;
++  }
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
 +  views::Widget* const widget = region.GetWidget();
 +  if (!profile || !widget) {
@@ -374,7 +424,151 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
  std::unique_ptr<TabStrip> CreateTabStrip(
      TabStripRegionView* tab_strip_region_view,
      BrowserView* browser_view) {
-@@ -183,17 +493,29 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+@@ -168,10 +521,143 @@ std::unique_ptr<TabStrip> CreateTabStrip(
+ 
+ }  // namespace
+ 
++namespace {
++
++// The tab strip and the toolbar are siblings. The editor occupies a cutout
++// in the strip, so clicks and drags there belong to the actual text field.
++class CompactTabTargeter final : public views::ViewTargeterDelegate {
++ public:
++  bool DoesIntersectRect(const views::View* target,
++                         const gfx::Rect& rect) const override {
++    const auto point = rect.CenterPoint();
++    return ViewTargeterDelegate::DoesIntersectRect(target, rect) &&
++           (target->clip_path().isEmpty() ||
++            target->clip_path().contains(point.x(), point.y()));
++  }
++};
++
++class CompactTabBackground final : public views::Background {
++ public:
++  void Paint(gfx::Canvas* canvas, views::View* view) const override {
++    auto* region = static_cast<TabStripRegionView*>(view);
++    auto* window = views::AsViewClass<BrowserView>(region->parent());
++    if (!aux::UsesCompactTabs(window)) {
++      return;
++    }
++    auto* tabs = region->GetTabStripView();
++    if (!tabs || tabs->width() <= 0) {
++      return;
++    }
++    gfx::Rect tray = views::View::ConvertRectToTarget(
++        tabs, region, tabs->GetLocalBounds());
++    tray.Intersect(region->GetLocalBounds());
++    tray.Inset(gfx::Insets::VH(2, TabStyle::Get()->GetBottomExtensionWidth() - 3));
++    const SkColor surface = view->GetColorProvider()->GetColor(ui::kColorFrameActive);
++    cc::PaintFlags fill;
++    fill.setAntiAlias(true);
++    fill.setColor(SkColorSetA(aux_theme::TintedInk(surface), 0x12));
++    canvas->DrawRoundRect(gfx::RectF(tray), tray.height() / 2.f, fill);
++  }
++};
++
++// Decide visibility before calculating margins. The constructor also sizes
++// the strip, before BrowserView owns it, using the buttons' initial state.
++void UpdateCompactTabControls(TabStripRegionView* region,
++                              views::View* add,
++                              bool compact) {
++  // Immersive mode can reparent the same strip without rebuilding its tabs.
++  // Retire the editor's cutout and update the active tabs' actions and names
++  // even if they keep exactly the same bounds through the switch.
++  const bool clear_clip = !compact && !region->clip_path().isEmpty();
++  if (clear_clip ||
++      (kTrailingTabSearch && add && add->GetVisible() == compact)) {
++    if (clear_clip) {
++      region->SetClipPath(SkPath());
++    }
++    auto* strip = views::AsViewClass<TabStrip>(region->GetTabStripView());
++    const auto index = strip ? strip->GetActiveIndex() : std::nullopt;
++    if (index && *index >= 0 && *index < strip->GetTabCount()) {
++      auto* active = strip->tab_at(*index);
++      if (!compact) {
++        active->ClearProperty(&aux::kEditingTabAddress);
++        active->SchedulePaint();
++      }
++    }
++    for (int i = 0; strip && i < strip->GetTabCount(); ++i) {
++      if (strip->tab_at(i)->IsActive()) {
++        strip->tab_at(i)->InvalidateLayout();
++      }
++    }
++  }
++  if (add && kTrailingTabSearch) {
++    add->SetVisible(!compact);
++  }
++}
++
++void CenterCompactTabs(BrowserView* window,
++                       TabStripRegionView* region,
++                       views::View* tabs,
++                       views::View* add) {
++  // The tray grows from the window's center until it meets either group
++  // of controls. The toolbar owns the compact menu outside this region.
++  int end = region->width();
++  for (views::View* child : region->children()) {
++    if (child != tabs && child != add && child->GetVisible() &&
++        child->GetCanProcessEventsWithinSubtree() &&
++        !child->bounds().IsEmpty() && child->x() >= tabs->bounds().right()) {
++      end = std::min(end, child->x());
++    }
++  }
++  end = std::max(0, end);
++  const int center = window->width() / 2 - region->x();
++  gfx::Rect bounds = tabs->bounds();
++  bounds.set_x(std::clamp(center - bounds.width() / 2, 0,
++                          std::max(0, end - bounds.width())));
++  tabs->SetBoundsRect(bounds);
++}
++
++}  // namespace
++
++void aux::AddCompactTabControls(views::View& panel, BrowserView& window) {
++  auto* row = panel.AddChildView(std::make_unique<views::View>());
++  auto* layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(0, 4), 6));
++  auto* space = row->AddChildView(std::make_unique<AuxSpaceSwitcher>(
++      *window.browser(), AuxSpaceSwitcher::Style::kName));
++  layout->SetFlexForView(space, 1);
++  auto* profile =
++      row->AddChildView(std::make_unique<AuxStripProfileButton>(window));
++
++  // Opening either menu deactivates this panel. Anchor the new popup to
++  // the persistent toolbar control so it survives the panel closing.
++  auto show_menu = [](base::WeakPtr<BrowserWindowInterface> browser,
++                      bool spaces) {
++    if (!browser) {
++      return;
++    }
++    auto* owner = BrowserView::GetBrowserViewForBrowser(browser.get());
++    if (!owner || !owner->GetLocationBarView()) {
++      return;
++    }
++    auto* anchor = owner->GetLocationBarView()->GetAuxExtensionAnchor();
++    if (spaces) {
++      ShowAuxSpaceSwitcher(browser.get(), anchor, base::DoNothing());
++    } else {
++      ShowAuxProfileMenu(browser.get(), anchor, /*below=*/true);
++    }
++  };
++  auto browser = window.browser()->GetWeakPtr();
++  space->SetCallback(base::BindRepeating(show_menu, browser, true));
++  profile->SetCallback(base::BindRepeating(show_menu, browser, false));
++}
++
+ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+     BrowserView* browser_view)
+     : browser_view_(browser_view),
+       action_view_controller_(std::make_unique<views::ActionViewController>()) {
++  SetBackground(std::make_unique<CompactTabBackground>());
++  SetEventTargeter(std::make_unique<views::ViewTargeter>(
++      std::make_unique<CompactTabTargeter>()));
+   views::SetCascadingColorProviderColor(
+       this, views::kCascadingBackgroundColor,
+       kColorTabBackgroundInactiveFrameInactive);
+@@ -183,17 +669,29 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
  
    if (browser &&
        (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL)) {
@@ -410,7 +604,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    // Add and configure the TabStripComboButton.
    std::unique_ptr<TabStripActionContainer> tab_strip_action_container;
    if (browser &&
-@@ -211,7 +533,18 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+@@ -211,7 +709,18 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
      }
    }
  
@@ -430,7 +624,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
  
    // Allow the |tab_strip_| to grow into the free space available in
    // the HorizontalTabStripRegionViewOld.
-@@ -219,7 +552,7 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+@@ -219,7 +728,7 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
        views::FlexSpecification(views::LayoutOrientation::kHorizontal,
                                 views::MinimumFlexSizeRule::kScaleToZero,
                                 views::MaximumFlexSizeRule::kPreferred);
@@ -439,7 +633,15 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
  
    if (ShouldShowNewTabButton(browser)) {
      std::unique_ptr<TabStripControlButton> tab_strip_control_button =
-@@ -261,10 +594,15 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+@@ -232,6 +741,7 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
+             Edge::kNone, Edge::kNone, browser);
+ 
+     new_tab_button_ = AddChildView(std::move(tab_strip_control_button));
++    new_tab_button_->SetProperty(views::kViewIgnoredByLayoutKey, true);
+ 
+     new_tab_button_->SetTooltipText(
+         l10n_util::GetStringUTF16(IDS_TOOLTIP_NEW_TAB));
+@@ -261,10 +771,15 @@ HorizontalTabStripRegionViewOld::HorizontalTabStripRegionViewOld(
      tab_strip_action_container_ =
          AddChildView(std::move(tab_strip_action_container));
    }
@@ -455,7 +657,17 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    // These objects have pointers to TabStripController, which is also destoroyed
    // by this class. Remove child views that hold raw_ptr to TabStripController.
    if (tab_strip_action_container_) {
-@@ -296,7 +634,14 @@ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
+@@ -280,7 +795,8 @@ HorizontalTabStripRegionViewOld::~HorizontalTabStripRegionViewOld() {
+ 
+ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
+     const gfx::Point& point) {
+-  if (new_tab_button_ && IsHitInView(new_tab_button_, point)) {
++  if (new_tab_button_ && new_tab_button_->GetVisible() &&
++      IsHitInView(new_tab_button_, point)) {
+     return false;
+   }
+ 
+@@ -296,7 +812,14 @@ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
    // the |tab_strip_| and the |tab_strip_| but not over the same
    // pixels. This could lead to this returning false when it should be returning
    // true.
@@ -471,7 +683,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
      gfx::RectF rect_in_target_coords_f(gfx::Rect(point, gfx::Size(1, 1)));
      View::ConvertRectToTarget(this, tab_strip_, &rect_in_target_coords_f);
      return tab_strip_->IsRectInWindowCaption(
-@@ -306,7 +651,7 @@ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
+@@ -306,7 +829,7 @@ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
    // The child could have a non-rectangular shape, so if the rect is not in the
    // visual portions of the child view we treat it as a click to the caption.
    for (View* const child : children()) {
@@ -480,7 +692,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
          child->GetVisible() && IsHitInView(child, point)) {
        return false;
      }
-@@ -318,8 +663,8 @@ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
+@@ -318,8 +841,8 @@ bool HorizontalTabStripRegionViewOld::IsPositionInWindowCaption(
  views::View::Views HorizontalTabStripRegionViewOld::GetChildrenInZOrder() {
    views::View::Views children;
  
@@ -491,7 +703,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    }
  
    if (new_tab_button_) {
-@@ -334,6 +679,16 @@ views::View::Views HorizontalTabStripRegionViewOld::GetChildrenInZOrder() {
+@@ -334,6 +857,16 @@ views::View::Views HorizontalTabStripRegionViewOld::GetChildrenInZOrder() {
      children.emplace_back(tab_strip_action_container_.get());
    }
  
@@ -508,11 +720,15 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    if (reserved_grab_handle_space_) {
      children.emplace_back(reserved_grab_handle_space_.get());
    }
-@@ -350,9 +705,12 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
+@@ -349,23 +882,29 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
+     return;
    }
  
++  const bool compact = tab_strip_container_ && aux::UsesCompactTabs(browser_view_);
++  UpdateCompactTabControls(this, new_tab_button_, compact);
    UpdateTabStripMargin();
-+  if (UpdateAuxTrailingInset(*this, aux_profile_)) {
++  if (UpdateAuxTrailingControls(*this, compact, aux_space_switcher_,
++                                aux_profile_)) {
 +    InvalidateLayout();
 +  }
    LayoutSuperclass<views::AccessiblePaneView>(this);
@@ -522,7 +738,13 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
      AdjustViewBoundsRect(combo_button_, 0);
    }
  
-@@ -365,7 +723,7 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
+   views::View* button_to_paint_to_layer = new_tab_button_;
+ 
+-  if (button_to_paint_to_layer) {
++  if (button_to_paint_to_layer && button_to_paint_to_layer->GetVisible()) {
+     // The button needs to be layered on top of the tabstrip to achieve
+     // negative margins.
+     gfx::Size button_size = button_to_paint_to_layer->GetPreferredSize();
  
      // The y position is measured from the bottom of the tabstrip, and then
      // padding and button height are removed.
@@ -531,7 +753,17 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
              TabStyle::Get()->GetBottomExtensionWidth() +
              GetLayoutConstant(LayoutConstant::kTabStripPadding) +
              GetLayoutConstant(LayoutConstant::kNewTabButtonLeadingMargin);
-@@ -454,12 +812,53 @@ void HorizontalTabStripRegionViewOld::InitializeTabStrip() {
+@@ -377,6 +916,9 @@ void HorizontalTabStripRegionViewOld::Layout(PassKey) {
+     // set the bounds.
+     button_to_paint_to_layer->SetBoundsRect(button_new_bounds);
+   }
++  if (compact) {
++    CenterCompactTabs(browser_view_, this, tab_strip_container_, new_tab_button_);
++  }
+ }
+ 
+ bool HorizontalTabStripRegionViewOld::CanDrop(const OSExchangeData& data) {
+@@ -454,12 +996,53 @@ void HorizontalTabStripRegionViewOld::InitializeTabStrip() {
    }
  
    tab_strip_->Initialize();
@@ -585,7 +817,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    tab_strip_set_ = false;
    static_cast<BrowserTabStripController*>(tab_strip_->controller())->Reset();
    tab_strip_->Reset();
-@@ -572,6 +971,8 @@ HorizontalTabStripRegionViewOld::GetExpandOnHoverLock(
+@@ -572,6 +1155,8 @@ HorizontalTabStripRegionViewOld::GetExpandOnHoverLock(
  }
  
  bool HorizontalTabStripRegionViewOld::HasLeadingButtons() const {
@@ -594,7 +826,21 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    if (combo_button_ && combo_button_->GetVisible() &&
        ((combo_button_->start_button() &&
          combo_button_->start_button()->GetVisible()) ||
-@@ -650,10 +1051,7 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
+@@ -633,12 +1218,9 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
+   std::optional<int> tab_strip_right_margin;
+   views::View* button_to_paint_to_layer = new_tab_button_;
+ 
+-  if (button_to_paint_to_layer) {
++  if (button_to_paint_to_layer && button_to_paint_to_layer->GetVisible()) {
+     button_to_paint_to_layer->SetPaintToLayer();
+     button_to_paint_to_layer->layer()->SetFillsBoundsOpaquely(false);
+-    // Inset between the tabstrip and new tab button should be reduced to
+-    // account for extra spacing.
+-    button_to_paint_to_layer->SetProperty(views::kViewIgnoredByLayoutKey, true);
+ 
+     tab_strip_right_margin =
+         button_to_paint_to_layer->GetPreferredSize().width() +
+@@ -650,10 +1232,7 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
    std::optional<int> tab_strip_left_margin;
    int current_leading_width = 0;
  
@@ -606,7 +852,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
      combo_button_->SetPaintToLayer();
      combo_button_->layer()->SetFillsBoundsOpaquely(false);
      current_leading_width +=
-@@ -686,7 +1084,7 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
+@@ -686,17 +1265,24 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
    UpdateButtonBorders();
  
    if (tab_strip_left_margin.has_value() || tab_strip_right_margin.has_value()) {
@@ -615,7 +861,11 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
          views::kMarginsKey,
          gfx::Insets::TLBR(0, tab_strip_left_margin.value_or(0), 0,
                            tab_strip_right_margin.value_or(0)));
-@@ -696,7 +1094,12 @@ void HorizontalTabStripRegionViewOld::UpdateTabStripMargin() {
++  } else {
++    tab_strip_container_->ClearProperty(views::kMarginsKey);
+   }
+ }
+ 
  void HorizontalTabStripRegionViewOld::AdjustViewBoundsRect(View* view,
                                                             int offset) {
    const gfx::Size view_size = view->GetPreferredSize();
@@ -629,7 +879,17 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
                  GetLayoutConstant(LayoutConstant::kTabStripPadding) -
                  view_size.width() - offset;
    const gfx::Rect new_bounds =
-@@ -736,14 +1139,23 @@ HorizontalTabStripRegionViewNew::HorizontalTabStripRegionViewNew(
+@@ -724,6 +1310,9 @@ HorizontalTabStripRegionViewNew::HorizontalTabStripRegionViewNew(
+           ui::TouchUiController::Get()->RegisterCallback(base::BindRepeating(
+               &HorizontalTabStripRegionViewNew::UpdateButtonBorders,
+               base::Unretained(this)))) {
++  SetBackground(std::make_unique<CompactTabBackground>());
++  SetEventTargeter(std::make_unique<views::ViewTargeter>(
++      std::make_unique<CompactTabTargeter>()));
+   views::SetCascadingColorProviderColor(
+       this, views::kCascadingBackgroundColor,
+       kColorTabBackgroundInactiveFrameInactive);
+@@ -736,14 +1325,23 @@ HorizontalTabStripRegionViewNew::HorizontalTabStripRegionViewNew(
    std::unique_ptr<TabStripActionContainer> tab_strip_action_container;
    if (browser &&
        (browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL)) {
@@ -658,7 +918,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
  
      if (glic::GlicEnabling::IsProfileEligible(browser_view->GetProfile())) {
        tab_strip_action_container =
-@@ -781,11 +1193,16 @@ HorizontalTabStripRegionViewNew::HorizontalTabStripRegionViewNew(
+@@ -781,11 +1379,16 @@ HorizontalTabStripRegionViewNew::HorizontalTabStripRegionViewNew(
      tab_strip_action_container_ =
          AddChildView(std::move(tab_strip_action_container));
    }
@@ -675,7 +935,17 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    if (tab_strip_action_container_) {
      RemoveChildViewT(std::exchange(tab_strip_action_container_, nullptr));
    }
-@@ -835,6 +1252,16 @@ views::View::Views HorizontalTabStripRegionViewNew::GetChildrenInZOrder() {
+@@ -799,7 +1402,8 @@ HorizontalTabStripRegionViewNew::~HorizontalTabStripRegionViewNew() {
+ 
+ bool HorizontalTabStripRegionViewNew::IsPositionInWindowCaption(
+     const gfx::Point& point) {
+-  if (new_tab_button_ && IsHitInView(new_tab_button_, point)) {
++  if (new_tab_button_ && new_tab_button_->GetVisible() &&
++      IsHitInView(new_tab_button_, point)) {
+     return false;
+   }
+   if (combo_button_ && IsHitInView(combo_button_, point)) {
+@@ -835,6 +1439,16 @@ views::View::Views HorizontalTabStripRegionViewNew::GetChildrenInZOrder() {
    if (combo_button_) {
      children.emplace_back(combo_button_.get());
    }
@@ -692,7 +962,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    if (reserved_grab_handle_space_) {
      children.emplace_back(reserved_grab_handle_space_.get());
    }
-@@ -850,6 +1277,8 @@ void HorizontalTabStripRegionViewNew::ChildPreferredSizeChanged(
+@@ -850,6 +1464,8 @@ void HorizontalTabStripRegionViewNew::ChildPreferredSizeChanged(
  }
  
  bool HorizontalTabStripRegionViewNew::HasLeadingButtons() const {
@@ -701,11 +971,15 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    if (combo_button_ && combo_button_->GetVisible() &&
        ((combo_button_->start_button() &&
          combo_button_->start_button()->GetVisible()) ||
-@@ -862,9 +1291,12 @@ bool HorizontalTabStripRegionViewNew::HasLeadingButtons() const {
+@@ -861,14 +1477,20 @@ bool HorizontalTabStripRegionViewNew::HasLeadingButtons() const {
+ }
  
  void HorizontalTabStripRegionViewNew::Layout(PassKey) {
++  const bool compact = tab_strip_view() && aux::UsesCompactTabs(browser_view());
++  UpdateCompactTabControls(this, new_tab_button_, compact);
    UpdateTabStripMargin();
-+  if (UpdateAuxTrailingInset(*this, aux_profile_)) {
++  if (UpdateAuxTrailingControls(*this, compact, aux_space_switcher_,
++                                aux_profile_)) {
 +    InvalidateLayout();
 +  }
    LayoutSuperclass<BaseTabStripRegionView>(this);
@@ -715,7 +989,27 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
      AdjustViewBoundsRect(combo_button_, 0);
    }
  
-@@ -930,6 +1362,20 @@ gfx::Rect HorizontalTabStripRegionViewNew::GetTabStripDraggableBounds() const {
+-  if (new_tab_button_ && tab_strip_view()) {
++  if (new_tab_button_ && new_tab_button_->GetVisible() && tab_strip_view()) {
+     const gfx::Size button_size = new_tab_button_->GetPreferredSize();
+     const int x =
+         tab_strip_view()->bounds().right() - GetNewTabButtonTrailingOverlap();
+@@ -879,6 +1501,9 @@ void HorizontalTabStripRegionViewNew::Layout(PassKey) {
+                       2;
+     new_tab_button_->SetBoundsRect(gfx::Rect(gfx::Point(x, y), button_size));
+   }
++  if (compact) {
++    CenterCompactTabs(browser_view(), this, tab_strip_view(), new_tab_button_);
++  }
+ }
+ 
+ gfx::Size HorizontalTabStripRegionViewNew::GetMinimumSize() const {
+@@ -926,10 +1551,24 @@ gfx::Rect HorizontalTabStripRegionViewNew::GetTabStripDraggableBounds() const {
+     trailing_reserved_width +=
+         tab_strip_action_container_->GetPreferredSize().width();
+   }
+-  if (new_tab_button_) {
++  if (new_tab_button_ && new_tab_button_->GetVisible()) {
      trailing_reserved_width += GetNewTabButtonReservedWidth(new_tab_button_);
    }
  
@@ -736,7 +1030,7 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    const gfx::Rect tab_strip_bounds = tab_strip_view()->GetBoundsInScreen();
    const gfx::Rect region_bounds = GetBoundsInScreen();
    const bool is_rtl = base::i18n::IsRTL();
-@@ -1027,8 +1473,38 @@ void HorizontalTabStripRegionViewNew::AddTabStripView(
+@@ -1027,8 +1666,38 @@ void HorizontalTabStripRegionViewNew::AddTabStripView(
        views::kFlexBehaviorKey,
        views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToZero,
                                 views::MaximumFlexSizeRule::kPreferred));
@@ -776,7 +1070,16 @@ index 0605ec4e47cadd7d742adeee3eecb0dafa55f197..fc17715ab611c80066b22c6dcfdb1422
    UpdateTabStripMargin();
  }
  
-@@ -1075,10 +1551,7 @@ void HorizontalTabStripRegionViewNew::UpdateTabStripMargin() {
+@@ -1065,7 +1734,7 @@ void HorizontalTabStripRegionViewNew::UpdateTabStripMargin() {
+ 
+   std::optional<int> tab_strip_right_margin;
+   int trailing_overlap = 0;
+-  if (new_tab_button_) {
++  if (new_tab_button_ && new_tab_button_->GetVisible()) {
+     trailing_overlap =
+         TabStyle::Get()->GetBottomExtensionWidth() -
+         GetLayoutConstant(LayoutConstant::kNewTabButtonLeadingMargin);
+@@ -1075,10 +1744,7 @@ void HorizontalTabStripRegionViewNew::UpdateTabStripMargin() {
    std::optional<int> tab_strip_left_margin;
    int current_leading_width = 0;
  

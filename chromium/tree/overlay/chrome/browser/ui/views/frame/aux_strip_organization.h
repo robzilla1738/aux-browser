@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "components/bookmarks/browser/base_bookmark_model_observer.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/tabs/public/tab_interface.h"
+#include "ui/base/class_property.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/menus/simple_menu_model.h"
@@ -37,6 +39,11 @@ class Widget;
 }  // namespace views
 
 namespace aux {
+// Set on a horizontal drag context while dragging tabs that can join a
+// folder. Even a single remaining tab has a destination within that strip.
+inline constexpr ui::ClassProperty<bool> kHasFolderDropTargets{
+    false, "HasFolderDropTargets", false, nullptr};
+
 class ActionMenu;
 
 class AuxOrganizationWindowController;
@@ -91,7 +98,9 @@ class AuxStripOrganization final : public TabStripModelObserver,
   // A drag of `tabs` (where they were) in this strip started, and stopped in
   // it with them let go at `dropped`. Their place decides which folder they
   // are in, or for a pin where it goes among the Space's pins.
+  bool CanDropInFolder(tabs::TabInterface* tab) const;
   void DragStarted(const std::vector<Dropped>& tabs);
+  void DragUpdated(const gfx::Point& screen_point);
   void DragStopped(const std::vector<Dropped>& dropped);
   // The drag is over however it ended: dropped, cancelled, closed, or its
   // tabs gone to another strip. Until then the strip isn't laid out under it.
@@ -146,9 +155,11 @@ class AuxStripOrganization final : public TabStripModelObserver,
                const std::vector<tabs::TabInterface*>& members);
   void SetRoomViews(std::vector<Room> rooms);
   void FolderListClosed(int generation);
+  void SetDropFolder(int64_t id);
   void DropPin(tabs::TabInterface& tab, int center);
   // `start` is where the tab was when the drag began.
-  void DropIntoFolders(tabs::TabInterface& tab, int center, const gfx::Rect& start);
+  void DropIntoFolders(tabs::TabInterface& tab, int center,
+                       const gfx::Rect& start, int64_t target);
   // Folder `id` while it is still a folder of this profile's bookmarks, and
   // only one the person may change when `editable`.
   const bookmarks::BookmarkNode* Folder(int64_t id, bool editable) const;
@@ -167,6 +178,9 @@ class AuxStripOrganization final : public TabStripModelObserver,
   bool window_bound_ = false;
   bool refresh_queued_ = false;
   bool dragging_ = false;
+  bool can_drop_in_folder_ = false;
+  int64_t drop_folder_ = 0;
+  std::optional<int> drag_pointer_x_;
   // Passes in a row that moved tabs (Reorder).
   int reorder_passes_ = 0;
   // Where each dragged tab started: its model index and its bounds.

@@ -1,9 +1,10 @@
 import '../settings/settings.css';
 import {providerName, type AvailableModel} from '../chat/composer/models.ts';
 import {Bell, Check, ChevronRight, CircleCheck, KeyRound, LockKeyhole, Monitor, Palette, PersonStanding, SquareTerminal, Telescope, UsersRound} from 'lucide-react';
-import {useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {call, has} from '../settings/env.ts';
-import {Confirm, Dialog, moveBetweenRadios, Skeleton, Why} from '../settings/kit/Kit.tsx';
+import {StepStatus} from './StepStatus.tsx';
+import {Confirm, Dialog, moveBetweenRadios, Why} from '../settings/kit/Kit.tsx';
 import {applyTheme, asTheme, TAB_STYLES, TRANSPARENCIES, type TabStyle, type Transparency} from '../settings/pages/appearance.ts';
 import {ConnectDialogs, GatewayPicker, type Current} from '../settings/pages/Connect.tsx';
 import {KEY_PROVIDERS, LOCAL_SERVERS} from '../settings/pages/connect.ts';
@@ -12,6 +13,7 @@ import {miniPopupKeys} from '../settings/pages/MiniPopup.tsx';
 import {KeysField} from '../settings/pages/KeysField.tsx';
 import {shownKeys} from '../settings/pages/shortcuts.ts';
 import {failureText, whenReachable} from '../chat/session/reach.ts';
+import {isUnreachable} from '../platform/daemon.ts';
 import type {SetupEnv} from './env.ts';
 import {BrowserMark} from './BrowserMark.tsx';
 import {ImportFileField} from './ImportFileField.tsx';
@@ -20,7 +22,7 @@ import {SetupDialog} from './SetupDialog.tsx';
 import {MarkTile, ProviderLogo} from '../kit/ProviderLogo.tsx';
 import {CliSetupRow} from './CliSetup.tsx';
 import {cliView, isConnected, type CliRow} from './clis.ts';
-import {bringable, broughtSpaces, browsers, defaultImportDestination, fileKinds, fileNote, hasEncryptedBookmarks, canGoOn, detectedOf, dialogSteps, FILE_IMPORTS, followImports, isDoneIn, isUnderWay, jobLine, jobsOf, jobStayedBehind, keychainExplainer, kindsOf, overallProgress, overLimitLine, pendingProfile, progressLine, skippedKinds, spaceMark, startingChoice, startingKinds, targets, tiles, waitsForFile, type Browser, type CompletedImport, type Detected, type DetectedBrowser, type ImportFile, type JobResult, type KindId, type Pending, type Progress, type Source, type SpaceRow, type Target} from './import.ts';
+import {bringable, broughtSpaces, browsers, defaultImportDestination, fileKinds, fileNote, hasEncryptedBookmarks, canGoOn, detectedOf, dialogSteps, FILE_IMPORTS, followImports, isDoneIn, isUnderWay, jobLine, jobsOf, jobStayedBehind, keychainExplainer, kindsOf, overallProgress, overLimitLine, pendingProfile, progressLine, skippedKinds, spaceMark, startingChoice, startingKinds, targets, tiles, waitsForFile, type Browser, type CompletedImport, type DetectedBrowser, type ImportFile, type JobResult, type KindId, type Pending, type Progress, type Source, type SpaceRow, type Target} from './import.ts';
 import {canContinueRestore, canLeaveSync, forget, isRestoreOver, isRestoreSettled, RESTORE_ADVANCE_MS, RESTORE_POLL_MS, RECOVERY_STEP_KEY, RESTORED_KEY, restoreBar, restoreError, restoreHeading, restoreLines, restoreOf, SIGN_IN_KEY, whileRetrying, type DoneOptions, type FirstRestore, type Restore as RestoreState, type RestoreAccount} from './steps.ts';
 import {t} from '../strings/t.ts';
 import {WELCOME_KEY} from '../newtab/page-rules.ts';
@@ -286,26 +288,45 @@ function ImportDialog({env, all, sources, start, fromOthers, onClose, onStart}: 
 export function ImportBrowser({env, onNext, onBack}: StepProps) {
   const [found, setFound] = useState<{sources: Source[]; all: Browser[]}>();
   const [choosing, setChoosing] = useState<{browser: Browser | undefined; fromOthers: boolean}>();
+  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState<string>();
   useEffect(() => {
     const importer = env.importer;
-    if (!has(importer, 'getImportSources')) return setFound({sources: [], all: []});
-    // The sources, the daemon's detected browsers and the completed imports, read together.
-    void Promise.all([call<Source[]>(importer, 'getImportSources'), env.daemon.query('onboarding.detectBrowsers', {}).then(found => detectedOf(found as DetectedBrowser[]), () => [] as Detected[]), has(importer, 'getCompletedImports') ? call<(CompletedImport | string)[]>(importer, 'getCompletedImports') : []]).then(([sources, detected, completed]) => setFound({sources, all: browsers(targets(sources, detected, completed))}), () => setFound({sources: [], all: []}));
-  }, [env]);
+    if (!has(importer, 'getImportSources', 'startImport', 'getImportProgress')) {
+      setFailure(t('Browser import is unavailable in this version of Aux.'));
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    // Detection only adds when each browser was last used: the importers' own list stands without it.
+    void Promise.all([
+      call<Source[]>(importer, 'getImportSources'),
+      env.daemon.query('onboarding.detectBrowsers', {}, signal).then(found => detectedOf(found as DetectedBrowser[]), () => []),
+      has(importer, 'getCompletedImports') ? call<(CompletedImport | string)[]>(importer, 'getCompletedImports') : [],
+    ]).then(([sources, detected, completed]) => {
+      if (signal.aborted) return;
+      setFound({sources, all: browsers(targets(sources, detected, completed))});
+    }).catch(error => {
+      if (!signal.aborted) setFailure(failureText(error, t('Browser import failed.')));
+    });
+    return () => controller.abort();
+  }, [env, attempt]);
+  const retry = () => {
+    setFailure(undefined);
+    setFound(undefined);
+    setAttempt(value => value + 1);
+  };
   const {shown, others} = tiles(found?.all ?? []);
   const [chosen, setChosen] = useState<string>();
   const current = found?.all.find(browser => browser.sourceId === chosen && !browser.isImported) ?? found?.all.find(browser => !browser.isImported);
   const start = (pending: Pending, file: ImportFile | undefined) => ((pendingFile = file), env.session.setItem(PENDING_IMPORT_KEY, JSON.stringify(pending)), env.go('/onboarding/import-browser/progress'));
   return (
     <StepPage hasMark={false} title={t('Bring your browser with you')} subtitle={t('Your bookmarks, history, tabs and sign-ins come over, so Aux feels like home from the first tab.')} onBack={onBack} others={[{label: t('Skip'), onPress: onNext}]} wayOn={{label: t('Next'), isDisabled: !current, onPress: () => setChoosing({browser: current, fromOthers: false})}}>
+      {failure ? <StepStatus message={failure} onRetry={has(env.importer, 'getImportSources', 'startImport', 'getImportProgress') ? retry : undefined} /> : null}
       {!found ? (
-        <div className="setup-tiles" aria-busy>
-          {[0, 1, 2, 3].map(tile => (
-            <Skeleton key={tile} width="100%" height={72} radius="calc(20px * var(--aux-corner-extent))" />
-          ))}
-        </div>
+        failure ? null : <StepStatus pending message={t('Looking for browsers…')} />
       ) : !found.all.length ? (
-        <p className="setup-muted">{t('No other browsers found on this Mac. Skip this step; you can import later in Settings › General.')}</p>
+        failure ? null : <p className="setup-muted">{t('No other browsers found on this Mac. Skip this step; you can import later in Settings › General.')}</p>
       ) : (
         <div className="setup-tiles">
           {shown.map(browser => (
@@ -485,43 +506,88 @@ export function MakeItYours({env, onNext, onBack}: StepProps) {
 type MacAccess = {available?: boolean; accessibility?: boolean; screenRecording?: boolean; added?: string[]; names?: {accessibility: string; screenRecording: string}};
 const PERMISSIONS_POLL_MS = 1_200;
 
+function pollPermission<T>(read: (signal: AbortSignal) => Promise<T>, receive: (value: T) => void, fail: (failure: unknown) => void, defer: boolean) {
+  let pending: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout>;
+  const load = async () => {
+    clearTimeout(timer);
+    if (pending || document.hidden) return;
+    pending = new AbortController();
+    const {signal} = pending;
+    await read(signal).then(value => (signal.aborted ? undefined : receive(value)), failure => (signal.aborted ? undefined : fail(failure)));
+    if (signal.aborted) return;
+    pending = undefined;
+    if (!document.hidden) timer = setTimeout(load, PERMISSIONS_POLL_MS);
+  };
+  if (defer) timer = setTimeout(load, PERMISSIONS_POLL_MS);
+  else void load();
+  document.addEventListener('visibilitychange', load);
+  window.addEventListener('focus', load);
+  return () => {
+    pending?.abort();
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', load);
+    window.removeEventListener('focus', load);
+  };
+}
+
+/** What macOS says about a permission, read again while the step shows and not `isPaused`. A read that fails keeps the
+ * last answer; `isFailed` says there has been none and the daemon or browser answered with a failure. */
+function usePermission<T>(read: ((signal: AbortSignal) => Promise<T>) | undefined, isPaused: boolean, attempt: number) {
+  const [value, setValue] = useState<T>();
+  const [isFailed, setFailed] = useState(false);
+  const wasPaused = useRef(false);
+  useEffect(() => {
+    if (isPaused) return void (wasPaused.current = true);
+    if (!read) return;
+    // Give macOS a polling interval to reflect Allow before checking again.
+    const defer = wasPaused.current;
+    wasPaused.current = false;
+    return pollPermission(read, next => (setValue(next), setFailed(false)), failure => setFailed(!isUnreachable(failure)), defer);
+  }, [read, isPaused, attempt]);
+  return {value, setValue, isFailed: isFailed && value === undefined};
+}
+
+type Permission = 'accessibility' | 'screenRecording' | 'notifications';
+
 /** Aux's own rows, one per macOS permission, each with its own Allow. Nothing here is required. */
 export function Permissions({env, onNext, onBack}: StepProps) {
   const {prefs, daemon} = env;
-  const [access, setAccess] = useState<MacAccess>();
-  const [notifications, setNotifications] = useState<string>();
-  const [isBusy, setBusy] = useState(false);
-  useEffect(() => {
-    let isCurrent = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const load = async () => {
-      clearTimeout(timer);
-      if (has(prefs, 'getSystemNotificationStatus')) void call<string>(prefs, 'getSystemNotificationStatus').then(status => (isCurrent ? setNotifications(status) : undefined), () => {});
-      const next = (await account(env).then(input => daemon.query('chats.macAccess', {...input, setup: true})).catch(() => undefined)) as MacAccess | undefined;
-      if (!isCurrent) return;
-      if (next) setAccess(next);
-      if (!document.hidden) timer = setTimeout(load, PERMISSIONS_POLL_MS);
-    };
-    void load();
-    // Coming back from System Settings is the moment an answer changes.
-    const again = () => (document.hidden ? undefined : void load());
-    document.addEventListener('visibilitychange', again);
-    window.addEventListener('focus', again);
-    return () => {
-      isCurrent = false;
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', again);
-      window.removeEventListener('focus', again);
-    };
-  }, []);
-  const allow = async (permission: 'accessibility' | 'screenRecording') => {
-    setBusy(true);
-    await account(env)
-      .then(input => daemon.mutate('chats.macAllow', {...input, permission, setup: true}))
-      .then(next => (next ? setAccess(next as MacAccess) : undefined), () => {});
-    setBusy(false);
+  // System notifications and computer use come from different processes, and macOS can leave its notification prompt
+  // unanswered: neither waits for the other.
+  const [asking, setAsking] = useState<ReadonlySet<Permission>>(new Set());
+  const canNotify = has(prefs, 'getSystemNotificationStatus', 'requestSystemNotifications');
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => setAttempt(current => current + 1);
+  const readAccess = useCallback(async (signal: AbortSignal) => {
+    const {accountId} = await daemon.binding(signal);
+    const next = await daemon.query('chats.macAccess', {accountId, setup: true}, signal) as MacAccess;
+    if (!next.available) throw new Error('Computer use is unavailable.');
+    return next;
+  }, [daemon]);
+  const readNotifications = useMemo(() => (canNotify ? () => call<string>(prefs!, 'getSystemNotificationStatus') : undefined), [prefs, canNotify]);
+  const {value: mac, setValue: setMac, isFailed: isMacFailed} = usePermission(readAccess, asking.has('accessibility') || asking.has('screenRecording'), attempt);
+  const {value: notifications, setValue: setNotifications, isFailed: isNotifyFailed} = usePermission(readNotifications, asking.has('notifications'), attempt);
+  const allow = async (permission: Permission) => {
+    setAsking(previous => new Set(previous).add(permission));
+    try {
+      if (permission === 'notifications') {
+        setNotifications(await call<string>(prefs!, 'requestSystemNotifications'));
+      } else {
+        const next = await daemon.mutate('chats.macAllow', {...await account(env), permission, setup: true}) as MacAccess | undefined;
+        if (next?.available) setMac(next);
+      }
+    } catch (error) {
+      env.toaster.show({kind: 'error', title: failureText(error, t('Could not open permission settings.'))});
+    } finally {
+      setAsking(previous => new Set([...previous].filter(each => each !== permission)));
+    }
   };
-  const mac = access?.available ? access : undefined;
+  const permissionErrors = [
+    isMacFailed ? t('Could not load computer-use settings.') : '',
+    isNotifyFailed ? t('Notifications') + ' · ' + t('Unavailable') : '',
+  ].filter(Boolean).join(' ');
+  const openSettings = notifications === 'denied';
   const ICON = {accessibility: PersonStanding, screenRecording: Monitor, notifications: Bell} as const;
   const row = (key: keyof typeof ICON, title: string, detail: string, isAllowed: boolean, isAdded: boolean, onAllow: () => void) => (
     <li key={key}>
@@ -536,8 +602,8 @@ export function Permissions({env, onNext, onBack}: StepProps) {
       {isAllowed || isAdded ? (
         <span className="setup-muted setup-muted--small">{isAllowed ? t('Allowed') : t('Added')}</span>
       ) : (
-        <button type="button" className="kit-button kit-button--default kit-button--sm" aria-label={t('Allow {1}', title)} disabled={isBusy} onClick={onAllow}>
-          {t('Allow')}
+        <button type="button" className="kit-button kit-button--default kit-button--sm" aria-label={key === 'notifications' && openSettings ? t('Open System Settings') : t('Allow {1}', title)} disabled={asking.has(key)} onClick={onAllow}>
+          {key === 'notifications' && openSettings ? t('Open System Settings') : t('Allow')}
         </button>
       )}
     </li>
@@ -549,7 +615,7 @@ export function Permissions({env, onNext, onBack}: StepProps) {
           row('screenRecording', mac.names?.screenRecording ?? t('Screen Recording'), t('Lets your agent see the window it works in'), mac.screenRecording === true, mac.added?.includes('screenRecording') === true, () => void allow('screenRecording')),
         ]
       : []),
-    ...(notifications ? [row('notifications', t('Notifications'), t('Tells you when a chat finishes or needs you'), notifications === 'granted', false, () => void call<string>(prefs!, 'requestSystemNotifications').then(setNotifications, () => {}))] : []),
+    ...(notifications ? [row('notifications', t('Notifications'), t('Tells you when a chat finishes or needs you'), notifications === 'granted', false, () => void allow('notifications'))] : []),
   ];
   return (
     <StepPage hasMark={false} title={t('Let Aux work on your Mac')} subtitle={t('Allow what you’d like your agent to use. You can change any of it later in System Settings.')} onBack={onBack} wayOn={{label: t('Next'), onPress: onNext}}>
@@ -558,11 +624,12 @@ export function Permissions({env, onNext, onBack}: StepProps) {
           <ul className="setup-permissions" aria-label={t('macOS permissions')}>
             {rows}
           </ul>
-        ) : (
-          <p className="setup-muted setup-muted--small" role="status">
-            {t('Getting your agent ready…')}
-          </p>
-        )}
+        ) : null}
+        {permissionErrors ? (
+          <StepStatus message={permissionErrors} onRetry={retry} />
+        ) : !rows.length ? (
+          <StepStatus pending message={t('Getting your agent ready…')} />
+        ) : null}
       </div>
     </StepPage>
   );
@@ -617,29 +684,46 @@ export function Models({env, onNext, onBack}: StepProps) {
   const [failure, setFailure] = useState<string>();
   useEffect(() => void setFailure(undefined), [dialog, pending]);
   const [isBusy, setBusy] = useState(false);
-  // The list waits, as rows of their size, until the daemon answers: asked again every 2 s while it is not up yet. An
-  // answer that is a failure shows the list without local agents.
+  const [attempt, setAttempt] = useState(0);
+  const [status, setStatus] = useState<'waiting' | 'failed'>();
   useEffect(() => {
-    let isCurrent = true;
+    const controller = new AbortController();
+    const {signal} = controller;
+    let timer: ReturnType<typeof setTimeout>;
     void whenReachable(async () => {
-      const input = await account(env);
-      return {input, status: await env.daemon.query('models.providerCliStatus', input)};
-    }, (run, ms) => void (isCurrent && setTimeout(run, ms)))
-      .then(
-        ({input, status}) => {
-          if (!isCurrent) return;
-          const found = agentsOf(status as {rows?: Record<string, CliRow>});
-          setAccountId(input.accountId);
-          setAgents(found);
-          setOrder(modelRows(found).list);
-          // The first ready agent is ticked in place of the API key, unless the person already ticked a row.
-          const ready = found.find(isConnected);
-          if (ready && !hasPicked.current) setChosen(new Set([ready.id]));
-        },
-        () => void (isCurrent && (setAgents([]), setOrder(modelRows([]).list))),
-      );
-    return () => void (isCurrent = false);
-  }, [env]);
+      const {accountId} = await env.daemon.binding(signal);
+      const result = await env.daemon.query('models.providerCliStatus', {accountId}, signal);
+      return {accountId, result};
+    }, (run, ms) => {
+      if (!signal.aborted) timer = setTimeout(run, ms);
+    }, () => {
+      if (!signal.aborted) setStatus('waiting');
+    }).then(({accountId, result}) => {
+      if (signal.aborted) return;
+      const found = agentsOf(result as {rows?: Record<string, CliRow>});
+      setStatus(undefined);
+      setAccountId(accountId);
+      setAgents(found);
+      setOrder(modelRows(found).list);
+      const ready = found.find(isConnected);
+      if (ready && !hasPicked.current) setChosen(new Set([ready.id]));
+    }).catch(() => {
+      if (signal.aborted) return;
+      // Keep the API-key flow usable if local agent discovery failed.
+      setAgents([]);
+      setOrder([KEY]);
+      setStatus('failed');
+    });
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [env, attempt]);
+  const retry = () => {
+    setStatus(undefined);
+    setAgents(undefined);
+    setAttempt(value => value + 1);
+  };
   const toggle = (id: string) => {
     hasPicked.current = true;
     setChosen(previous => {
@@ -658,9 +742,18 @@ export function Models({env, onNext, onBack}: StepProps) {
     setAgents(previous => (previous ?? []).map(each => (each.id === agent.id ? agent : each)).concat(previous?.some(each => each.id === agent.id) ? [] : [agent]));
     if (isConnected(agent) && !wasConnected) add(agent.id);
   };
+  // Skip and Back stay open while agents connect; what finishes after that must not move setup on again.
+  const isShown = useRef(true);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
   const finish = async (providerId: string, acceptUnverified = false) => {
     try {
       const result = await setDefault(env, providerId, acceptUnverified);
+      if (!isShown.current) return;
       if (result === 'saved') return onNext();
       if (result === 'empty' && (providerId === 'vercel-ai-gateway' || providerId === 'cloudflare-ai-gateway')) {
         setPending(undefined);
@@ -702,6 +795,7 @@ export function Models({env, onNext, onBack}: StepProps) {
   // With the API key ticked, its providers open first, and the agents change only once a key is saved.
   // Busy until the step has moved on: a second press would write the default again and go on twice.
   const connect = async () => {
+    if (isBusy) return;
     if (chosen.has(KEY)) return setDialog('keys');
     setBusy(true);
     try {
@@ -734,7 +828,7 @@ export function Models({env, onNext, onBack}: StepProps) {
     if (agent && !isConnected(agent))
       return accountId === undefined ? null : <CliSetupRow key={id} env={env} accountId={accountId} row={agent} name={agent.name} onRow={updated} />;
     return (
-      <button key={id} type="button" role="checkbox" aria-checked={chosen.has(id)} className="setup-model" onClick={() => toggle(id)}>
+      <button key={id} type="button" role="checkbox" aria-checked={chosen.has(id)} className="setup-model" disabled={isBusy} onClick={() => toggle(id)}>
         {agent ? <ProviderLogo provider={id} size={28} /> : keyMark(28)}
         <span className="setup-model__text">
           {agent ? agent.name : t('Use your own API key')}
@@ -761,12 +855,9 @@ export function Models({env, onNext, onBack}: StepProps) {
   return (
     <StepPage hasMark={false} title={t('Connect your models')} subtitle={t('Choose what Aux thinks with: agents you’re signed in to on this Mac, your own API key, or both.')} onBack={onBack} others={[{label: t('Skip'), onPress: onNext}]} wayOn={{label: t('Connect'), isDisabled: isBusy || !agents || !chosen.size, onPress: () => void connect()}}>
       <div className="setup-models">
+        {status === 'failed' ? <StepStatus message={t('Could not check your agent tools')} onRetry={retry} /> : null}
         {!agents ? (
-          <div className="setup-models__list" aria-busy>
-            {[0, 1, 2].map(index => (
-              <Skeleton key={index} width="100%" height={60} radius="calc(14px * var(--aux-corner-extent))" />
-            ))}
-          </div>
+          <StepStatus pending message={status === 'waiting' ? t('Reconnecting…') : t('Checking models…')} />
         ) : (
           <div className="setup-models__list" role="group" aria-label={t('Connect your models')} onKeyDown={event => (event.key === 'Enter' && (event.target as HTMLElement).getAttribute('role') === 'checkbox' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isBusy && chosen.size ? (event.preventDefault(), void connect()) : undefined)}>
             {order.map(row)}
@@ -774,7 +865,7 @@ export function Models({env, onNext, onBack}: StepProps) {
         )}
         <Why reason={agents && !isBusy && !chosen.size ? t('Choose at least one to connect, or skip for now.') : undefined} />
         {agents ? (
-          <button type="button" className="kit-button kit-button--ghost kit-button--sm setup-models__more" onClick={() => setDialog('more')}>
+          <button type="button" className="kit-button kit-button--ghost kit-button--sm setup-models__more" disabled={isBusy} onClick={() => setDialog('more')}>
             {t('Show more options')}
           </button>
         ) : null}
@@ -861,6 +952,14 @@ export function Done({env}: StepProps) {
   const [isInstallingCli, setInstallingCli] = useState(false);
   const [isCustomizing, setCustomizing] = useState(false);
   const [isFinishing, setFinishing] = useState(false);
+  const labels = {
+    defaultBrowser: t('Set Aux as your default browser'),
+    dock: t('Add Aux to Dock'),
+    crashReports: t('Send crash reports'),
+    cleanup: t('Tab cleanup'),
+  };
+  type Option = keyof typeof labels;
+  const [failedOptions, setFailedOptions] = useState<Option[]>([]);
   // With no model connected (Connect a model was skipped with no key and no agent), the subtitle says where one is added.
   const [hasNoModel, setNoModel] = useState(false);
   useEffect(() => void account(env).then(input => env.daemon.query('models.listAvailable', input)).then(models => setNoModel(Array.isArray(models) && !models.length), () => undefined), []);
@@ -872,19 +971,41 @@ export function Done({env}: StepProps) {
     ).finally(() => setInstallingCli(false));
   };
   const applyCleanup = async () => {
-    if (!cleanupHours || !has(prefs, 'getOrganizationSettings', 'setOrganizationCleanupPolicy')) return;
-    const state = (await call<{ownerGeneration: unknown; revision: unknown; cleanup?: {spaceIds?: string[] | null}}>(prefs, 'getOrganizationSettings').catch(() => undefined));
-    if (!state) return;
-    // native-apis.md names the period in hours, Settings' cleanup in days: both are sent (days only when whole).
-    await call(prefs, 'setOrganizationCleanupPolicy', {ownerGeneration: state.ownerGeneration, expectedRevision: state.revision, enabled: true, inactivityHours: cleanupHours, spaceIds: state.cleanup?.spaceIds ?? null}).catch(() => {});
+    const state = await call<{ownerGeneration: unknown; revision: unknown; cleanup?: {spaceIds?: string[] | null}}>(prefs!, 'getOrganizationSettings');
+    const result = await call<{success: boolean} | undefined>(prefs!, 'setOrganizationCleanupPolicy', {
+      ownerGeneration: state.ownerGeneration, expectedRevision: state.revision,
+      enabled: true, inactivityHours: cleanupHours, spaceIds: state.cleanup?.spaceIds ?? null,
+    });
+    return result?.success !== false;
   };
-  const finish = async () => {
+  const finish = async (skipFailed = false) => {
+    if (isFinishing) return;
     setFinishing(true);
-    // Only the ticked options are applied; setup is then marked complete, once, and the remembered step cleared.
-    if (options.defaultBrowser && has(prefs, 'setAsDefaultBrowser')) await call(prefs, 'setAsDefaultBrowser').catch(() => {});
-    if (options.dock && has(prefs, 'addToDock')) await call(prefs, 'addToDock').catch(() => {});
-    if (options.crashReports && canReport) await call(prefs!, 'setCrashReports', true).catch(() => {});
-    await applyCleanup();
+    if (!skipFailed) {
+      // Only repeat unsuccessful options. A second default-browser prompt can interrupt setup.
+      const failed: Option[] = [];
+      const apply = async (key: Option, save: () => Promise<unknown>) => {
+        if (failedOptions.length && !failedOptions.includes(key)) return;
+        try {
+          const reply = await save();
+          // The native setters return state dictionaries. Older versions can
+          // resolve with no value or a boolean instead. Being the default browser is
+          // answered in macOS's own dialog, still open here, so its state is no failure.
+          if (reply === false || (reply && typeof reply === 'object' && 'success' in reply && reply.success === false)) failed.push(key);
+        } catch {
+          failed.push(key);
+        }
+      };
+      if (options.defaultBrowser && has(prefs, 'setAsDefaultBrowser')) await apply('defaultBrowser', () => call(prefs, 'setAsDefaultBrowser'));
+      if (options.dock && has(prefs, 'addToDock')) await apply('dock', () => call(prefs, 'addToDock'));
+      if (options.crashReports && canReport) await apply('crashReports', () => call(prefs!, 'setCrashReports', true));
+      if (cleanupHours && has(prefs, 'getOrganizationSettings', 'setOrganizationCleanupPolicy')) await apply('cleanup', applyCleanup);
+      setFailedOptions(failed);
+      if (failed.length) {
+        setFinishing(false);
+        return;
+      }
+    }
     await account(env).then(input => env.daemon.mutate('accounts.auth.completeOnboarding', input)).catch(() => {});
     env.storage.setItem('aux.onboarding.completed.v1', '1');
     if (has(prefs, 'setOnboardingCompleted')) await call(prefs, 'setOnboardingCompleted', true).catch(() => {});
@@ -894,11 +1015,12 @@ export function Done({env}: StepProps) {
     await env.extensionStorage?.set(WELCOME_KEY, true).catch(() => {});
     env.leave();
   };
-  const option = (key: keyof DoneOptions, label: string, detail: string) => (
+  const locked = (key: Option) => isFinishing || (failedOptions.length > 0 && !failedOptions.includes(key));
+  const option = (key: keyof DoneOptions, detail: string) => (
     <label className="setup-done__option">
-      <input type="checkbox" checked={options[key]} onChange={event => setOptions({...options, [key]: event.target.checked})} />
+      <input type="checkbox" disabled={locked(key)} checked={options[key]} onChange={event => setOptions({...options, [key]: event.target.checked})} />
       <span>
-        {label}
+        {labels[key]}
         <small>{detail}</small>
       </span>
     </label>
@@ -909,11 +1031,13 @@ export function Done({env}: StepProps) {
       title={t('You’re all set')}
       subtitle={hasNoModel ? t('Connect a model anytime in Settings › Models.') : t('Ask Aux from the sidebar or a new tab, whenever you need a hand.')}
       isCentred
-      wayOn={{label: t('Get started'), isDisabled: isFinishing, onPress: () => void finish()}}
+      others={failedOptions.length ? [{label: t('Skip'), isDisabled: isFinishing, onPress: () => void finish(true)}] : []}
+      wayOn={{label: failedOptions.length ? t('Retry') : t('Get started'), isDisabled: isFinishing, onPress: () => void finish()}}
     >
       <div className="setup-column setup-column--list setup-done">
+        {failedOptions.length ? <p role="alert" className="setup-error">{t('Settings were not saved.')} {new Intl.ListFormat().format(failedOptions.map(key => labels[key]))}</p> : null}
         <div className="setup-rows">
-          <button type="button" className="setup-row" onClick={() => setCustomizing(true)}>
+          <button type="button" className="setup-row" disabled={isFinishing} onClick={() => setCustomizing(true)}>
             <Palette size={20} strokeWidth={1.75} aria-hidden />
             <span>
               {t('Customize appearance')}
@@ -921,7 +1045,7 @@ export function Done({env}: StepProps) {
             </span>
             <ChevronRight size={16} strokeWidth={1.75} aria-hidden />
           </button>
-          <button type="button" className="setup-row" disabled={isCliInstalled || isInstallingCli} aria-busy={isInstallingCli} onClick={installCli}>
+          <button type="button" className="setup-row" disabled={isFinishing || isCliInstalled || isInstallingCli} aria-busy={isInstallingCli} onClick={installCli}>
             <SquareTerminal size={20} strokeWidth={1.75} aria-hidden />
             <span>
               {t('Set up Aux CLI')}
@@ -931,16 +1055,16 @@ export function Done({env}: StepProps) {
           </button>
         </div>
         <div className="setup-done__options">
-          {option('defaultBrowser', t('Set Aux as your default browser'), t('You can switch back anytime'))}
-          {option('dock', t('Add Aux to Dock'), t('Open Aux and start a task in one click'))}
-          {canReport ? option('crashReports', t('Send crash reports'), t('When Aux quits unexpectedly, send a technical report. Never your pages, passwords or files.')) : null}
+          {has(prefs, 'setAsDefaultBrowser') ? option('defaultBrowser', t('You can switch back anytime')) : null}
+          {has(prefs, 'addToDock') ? option('dock', t('Open Aux and start a task in one click')) : null}
+          {canReport ? option('crashReports', t('When Aux quits unexpectedly, send a technical report. Never your pages, passwords or files.')) : null}
           {has(prefs, 'getOrganizationSettings', 'setOrganizationCleanupPolicy') ? (
             <div className="setup-done__cleanup">
               <span>
-                {t('Tab cleanup')}
+                {labels.cleanup}
                 <small>{t('Close tabs you haven’t used for a while')}</small>
               </span>
-              <select className="setup-native-select" aria-label={t('Tab cleanup')} value={cleanupHours} onChange={event => setCleanupHours(Number(event.target.value))}>
+              <select className="setup-native-select" aria-label={labels.cleanup} disabled={locked('cleanup')} value={cleanupHours} onChange={event => setCleanupHours(Number(event.target.value))}>
                 {CLEANUP.map(each => (
                   <option key={each.hours} value={each.hours}>
                     {each.label}

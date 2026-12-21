@@ -2,7 +2,8 @@
 // through the same calls Settings' pages make. Only the getters, setters and calls the shared list names run
 // (shared/browser-settings.ts), and only the storage keys a setting is kept under: the profile's, and the extension's own
 // `localStorage`, which the worker reaches through its offscreen page (notification/page.ts).
-import {BROWSER_METHODS, BROWSER_STORAGE_KEYS, PAGE_STORAGE_KEYS, type BrowserSettingApi} from '../../../shared/browser-settings.ts';
+import {settingAccess} from './setting-access.ts';
+import type {BrowserSettingApi} from '../../../shared/browser-settings.ts';
 import type {Command} from './commands.ts';
 import type {Lease} from './lease.ts';
 
@@ -21,6 +22,7 @@ export type BrowserSettingDeps = {
 
 export function browserSettingCommand({apis, storage, pageStorage, lease, called}: BrowserSettingDeps): Command {
   return async params => {
+    const {BROWSER_METHODS, BROWSER_STORAGE_KEYS, PAGE_STORAGE_KEYS} = await settingAccess();
     const {api, method, args, key} = params as {api?: BrowserSettingApi; method?: string; args?: unknown[]; key?: string};
     if (api === 'storage' || api === 'pageStorage') {
       const [store, keys] = api === 'storage' ? [storage, BROWSER_STORAGE_KEYS] : [pageStorage, PAGE_STORAGE_KEYS];

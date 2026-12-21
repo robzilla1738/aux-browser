@@ -1,8 +1,48 @@
 diff --git a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc
-index b2808a39d166ceff2a65c8d73a7dca2b4ad1df7a..40a12d8951c7365323f17a86ec88ee31e5dac4e9 100644
+index b2808a39d166ceff2a65c8d73a7dca2b4ad1df7a..1015c12e197d77fa9cb39058dedfff702ab97a9f 100644
 --- a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc
 +++ b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc
-@@ -17,13 +17,45 @@ namespace {
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/core/paint/paint_auto_dark_mode.h"
+ 
++#include <algorithm>
++
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -11,19 +13,76 @@
+ 
+ namespace blink {
+ 
++Color ForcedDarkSurfaceColor(const ComputedStyle& style, const Color& color) {
++  if (color.IsFullyTransparent() || style.InForcedColorsMode() ||
++      style.HasBackgroundImage() || !style.HasBorderRadius() ||
++      (!style.BoxShadow() && !style.HasBorder())) {
++    return color;
++  }
++
++  // A white floating control loses its edge when both the page and the
++  // control become the dark canvas. Compress the pale end of the authored
++  // ramp before inversion, keeping chroma and alpha. White enters the LAB
++  // filter at #e8e8e8 and emerges near #303030. Darker fills are unchanged.
++  SkColor4f source = color.toSkColor4f();
++  const float minimum = std::min({source.fR, source.fG, source.fB, 1.0f});
++  constexpr float kLightSurface = 205.0f / 255.0f;
++  if (minimum <= kLightSurface) {
++    return color;
++  }
++  const float offset = (23.0f / 255.0f) * (minimum - kLightSurface) /
++                       (1.0f - kLightSurface);
++  source.fR -= offset;
++  source.fG -= offset;
++  source.fB -= offset;
++  return Color::FromSkColor4f(source);
++}
++
+ namespace {
+ // Images with both width and height smaller than this value are considered
+ // icons.
  constexpr int kMaxImageLength = 64;
  // Images with either dimension less than this value are considered separators.
  constexpr int kMaxImageSeparatorLength = 8;
@@ -50,7 +90,7 @@ index b2808a39d166ceff2a65c8d73a7dca2b4ad1df7a..40a12d8951c7365323f17a86ec88ee31
      return DarkModeFilter::ImageType::kIcon;
    }
  
-@@ -86,7 +118,10 @@ DarkModeFilter::ImageType ImageClassifierHelper::GetSVGDocumentType(
+@@ -86,7 +145,10 @@ DarkModeFilter::ImageType ImageClassifierHelper::GetSVGDocumentType(
        layout_zoom > 0.f ? size.width() / layout_zoom : size.width();
    const float unzoomed_height =
        layout_zoom > 0.f ? size.height() / layout_zoom : size.height();

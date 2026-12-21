@@ -29,7 +29,9 @@ import {auxAddress} from '../platform/pages.ts';
 import {createNotifier, createOffscreenPage, OFFSCREEN, pageStorageThrough, playAlertSound, type Clicks} from './notify.ts';
 // Aux's own picker module (aux-picker.test.mjs holds its rules).
 import {openDeveloperAction} from './developer-actions.ts';
-import {developerDrafts, devToolsRecord, pickInDocument, pickedEvidence, viewportFraction} from './developer.ts';
+import {restoreSites} from '../studio/registration.ts';
+import {saveZap} from './zap.ts';
+import {developerDrafts, devToolsRecord, pickedEvidence, viewportFraction} from './developer.ts';
 import {auxCreatePicker} from './aux-picker.mjs';
 import {createPicks, PICKER_KEY, type Pick, type Picks} from './picks.ts';
 import {createPreview, PREVIEW_PORT} from './preview.ts';
@@ -1018,6 +1020,13 @@ export function startWorker(env: WorkerEnv): Worker {
   router.on('remix:get-enabled', () => remix.isEnabled());
   router.on('remix:prompt', ({args}, sender) => remix.prompt((args ?? {}) as RemixArgs, sender));
   router.on('remix:sync', ({enabled}, sender) => (isOwnPage(sender) ? remix.sync(enabled === true) : {ok: false, error: NOT_A_PAGE}));
+  router.on('studio:zap', (message, sender) => saveZap(chrome, message, sender));
+  router.on('studio:scope', async (_, {tab, frameId}) => {
+    if (tab?.id === undefined || !tab.url) return;
+    const path = new URL(tab.url).pathname;
+    if (frameId === 0) await chrome.tabs.sendMessage(tab.id, {type: 'studio:scope', path}).catch(() => {});
+    return path;
+  });
   // A content script asking for one of its features: injected here, so no page can load it by address.
   router.on('aux-content:load', async ({feature}, sender) => {
     if (sender.tab?.id === undefined || typeof feature !== 'string' || !CONTENT_FEATURES.includes(feature)) return {ok: false, error: 'Unknown content feature.'};
@@ -1099,11 +1108,16 @@ export function startWorker(env: WorkerEnv): Worker {
   chrome.runtime.onConnect.addListener(port => {
     router.connect(port);
   });
+  const studioFailed = (error: unknown) => warn('A site’s Studio changes were not restored', messageOf(error));
   chrome.runtime.onInstalled.addListener(details => {
     quietly('Context menus were not rebuilt', menus.rebuild());
+    quietly('Site Studio was not restored', restoreSites(chrome, studioFailed));
     if (details?.reason === 'install') quietly('What\u2019s new was not started', startWhatsNew(chrome));
   });
-  chrome.runtime.onStartup.addListener(() => quietly('Context menus were not updated', menus.sync()));
+  chrome.runtime.onStartup.addListener(() => {
+    quietly('Context menus were not updated', menus.sync());
+    quietly('Site Studio was not restored', restoreSites(chrome, studioFailed));
+  });
   chrome.action.onClicked.addListener(tab => quietly('The side panel did not open', lease.physical('chrome-side-panel-open', () => chrome.sidePanel.open({windowId: tab.windowId}))));
   chrome.contextMenus.onClicked.addListener((click, tab) => quietly('A context menu item failed', menus.clicked(click, tab)));
   chrome.alarms.onAlarm.addListener(({name}) => {
@@ -1137,6 +1151,23 @@ export function startWorker(env: WorkerEnv): Worker {
     }
     const tab = await chrome.tabs.get(tabId);
     if (!tab.url || !['http:', 'https:'].includes(new URL(tab.url).protocol)) return;
+    if (request.op === 'zap' && typeof request.documentId === 'string') {
+      const target = {tabId, documentIds: [request.documentId]};
+      return lease.physical('chrome-scripting-execute', () => chrome.scripting.executeScript({
+        target, files: ['aux-content/studio-hide.js', 'aux-content/zap.js'], injectImmediately: true,
+      }));
+    }
+    if (request.op === 'siteStudio') {
+      const url = chrome.runtime.getURL('aux-studio.html#' + tabId + '@' + encodeURIComponent(new URL(tab.url).origin));
+      const existing = (await chrome.tabs.query({url: url.split('#')[0]})).find(t => t.url === url);
+      if (existing) return chrome.windows.update(existing.windowId, {focused: true});
+      const parent = await chrome.windows.get?.(tab.windowId);
+      const width = 386;
+      const height = Math.min(706, parent?.height ?? 706);
+      const left = (parent?.left ?? 0) + Math.max(0, (parent?.width ?? width) - width - 12);
+      const top = (parent?.top ?? 0) + Math.min(48, Math.max(0, (parent?.height ?? height) - height));
+      return chrome.windows.create?.({url, type: 'popup', focused: true, width, height, left, top});
+    }
     if (request.op !== 'start' && request.op !== 'evidence') {
       return openDeveloperAction(chrome, lease, await daemon.forTarget?.({tabId}) ?? daemon, {op: request.op, tabId, chatTabId});
     }
@@ -1146,8 +1177,13 @@ export function startWorker(env: WorkerEnv): Worker {
     }
     if (request.op !== 'start' || picker.picking(tabId)) return;
     if (info?.attached || tab.incognito || await relay.holds(tabId) || await tasks.holds(tabId)) {
+      const target = {tabId, frameIds: [0]};
+      await lease.physical('chrome-scripting-execute', () =>
+        chrome.scripting.executeScript({target, files: ['aux-content/developer-pick.js']}));
       const rows = await lease.physical('chrome-scripting-execute', () =>
-        chrome.scripting.executeScript({target: {tabId, frameIds: [0]}, func: pickInDocument, world: 'ISOLATED'})) as {result?: Record<string, unknown>; documentId?: string}[];
+        chrome.scripting.executeScript({target, func: () => (globalThis as typeof globalThis & {
+          auxDeveloperPick: typeof import('../content/developer-pick.ts').pickInDocument;
+        }).auxDeveloperPick()})) as {result?: Record<string, unknown>; documentId?: string}[];
       const item = rows[0]?.result;
       const documentId = rows[0]?.documentId;
       if (!item || item.url !== (await chrome.tabs.get(tabId)).url) return;

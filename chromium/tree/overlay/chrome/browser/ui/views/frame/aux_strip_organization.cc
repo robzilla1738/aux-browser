@@ -29,6 +29,7 @@
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/themes/aux_theme_editor.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
@@ -108,10 +109,11 @@ using bookmarks::BookmarkNode;
 // A chip is a small control of the strip: the pinned tiles' height and
 // corner, the tab titles' ink, a 16 DIP icon as every row and tile has.
 constexpr int kIcon = 16;
-constexpr int kChipInset = 8;
+constexpr int kChipInset = 10;
 constexpr int kChipIconGap = 6;
 constexpr int kChipMaxLabel = 112;
 constexpr int kChipText = 12;
+constexpr int kChipRadius = 14;
 // The folder icon the sidebar's row keeps on the node
 // (aux_vertical_tab_bookmarks_view.cc); the same key, so both show one icon.
 constexpr char kFolderIconKey[] = "aux_folder_icon";
@@ -206,6 +208,39 @@ void ExpandFoldersOf(Profile& profile, const BookmarkNode& node) {
   if (changed) prefs->SetList(kExpandedBookmarkFolderIdsPref, std::move(ids));
 }
 
+const BookmarkNode* FindOrBookmarkPage(BookmarkModel& model,
+                                       const BookmarkNode& folder,
+                                       size_t at,
+                                       content::WebContents& contents,
+                                       const BookmarkNode* source = nullptr) {
+  const GURL url = source ? source->url() : contents.GetLastCommittedURL();
+  if (!url.is_valid()) return nullptr;
+  for (const auto& child : folder.children()) {
+    if (child->is_url() && child->url() == url) return child.get();
+  }
+  const std::u16string title = source ? source->GetTitle() : contents.GetTitle();
+  return model.AddNewURL(&folder, at,
+                         title.empty() ? base::UTF8ToUTF16(url.spec()) : title, url);
+}
+
+// Several tabs can represent the same bookmark, including in another
+// window. Query the live bindings before a drag removes or moves the node.
+bool HasOtherBookmarkTab(Profile* profile, tabs::TabInterface& dragged,
+                         int64_t node_id) {
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile) continue;
+    TabStripModel* tabs = window->GetTabStripModel();
+    if (!tabs) continue;
+    for (int i = 0; i < tabs->count(); ++i) {
+      auto* other = tabs->GetTabAtIndex(i);
+      if (other == &dragged || !other->GetContents()) continue;
+      auto shown = GetBookmarkTabRepresentation(other->GetContents());
+      if (shown && shown->node_id == node_id) return true;
+    }
+  }
+  return false;
+}
+
 // The tab now stands for bookmark `node`: the mark the sidebar binds a tab to
 // its bookmark with, kept in the session as the sidebar keeps it, so in
 // either layout and after a restart it is that bookmark's tab.
@@ -262,8 +297,7 @@ class FolderChip final : public views::Button {
         owner_(owner), id_(id), icon_(std::move(icon)) {
     views::InkDrop::Get(this)->SetMode(views::InkDropHost::InkDropMode::OFF);
     SetAnimateOnStateChange(false);
-    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
-                                                  TabStyle::Get()->GetTopCornerRadius());
+    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), kChipRadius);
     SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(0, kChipInset)));
     auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), kChipIconGap));
@@ -279,7 +313,7 @@ class FolderChip final : public views::Button {
     label_->SetSubpixelRenderingEnabled(false);
     label_->SetFontList(label_->font_list().Derive(
         kChipText - label_->font_list().GetFontSize(), gfx::Font::NORMAL,
-        gfx::Font::Weight::NORMAL));
+        gfx::Font::Weight::MEDIUM));
     label_->SetMaximumWidthSingleLine(kChipMaxLabel);
     label_->SetCanProcessEventsWithinSubtree(false);
     SetTooltipText(name);
@@ -289,10 +323,18 @@ class FolderChip final : public views::Button {
   }
 
   int64_t id() const { return id_; }
+  void SetDropTarget(bool target) {
+    drop_target_ = target;
+    UpdateColors();
+  }
   // Open or closed, and whether its list shows.
+  // An empty folder shows a popup. Its saved expansion preference only
+  // matters when it actually has tabs in this window.
+  void SetHasTabs(bool has_tabs) { has_tabs_ = has_tabs; }
+
   void StateUpdated() {
     UpdateColors();
-    if (owner_->IsFolderExpanded(id_)) {
+    if (IsOpen()) {
       GetViewAccessibility().SetIsExpanded();
     } else {
       GetViewAccessibility().SetIsCollapsed();
@@ -312,21 +354,36 @@ class FolderChip final : public views::Button {
  private:
   void Pressed() { owner_->FolderPressed(*this, id_); }
 
+  bool IsOpen() const {
+    return (has_tabs_ && owner_->IsFolderExpanded(id_)) ||
+           owner_->IsFolderListOpen(id_);
+  }
+
   void UpdateColors() {
     if (!GetColorProvider()) return;
-    const SkColor ink = StripInk(*this);
-    label_->SetEnabledColor(ink);
-    image_->SetImage(AuxFolderImage(icon_, owner_->IsFolderExpanded(id_), ink, kIcon));
+    const bool open = drop_target_ || IsOpen();
     const bool pressed = GetState() == STATE_PRESSED;
-    SetBackground(pressed || GetState() == STATE_HOVERED
+    const bool hover = GetState() == STATE_HOVERED;
+    const SkColor ink = open || hover || pressed
+                            ? GetColorProvider()->GetColor(kColorTabForegroundActiveFrameActive)
+                            : StripInk(*this);
+    label_->SetEnabledColor(ink);
+    image_->SetImage(AuxFolderImage(icon_, open, ink, kIcon));
+    const SkColor tint = drop_target_
+                             ? SkColorSetA(GetColorProvider()->GetColor(ui::kColorSysPrimary), 0x48)
+                             : ControlFill(*this, pressed);
+    SetBackground(pressed || hover || open
                       ? views::CreateRoundedRectBackground(
-                            ControlFill(*this, pressed), TabStyle::Get()->GetTopCornerRadius())
+                            pressed || hover || drop_target_ ? tint : SkColorSetA(tint, 0x10),
+                            kChipRadius)
                       : nullptr);
   }
 
   const raw_ref<AuxStripOrganization> owner_;
   const int64_t id_;
   const std::string icon_;
+  bool drop_target_ = false;
+  bool has_tabs_ = false;
   raw_ptr<views::ImageView> image_ = nullptr;
   raw_ptr<views::Label> label_ = nullptr;
 };
@@ -345,8 +402,7 @@ class PinTile final : public views::Button {
         owner_(owner), id_(entry.logical_id), url_(entry.url) {
     views::InkDrop::Get(this)->SetMode(views::InkDropHost::InkDropMode::OFF);
     SetAnimateOnStateChange(false);
-    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
-                                                  TabStyle::Get()->GetTopCornerRadius());
+    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), kChipRadius);
     auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kHorizontal));
     layout->set_main_axis_alignment(views::BoxLayout::MainAxisAlignment::kCenter);
@@ -407,7 +463,7 @@ class PinTile final : public views::Button {
     const bool pressed = GetState() == STATE_PRESSED;
     SetBackground(pressed || GetState() == STATE_HOVERED
                       ? views::CreateRoundedRectBackground(
-                            ControlFill(*this, pressed), TabStyle::Get()->GetTopCornerRadius())
+                            ControlFill(*this, pressed), kChipRadius)
                       : nullptr);
   }
 
@@ -531,17 +587,8 @@ void BookmarkActiveTabInFolder(BrowserWindowInterface& browser, int64_t id) {
   tabs::TabInterface* tab = tabs ? tabs->GetActiveTab() : nullptr;
   content::WebContents* contents = tab ? tab->GetContents() : nullptr;
   if (!folder || !folder->is_folder() || !contents || aux::ghost::IsGhost(contents)) return;
-  const GURL& url = contents->GetLastCommittedURL();
-  if (!url.is_valid()) return;
-  // Once is enough: a page already in the folder is the one the tab joins.
-  const BookmarkNode* page = nullptr;
-  for (const auto& child : folder->children())
-    if (child->is_url() && child->url() == url) page = child.get();
-  if (!page) {
-    const std::u16string title = contents->GetTitle();
-    page = model->AddNewURL(folder, folder->children().size(),
-                            title.empty() ? base::UTF8ToUTF16(url.spec()) : title, url);
-  }
+  const BookmarkNode* page =
+      FindOrBookmarkPage(*model, *folder, folder->children().size(), *contents);
   // A pinned tab or a split stays where it is; any other tab joins the folder.
   if (page && !tab->IsPinned() && !tab->IsSplit() && !IsBookmarkTabExcluded(tab, tabs))
     RememberBookmarkTab(browser, *tab, *page);
@@ -813,25 +860,24 @@ void AuxStripOrganization::Refresh() {
     }
   }
   size_t warmed = 0;
-  int after_folders = first_unpinned;
-  for (int i = first_unpinned; i < model->count(); ++i)
-    if (tab_folder[i]) after_folders = i + 1;
+  // Empty folders share the next occupied slot, or follow the final
+  // member. Resolve that slot once per folder even for long empty runs.
+  int next_slot = first_unpinned;
+  std::map<int64_t, int> first_member;
+  for (int i = first_unpinned; i < model->count(); ++i) {
+    if (!tab_folder[i]) continue;
+    first_member.try_emplace(tab_folder[i], i);
+    next_slot = i + 1;
+  }
+  std::vector<int> slots(folders.size());
+  for (size_t f = folders.size(); f > 0; --f) {
+    const auto it = first_member.find(folders[f - 1]->id());
+    if (it != first_member.end()) next_slot = it->second;
+    slots[f - 1] = next_slot;
+  }
   for (size_t f = 0; f < folders.size(); ++f) {
     const BookmarkNode* folder = folders[f];
-    int before = -1;
-    for (int i = first_unpinned; i < model->count() && before < 0; ++i)
-      if (tab_folder[i] == folder->id()) before = i;
-    // A folder with no tab open here heads the place its tabs would take:
-    // before the next folder's, or after the last folder's.
-    if (before < 0) {
-      before = after_folders;
-      for (size_t g = f + 1; g < folders.size() && before == after_folders; ++g)
-        for (int i = first_unpinned; i < model->count(); ++i)
-          if (tab_folder[i] == folders[g]->id()) {
-            before = i;
-            break;
-          }
-    }
+    int before = slots[f];
     before = std::max({before, first_unpinned, placed.empty() ? 0 : placed.back().first});
     rooms.push_back({.key = "folder\n" + base::NumberToString(folder->id()) + '\n' +
                             FolderIcon(*folder) + '\n' + base::UTF16ToUTF8(folder->GetTitle()),
@@ -863,11 +909,13 @@ void AuxStripOrganization::Refresh() {
   }
   // A chip's width is its own; a tile's the pinned tabs'.
   for (size_t r = 0; r < rooms_.size() && r < placed.size(); ++r) {
-    if (rooms_[r].folder && rooms_[r].view)
-      placed[r].second = rooms_[r].view->GetPreferredSize().width();
+    if (auto* chip = views::AsViewClass<FolderChip>(rooms_[r].view.get())) {
+      const int first = placed[r].first;
+      chip->SetHasTabs(first < model->count() && tab_folder[first] == chip->id());
+      chip->StateUpdated();
+      placed[r].second = chip->GetPreferredSize().width();
+    }
   }
-  for (const Room& room : rooms_)
-    if (auto* chip = views::AsViewClass<FolderChip>(room.view.get())) chip->StateUpdated();
 
   bool tabs_changed = false;
   for (int i = 0; i < model->count(); ++i) {
@@ -945,8 +993,23 @@ bool AuxStripOrganization::Reorder(const std::vector<tabs::TabInterface*>& pins,
   return moved;
 }
 
+bool AuxStripOrganization::CanDropInFolder(tabs::TabInterface* tab) const {
+  if (!browser_ || !tab || tab->IsPinned() || tab->IsSplit() ||
+      IsBookmarkTabExcluded(tab, browser_->GetTabStripModel()))
+    return false;
+  content::WebContents* contents = tab->GetContents();
+  return contents && !ghost::IsGhost(contents) &&
+         contents->GetLastCommittedURL().is_valid() &&
+         !contents->GetLastCommittedURL().host().empty() &&
+         std::ranges::any_of(rooms_, [](const Room& room) { return room.folder != 0; });
+}
+
 void AuxStripOrganization::DragStarted(const std::vector<Dropped>& tabs) {
   dragging_ = true;
+  drag_pointer_x_.reset();
+  can_drop_in_folder_ = std::ranges::any_of(tabs, [this](const Dropped& start) {
+    return CanDropInFolder(start.tab.Get());
+  });
   drag_start_.clear();
   TabStripModel* model = browser_ ? browser_->GetTabStripModel() : nullptr;
   if (!model) return;
@@ -955,7 +1018,37 @@ void AuxStripOrganization::DragStarted(const std::vector<Dropped>& tabs) {
       drag_start_[start.tab] = {model->GetIndexOfTab(tab), start.bounds};
 }
 
+void AuxStripOrganization::DragUpdated(const gfx::Point& screen_point) {
+  if (!dragging_) return;
+  const gfx::Point point =
+      views::View::ConvertPointFromScreen(&*container_, screen_point);
+  drag_pointer_x_ = container_->GetMirroredXInView(point.x());
+  if (!can_drop_in_folder_) return;
+  // The dragged view is clamped to the strip. Its center can be hundreds
+  // of points from the cursor, especially with just one or two wide tabs.
+  for (const Room& room : rooms_) {
+    if (room.folder && room.view && room.view->GetVisible() &&
+        room.view->GetMirroredBounds().Contains(point) &&
+        container_->GetVisibleBounds().Contains(point)) {
+      SetDropFolder(room.folder);
+      return;
+    }
+  }
+  SetDropFolder(0);
+}
+
+void AuxStripOrganization::SetDropFolder(int64_t id) {
+  if (id == drop_folder_) return;
+  const int64_t old = std::exchange(drop_folder_, id);
+  for (const Room& room : rooms_) {
+    if (!room.folder || (room.folder != old && room.folder != id)) continue;
+    if (auto* chip = views::AsViewClass<FolderChip>(room.view.get()))
+      chip->SetDropTarget(room.folder == id);
+  }
+}
+
 void AuxStripOrganization::DragEnded() {
+  SetDropFolder(0);
   dragging_ = false;
   drag_start_.clear();
   QueueRefresh();
@@ -963,6 +1056,8 @@ void AuxStripOrganization::DragEnded() {
 
 void AuxStripOrganization::DragStopped(const std::vector<Dropped>& dropped) {
   dragging_ = false;
+  const int64_t target = drop_folder_;
+  SetDropFolder(0);
   const auto started = std::exchange(drag_start_, {});
   TabStripModel* model = browser_ ? browser_->GetTabStripModel() : nullptr;
   if (model) {
@@ -971,17 +1066,20 @@ void AuxStripOrganization::DragStopped(const std::vector<Dropped>& dropped) {
       const int index = tab ? model->GetIndexOfTab(tab) : TabStripModel::kNoTab;
       const auto found = started.find(drop.tab);
       if (index == TabStripModel::kNoTab || found == started.end()) continue;
-      // A drag that ends where it began (or that was cancelled, which puts
-      // the tabs back), or that lets go of the tab over where it was, changes
-      // nothing: a nudge never moves a tab into or out of a folder.
       const auto& [start_index, start_bounds] = found->second;
       const int center = drop.bounds.CenterPoint().x();
-      if (start_index == index || (center >= start_bounds.x() && center <= start_bounds.right()))
-        continue;
+      const bool moved = start_index != index &&
+                         (center < start_bounds.x() || center > start_bounds.right());
+      // A chip is a destination even when the dragged tab was already
+      // first, or the folder is empty and has no model slot of its own.
       if (tab->IsPinned()) {
-        DropPin(*tab, center);
-      } else if (!tab->IsSplit() && !IsBookmarkTabExcluded(tab, model)) {
-        DropIntoFolders(*tab, center, start_bounds);
+        // A saved tile occupies space without occupying a model index.
+        // The live tab can be clamped in place even as the pointer crosses it.
+        const int x = drag_pointer_x_.value_or(center);
+        if (moved || x < start_bounds.x() || x >= start_bounds.right())
+          DropPin(*tab, x);
+      } else if ((target || moved) && CanDropInFolder(tab)) {
+        DropIntoFolders(*tab, center, start_bounds, target);
       }
     }
   }
@@ -1022,7 +1120,7 @@ void AuxStripOrganization::DropPin(tabs::TabInterface& tab, int center) {
 }
 
 void AuxStripOrganization::DropIntoFolders(tabs::TabInterface& tab, int center,
-                                           const gfx::Rect& start) {
+                                           const gfx::Rect& start, int64_t target) {
   BookmarkModel* store = Model();
   TabStripModel* model = browser_ ? browser_->GetTabStripModel() : nullptr;
   if (!store || !model || aux::ghost::IsGhost(tab.GetContents()) ||
@@ -1035,37 +1133,47 @@ void AuxStripOrganization::DropIntoFolders(tabs::TabInterface& tab, int center,
   // in view, as a tab group takes from its header to its last tab. A closed
   // folder still shows the tab in front, and the dragged tab's own folder
   // still holds the place it was dragged from.
-  int64_t target = 0;
-  for (const Room& room : rooms_) {
-    if (!room.folder || !room.view) continue;
-    int right = room.view->bounds().right();
-    for (int i = 0; i < model->count(); ++i) {
-      const Tab* const view = container_->GetTabAtModelIndex(i);
-      if (model->GetTabAtIndex(i) != &tab && view->aux_folder() == room.folder &&
-          !view->aux_hidden() && view->GetVisible())
-        right = std::max(right, view->bounds().right() - ext);
-    }
-    if (room.folder == current) right = std::max(right, start.right() - ext);
-    if (center >= room.view->bounds().x() && center <= right) {
-      target = room.folder;
-      break;
+  const bool on_chip = target != 0;
+  if (!on_chip) {
+    for (const Room& room : rooms_) {
+      if (!room.folder || !room.view) continue;
+      int right = room.view->bounds().right();
+      for (int i = 0; i < model->count(); ++i) {
+        const Tab* const view = container_->GetTabAtModelIndex(i);
+        if (model->GetTabAtIndex(i) != &tab && view->aux_folder() == room.folder &&
+            !view->aux_hidden() && view->GetVisible())
+          right = std::max(right, view->bounds().right() - ext);
+      }
+      if (room.folder == current) right = std::max(right, start.right() - ext);
+      if (center >= room.view->bounds().x() && center <= right) {
+        target = room.folder;
+        break;
+      }
     }
   }
   const BookmarkNode* node = TabBookmark(*store, tab);
+  if (node && current) {
+    // A sync or another window can move the bookmark during the drag.
+    const BookmarkNode* source = Folder(current, true);
+    if (!source || !node->HasAncestor(source)) return;
+  }
   if (!target) {
     // Out of its folder: the bookmark goes and the tab is an ordinary tab of
     // the Space, as a bookmark dragged out into the sidebar's Tabs is.
-    if (current && node && Folder(current, true)) {
+    if (current && node) {
+      const bool shared = HasOtherBookmarkTab(browser_->GetProfile(), tab, node->id());
       ForgetBookmarkTab(*browser_, tab);
-      store->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser, FROM_HERE);
+      if (!shared)
+        store->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser, FROM_HERE);
     }
     return;
   }
   const BookmarkNode* folder = Folder(target, true);
   if (!folder) return;
-  // Its place in the folder is before the folder tab it was dropped before.
+  // A chip accepts the selection at the end, in drag order. Between
+  // members, use the neighboring bookmark to preserve the slot.
   size_t at = folder->children().size();
-  for (int i = 0; i < model->count(); ++i) {
+  for (int i = 0; !on_chip && i < model->count(); ++i) {
     tabs::TabInterface* other = model->GetTabAtIndex(i);
     const Tab* const view = container_->GetTabAtModelIndex(i);
     if (other == &tab || view->aux_folder() != target || !view->GetVisible() ||
@@ -1078,17 +1186,22 @@ void AuxStripOrganization::DropIntoFolders(tabs::TabInterface& tab, int center,
     }
   }
   if (node && current) {
+    if (current != target && HasOtherBookmarkTab(browser_->GetProfile(), tab, node->id())) {
+      // Keep the original URL and title, even if this tab has since navigated.
+      if (const BookmarkNode* page =
+              FindOrBookmarkPage(*store, *folder, at, *tab.GetContents(), node))
+        RememberBookmarkTab(*browser_, tab, *page);
+      return;
+    }
     // Within its folder or into another: the bookmark moves with it.
-    if (node->parent() == folder || current != target) store->Move(node, folder, at);
+    if (on_chip || current != target)
+      ExpandFoldersOf(*browser_->GetProfile(), *folder);
+    if (current != target || (!on_chip && node->parent() == folder))
+      store->Move(node, folder, at);
     return;
   }
   // Into a folder: the page is bookmarked there and the tab stands for it.
-  content::WebContents* contents = tab.GetContents();
-  const GURL url = contents ? contents->GetLastCommittedURL() : GURL();
-  if (!url.is_valid()) return;
-  const std::u16string title = contents->GetTitle();
-  if (const BookmarkNode* page = store->AddNewURL(
-          folder, at, title.empty() ? base::UTF8ToUTF16(url.spec()) : title, url))
+  if (const BookmarkNode* page = FindOrBookmarkPage(*store, *folder, at, *tab.GetContents()))
     RememberBookmarkTab(*browser_, tab, *page);
 }
 
@@ -1142,13 +1255,16 @@ void AuxStripOrganization::FolderPressed(views::View& chip, int64_t id) {
   // its pages to open instead.
   if (!FolderTabs(id).empty() && expansion_) {
     if (list_) list_->Close();
+    // A mouse-close can freeze the old tab widths until the pointer leaves
+    // the strip. A deliberate folder toggle needs the full allocation now.
+    container_->ExitTabClosingMode();
     expansion_->ToggleFolder(folder);
     return;
   }
   // A press on the chip whose list is open only closes it (SetPopupToggle), as
   // a key press does here; a press on another chip moves the list there.
   if (list_) {
-    const bool same = list_folder_ == id;
+    const bool same = IsFolderListOpen(id);
     list_->Close();
     if (same) return;
   }

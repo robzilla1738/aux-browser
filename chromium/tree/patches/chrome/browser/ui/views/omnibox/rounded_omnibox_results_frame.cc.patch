@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
-index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52fbfebf32 100644
+index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..3ce3321d3550cca695ab0f059a971d54d4dd3aac 100644
 --- a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
 +++ b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.cc
 @@ -4,14 +4,21 @@
@@ -49,7 +49,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
  #include "ui/views/bubble/bubble_border.h"
  #include "ui/views/layout/layout_provider.h"
  #include "ui/views/metadata/view_factory.h"
-@@ -163,8 +181,39 @@ class TopBackgroundView : public views::View {
+@@ -163,8 +181,46 @@ class TopBackgroundView : public views::View {
    explicit TopBackgroundView(const LocationBar* location_bar)
        : location_bar_(location_bar) {}
  
@@ -83,13 +83,20 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
 +    SetVisible(true);
 +  }
 +
++  void HideEditor() {
++    SetVisible(false);
++    header_ = {};
++    actions_mirror_ = nullptr;
++    mirrors_.clear();
++  }
++
    void OnThemeChanged() override {
      views::View::OnThemeChanged();
 +    if (!mirrors_.empty()) return;
      const SkColor background_color =
          GetColorProvider()->GetColor(kColorOmniboxResultsBackground);
  
-@@ -187,14 +236,14 @@ class TopBackgroundView : public views::View {
+@@ -187,14 +243,14 @@ class TopBackgroundView : public views::View {
    // RootView directly calls OnMouseMoved as well, so override OnMouseMoved as
    // well to catch 'em all.
    void OnMouseMoved(const ui::MouseEvent& event) override {
@@ -106,7 +113,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
      if (pair.widget) {
        pair.widget->OnMouseEvent(pair.event.get());
      }
-@@ -206,7 +255,7 @@ class TopBackgroundView : public views::View {
+@@ -206,7 +262,7 @@ class TopBackgroundView : public views::View {
    }
  
    ui::Cursor GetCursor(const ui::MouseEvent& event) override {
@@ -115,7 +122,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
      if (pair.widget) {
        views::View* omnibox_view =
            pair.widget->GetRootView()->GetEventHandlerForPoint(
-@@ -219,6 +268,30 @@ class TopBackgroundView : public views::View {
+@@ -219,6 +275,30 @@ class TopBackgroundView : public views::View {
  #endif  // !USE_AURA
  
   private:
@@ -146,7 +153,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
    raw_ptr<const LocationBar> location_bar_;
  };
  
-@@ -228,6 +301,40 @@ END_METADATA
+@@ -228,6 +308,40 @@ END_METADATA
  BEGIN_VIEW_BUILDER(/* no export*/, TopBackgroundView, views::View)
  END_VIEW_BUILDER
  
@@ -187,7 +194,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
  }  // namespace
  
  DEFINE_VIEW_BUILDER(/* no export */, TopBackgroundView)
-@@ -237,8 +344,7 @@ RoundedOmniboxResultsFrame::RoundedOmniboxResultsFrame(
+@@ -237,8 +351,7 @@ RoundedOmniboxResultsFrame::RoundedOmniboxResultsFrame(
      LocationBar* location_bar,
      bool forward_mouse_events)
      : contents_(contents), forward_mouse_events_(forward_mouse_events) {
@@ -197,7 +204,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
    auto* webui_content = GetOmniboxPopupWebUIBaseContent();
    // When the page paints the popup's shadow, this frame must not paint a
    // background, rounded corners or a shadow: the renderer draws all of them,
-@@ -331,7 +437,26 @@ gfx::Insets RoundedOmniboxResultsFrame::GetLocationBarAlignmentInsets() {
+@@ -331,7 +444,26 @@ gfx::Insets RoundedOmniboxResultsFrame::GetLocationBarAlignmentInsets() {
  // Popups that paint their own shadow reserve this margin as `body` padding.
  // LINT.IfChange(ShadowInsets)
  gfx::Insets RoundedOmniboxResultsFrame::GetShadowInsets() {
@@ -224,7 +231,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
  }
  // LINT.ThenChange(//chrome/browser/resources/omnibox_popup/omnibox_popup_document_style.css:ShadowMargin)
  
-@@ -356,7 +481,92 @@ RoundedOmniboxResultsFrame::GetOmniboxPopupWebUIBaseContent() {
+@@ -356,7 +488,102 @@ RoundedOmniboxResultsFrame::GetOmniboxPopupWebUIBaseContent() {
               : nullptr;
  }
  
@@ -252,14 +259,24 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
 +  return gfx::Point(field.x() + std::clamp(x, 0, field.width() - 1), y);
 +}
 +
-+void RoundedOmniboxResultsFrame::AttachEditor(LocationBarView& field, gfx::Rect& pane) {
-+  const auto bounds = field.GetBoundsInScreen();
-+  if (!field.layer() || bounds.IsEmpty()) return;
++void RoundedOmniboxResultsFrame::SetListPaneEditor(LocationBarView* field,
++                                                   gfx::Rect& pane) {
++  // The widget survives a tab layout change. Remove both the sidebar's
++  // mirrored field and its reserved height when the field moves outside.
++  if (!field || !field->layer() || field->size().IsEmpty()) {
++    if (editor_height_) {
++      static_cast<TopBackgroundView*>(top_background_.get())->HideEditor();
++      editor_height_ = 0;
++      InvalidateLayout();
++    }
++    return;
++  }
++  const auto bounds = field->GetBoundsInScreen();
 +  const int header = bounds.height() + 4;
 +  pane.set_y(bounds.y() - 2);
 +  pane.set_height(pane.height() + header);
 +  static_cast<TopBackgroundView*>(top_background_.get())
-+      ->ShowEditor(field, bounds.x() - pane.x(), pane.width());
++      ->ShowEditor(*field, bounds.x() - pane.x(), pane.width());
 +  if (editor_height_ != header) {
 +    editor_height_ = header;
 +    InvalidateLayout();
@@ -317,7 +334,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
    if (visible == top_background_->GetVisible()) {
      return;
    }
-@@ -367,13 +577,16 @@ void RoundedOmniboxResultsFrame::SetCutoutVisibility(bool visible) {
+@@ -367,13 +594,16 @@ void RoundedOmniboxResultsFrame::SetCutoutVisibility(bool visible) {
  }
  
  void RoundedOmniboxResultsFrame::SetElevation(int elevation) {
@@ -336,7 +353,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
    if (elevation > 0) {
      border->set_md_shadow_elevation(elevation);
    }
-@@ -391,7 +604,9 @@ void RoundedOmniboxResultsFrame::Layout(PassKey) {
+@@ -391,7 +621,9 @@ void RoundedOmniboxResultsFrame::Layout(PassKey) {
    gfx::Rect bounds = GetContentsBounds();
    contents_host_->SetBoundsRect(bounds);
  
@@ -347,7 +364,7 @@ index 2873dfa726dc86b49e5a8e5bb95a0182d144365c..863d18a9500d4d7f37779cf370581e52
      gfx::Rect top_bounds(contents_host_->GetContentsBounds());
      top_bounds.set_height(GetNonResultSectionHeight(true));
      top_bounds.Inset(GetLocationBarAlignmentInsets());
-@@ -507,6 +722,7 @@ void RoundedOmniboxResultsFrame::OnMouseEvent(ui::MouseEvent* event) {
+@@ -507,6 +739,7 @@ void RoundedOmniboxResultsFrame::OnMouseEvent(ui::MouseEvent* event) {
  
  // Insets used to position |contents_| within |contents_host_|.
  gfx::Insets RoundedOmniboxResultsFrame::GetContentInsets() const {

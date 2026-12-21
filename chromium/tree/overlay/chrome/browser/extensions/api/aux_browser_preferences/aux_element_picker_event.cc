@@ -15,7 +15,8 @@ bool DispatchElementPickerRequest(Profile* profile,
                                   ElementPickerOp op,
                                   int tab_id,
                                   int chat_tab_id,
-                                  const std::string& evidence) {
+                                  const std::string& evidence,
+                                  const std::string& document_id) {
   auto* router = profile ? extensions::EventRouter::Get(profile) : nullptr;
   if (!router || tab_id < 0 || chat_tab_id < 0) {
     return false;
@@ -43,6 +44,16 @@ bool DispatchElementPickerRequest(Profile* profile,
       break;
     case ElementPickerOp::kTerminal:
       request.Set("op", "terminal");
+      break;
+    case ElementPickerOp::kSiteStudio:
+      request.Set("op", "siteStudio");
+      break;
+    case ElementPickerOp::kZap:
+      if (document_id.empty()) {
+        return false;
+      }
+      request.Set("op", "zap");
+      request.Set("documentId", document_id);
       break;
     case ElementPickerOp::kProject:
       request.Set("op", "project");

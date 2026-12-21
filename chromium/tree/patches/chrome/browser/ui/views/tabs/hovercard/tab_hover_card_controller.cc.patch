@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
-index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa671491153c7b3 100644
+index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..64c4874aa0cd0705657493b7e46d20c5a675faa4 100644
 --- a/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
 +++ b/chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.cc
 @@ -4,6 +4,8 @@
@@ -49,7 +49,18 @@ index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa67149
    static const int max_width_additional_delay =
        base::GetFieldTrialParamByFeatureAsInt(
            features::kTabHoverCardImages,
-@@ -147,6 +159,7 @@ base::TimeDelta GetShowDelay(BrowserWindowInterface* browser,
+@@ -129,7 +141,9 @@ base::TimeDelta GetShowDelay(BrowserWindowInterface* browser,
+ 
+     const TabStyle* tab_style = TabStyle::Get();
+     tab_min_width = tab_style->GetPinnedWidth(/*is_split=*/false);
+-    tab_standard_width = tab_style->GetStandardWidth(/*is_split=*/false);
++    tab_standard_width = tab_style->GetReferenceWidth();
++    // Aux's horizontal tabs can be wider than that. The delay stops there.
++    tab_width = std::min(tab_width, tab_standard_width);
+   }
+ 
+   constexpr base::TimeDelta kMinimumTriggerDelay = base::Milliseconds(300);
+@@ -147,6 +161,7 @@ base::TimeDelta GetShowDelay(BrowserWindowInterface* browser,
      delay += base::Milliseconds(max_width_additional_delay);
    }
    return delay;
@@ -57,7 +68,7 @@ index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa67149
  }
  
  bool IsBrowserForSystemWebApp(
-@@ -180,7 +193,8 @@ views::WidgetFadeAnimator::SlideDirection ComputeSlideDirection(
+@@ -180,7 +195,8 @@ views::WidgetFadeAnimator::SlideDirection ComputeSlideDirection(
  
  // Listens in on the browser event stream and hides an associated hover card
  // on any keypress, mouse click, or gesture.
@@ -67,7 +78,7 @@ index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa67149
   public:
    explicit EventSniffer(TabHoverCardController* controller)
        : controller_(controller) {
-@@ -188,14 +202,13 @@ class TabHoverCardController::EventSniffer : public ui::EventObserver {
+@@ -188,14 +204,13 @@ class TabHoverCardController::EventSniffer : public ui::EventObserver {
      // some reason there is no native window it simply falls back to
      // application-wide event-sniffing, which for this case is better than not
      // watching events at all.
@@ -87,7 +98,7 @@ index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa67149
    }
  
    ~EventSniffer() override = default;
-@@ -205,12 +218,11 @@ class TabHoverCardController::EventSniffer : public ui::EventObserver {
+@@ -205,12 +220,11 @@ class TabHoverCardController::EventSniffer : public ui::EventObserver {
    void OnEvent(const ui::Event& event) override {
      bool close_hover_card = true;
      if (event.IsKeyEvent()) {
@@ -105,7 +116,7 @@ index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa67149
      }
  
      if (close_hover_card) {
-@@ -218,16 +230,43 @@ class TabHoverCardController::EventSniffer : public ui::EventObserver {
+@@ -218,16 +232,43 @@ class TabHoverCardController::EventSniffer : public ui::EventObserver {
      }
    }
  
@@ -154,7 +165,7 @@ index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa67149
  };
  
  //-------------------------------------------------------------------
-@@ -309,6 +348,29 @@ void TabHoverCardController::UpdateHoverCard(
+@@ -309,6 +350,29 @@ void TabHoverCardController::UpdateHoverCard(
      anchor_target = nullptr;
    }
  
@@ -184,7 +195,7 @@ index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa67149
    // Update this ASAP so that if we try to fade-in and we have the wrong target
    // then when the fade timer elapses we won't incorrectly try to fade in on the
    // wrong tab.
-@@ -401,7 +463,10 @@ bool TabHoverCardController::UseAnimations() {
+@@ -401,7 +465,10 @@ bool TabHoverCardController::UseAnimations() {
  void TabHoverCardController::OnViewIsDeleting(views::View* observed_view) {
    if (hover_card_ == observed_view) {
      OnCardClosing();
@@ -196,7 +207,7 @@ index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa67149
      UpdateHoverCard(nullptr, HoverCardUpdateType::kTabRemoved);
      // These postconditions should always be met after calling
      // UpdateHoverCard(nullptr, ...)
-@@ -440,7 +505,12 @@ void TabHoverCardController::CreateHoverCard(
+@@ -440,7 +507,12 @@ void TabHoverCardController::CreateHoverCard(
    params.use_animation = UseAnimations();
    // In some browser types (e.g. ChromeOS terminal app) hide the domain label.
    params.show_domain = !IsBrowserForSystemWebApp(browser_window_interface_);
@@ -209,7 +220,7 @@ index b62b65e8e7b9ff93a4a43c12b9eee2e1a56c6d38..6ce74d8822d0504a93539f4abfa67149
    params.show_image_preview = hover_card_image_previews_enabled_;
  
    hover_card_ = new TabHoverCardBubbleView(anchor_target, params);
-@@ -699,6 +769,12 @@ void TabHoverCardController::ShowHoverCard(
+@@ -699,6 +771,12 @@ void TabHoverCardController::ShowHoverCard(
      return;
    }
  

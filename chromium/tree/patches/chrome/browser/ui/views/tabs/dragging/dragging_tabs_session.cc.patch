@@ -1,0 +1,29 @@
+diff --git a/chrome/browser/ui/views/tabs/dragging/dragging_tabs_session.cc b/chrome/browser/ui/views/tabs/dragging/dragging_tabs_session.cc
+index fd61991673e9c941f6157a9c6d824738e7859ccf..724a18efd66fdaca0f1d638ae8dc617e61e1051c 100644
+--- a/chrome/browser/ui/views/tabs/dragging/dragging_tabs_session.cc
++++ b/chrome/browser/ui/views/tabs/dragging/dragging_tabs_session.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/tabs/dragging/dragging_tabs_session.h"
+ 
++#include <algorithm>
+ #include <optional>
+ 
+ #include "base/metrics/histogram_functions.h"
+@@ -87,11 +88,12 @@ void DraggingTabsSession::MoveAttachedImpl(gfx::Point point_in_screen,
+           drag_data_.attached_views(), drag_data_.num_dragging_tabs());
+ 
+   constexpr int kHorizontalMoveThreshold = 16;  // DIPs.
++  const int reference_width = TabStyle::Get()->GetReferenceWidth();
+   const int threshold = base::ClampRound(
+-      static_cast<double>(
+-          drag_position_delegate_->GetTabAt(to_index)->bounds().width()) /
+-      TabStyle::Get()->GetStandardWidth(/*is_split=*/false) *
+-      kHorizontalMoveThreshold);
++      static_cast<double>(std::min(
++          drag_position_delegate_->GetTabAt(to_index)->bounds().width(),
++          reference_width)) /
++      reference_width * kHorizontalMoveThreshold);
+ 
+   // Update the model, moving the WebContents from one index to another. Do this
+   // only if we have moved a minimum distance since the last reorder (to prevent

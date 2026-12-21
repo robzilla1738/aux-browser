@@ -47,35 +47,84 @@ const ALL = '';
 function useScan(api: NativeSessions, subscribe: Subscribe | undefined) {
   const [scan, setScan] = useState<Scan>();
   const [failed, setFailed] = useState<string>();
-  const read = useCallback((refresh = false) => api.scan(refresh).then(next => (setScan(next), setFailed(undefined)), failure => setFailed(plainMessage(failure, t('Aux couldn’t look for sessions.')))), [api]);
-  useEffect(() => void read(), [read]);
+  const pending = useRef<AbortController | undefined>(undefined);
+  const read = useCallback(async (refresh = false) => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    try {
+      const next = await api.scan(refresh, controller.signal);
+      if (controller.signal.aborted) return;
+      setScan(next);
+      setFailed(undefined);
+    } catch (failure) {
+      if (!controller.signal.aborted) setFailed(plainMessage(failure, t('Aux couldn’t look for sessions.')));
+    } finally {
+      if (pending.current === controller) pending.current = undefined;
+    }
+  }, [api]);
+  useEffect(() => {
+    void read();
+    return () => {
+      pending.current?.abort();
+      pending.current = undefined;
+    };
+  }, [read]);
   // The first look at every store takes a moment: the folders fill in as the daemon finds them.
   useEffect(() => {
-    if (scan?.state !== 'scanning') return;
-    const again = setTimeout(() => void read(), 1_000);
+    if (scan?.state !== 'scanning' || failed) return;
+    const again = setTimeout(() => {
+      if (!pending.current) void read();
+    }, 1_000);
     return () => clearTimeout(again);
-  }, [scan, read]);
+  }, [scan, failed, read]);
   useEffect(() => {
     return subscribe?.([CHANGED_EVENT], () => void read());
   }, [subscribe, read]);
   return {scan, failed, reread: (refresh = false) => (setFailed(undefined), void read(refresh))};
 }
 
-type Listing = {sessions: NativeSession[]; cursor?: string | undefined; isLoading: boolean; failed?: string | undefined};
+type Listing = {sessions: NativeSession[]; cursor?: string | undefined; isLoading: boolean; failed?: string | undefined; retryCursor?: string | undefined};
+const LOADING: Listing = {sessions: [], isLoading: true};
 
-function useSessions(api: NativeSessions, filter: {folder: string; tool: ToolId | typeof ALL; query: string}, version: unknown) {
-  const [listing, setListing] = useState<Listing>({sessions: [], isLoading: true});
-  const request = useRef(0);
-  const read = (cursor?: string) => {
-    const serial = ++request.current;
-    setListing(current => ({...current, isLoading: true, failed: undefined, ...(cursor ? {} : {sessions: current.sessions})}));
-    api.list({...(filter.folder ? {folder: filter.folder} : {}), ...(filter.tool ? {tool: filter.tool} : {}), query: filter.query.trim(), ...(cursor ? {cursor} : {})}).then(
-      page => serial === request.current && setListing(current => ({sessions: cursor ? [...current.sessions, ...page.sessions] : page.sessions, cursor: page.cursor, isLoading: false})),
-      failure => serial === request.current && setListing(current => ({...current, isLoading: false, failed: plainMessage(failure, t('Aux couldn’t list these sessions.'))})),
-    );
-  };
-  useEffect(() => void read(), [api, filter.folder, filter.tool, filter.query, version]);
-  return {...listing, more: () => listing.cursor && read(listing.cursor), retry: () => read()};
+function useSessions(api: NativeSessions, filter: {folder: string; tool: ToolId | typeof ALL; query: string}, scan: Scan | undefined) {
+  const {folder, tool, query} = filter;
+  const input = useMemo(() => ({...(folder ? {folder} : {}), ...(tool ? {tool} : {}), query}), [folder, tool, query, api]);
+  const [result, setResult] = useState<Listing & {input: typeof input}>();
+  const pending = useRef<AbortController | undefined>(undefined);
+  const read = useCallback(async (cursor?: string) => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    setResult(current => current?.input === input
+      ? {...current, isLoading: true, failed: undefined}
+      : {...LOADING, input});
+    try {
+      const page = await api.list(cursor ? {...input, cursor} : input, controller.signal);
+      if (controller.signal.aborted) return;
+      setResult(current => ({
+        input, cursor: page.cursor, isLoading: false,
+        sessions: cursor && current?.input === input ? [...current.sessions, ...page.sessions] : page.sessions,
+      }));
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      const failed = plainMessage(failure, t('Aux couldn’t list these sessions.'));
+      setResult(current => current?.input === input ? {...current, isLoading: false, failed, retryCursor: cursor} : current);
+    } finally {
+      if (pending.current === controller) pending.current = undefined;
+    }
+  }, [api, input]);
+  // The daemon checks process ownership for each session listed. Wait for
+  // actual rows and avoid relisting while a partial scan has not changed.
+  const revision = scan?.state === 'scanning' ? scan.folders.reduce((sum, folder) => sum + folder.total, 0) : scan;
+  useEffect(() => {
+    if (!revision) return;
+    void read();
+    return () => pending.current?.abort();
+  }, [read, revision]);
+  // Hide the old filter synchronously, including its implicit selection and cursor.
+  const listing = revision && result?.input === input ? result : LOADING;
+  return {...listing, more: () => void read(listing.cursor), retry: () => void read(listing.retryCursor)};
 }
 
 type Preview = {key: string; messages: Message[]; cursor?: string | undefined; total: number; isLoading: boolean; failed?: string | undefined};
@@ -83,27 +132,43 @@ type Preview = {key: string; messages: Message[]; cursor?: string | undefined; t
 /** The previewed session's newest page, and earlier pages as the transcript asks for them. */
 function usePreview(api: NativeSessions, key: string | undefined) {
   const [preview, setPreview] = useState<Preview>();
-  const current = useRef(key);
-  current.current = key;
-  useEffect(() => {
-    if (!key) return setPreview(undefined);
-    setPreview({key, messages: [], total: 0, isLoading: true});
-    api.read(key).then(
-      page => current.current === key && setPreview({key, messages: page.messages as Message[], cursor: page.cursor, total: page.total, isLoading: false}),
-      failure => current.current === key && setPreview({key, messages: [], total: 0, isLoading: false, failed: plainMessage(failure, t('Aux couldn’t read this session.'))}),
-    );
-  }, [api, key]);
-  const loadEarlier = async () => {
-    if (!preview?.cursor || !key) return;
-    setPreview(shown => shown && {...shown, isLoading: true, failed: undefined});
+  const pending = useRef<AbortController | undefined>(undefined);
+  const read = useCallback(async (cursor?: string) => {
+    if (!key || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setPreview(current => cursor && current?.key === key
+      ? {...current, isLoading: true, failed: undefined}
+      : {key, messages: [], total: 0, isLoading: true});
     try {
-      const page = await api.read(key, preview.cursor);
-      if (current.current === key) setPreview(shown => shown && {...shown, messages: [...(page.messages as Message[]), ...shown.messages], cursor: page.cursor, isLoading: false});
+      const page = await api.read(key, cursor, controller.signal);
+      if (controller.signal.aborted) return;
+      const messages = page.messages as Message[];
+      setPreview(current => ({
+        key, cursor: page.cursor, total: page.total, isLoading: false,
+        messages: cursor && current?.key === key ? [...messages, ...current.messages] : messages,
+      }));
     } catch (failure) {
-      if (current.current === key) setPreview(shown => shown && {...shown, isLoading: false, failed: plainMessage(failure, t('Aux couldn’t read the earlier messages.'))});
+      if (controller.signal.aborted) return;
+      const failed = plainMessage(failure, cursor ? t('Aux couldn’t read the earlier messages.') : t('Aux couldn’t read this session.'));
+      setPreview(current => current?.key === key ? {...current, isLoading: false, failed} : current);
+    } finally {
+      if (pending.current === controller) pending.current = undefined;
     }
+  }, [api, key]);
+  useEffect(() => {
+    if (key) void read();
+    else setPreview(undefined);
+    return () => {
+      pending.current?.abort();
+      pending.current = undefined;
+    };
+  }, [key, read]);
+  return {
+    preview: preview?.key === key ? preview : undefined,
+    loadEarlier: async () => { if (preview?.cursor) await read(preview.cursor); },
+    retry: () => void read(),
   };
-  return {preview: preview?.key === key ? preview : undefined, loadEarlier};
 }
 
 // ---- The sheet
@@ -127,7 +192,7 @@ export function ContinueSheet({host, request, onClose}: {host: SheetHost; reques
     const wait = setTimeout(() => setQuery(typed), SEARCH_WAIT_MS);
     return () => clearTimeout(wait);
   }, [typed]);
-  const listing = useSessions(api, {folder: folder ?? ALL, tool, query}, scan);
+  const listing = useSessions(api, {folder: folder ?? ALL, tool, query: query.trim()}, typed.trim() === query.trim() ? scan : undefined);
   const order = useMemo(() => listing.sessions.map(session => session.key), [listing.sessions]);
   const [selection, setSelection] = useState<Selection>(() => (request.session ? {ids: new Set([request.session]), anchor: request.session} : NOTHING));
   /** Every session chosen so far, by key, so a choice survives another folder or search. */
@@ -142,6 +207,16 @@ export function ContinueSheet({host, request, onClose}: {host: SheetHost; reques
     if (!previewed || !order.includes(previewed)) setPreviewed(order[0]);
   }, [order]);
   const [isPreviewOpen, setPreviewOpen] = useState(request.session !== undefined);
+  // In narrow sheets a preview replaces the list. A new filter must
+  // return to the list so empty states and retries remain reachable.
+  const chooseFolder = (key: string) => {
+    setPreviewOpen(false);
+    setFolder(key);
+  };
+  const chooseTool = (id: ToolId | typeof ALL) => {
+    setPreviewOpen(false);
+    setTool(id);
+  };
   const [mode, setMode] = useState<'same' | 'copy'>('same');
   const [model, setModel] = useState<ModelChoice>();
   const [available, setAvailable] = useState<AvailableModel[]>();
@@ -157,13 +232,31 @@ export function ContinueSheet({host, request, onClose}: {host: SheetHost; reques
     setError(undefined);
     const withModel: ContinueWith | undefined = model ? {provider: model.provider, modelId: model.modelId} : undefined;
     try {
-      const result = joined(await Promise.all(continueBatches(keys, mode, held).map(batch => api.continue(batch.keys, batch.mode, withModel))));
+      // A failed Follow request must not hide a successful Continue or
+      // Copy. Keep each batch's outcome, including transport failures.
+      const result = joined(await Promise.all(continueBatches(keys, mode, held).map(async batch => {
+        try {
+          return await api.continue(batch.keys, batch.mode, withModel);
+        } catch (failure) {
+          const reason = plainMessage(failure, t('Aux couldn’t continue these sessions.'));
+          return {chats: [], failed: batch.keys.map(key => ({key, reason}))};
+        }
+      })));
       if (!result.chats.length) {
         setError(result.failed.length === 1 ? plainMessage(new Error(result.failed[0]!.reason), t('The session couldn’t continue in Aux.')) : t('None of these sessions could continue in Aux.'));
         return setBusy(false);
       }
       host.onContinued?.(result);
       const said = outcome(result, host.opensChats !== false);
+      if (result.failed.length) {
+        const ids = new Set(result.failed.map(item => item.key));
+        setSelection({ids, anchor: result.failed[0]!.key});
+        setError([said.toast?.title, said.toast?.description].filter(Boolean).join(' · '));
+        setBusy(false);
+        // The ones that continued say In Aux, each with its chat to open.
+        reread();
+        return;
+      }
       onClose();
       if (said.opens) return host.openChat(said.opens);
       if (said.toast) host.toaster.show({kind: said.toast.kind, title: said.toast.title, ...(said.toast.description ? {description: said.toast.description} : {}), ...(said.toast.showsChats ? {action: {label: t('Show'), run: host.showChats}} : {})});
@@ -210,7 +303,7 @@ export function ContinueSheet({host, request, onClose}: {host: SheetHost; reques
   const isScanning = !scan || (scan.state === 'scanning' && !scan.folders.length);
   const isEmpty = scan?.state === 'ready' && !scan.folders.length && !unreadable.length;
   const shownFolder = folders.find(each => each.key === folder);
-  const previewSession = previewed ? known.current.get(previewed) : undefined;
+  const previewSession = listing.sessions.find(session => session.key === previewed);
   const count = chosen.length;
 
   const footer =
@@ -262,29 +355,27 @@ export function ContinueSheet({host, request, onClose}: {host: SheetHost; reques
       {tab === 'setup' ? (
         <SetupPanel state={setupState} />
       ) : (
-        <div className="continue-sheet__body" id="continue-panel-sessions" role="tabpanel" aria-labelledby="continue-tab-sessions" data-previewing={isPreviewOpen || undefined} onKeyDown={onSheetKey}>
+        <div className="continue-sheet__body" id="continue-panel-sessions" role="tabpanel" aria-labelledby="continue-tab-sessions" data-previewing={(isPreviewOpen && !!previewSession) || undefined} onKeyDown={onSheetKey}>
           <div className="continue-toolbar">
             <label className="continue-search">
               <Search size={16} strokeWidth={1.75} aria-hidden />
-              <input type="search" data-autofocus value={typed} placeholder={t('Search sessions')} aria-label={t('Search sessions')} onChange={event => setTyped(event.target.value)} />
+              <input type="search" data-autofocus value={typed} placeholder={t('Search sessions')} aria-label={t('Search sessions')} onChange={event => {setPreviewOpen(false); setTyped(event.target.value);}} />
             </label>
             <span className="continue-toolbar__folder">
               <Menu label={shownFolder?.name ?? t('All folders')} icon={FolderIcon} iconSize={16} width={280} triggerClassName="kit-button kit-button--ghost kit-button--sm kit-button--pill composer-trigger">
-                <FolderChoices folders={folders} total={scan?.folders.reduce((sum, each) => sum + each.total, 0) ?? 0} chosen={folder ?? ALL} projectId={host.projectId} isMenu onChoose={setFolder} />
+                <FolderChoices folders={folders} total={scan?.folders.reduce((sum, each) => sum + each.total, 0) ?? 0} chosen={folder ?? ALL} projectId={host.projectId} isMenu onChoose={chooseFolder} />
               </Menu>
             </span>
             <Menu label={tool ? toolName(tool) : t('All tools')} mark={tool ? <ToolMark tool={tool} size={16} /> : <Layers size={16} strokeWidth={1.75} aria-hidden />} width={240} triggerClassName="kit-button kit-button--ghost kit-button--sm kit-button--pill composer-trigger continue-toolbar__tool">
               <div role="radiogroup" aria-label={t('Tool')}>
-                <ChoiceItem isChosen={!tool} mark={<Layers size={16} strokeWidth={1.75} aria-hidden />} label={t('All tools')} onChoose={() => setTool(ALL)} />
+                <ChoiceItem isChosen={!tool} mark={<Layers size={16} strokeWidth={1.75} aria-hidden />} label={t('All tools')} onChoose={() => chooseTool(ALL)} />
                 {toolChoices.map(each => (
-                  <ChoiceItem key={each.tool} isChosen={tool === each.tool} mark={<ToolMark tool={each.tool} size={16} />} label={each.label} count={each.sessions} onChoose={() => setTool(each.tool)} />
+                  <ChoiceItem key={each.tool} isChosen={tool === each.tool} mark={<ToolMark tool={each.tool} size={16} />} label={each.label} count={each.sessions} onChoose={() => chooseTool(each.tool)} />
                 ))}
               </div>
             </Menu>
           </div>
-          {isEmpty ? (
-            <p className="continue-quiet">{scanFailed ?? t('No other tool has sessions on this Mac.')}</p>
-          ) : scanFailed && !scan ? (
+          {scanFailed && !scan?.folders.length ? (
             <div className="continue-unreadable" role="alert">
               <span className="continue-unreadable__text">
                 <strong>{scanFailed}</strong>
@@ -293,13 +384,25 @@ export function ContinueSheet({host, request, onClose}: {host: SheetHost; reques
                 {t('Retry')}
               </button>
             </div>
+          ) : isEmpty ? (
+            <p className="continue-quiet">{t('No other tool has sessions on this Mac.')}</p>
+          ) : isScanning && !unreadable.length ? (
+            <p className="continue-quiet" role="status">{t('Looking for sessions…')}</p>
           ) : (
             <div className="continue-columns">
               <nav className="continue-folders" aria-label={t('Folders')}>
-                {isScanning ? <SkeletonRows count={6} height={36} /> : <FolderChoices folders={folders} total={scan!.folders.reduce((sum, each) => sum + each.total, 0)} chosen={folder ?? ALL} projectId={host.projectId} onChoose={setFolder} />}
+                {isScanning ? <SkeletonRows count={6} height={36} /> : <FolderChoices folders={folders} total={scan!.folders.reduce((sum, each) => sum + each.total, 0)} chosen={folder ?? ALL} projectId={host.projectId} onChoose={chooseFolder} />}
                 {scan?.state === 'scanning' && scan.folders.length ? <p className="continue-folders__more" role="status">{t('Looking for more…')}</p> : null}
               </nav>
               <section className="continue-sessions" aria-label={t('Sessions')}>
+                {scanFailed ? (
+                  <div className="continue-unreadable" role="alert">
+                    <span className="continue-unreadable__text">{scanFailed}</span>
+                    <button type="button" className="kit-button kit-button--outline kit-button--xs" onClick={() => reread(true)}>
+                      {t('Retry')}
+                    </button>
+                  </div>
+                ) : null}
                 {unreadable.map(each => (
                   <div key={each.tool} className="continue-unreadable" role="alert">
                     <ToolMark tool={each.tool} size={20} />
@@ -312,9 +415,7 @@ export function ContinueSheet({host, request, onClose}: {host: SheetHost; reques
                     </button>
                   </div>
                 ))}
-                {isScanning || (listing.isLoading && !listing.sessions.length) ? (
-                  <SkeletonRows count={7} height={44} />
-                ) : listing.failed && !listing.sessions.length ? (
+                {listing.failed ? (
                   <div className="continue-unreadable" role="alert">
                     <span className="continue-unreadable__text">
                       <strong>{listing.failed}</strong>
@@ -323,7 +424,10 @@ export function ContinueSheet({host, request, onClose}: {host: SheetHost; reques
                       {t('Retry')}
                     </button>
                   </div>
-                ) : !listing.sessions.length ? (
+                ) : null}
+                {isScanning || (listing.isLoading && !listing.sessions.length) ? (
+                  <SkeletonRows count={7} height={44} />
+                ) : !listing.sessions.length ? listing.failed ? null : (
                   <p className="continue-quiet">{query.trim() ? t('No sessions match “{1}”.', query.trim()) : tool ? t('No {1} sessions here.', toolName(tool)) : t('No sessions here.')}</p>
                 ) : (
                   <>
@@ -344,7 +448,7 @@ export function ContinueSheet({host, request, onClose}: {host: SheetHost; reques
                           onOpenChat={chatId => (onClose(), host.openChat(chatId))} />
                       ))}
                     </ul>
-                    {listing.cursor ? (
+                    {listing.cursor && !listing.failed ? (
                       <button type="button" className="kit-button kit-button--ghost kit-button--sm continue-sessions__more" disabled={listing.isLoading} aria-busy={listing.isLoading} onClick={listing.more}>
                         {listing.isLoading ? t('Loading…') : t('Show more sessions')}
                       </button>
@@ -474,7 +578,7 @@ function SessionRow({session, isChosen, isPreviewed, isTabStop, held, isAllFolde
 }
 
 function SessionPreview({api, session, isListing, onBack}: {api: NativeSessions; session: NativeSession | undefined; isListing: boolean; onBack(): void}) {
-  const {preview, loadEarlier} = usePreview(api, session?.key);
+  const {preview, loadEarlier, retry} = usePreview(api, session?.key);
   const rows = useMemo(() => buildRows(preview?.messages ?? [], {isStreaming: false, isLatest: true}), [preview?.messages]);
   if (!session) return isListing ? <aside className="continue-preview" aria-label={t('Preview')}><SkeletonRows count={4} height={64} /></aside> : null;
   const title = sessionTitle(session);
@@ -499,7 +603,10 @@ function SessionPreview({api, session, isListing, onBack}: {api: NativeSessions;
         {!preview || (preview.isLoading && !preview.messages.length) ? (
           <SkeletonRows count={4} height={56} />
         ) : preview.failed && !preview.messages.length ? (
-          <p className="continue-quiet">{preview.failed}</p>
+          <div className="continue-unreadable" role="alert">
+            <span className="continue-unreadable__text">{preview.failed}</span>
+            <button type="button" className="kit-button kit-button--outline kit-button--xs" onClick={retry}>{t('Retry')}</button>
+          </div>
         ) : !rows.length ? (
           <p className="continue-quiet">{t('Nothing was said in this session yet.')}</p>
         ) : (

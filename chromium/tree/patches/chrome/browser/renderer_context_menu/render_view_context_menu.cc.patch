@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04fa164c0a 100644
+index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..d2e6918168dc245e29819a36d2988ad70db9d717 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -3,6 +3,22 @@
+@@ -3,6 +3,24 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
@@ -15,21 +15,25 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
 +#endif
 +#endif
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/extensions/api/aux_browser_preferences/aux_element_picker_event.h"
 +#include "chrome/browser/ui/aux_preview/aux_ghost.h"
 +#include "chrome/browser/ui/aux_preview/aux_preview_controller.h"
 +#include "chrome/browser/ui/aux_preview/aux_preview_ingress.h"
 +#include "chrome/browser/ui/views/frame/aux_clean_link.h"
 +#include "chrome/browser/ui/views/frame/aux_smart_copy.h"
 +#include "chrome/browser/ui/views/frame/aux_smart_paste.h"
++#include "extensions/browser/extension_api_frame_id_map.h"
 +#endif
  
  #include <stddef.h>
  
-@@ -1099,6 +1115,14 @@ bool HasSearchProviderItem(const ui::SimpleMenuModel& menu_model) {
+@@ -1099,6 +1117,16 @@ bool HasSearchProviderItem(const ui::SimpleMenuModel& menu_model) {
               .has_value();
  }
  
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++constexpr int kAuxZapElement = 50255;
++
 +bool IsAuxSmartCopyCommand(int id) {
 +  return id == aux::kCopyTableCommand ||
 +         id == aux::kCopyTableMarkdownCommand ||
@@ -40,7 +44,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
  }  // namespace
  
  // static
-@@ -1153,9 +1177,29 @@ RenderViewContextMenu::RenderViewContextMenu(
+@@ -1153,9 +1181,29 @@ RenderViewContextMenu::RenderViewContextMenu(
            browser_context_,
            this,
            &menu_model_,
@@ -71,7 +75,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
        current_url_(render_frame_host.GetLastCommittedURL()),
        main_frame_url_(render_frame_host.GetMainFrame()->GetLastCommittedURL()),
        profile_link_submenu_model_(this),
-@@ -1278,7 +1322,13 @@ void RenderViewContextMenu::WriteURLToClipboard(const GURL& url, int id) {
+@@ -1278,7 +1326,13 @@ void RenderViewContextMenu::WriteURLToClipboard(const GURL& url, int id) {
        ui::ClipboardBuffer::kCopyPaste,
        CreateDataEndpoint(/*notify_if_restricted=*/true));
    scw.SetDataSourceURL(main_frame_url_, current_url_);
@@ -85,7 +89,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
  
  #if !BUILDFLAG(IS_ANDROID)
    if (id == IDC_CONTENT_CONTEXT_COPYLINKLOCATION &&
-@@ -1465,6 +1515,10 @@ void RenderViewContextMenu::InitMenu() {
+@@ -1465,6 +1519,10 @@ void RenderViewContextMenu::InitMenu() {
      AppendLinkToTextItems();
    }
  
@@ -96,7 +100,21 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
    if (content_type_->SupportsGroup(
            ContextMenuContentType::ITEM_GROUP_EXISTING_LINK_TO_TEXT)) {
      AppendLinkToTextItems();
-@@ -1692,6 +1746,13 @@ const TemplateURL* RenderViewContextMenu::GetImageSearchProvider() const {
+@@ -1589,6 +1647,13 @@ void RenderViewContextMenu::InitMenu() {
+     AppendCurrentExtensionItems();
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (IsCommandIdEnabled(kAuxZapElement)) {
++    menu_model_.AddSeparator(ui::NORMAL_SEPARATOR);
++    menu_model_.AddItem(kAuxZapElement, u"Zap element");
++  }
++#endif
++
+   // Accessibility label items are appended to all menus (with the exception of
+   // within the dev tools and PDF Viewer) when a screen reader is enabled. It
+   // can be difficult to open a specific context menu with a screen reader, so
+@@ -1692,6 +1757,13 @@ const TemplateURL* RenderViewContextMenu::GetImageSearchProvider() const {
      return nullptr;
    }
  
@@ -110,7 +128,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
    // TODO(b/266624865): Image Search items do not function correctly when
    // |GetBrowser| returns nullptr, as is the case for a context menu in the
    // side panel, so for now we do not append image items in that case.
-@@ -1728,6 +1789,16 @@ std::u16string RenderViewContextMenu::GetImageSearchProviderName(
+@@ -1728,6 +1800,16 @@ std::u16string RenderViewContextMenu::GetImageSearchProviderName(
  }
  
  void RenderViewContextMenu::RecordUsedItem(int id) {
@@ -118,7 +136,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
 +  if (id == aux::preview::kPeekLinkCommand ||
 +      id == aux::preview::kGhostLinkCommand ||
 +      id == aux::preview::kGhostSplitLinkCommand ||
-+      id == aux::kSmartPasteContextCommand ||
++      id == aux::kSmartPasteContextCommand || id == kAuxZapElement ||
 +      IsAuxSmartCopyCommand(id)) {
 +    return;
 +  }
@@ -127,7 +145,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
    // Log general ID.
  
    int enum_id =
-@@ -1843,6 +1914,16 @@ void RenderViewContextMenu::RecordUsedItem(int id) {
+@@ -1843,6 +1925,16 @@ void RenderViewContextMenu::RecordUsedItem(int id) {
  }
  
  void RenderViewContextMenu::RecordShownItem(int id, bool is_submenu) {
@@ -135,7 +153,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
 +  if (id == aux::preview::kPeekLinkCommand ||
 +      id == aux::preview::kGhostLinkCommand ||
 +      id == aux::preview::kGhostSplitLinkCommand ||
-+      id == aux::kSmartPasteContextCommand ||
++      id == aux::kSmartPasteContextCommand || id == kAuxZapElement ||
 +      IsAuxSmartCopyCommand(id)) {
 +    return;
 +  }
@@ -144,7 +162,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
    // The "RenderViewContextMenu.Shown" histogram is not recorded for submenus.
    if (is_submenu) {
      return;
-@@ -1977,7 +2058,56 @@ void RenderViewContextMenu::AppendDevtoolsForUnpackedExtensions() {
+@@ -1977,7 +2069,56 @@ void RenderViewContextMenu::AppendDevtoolsForUnpackedExtensions() {
                                    IDS_CONTENT_CONTEXT_INSPECTBACKGROUNDPAGE);
  }
  
@@ -201,7 +219,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
    if (!params_.link_url.is_empty()) {
      const bool in_app = IsInProgressiveWebApp();
  
-@@ -3146,11 +3276,19 @@ void RenderViewContextMenu::AppendSearchProvider() {
+@@ -3146,11 +3287,19 @@ void RenderViewContextMenu::AppendSearchProvider() {
      if (!lens::features::
              IsLensOverlayTextSelectionContextMenuEntrypointEnabled() ||
          GetBrowser() || IsPrintPreviewContent(current_url_)) {
@@ -221,7 +239,7 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
        menu_model_.SetElementIdentifierAt(
            menu_model_.GetIndexOfCommandId(IDC_CONTENT_CONTEXT_SEARCHWEBFOR)
                .value(),
-@@ -3276,6 +3414,13 @@ void RenderViewContextMenu::AppendOtherEditableItems() {
+@@ -3276,6 +3425,13 @@ void RenderViewContextMenu::AppendOtherEditableItems() {
    if (!has_misspelled_word) {
      menu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_PASTE_AND_MATCH_STYLE,
                                      IDS_CONTENT_CONTEXT_PASTE_AND_MATCH_STYLE);
@@ -235,11 +253,23 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
    }
  
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -3557,6 +3702,31 @@ void RenderViewContextMenu::AppendLiveCaptionItem() {
+@@ -3557,6 +3713,43 @@ void RenderViewContextMenu::AppendLiveCaptionItem() {
  // Menu delegate functions -----------------------------------------------------
  
  bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (id == kAuxZapElement) {
++    auto* frame = source_document_at_menu_open_.AsRenderFrameHostIfValid();
++    return frame && frame->IsActive() && !frame->IsNestedWithinFencedFrame() &&
++           !IsFrameInPdfViewer(frame) && GetBrowser() &&
++           !aux::ghost::IsGhost(source_web_contents_) &&
++           frame->GetOutermostMainFrameOrEmbedder() ==
++               source_web_contents_->GetPrimaryMainFrame() &&
++           source_web_contents_->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
++           frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
++           !frame->GetLastCommittedOrigin().opaque() &&
++           sessions::SessionTabHelper::IdForTab(source_web_contents_).is_valid();
++  }
 +  if (id == aux::preview::kPeekLinkCommand)
 +    return GetRenderFrameHost() && params_.link_url.SchemeIsHTTPOrHTTPS() &&
 +        !aux::ghost::IsGhost(source_web_contents_) &&
@@ -267,11 +297,28 @@ index 70d13eabe64efbe5bf4d22e54c4f7c2b838feec7..3953faca417de2b0d0135067adfe9e04
  #if BUILDFLAG(IS_CHROMEOS)
    // Disable context menu in locked fullscreen mode to prevent users from
    // exiting this mode (the menu is not really disabled as the user can still
-@@ -4000,6 +4170,46 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4000,6 +4193,63 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
      return;
    }
    command_executed_ = true;
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  if (id == kAuxZapElement) {
++    // Recheck the original document after the menu closes. A frame id can
++    // survive a navigation while the menu is open.
++    if (!IsCommandIdEnabled(id)) {
++      return;
++    }
++    auto* frame = source_document_at_menu_open_.AsRenderFrameHostIfValid();
++    const auto document_id =
++        extensions::ExtensionApiFrameIdMap::GetDocumentId(frame);
++    if (!document_id.is_empty()) {
++      aux::DispatchElementPickerRequest(
++          GetProfile(), aux::ElementPickerOp::kZap,
++          sessions::SessionTabHelper::IdForTab(source_web_contents_).id(),
++          /*chat_tab_id=*/0, /*evidence=*/{}, document_id.ToString());
++    }
++    return;
++  }
 +  if (id == aux::preview::kPeekLinkCommand) {
 +    aux::preview::OpenPeek(GetBrowser(), GetRenderFrameHost(), params_.link_url,
 +                          aux::preview::Trigger::kContextMenu);

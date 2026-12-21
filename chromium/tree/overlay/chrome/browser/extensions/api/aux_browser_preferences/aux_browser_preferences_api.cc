@@ -1,6 +1,9 @@
 // Copyright 2026 Aux Authors. BSD-3-Clause; see //LICENSE.
 // Independently authored preference bindings: native/apis-core A2.
 #include "chrome/browser/extensions/api/aux_browser_preferences/aux_browser_preferences_api.h"
+#include "content/public/browser/render_frame_host.h"
+#include "extensions/browser/extension_system.h"
+#include "extensions/browser/user_script_manager.h"
 #if BUILDFLAG(IS_MAC)
 #include "chrome/app/aux_crash_reporting_mac.h"  // nogncheck
 #endif
@@ -373,6 +376,27 @@ ExtensionFunction::ResponseAction AuxBrowserPreferencesFunction::RunAux() {
     if (args().size() != 1 || !args()[0].is_dict())
       return RespondNow(Error("Command request required"));
     const auto* kind = args()[0].GetDict().FindString("kind");
+    // Only the owner's explicit click in the packaged editor can change
+    // the extension's user-script permission. Website documents cannot.
+    if (kind && *kind == "studioScripts") {
+      const auto* enabled = args()[0].GetDict().Find("enabled");
+      if (!extension() || extension()->id() != aux::kAgentExtensionId ||
+          !user_gesture() || !render_frame_host() ||
+          !render_frame_host()->IsInPrimaryMainFrame() ||
+          !render_frame_host()->GetLastCommittedURL().EqualsIgnoringRef(
+              extension()->GetResourceURL("aux-studio.html")) ||
+          !enabled || !enabled->is_bool()) {
+        return RespondNow(Error("Change script access from Site Studio."));
+      }
+      auto* scripts = extensions::ExtensionSystem::Get(browser_context())
+                          ->user_script_manager();
+      if (!scripts) {
+        return RespondNow(Error("User scripts are unavailable in this window."));
+      }
+      scripts->SetUserScriptPrefEnabled(extension()->id(), enabled->GetBool());
+      return RespondNow(WithArguments(base::DictValue().Set(
+          "enabled", scripts->AreUserScriptsAllowed(*extension()))));
+    }
     if (kind && *kind == "chatSpace") {
       const auto& request = args()[0].GetDict();
       const auto window_id = request.FindInt("windowId");
