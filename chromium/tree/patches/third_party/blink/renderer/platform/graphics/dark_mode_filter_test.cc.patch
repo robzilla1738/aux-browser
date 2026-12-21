@@ -1,5 +1,5 @@
 diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc b/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc
-index 7177af8553c22a670d673869aa4e4ac028b15aee..751083fe7ae82f93fe5d3b52fedb82fd3fa6676d 100644
+index 7177af8553c22a670d673869aa4e4ac028b15aee..3c35ca83ef157a9d22b477f29e5407ed52739066 100644
 --- a/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc
 +++ b/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc
 @@ -4,12 +4,14 @@
@@ -17,10 +17,72 @@ index 7177af8553c22a670d673869aa4e4ac028b15aee..751083fe7ae82f93fe5d3b52fedb82fd
  
  namespace blink {
  namespace {
-@@ -183,5 +185,105 @@ TEST(DarkModeFilterTest, InvertedColorCacheZeroMaxKeys) {
+@@ -183,5 +185,167 @@ TEST(DarkModeFilterTest, InvertedColorCacheZeroMaxKeys) {
    EXPECT_EQ(2u, filter.GetInvertedColorCacheSizeForTesting());
  }
  
++TEST(DarkModeFilterTest, NearWhiteSurfacesKeepTheirHierarchy) {
++  DarkModeSettings settings;
++  settings.background_brightness_threshold = 205;
++  settings.foreground_brightness_threshold = 150;
++  DarkModeFilter filter(settings);
++  const auto background = [&filter](SkColor color) {
++    return filter.InvertColorIfNeeded(SkColor4f::FromColor(color),
++                                      DarkModeFilter::ElementRole::kBackground);
++  };
++
++  // Even adjacent grays should stay ordered across the near-white boundary.
++  auto previous = background(SK_ColorWHITE);
++  for (int gray = 254; gray >= 238; --gray) {
++    const auto next = background(SkColorSetRGB(gray, gray, gray));
++    EXPECT_GT(next.fR, previous.fR);
++    EXPECT_LT(next.fR - previous.fR, 3.0f / 255.0f);
++    previous = next;
++  }
++
++  const SkColor header = SkColorSetRGB(0xf6, 0xf8, 0xfa);
++  const auto surface = background(header);
++  EXPECT_GT(surface.fG, background(SK_ColorWHITE).fG + 6.0f / 255.0f);
++  EXPECT_GT(surface.fB, surface.fR);
++  EXPECT_LT(surface.fG, background(SkColorSetRGB(0xf0, 0xf0, 0xf0)).fG);
++  EXPECT_FLOAT_EQ(background(SkColorSetA(header, 128)).fA, 128.0f / 255.0f);
++
++  const auto secondary = filter.InvertColorIfNeeded(
++      SkColor4f::FromColor(SkColorSetRGB(0x59, 0x63, 0x6e)),
++      DarkModeFilter::ElementRole::kForeground, SkColor4f::FromColor(header));
++  EXPECT_GE(color_utils::GetContrastRatio(secondary, surface),
++            color_utils::kMinimumReadableContrastRatio);
++}
++
++TEST(DarkModeFilterTest, ControlBordersStayVisibleWithoutLiftingDividers) {
++  DarkModeSettings settings;
++  settings.background_brightness_threshold = 205;
++  settings.foreground_brightness_threshold = 150;
++  DarkModeFilter filter(settings);
++  const auto role = DarkModeFilter::ElementRole::kBorder;
++  const auto edge = SkColor4f::FromColor(SkColorSetRGB(0x59, 0x63, 0x6e));
++  const auto divider = SkColor4f::FromColor(SkColorSetRGB(0xd1, 0xd9, 0xe0));
++  const auto header = SkColor4f::FromColor(SkColorSetRGB(0xf6, 0xf8, 0xfa));
++  const auto surface = filter.InvertColorIfNeeded(
++      header, DarkModeFilter::ElementRole::kBackground);
++  const auto border = filter.InvertColorIfNeeded(edge, role, header);
++  EXPECT_GE(color_utils::GetContrastRatio(border.toSkColor(), surface.toSkColor()),
++            color_utils::kMinimumVisibleContrastRatio);
++  EXPECT_LT(color_utils::GetContrastRatio(border, surface),
++            color_utils::kMinimumReadableContrastRatio);
++  EXPECT_GT(border.fB, border.fR);
++
++  cc::PaintFlags flags;
++  flags.setColor(edge);
++  const auto painted = filter.ApplyToFlagsIfNeeded(flags, role, header);
++  ASSERT_TRUE(painted);
++  EXPECT_EQ(painted->getColor4f(), border);
++
++  const auto line = filter.InvertColorIfNeeded(divider, role, header);
++  EXPECT_LT(color_utils::GetContrastRatio(line, surface),
++            color_utils::kMinimumVisibleContrastRatio);
++}
++
 +TEST(DarkModeFilterTest, TransparentCanvasAndTranslucentInk) {
 +  DarkModeSettings settings;
 +  DarkModeFilter filter(settings);

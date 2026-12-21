@@ -144,7 +144,7 @@ void ApplySelectionPalette(content::WebContents& contents,
 // as small steps of it toward the text. Runs in an isolated world, so the
 // page's own scripts and CSP are untouched; clearing restores the page.
 std::u16string Script(std::optional<SkColor> color, std::optional<SkColor> accent, bool dark,
-                      bool glass, bool frosted, bool aura) {
+                      bool glass, bool frosted, WindowBackdrop backdrop) {
   const std::string style =
       aux_theme::EffectiveWindowStyle() == aux_theme::WindowStyle::kStandard
           ? std::string("delete root.dataset.auxStyle;")
@@ -159,10 +159,8 @@ std::u16string Script(std::optional<SkColor> color, std::optional<SkColor> accen
                   ",glass:" + base::NumberToString(glass ? aux_theme::GlassSurfaceOpacity() * 100 : 100) +
                   // Frosted: the page is the bare glass too, with nothing of its own behind its words.
                   ",frosted:" + (glass && frosted ? "true" : "false") +
-                  // The window's Aura light: a page that is the window's own
-                  // surface (New Tab) leaves its ground clear so the light runs
-                  // on from the sidebar across it, painted once, behind it.
-                  ",aura:" + (aura ? "true" : "false") + "}"
+                  ",aura:" + (backdrop == WindowBackdrop::kAura ? "true" : "false") +
+                  ",grain:" + (backdrop == WindowBackdrop::kGrain ? "true" : "false") + "}"
             : "null";
   return base::UTF8ToUTF16(R"((() => {
   const root = document.documentElement;
@@ -178,6 +176,7 @@ std::u16string Script(std::optional<SkColor> color, std::optional<SkColor> accen
       if (!tint) {
         delete root.dataset.auxGlass;
         delete root.dataset.auxAura;
+        delete root.dataset.auxNtpGrain;
         if (globalThis.auxPageDark !== undefined) {
           root.classList.toggle('dark', globalThis.auxPageDark);
           root.classList.toggle('light', !globalThis.auxPageDark);
@@ -198,8 +197,8 @@ std::u16string Script(std::optional<SkColor> color, std::optional<SkColor> accen
       // (styles/colors.css); absent on an opaque window.
       if (tint.glass < 100) root.dataset.auxGlass = tint.frosted === true ? 'frosted' : 'glass';
       else delete root.dataset.auxGlass;
-      if (tint.aura === true) root.dataset.auxAura = '';
-      else delete root.dataset.auxAura;
+      root.toggleAttribute('data-aux-aura', tint.aura);
+      root.toggleAttribute('data-aux-ntp-grain', tint.grain && location.pathname === '/newtab.html');
       // The page's own stored theme sets color-scheme too; left on the other
       // mode, Blink paints that mode's base under the translucent page (white
       // under a dark shade reads as mid-grey).
@@ -273,17 +272,16 @@ bool IsBuiltInPage(const GURL& url) {
          std::ranges::find(kHosts, url.host()) != std::end(kHosts);
 }
 
-// True while the window's surface shows an Aura light: a theme with light to
-// show and contrast not raised. The surface runs behind a page that leaves its
-// ground clear in every layout: the sidebar's surface with tabs in the
-// sidebar, the page card's with tabs across the top
-// (multi_contents_background_view.cc), see-through or not.
-bool WindowHasAura(BrowserView* view, Profile* profile, std::string_view space, bool dark) {
-  if (!view ||
-      view->GetNativeTheme()->preferred_contrast() == ui::NativeTheme::PreferredContrast::kMore)
-    return false;
+// Match the surface painted behind the page by ThemedBackground.
+WindowBackdrop ResolveBackdrop(BrowserView* view, Profile* profile,
+                               std::string_view space, bool dark) {
+  if (!view || view->GetNativeTheme()->preferred_contrast() ==
+                   ui::NativeTheme::PreferredContrast::kMore)
+    return WindowBackdrop::kNone;
   const auto backdrop = aux_theme::GetBackdrop(profile, space, dark);
-  return backdrop && backdrop->colors.size() > 1;
+  if (!backdrop)
+    return WindowBackdrop::kNone;
+  return backdrop->colors.empty() ? WindowBackdrop::kGrain : WindowBackdrop::kAura;
 }
 
 void Apply(content::RenderFrameHost* frame, BrowserWindowInterface* known_window = nullptr) {
@@ -321,7 +319,7 @@ void Apply(content::RenderFrameHost* frame, BrowserWindowInterface* known_window
     // color tint or light mode.
     frame->ExecuteJavaScriptInIsolatedWorld(
         Script(std::nullopt, std::nullopt, /*dark=*/true, /*glass=*/false,
-               /*frosted=*/false, /*aura=*/false),
+               /*frosted=*/false, WindowBackdrop::kNone),
         base::NullCallback(), ISOLATED_WORLD_ID_CHROME_INTERNAL);
     return;
   }
@@ -356,7 +354,7 @@ void Apply(content::RenderFrameHost* frame, BrowserWindowInterface* known_window
       Script(color, aux_theme::GetPageAccent(profile, space, dark), dark,
              !built_in && aux_theme::GlassWindow(widget),
              aux_theme::FrostedWindow(widget),
-             !built_in && WindowHasAura(view, profile, space, dark)),
+             built_in ? WindowBackdrop::kNone : ResolveBackdrop(view, profile, space, dark)),
       base::NullCallback(), ISOLATED_WORLD_ID_CHROME_INTERNAL);
 }
 
@@ -450,13 +448,13 @@ TintOwner& OwnerFor(Profile& profile) {
 }
 }  // namespace
 
-bool WindowShowsAura(BrowserView& view) {
+WindowBackdrop GetWindowBackdrop(BrowserView& view) {
   const std::string space =
       AuxOrganizationWindowController::ThemeSpaceIdFor(view.browser());
   const bool dark = view.GetWidget()
       ? view.GetWidget()->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark
       : aux_theme::SpaceDark(view.GetProfile(), space);
-  return WindowHasAura(&view, view.GetProfile(), space, dark);
+  return ResolveBackdrop(&view, view.GetProfile(), space, dark);
 }
 
 void AttachPageTint(content::WebContents& contents) {

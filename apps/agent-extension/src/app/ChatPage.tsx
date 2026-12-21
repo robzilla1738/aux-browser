@@ -249,9 +249,21 @@ function VisibilityToggle({mode, onSettings}: {mode: VisibilityMode; onSettings(
   const current = modes.find(item => item.mode === mode) ?? modes[0]!;
   const isFiltered = mode !== 'show-all';
   const Icon = mode === 'zen' ? SlidersHorizontal : isFiltered ? EyeOff : Eye;
-  const close = () => {
+  const close = useCallback(() => {
     if (popup.current?.matches(':popover-open')) popup.current.hidePopover();
-  };
+  }, [popup]);
+  // Native light dismissal only sees clicks inside this document. Another
+  // tab or pane takes window focus without sending the chat a pointer event.
+  useEffect(() => {
+    if (!isOpen) return;
+    // Empty draggable sidebar space can leave focus in this document.
+    document.addEventListener('aux-native-outside-press', close);
+    window.addEventListener('blur', close);
+    return () => {
+      document.removeEventListener('aux-native-outside-press', close);
+      window.removeEventListener('blur', close);
+    };
+  }, [isOpen, close]);
   return (
     <>
       <button

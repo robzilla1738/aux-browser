@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/contents_container_view.cc b/chrome/browser/ui/views/frame/contents_container_view.cc
-index a4780823228f9b629cb9afa092650a7258550660..a903ececc4a9123ca49611ecc81cca2e379ac3a8 100644
+index a4780823228f9b629cb9afa092650a7258550660..047a8b1461348bebe52ed5190b63448b3d6ae33c 100644
 --- a/chrome/browser/ui/views/frame/contents_container_view.cc
 +++ b/chrome/browser/ui/views/frame/contents_container_view.cc
 @@ -21,11 +21,17 @@
@@ -186,7 +186,7 @@ index a4780823228f9b629cb9afa092650a7258550660..a903ececc4a9123ca49611ecc81cca2e
  }
  
  views::View::Views ContentsContainerView::GetChildrenInZOrder() {
-@@ -363,10 +458,23 @@ void ContentsContainerView::ApplyWatermarkSettings(
+@@ -363,10 +458,24 @@ void ContentsContainerView::ApplyWatermarkSettings(
                                                    outline_color, font_size);
  }
  
@@ -206,12 +206,13 @@ index a4780823228f9b629cb9afa092650a7258550660..a903ececc4a9123ca49611ecc81cca2e
 -  const gfx::Rect& container_bounds = GetContentsBounds();
 +  gfx::Rect container_bounds = GetContentsBounds();
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
-+  container_bounds.Inset(gfx::Insets().set_top(DeveloperBarHeight()));
++  container_bounds.Inset(gfx::Insets().set_top(DeveloperBarHeight() +
++                                              mini_toolbar_->AuxNoteInset()));
 +#endif
  
    // If contents_webview has the same bounds as webview_container, it either
    // means that devtools are not open or devtools are open in a separate
-@@ -461,6 +569,39 @@ void ContentsContainerView::UpdateContentsClip() {
+@@ -461,6 +570,39 @@ void ContentsContainerView::UpdateContentsClip() {
    }
  }
  
@@ -251,12 +252,12 @@ index a4780823228f9b629cb9afa092650a7258550660..a903ececc4a9123ca49611ecc81cca2e
  views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
      const views::SizeBounds& size_bounds) const {
    views::ProposedLayout layouts;
-@@ -478,25 +619,44 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+@@ -478,25 +620,48 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
    }
  
    gfx::Rect full_contents_bounds = GetContentsBounds();
-+  // The page fills its split pane. Position the floating control over
-+  // its top edge while the pointer is near.
++  // Split controls float over regular pages. A Note keeps its own sticky
++  // editing toolbar below the grip, including while the grip is hidden.
 +  bool aux_pill = false;
 +  int pill_top = MultiContentsViewMiniToolbar::kAuxPillTop;
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
@@ -266,7 +267,11 @@ index a4780823228f9b629cb9afa092650a7258550660..a903ececc4a9123ca49611ecc81cca2e
 +  layouts.child_layouts.emplace_back(developer_bar_.get(), bar_height > 0,
 +      gfx::Rect(full_contents_bounds.x(), full_contents_bounds.y(),
 +                full_contents_bounds.width(), bar_height));
-+  full_contents_bounds.Inset(gfx::Insets().set_top(bar_height));
++  const int note_inset = mini_toolbar_->AuxNoteInset();
++  if (note_inset) {
++    pill_top += full_contents_bounds.y();
++  }
++  full_contents_bounds.Inset(gfx::Insets().set_top(bar_height + note_inset));
 +#endif
    gfx::Rect devtools_bounds;
    // The area contents excluding devtools is drawn (ie |contents_view_|,
@@ -298,7 +303,7 @@ index a4780823228f9b629cb9afa092650a7258550660..a903ececc4a9123ca49611ecc81cca2e
        views::SizeBounds(full_contents_bounds.size()));
  
    if (new_tab_footer_view_) {
-@@ -606,15 +766,20 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+@@ -606,15 +771,20 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
      // the outline. Shrink the available space by corner radius to ensure we
      // have space to draw it at the corners.
      views::SizeBounds available_space(width, height);

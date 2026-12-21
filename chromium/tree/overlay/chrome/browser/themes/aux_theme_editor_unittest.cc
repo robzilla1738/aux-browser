@@ -275,6 +275,27 @@ TEST_F(AuxThemeEditorTest, RemovingASpacesThemeEndsItsPreview) {
   EXPECT_FALSE(HasSpaceTheme(profile(), kSpace));
 }
 
+TEST_F(AuxThemeEditorTest, FlatPreviewShowsGrainWithoutAura) {
+  auto tokens = Theme("#007BA7")
+                    .Set("tintStrength", 1.0)
+                    .Set("effect", "flat")
+                    .Set("grain", 0.0);
+  ASSERT_TRUE(SaveTokens(profile(), kSpace, tokens.Clone()));
+  EXPECT_FALSE(GetBackdrop(profile(), kSpace, /*dark=*/true));
+
+  tokens.Set("grain", 0.96);
+  ASSERT_TRUE(PreviewTokens(profile(), kSpace, tokens));
+  const auto backdrop = GetBackdrop(profile(), kSpace, /*dark=*/true);
+  ASSERT_TRUE(backdrop);
+  EXPECT_TRUE(backdrop->colors.empty());
+  EXPECT_FLOAT_EQ(backdrop->grain, 0.96f);
+
+  EndPreview(profile(), kSpace);
+  EXPECT_FALSE(GetBackdrop(profile(), kSpace, /*dark=*/true));
+  ASSERT_TRUE(SaveTokens(profile(), kSpace, std::move(tokens)));
+  EXPECT_TRUE(GetBackdrop(profile(), kSpace, /*dark=*/true));
+}
+
 // Incognito gets Aux's dedicated obsidian palette and Aura backdrop without
 // ever exposing theme editing or leaking a regular Space's colors.
 TEST_F(AuxThemeEditorTest, IncognitoUsesAuxObsidianThemeNotSpaceTheme) {

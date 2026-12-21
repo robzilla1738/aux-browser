@@ -19,9 +19,10 @@ void RefreshAuxPageSelectionTint(content::WebContents& contents,
                                  BrowserWindowInterface* window);
 
 void AttachPageTint(content::WebContents& contents);
-// Whether `view`'s surface shows its theme's Aura light, which New Tab lets
-// run on under it, leaving its own ground clear (newtab/first-frame.css).
-bool WindowShowsAura(BrowserView& view);
+// New Tab shows both kinds of window backdrop. Other full-window Agent
+// pages leave their ground clear only for Aura.
+enum class WindowBackdrop { kNone, kGrain, kAura };
+WindowBackdrop GetWindowBackdrop(BrowserView& view);
 // The same for one page outside any browser window (the setup window).
 void RefreshAuxPageTints(content::WebContents& contents);
 }  // namespace aux

@@ -9,10 +9,13 @@
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/run_until.h"
+#include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "chrome/browser/ui/views/frame/aux_inline_name_field.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/events/event.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/gfx/animation/animation_test_api.h"
 #include "ui/gfx/geometry/rect.h"
@@ -80,6 +83,33 @@ class AuxFolderBoxBrowserTest : public InProcessBrowserTest {
       gfx::AnimationTestApi::SetPrefersReducedMotionForTesting(false);
   std::unique_ptr<views::Widget> widget_;
 };
+
+IN_PROC_BROWSER_TEST_F(AuxFolderBoxBrowserTest, InlineRenameEndsOnOutsidePress) {
+  base::test::TestFuture<std::optional<std::u16string>> committed;
+  auto* field = row_->AddChildView(
+      std::make_unique<InlineNameField>(committed.GetCallback()));
+  field->SetBounds(32, 64, 140, 32);
+  field->SetText(u"Edited");
+  field->RequestFocus();
+  auto press = [field](gfx::Point point) {
+    views::View::ConvertPointToWidget(field, &point);
+    ui::MouseEvent mouse(ui::EventType::kMousePressed, point, point,
+                         base::TimeTicks::Now(), ui::EF_LEFT_MOUSE_BUTTON,
+                         ui::EF_LEFT_MOUSE_BUTTON);
+    static_cast<ui::EventObserver*>(field)->OnEvent(mouse);
+    EXPECT_FALSE(mouse.handled());
+  };
+  press({10, 10});
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(committed.IsReady());
+  press({10, 60});
+  EXPECT_FALSE(committed.IsReady());
+  field->SetText(u"Later");
+  press({10, 60});
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(committed.IsReady());
+  EXPECT_EQ(committed.Get(), u"Edited");
+}
 
 // The Bookmarks list moves its rows on its own clock and places the box each
 // frame: a glide a hover started ends, and the box is with the rows at once.

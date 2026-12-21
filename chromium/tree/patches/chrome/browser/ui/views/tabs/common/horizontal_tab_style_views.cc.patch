@@ -1,26 +1,18 @@
 diff --git a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
-index eb4c423198c59c28f268c300344dbddab253f854..9b7764948c658d7c7e6aa44e27bf20f04fbf1bbd 100644
+index eb4c423198c59c28f268c300344dbddab253f854..d86e614fb4e6f4cd141621d9110f1d4ddcb5cfcc 100644
 --- a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
 +++ b/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
-@@ -6,12 +6,17 @@
- 
- #include <algorithm>
- #include <cmath>
-+#include <iterator>
- #include <utility>
- 
- #include "base/i18n/rtl.h"
+@@ -12,6 +12,9 @@
  #include "base/memory/raw_ptr.h"
  #include "base/numerics/safe_conversions.h"
  #include "cc/paint/paint_flags.h"
-+#include "cc/paint/paint_shader.h"
 +#include "chrome/browser/buildflags.h"
 +#include "ui/gfx/color_utils.h"
 +#include "chrome/browser/themes/aux_theme_editor.h"
  #include "chrome/browser/themes/theme_properties.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
  #include "chrome/browser/ui/color/chrome_color_id.h"
-@@ -33,6 +38,8 @@
+@@ -33,6 +36,8 @@
  #include "ui/gfx/canvas.h"
  #include "ui/gfx/favicon_size.h"
  #include "ui/gfx/geometry/insets.h"
@@ -29,101 +21,58 @@ index eb4c423198c59c28f268c300344dbddab253f854..9b7764948c658d7c7e6aa44e27bf20f0
  #include "ui/gfx/geometry/skia_conversions.h"
  #include "ui/gfx/scoped_canvas.h"
  #include "ui/views/controls/separator.h"
-@@ -357,6 +364,93 @@ std::optional<SkPath> HorizontalTabStyleViews::GetChildClipPath(
+@@ -357,6 +362,50 @@ std::optional<SkPath> HorizontalTabStyleViews::GetChildClipPath(
  }
  
  void HorizontalTabStyleViews::PaintTab(gfx::Canvas* canvas) const {
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
-+  {
-+    // The strip and the toolbar are one window surface (browser_frame_view_mac.mm),
-+    // as the sidebar is. The selected tab is a raised fill on it,
-+    // in the shape that joins the toolbar by its feet, as the sidebar's selected row
-+    // is a fill on the sidebar. Every other tab sits bare on it and takes a soft,
-+    // detached fill on hover or when it is part of a multiple selection. Pinned tabs
-+    // are tiles in their tray (tab_container.cc), so the selected one is a lit tile.
-+    const ui::ColorProvider* const provider = delegate_->GetView()->GetColorProvider();
-+    const TabStyle::TabSelectionState state = GetSelectionState();
-+    const bool active = state == TabStyle::TabSelectionState::kActive;
-+    const bool ghost = delegate_->IsGhost();
-+    const SkColor frame_color = provider->GetColor(ui::kColorFrameActive);
-+    cc::PaintFlags flags;
-+    flags.setAntiAlias(true);
-+    gfx::ScopedCanvas scoped_canvas(canvas);
-+    const float scale = canvas->UndoDeviceScaleFactor();
-+    // A tab's fill stops where the toolbar begins, and the toolbar is the bare
-+    // window surface: a fill that ran solid to that edge cut the tab off the
-+    // toolbar with a hard line. It melts into the toolbar over its lower half
-+    // instead, so the tab flows into the row below it with no edge.
-+    const gfx::RectF tab_bounds(
-+        gfx::ScaleToEnclosingRect(delegate_->GetView()->GetLocalBounds(), scale));
-+    const float overlap =
-+        GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) * scale;
-+    const auto set_fill = [&](SkColor color) {
-+      const SkColor4f solid = SkColor4f::FromColor(color);
-+      const auto faded = [&solid](float alpha) {
-+        return SkColor4f{solid.fR, solid.fG, solid.fB, solid.fA * alpha};
-+      };
-+      const SkPoint ends[] = {SkPoint::Make(0, tab_bounds.y()),
-+                              SkPoint::Make(0, tab_bounds.bottom() - overlap)};
-+      const SkColor4f stops[] = {solid, solid, faded(0.45f), faded(0.f)};
-+      const SkScalar positions[] = {0.f, 0.5f, 0.78f, 1.f};
-+      flags.setShader(cc::PaintShader::MakeLinearGradient(
-+          ends, stops, positions, std::size(stops), SkTileMode::kClamp));
-+    };
-+    const auto paint_ghost_rim = [&]() {
-+      if (!ghost || delegate_->IsPinned()) return;
-+      cc::PaintFlags rim;
-+      rim.setAntiAlias(true);
-+      rim.setStyle(cc::PaintFlags::kStroke_Style);
-+      rim.setStrokeWidth(scale);
-+      rim.setColor(aux_theme::GlassHairline(frame_color));
-+      canvas->DrawPath(GetPath(TabStyle::PathType::kBorder, scale, {}), rim);
-+    };
-+    if (active && !delegate_->IsPinned()) {
-+      set_fill(SkColorSetA(aux_theme::TintedInk(frame_color), 0x24));
-+      canvas->DrawPath(GetPath(TabStyle::PathType::kActiveTab, scale, {}), flags);
-+      if (ghost) {
-+        gfx::RectF over_strip = tab_bounds;
-+        over_strip.Inset(gfx::InsetsF::TLBR(0, 0, overlap, 0));
-+        canvas->ClipRect(over_strip);
-+        paint_ghost_rim();
-+      }
-+    } else {
-+      const double strength =
-+          active ? 1.0
-+                 : std::max({state == TabStyle::TabSelectionState::kSelected ? 0.7 : 0.0,
-+                             0.5 * GetHoverAnimationValue(),
-+                             ghost && !delegate_->IsPinned() ? 0.34 : 0.0});
-+      if (strength > 0) {
-+        const SkColor color = SkColorSetA(
-+            aux_theme::TintedInk(frame_color),
-+            base::ClampRound<U8CPU>(0x2e * strength));
-+        if (delegate_->IsPinned()) {
-+          // A tile in the pinned tray: the tray's own rounded shape.
-+          flags.setColor(color);
-+          canvas->DrawPath(GetPath(TabStyle::PathType::kHighlight, scale, {}), flags);
-+        } else {
-+          // As Chrome's classic strip does it, a hovered or selected tab is
-+          // the selected tab's own shape, faint: the same top corners, the
-+          // same height, the same fade into the toolbar. The rounded
-+          // rectangle that stopped short of it read as a pill floating in the
-+          // strip. Like the selected tab it stops at the toolbar's top, so
-+          // the row where the two overlap isn't darkened twice.
-+          gfx::RectF over_strip = tab_bounds;
-+          over_strip.Inset(gfx::InsetsF::TLBR(0, 0, overlap, 0));
-+          canvas->ClipRect(over_strip);
-+          set_fill(color);
-+          canvas->DrawPath(GetPath(TabStyle::PathType::kActiveTab, scale, {}), flags);
-+          paint_ghost_rim();
-+        }
-+      }
-+    }
++  const auto state = GetSelectionState();
++  const bool active = state == TabStyle::TabSelectionState::kActive;
++  const bool pinned = delegate_->IsPinned();
++  const bool ghost = delegate_->IsGhost() && !pinned;
++  const double strength =
++      active ? 1.0
++             : std::max({state == TabStyle::TabSelectionState::kSelected ? 0.7
++                                                                        : 0.0,
++                         0.5 * GetHoverAnimationValue(), ghost ? 0.34 : 0.0});
++  if (strength == 0) {
++    return;
++  }
++
++  const SkColor frame_color =
++      delegate_->GetView()->GetColorProvider()->GetColor(ui::kColorFrameActive);
++  cc::PaintFlags flags;
++  flags.setAntiAlias(true);
++  flags.setColor(SkColorSetA(aux_theme::TintedInk(frame_color),
++                             base::ClampRound<U8CPU>(
++                                 (active && !pinned ? 0x24 : 0x2e) * strength)));
++  gfx::ScopedCanvas scoped_canvas(canvas);
++  const float scale = canvas->UndoDeviceScaleFactor();
++  if (pinned) {
++    canvas->DrawPath(GetPath(TabStyle::PathType::kHighlight, scale, {}), flags);
++    return;
++  }
++
++  // The toolbar paints the overlap. Keep the tab's fill and Ghost rim on
++  // the strip so that neither darkens the join a second time.
++  gfx::RectF strip(
++      gfx::ScaleToEnclosingRect(delegate_->GetView()->GetLocalBounds(), scale));
++  strip.Inset(gfx::InsetsF::TLBR(
++      0, 0, GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) * scale,
++      0));
++  canvas->ClipRect(strip);
++  canvas->DrawPath(GetPath(TabStyle::PathType::kActiveTab, scale, {}), flags);
++  if (ghost) {
++    flags.setStyle(cc::PaintFlags::kStroke_Style);
++    flags.setStrokeWidth(scale);
++    flags.setColor(aux_theme::GlassHairline(frame_color));
++    canvas->DrawPath(GetPath(TabStyle::PathType::kBorder, scale, {}), flags);
 +  }
 +#else
    std::optional<int> active_tab_fill_id;
    if (delegate_->GetView()->GetThemeProvider()->HasCustomImage(
            IDR_THEME_TOOLBAR)) {
-@@ -374,6 +468,7 @@ void HorizontalTabStyleViews::PaintTab(gfx::Canvas* canvas) const {
+@@ -374,6 +423,7 @@ void HorizontalTabStyleViews::PaintTab(gfx::Canvas* canvas) const {
    } else {
      PaintTabBackground(canvas, IsHoverAnimationActive(), std::nullopt);
    }
@@ -131,7 +80,7 @@ index eb4c423198c59c28f268c300344dbddab253f854..9b7764948c658d7c7e6aa44e27bf20f0
  }
  
  void HorizontalTabStyleViews::PaintTabBackgroundWithImages(
-@@ -534,6 +629,11 @@ TabStyle::SeparatorOpacities HorizontalTabStyleViews::GetSeparatorOpacities(
+@@ -534,6 +584,11 @@ TabStyle::SeparatorOpacities HorizontalTabStyleViews::GetSeparatorOpacities(
  
  float HorizontalTabStyleViews::GetSeparatorOpacity(bool for_layout,
                                                     bool leading) const {
@@ -143,7 +92,7 @@ index eb4c423198c59c28f268c300344dbddab253f854..9b7764948c658d7c7e6aa44e27bf20f0
    // Do not show separators if the tab strip is in a decluttered state.
    if (features::IsTabStripDeclutterEnabled() &&
        delegate_->GetTabCount() >=
-@@ -618,6 +718,7 @@ float HorizontalTabStyleViews::GetSeparatorOpacity(bool for_layout,
+@@ -618,6 +673,7 @@ float HorizontalTabStyleViews::GetSeparatorOpacity(bool for_layout,
  
    // Otherwise, default to showing the separator.
    return shown_separator_opacity;
@@ -151,7 +100,7 @@ index eb4c423198c59c28f268c300344dbddab253f854..9b7764948c658d7c7e6aa44e27bf20f0
  }
  
  float HorizontalTabStyleViews::GetHoverInterpolatedSeparatorOpacity(
-@@ -685,6 +786,14 @@ bool HorizontalTabStyleViews::ShouldPaintTabBackgroundColor(
+@@ -685,6 +741,14 @@ bool HorizontalTabStyleViews::ShouldPaintTabBackgroundColor(
      return true;
    }
  

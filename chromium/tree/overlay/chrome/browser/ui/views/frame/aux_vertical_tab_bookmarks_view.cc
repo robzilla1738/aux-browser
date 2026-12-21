@@ -267,10 +267,8 @@ Rows LiveRowsOf(const views::View* contents, const ClosingRows& closing) {
     auto* row = views::AsViewClass<Row>(child);
     if (!row)
       continue;
-    bool leaving = false;
-    for (const auto& entry : closing)
-      leaving |= entry.row == row;
-    if (!leaving)
+    // Rebuild marks departing rows before the first frame of the fold.
+    if (closing.empty() || !row->GetProperty(views::kViewIgnoredByLayoutKey))
       rows.Add(row);
   }
   return rows;
@@ -557,8 +555,9 @@ class VerticalTabBookmarksView::Impl final
   std::vector<ClosingRow> closing_;
   std::vector<FoldRow> fold_rows_;
   std::map<int64_t, FoldEdge> fold_edges_;
-  std::set<int64_t> opening_;
-  std::vector<int64_t> fold_headers_;
+  std::map<int64_t, int64_t> opening_;  // Row to its moving header.
+  int fold_height_from_ = 0;
+  int fold_height_to_ = 0;
 
   // Drag state.
   std::optional<int64_t> press_id_;
@@ -957,7 +956,7 @@ void VerticalTabBookmarksView::Impl::Rebuild(bool animate) {
     for (const auto& [header, edge] : fold_edges_)
       shown_edges[header] = edge.shown;
   }
-  const std::set<int64_t> previous_opening = std::move(opening_);
+  const auto previous_opening = std::move(opening_);
   std::vector<ClosingRow> previous_closing = std::move(closing_);
   std::set<const BookmarkNode*> was_closing;
   for (const ClosingRow& closing : previous_closing)
@@ -966,7 +965,6 @@ void VerticalTabBookmarksView::Impl::Rebuild(bool animate) {
   opening_.clear();
   fold_rows_.clear();
   fold_edges_.clear();
-  fold_headers_.clear();
   fold_.Stop();
   animator_->Cancel();
 
@@ -1007,7 +1005,7 @@ void VerticalTabBookmarksView::Impl::Rebuild(bool animate) {
       const BookmarkNode* header = node->parent();
       while (header && !shown.contains(header))
         header = header->parent();
-      if (!header || !RowOf(contents_.get(), closing_, header))
+      if (!header)
         continue;
       Row* raw = contents_->AddChildView(std::move(row));
       raw->SetProperty(views::kViewIgnoredByLayoutKey, true);
@@ -1057,11 +1055,16 @@ void VerticalTabBookmarksView::Impl::Rebuild(bool animate) {
     const auto settled = [&](const BookmarkNode* node) {
       return shown_y.contains(node) && !previous_opening.contains(node->id());
     };
+    std::map<int64_t, int> header_bottom;
+    for (Row* row : live) {
+      if (row->node().is_folder())
+        header_bottom.emplace(row->node().id(), row->bounds().bottom());
+    }
     for (const ClosingRow& closing : closing_) {
       if (fold_edges_.contains(closing.header))
         continue;
-      Row* header = RowOf(contents_.get(), closing_, closing.header);
-      int from = header ? header->bounds().bottom() : 0;
+      const int to = header_bottom.at(closing.header);
+      int from = to;
       if (auto it = shown_edges.find(closing.header); it != shown_edges.end()) {
         from = it->second;
       } else {
@@ -1069,45 +1072,41 @@ void VerticalTabBookmarksView::Impl::Rebuild(bool animate) {
           if (other.header == closing.header)
             from = std::max(from, other.row->bounds().bottom());
       }
-      fold_edges_[closing.header] = {from, from, true, from};
-      fold_headers_.push_back(closing.header);
+      fold_edges_[closing.header] = {from, to, true, from};
     }
-    for (Row* row : LiveRowsOf(contents_.get(), closing_)) {
+    for (Row* row : live) {
       const BookmarkNode* node = &row->node();
       if (settled(node)) {
         if (const int y = shown_y[node]; y != row->y())
           fold_rows_.push_back({row, y, row->y()});
         continue;
       }
-      if (!node->parent() || !RowOf(contents_.get(), closing_, node->parent()))
+      if (!shown.contains(node->parent()))
         continue;
       const BookmarkNode* header = node->parent();
-      while (header->parent() && !settled(header))
+      while (shown.contains(header->parent()) && !settled(header))
         header = header->parent();
-      Row* header_row = RowOf(contents_.get(), closing_, header);
-      if (!header_row)
-        continue;
       const auto it = shown_edges.find(header->id());
-      const int from = it != shown_edges.end() ? it->second : header_row->bounds().bottom();
+      const int from = it != shown_edges.end() ? it->second : header_bottom.at(header->id());
       // A row the edge had already passed stays in full view.
       if ((previous_opening.contains(node->id()) || was_closing.contains(node)) &&
           row->bounds().bottom() <= from)
         continue;
-      opening_.insert(node->id());
-      if (!fold_edges_.contains(header->id())) {
-        fold_edges_[header->id()] = {from, from, false, from};
-        fold_headers_.push_back(header->id());
-      }
+      opening_.emplace(node->id(), header->id());
+      auto& edge = fold_edges_.try_emplace(header->id(), FoldEdge{from, 0, false, from})
+                       .first->second;
+      edge.to = std::max(edge.to, row->bounds().bottom());
       row->SetCanProcessEventsWithinSubtree(false);
     }
-    if (!fold_rows_.empty() || !closing_.empty() || !opening_.empty()) {
-      // The list keeps the height it showed until the fold's frames move it.
+    // Include the bottom inset through the last frame, even if a reversal
+    // happens when the last row is already fully visible.
+    fold_height_from_ = shown_height;
+    fold_height_to_ = contents_->GetLayoutManager()->GetPreferredSize(contents_.get()).height();
+    if (!fold_rows_.empty() || !closing_.empty() || !opening_.empty() ||
+        fold_height_from_ != fold_height_to_) {
       frozen_height_ = true;
       fold_.Start();
       PresentFold(0);
-    } else {
-      fold_edges_.clear();
-      fold_headers_.clear();
     }
   }
   if (!fold_.is_animating()) {
@@ -1150,6 +1149,8 @@ void VerticalTabBookmarksView::Impl::UpdateRow(Row& row,
   row.SetCompact(compact_);
   row.SetActive(show_selection_ && active_id_ == node.id());
   row.SetHasAssociatedTab(BookmarkHasLiveTab(node));
+  if (row.ShownBounds() != row.bounds())
+    row.SetFoldEdge(row.bounds().bottom(), false);
   row.SetCanProcessEventsWithinSubtree(true);
   row.GetViewAccessibility().SetIsIgnored(false);
   if (node.is_folder()) {
@@ -1228,7 +1229,8 @@ void VerticalTabBookmarksView::Impl::MaybeClearPreferredHeight() {
 
 void VerticalTabBookmarksView::Impl::UpdateFolderBox(
     std::optional<base::TimeDelta> duration) {
-  if (!contents_)
+  // A hover event between frames must not paint the settled group early.
+  if (!contents_ || fold_.is_animating())
     return;
   if (drop_slot_ && !compact_)
     return;
@@ -1385,106 +1387,48 @@ void VerticalTabBookmarksView::Impl::ShowRow(int64_t id) {
 void VerticalTabBookmarksView::Impl::PresentFold(double value) {
   for (auto& fold : fold_rows_)
     fold.row->SetY(gfx::Tween::LinearIntValueBetween(value, fold.from, fold.to));
-  // Rows that arrive or leave are revealed up to the moving group's edge.
+  const int height = gfx::Tween::LinearIntValueBetween(value, fold_height_from_, fold_height_to_);
+  for (auto& [id, edge] : fold_edges_)
+    edge.shown = gfx::Tween::LinearIntValueBetween(value, edge.from, edge.to);
+  for (const auto& closing : closing_)
+    closing.row->SetFoldEdge(fold_edges_.at(closing.header).shown, true);
+  const auto rows = LiveRowsOf(contents_.get(), closing_);
+  for (Row* row : rows) {
+    if (const auto it = opening_.find(row->node().id()); it != opening_.end())
+      row->SetFoldEdge(fold_edges_.at(it->second).shown, false);
+  }
+
+  // A group's bottom follows its next sibling, or the animated list bottom
+  // when there is none. Both include the same changing inset. Full row bounds
+  // cannot tell us the visible height of either a growing or a shrinking group.
   std::vector<gfx::Rect> groups;
   std::optional<gfx::Rect> hover;
-  const auto rows = LiveRowsOf(contents_.get(), closing_);
-  // Folders that stay open keep their groups too, following the rows.
-  std::vector<int64_t> group_headers = fold_headers_;
-  for (Row* row : rows) {
-    const BookmarkNode& node = row->node();
-    if (node.is_folder() && !compact_ && expansion_ && expansion_->IsExpanded(node.id()) &&
-        !(node.parent() && InShownSpace(node.parent())) &&
-        std::ranges::find(group_headers, node.id()) == group_headers.end())
-      group_headers.push_back(node.id());
-  }
-  for (int64_t header_id : group_headers) {
-    Row* header = RowOf(contents_.get(), closing_, header_id);
-    if (!header)
+  for (size_t i = 0; !compact_ && i < rows.size();) {
+    Row* header = rows[i++];
+    const auto& node = header->node();
+    if (!node.is_folder())
       continue;
-    // The group ends above the next row that isn't inside it.
-    const BookmarkNode* head = &header->node();
-    int last_bottom = header->bounds().bottom();
-    int next_top = -1;
-    bool after = false;
-    bool any_child = false;
-    for (Row* row : rows) {
-      if (row == header) {
-        after = true;
-        continue;
-      }
-      if (!after)
-        continue;
-      bool inside = false;
-      for (const BookmarkNode* p = row->node().parent(); p; p = p->parent())
-        if (p == head)
-          inside = true;
-      if (!inside) {
-        next_top = row->y();
-        break;
-      }
-      any_child = true;
-      last_bottom = std::max(last_bottom, row->bounds().bottom());
-    }
-    const int closed_extent = header->bounds().bottom();
-    int extent_end = next_top >= 0 ? next_top - kSidebarRowGap
-                                   : last_bottom + (any_child ? kFolderTabInset : 0);
-    const bool closing = std::any_of(closing_.begin(), closing_.end(),
-                                     [&](const ClosingRow& c) { return c.header == header_id; });
-    if (closing && extent_end <= closed_extent) {
+    const auto edge = fold_edges_.find(node.id());
+    const bool closing = edge != fold_edges_.end() && edge->second.outgoing;
+    if (!closing && !(expansion_ && expansion_->IsExpanded(node.id())))
+      continue;
+    while (i < rows.size() && IsDescendant(&rows[i]->node(), &node))
+      ++i;
+    const int bottom = i < rows.size() ? rows[i]->y() - kSidebarRowGap : height;
+    if (closing && bottom <= header->bounds().bottom()) {
       hover = header->bounds();
-      continue;
-    }
-    if (!head->parent() || !InShownSpace(head->parent()))
-      groups.push_back(gfx::Rect(header->x(), header->y(), header->width(),
-                                 extent_end - header->y()));
-  }
-  // Each folding group has one edge, carried from where it showed to where
-  // its rows end; rows past it are cut there.
-  const auto under = [](const BookmarkNode& node, int64_t header) {
-    for (const BookmarkNode* p = node.parent(); p; p = p->parent())
-      if (p->id() == header)
-        return true;
-    return false;
-  };
-  for (auto& [header_id, edge] : fold_edges_) {
-    Row* header = RowOf(contents_.get(), closing_, header_id);
-    if (!header)
-      continue;
-    edge.to = header->bounds().bottom();
-    if (!edge.outgoing) {
-      for (int64_t id : opening_)
-        if (Row* row = RowOf(contents_.get(), closing_, id); row && under(row->node(), header_id))
-          edge.to = std::max(edge.to, row->bounds().bottom());
-    }
-    edge.shown = gfx::Tween::LinearIntValueBetween(value, edge.from, edge.to);
-  }
-  for (auto& closing : closing_) {
-    if (auto it = fold_edges_.find(closing.header); it != fold_edges_.end())
-      closing.row->SetFoldEdge(it->second.shown, true);
-  }
-  for (int64_t id : opening_) {
-    Row* row = RowOf(contents_.get(), closing_, id);
-    if (!row)
-      continue;
-    for (const auto& [header_id, edge] : fold_edges_) {
-      if (edge.outgoing || !under(row->node(), header_id))
-        continue;
-      row->SetFoldEdge(edge.shown, false);
-      row->SetCanProcessEventsWithinSubtree(edge.shown >= row->bounds().bottom());
-      break;
+    } else {
+      groups.emplace_back(header->x(), header->y(), header->width(), bottom - header->y());
     }
   }
   contents_->SetExpandedGroups(std::move(groups), hover);
   if (hover)
     contents_->PlaceBox(hover);
-  int bottom = 0;
-  for (Row* row : rows)
-    bottom = std::max(bottom, opening_.contains(row->node().id())
-                                  ? row->y() + row->ShownBounds().height()
-                                  : row->bounds().bottom());
-  contents_->SetPreferredSize(gfx::Size(contents_->width(), bottom));
-  view_->PreferredSizeChanged();
+  const gfx::Size preferred(contents_->width(), height);
+  if (contents_->GetPreferredSize() != preferred) {
+    contents_->SetPreferredSize(preferred);
+    view_->PreferredSizeChanged();
+  }
 }
 
 void VerticalTabBookmarksView::Impl::FinishFold() {
@@ -1493,15 +1437,13 @@ void VerticalTabBookmarksView::Impl::FinishFold() {
   for (auto& closing : closing_)
     contents_->RemoveChildViewT(closing.row.get());
   closing_.clear();
-  for (int64_t id : opening_)
-    if (Row* row = RowOf(contents_.get(), closing_, id)) {
+  for (Row* row : LiveRowsOf(contents_.get(), closing_)) {
+    if (opening_.contains(row->node().id()))
       row->SetFoldEdge(row->bounds().bottom(), false);
-      row->SetCanProcessEventsWithinSubtree(true);
-    }
+  }
   opening_.clear();
   fold_rows_.clear();
   fold_edges_.clear();
-  fold_headers_.clear();
   frozen_height_ = false;
   MaybeClearPreferredHeight();
   contents_->InvalidateLayout();

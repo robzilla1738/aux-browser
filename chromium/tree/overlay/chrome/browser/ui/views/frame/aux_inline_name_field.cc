@@ -9,6 +9,8 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/views/event_monitor.h"
+#include "ui/views/widget/widget.h"
 
 namespace aux {
 
@@ -24,6 +26,26 @@ InlineNameField::~InlineNameField() {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(std::move(done_), std::nullopt));
   }
+}
+
+void InlineNameField::AddedToWidget() {
+  views::Textfield::AddedToWidget();
+  presses_ = views::EventMonitor::CreateWindowMonitor(
+      this, GetWidget()->GetNativeWindow(), {ui::EventType::kMousePressed});
+}
+
+void InlineNameField::RemovedFromWidget() {
+  presses_.reset();
+  views::Textfield::RemovedFromWidget();
+}
+
+void InlineNameField::OnEvent(const ui::Event& event) {
+  // Empty sidebar space and some rows leave focus in the field. Observe the
+  // press without taking it from its destination, as we do for a normal blur.
+  auto point = event.AsLocatedEvent()->root_location();
+  ConvertPointFromWidget(this, &point);
+  if (!GetVisibleBounds().Contains(point))
+    Finish(true);
 }
 
 bool InlineNameField::HandleKeyEvent(views::Textfield*, const ui::KeyEvent& event) {
