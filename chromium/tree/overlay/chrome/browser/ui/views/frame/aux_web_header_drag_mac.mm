@@ -96,7 +96,8 @@ content::WebContents* Page(NSWindow* window) {
 void NotifyChatOfOutsidePress(NSEvent* event) {
   NSWindow* window = event.window;
   auto* page = window ? Page(window) : nullptr;
-  if (!page || !IsAuxChatPage(page->GetLastCommittedURL())) {
+  auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+  if (!frame || !IsAuxChatPage(frame->GetLastCommittedURL())) {
     return;
   }
   NSView* root = window.contentView;
@@ -106,7 +107,6 @@ void NotifyChatOfOutsidePress(NSEvent* event) {
   if (!container || [[root hitTest:point] isDescendantOf:container]) {
     return;
   }
-  auto* frame = page->GetPrimaryMainFrame();
   if (frame->IsRenderFrameLive()) {
     frame->ExecuteJavaScriptInIsolatedWorld(
         u"document.dispatchEvent(new Event('aux-native-outside-press'))",

@@ -1,5 +1,5 @@
 diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
-index 5567a4cbac599fee81bdbf97a301de615fc377da..e9c9186ef4c5fe9478672ad414a230101648fa10 100644
+index 5567a4cbac599fee81bdbf97a301de615fc377da..31a2d03f3d11656ded0bf1d3e075f8bf69b69f76 100644
 --- a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
 +++ b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
 @@ -4,7 +4,8 @@
@@ -24,7 +24,7 @@ index 5567a4cbac599fee81bdbf97a301de615fc377da..e9c9186ef4c5fe9478672ad414a23010
  class LABColorFilter : public DarkModeColorFilter {
   public:
    LABColorFilter() : transformer_(lab::DarkModeSRGBLABTransformer()) {
-@@ -37,30 +33,53 @@ class LABColorFilter : public DarkModeColorFilter {
+@@ -37,30 +33,54 @@ class LABColorFilter : public DarkModeColorFilter {
      lab.x = std::min(110.0f - lab.x, 100.0f);
      rgb = transformer_.LABToSRGB(lab);
  
@@ -35,7 +35,8 @@ index 5567a4cbac599fee81bdbf97a301de615fc377da..e9c9186ef4c5fe9478672ad414a23010
 +    // the canvas color erases the distinction between cards and their page.
 +    constexpr float kCanvas = 18.0f / 255.0f;
 +    constexpr float kNearWhite = 240.0f / 255.0f;
-+    const float min_channel = std::min({color.fR, color.fG, color.fB});
++    // Extended sRGB values above white still map to the canvas.
++    const float min_channel = std::min({color.fR, color.fG, color.fB, 1.0f});
 +    if (min_channel > kNearWhite) {
 +      const float weight = (1.0f - min_channel) / (1.0f - kNearWhite);
 +      return {std::lerp(kCanvas, rgb.x, weight),
@@ -87,7 +88,7 @@ index 5567a4cbac599fee81bdbf97a301de615fc377da..e9c9186ef4c5fe9478672ad414a23010
        }
      }
      return best_color;
-@@ -69,29 +88,6 @@ class LABColorFilter : public DarkModeColorFilter {
+@@ -69,29 +89,6 @@ class LABColorFilter : public DarkModeColorFilter {
    sk_sp<cc::ColorFilter> ToColorFilter() const override { return filter_; }
  
   private:
@@ -117,7 +118,7 @@ index 5567a4cbac599fee81bdbf97a301de615fc377da..e9c9186ef4c5fe9478672ad414a23010
    SkColor4f AdjustColorByLightness(const SkColor4f& reference_color,
                                     int lightness) {
      // Todo(1399566): SkColorToHSV and SkHSVToColor need SkColor4f versions.
-@@ -103,7 +99,9 @@ class LABColorFilter : public DarkModeColorFilter {
+@@ -103,7 +100,9 @@ class LABColorFilter : public DarkModeColorFilter {
      if (hsv[0] != hue)
        hsv[0] = hue;
  

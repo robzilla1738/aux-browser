@@ -289,9 +289,23 @@ test('narrow pages keep the reply in view, the model named and the search key’
     assert.ok(await read(`document.activeElement.matches('.chat-visibility-trigger[aria-expanded="false"]')`));
     await click(eye);
     assert.equal(await openMenus(), 1);
+    // Activation can return before the renderer has actually changed
+    // tabs. Observe both transitions before inspecting the menu again.
+    const waitForVisibility = hidden => read(`new Promise(resolve => {
+      const check = () => {
+        if (document.hidden !== ${hidden}) return;
+        document.removeEventListener('visibilitychange', check);
+        resolve(true);
+      };
+      document.addEventListener('visibilitychange', check);
+      check();
+    })`);
+    assert.equal(await read('document.hidden'), false);
     const other = await browser.send('Target.createTarget', {url: 'about:blank'});
     await browser.send('Target.activateTarget', other);
+    await waitForVisibility(true);
     await browser.send('Target.activateTarget', {targetId});
+    await waitForVisibility(false);
     assert.equal(await openMenus(), 0);
     await keypress('z', 90);
     assert.equal(await read(`document.querySelector('.chat-visibility-trigger').ariaLabel`), 'Tool visibility: Show all');

@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc b/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
-index dcad6b18df03f41f7f1f017d3debb04b5716e689..cdbfe9658158b277ac48516bc31f1f68fad9bf4f 100644
+index dcad6b18df03f41f7f1f017d3debb04b5716e689..014f0fcc553f333ba9a3fdf6a445aee800aa145b 100644
 --- a/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
 +++ b/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
 @@ -13,6 +13,7 @@
@@ -10,7 +10,14 @@ index dcad6b18df03f41f7f1f017d3debb04b5716e689..cdbfe9658158b277ac48516bc31f1f68
  #include "chrome/browser/ui/tabs/tab_style.h"
  #include "chrome/browser/ui/thumbnails/thumbnail_scheduler.h"
  #include "chrome/browser/ui/thumbnails/thumbnail_scheduler_impl.h"
-@@ -26,6 +27,10 @@
+@@ -20,12 +21,17 @@
+ #include "components/viz/common/frame_sinks/copy_output_result.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
  #include "content/public/browser/web_contents.h"
  #include "content/public/browser/web_contents_user_data.h"
  #include "third_party/skia/include/core/SkBitmap.h"
@@ -21,7 +28,7 @@ index dcad6b18df03f41f7f1f017d3debb04b5716e689..cdbfe9658158b277ac48516bc31f1f68
  #include "ui/gfx/geometry/skia_conversions.h"
  #include "ui/native_theme/native_theme.h"
  
-@@ -300,6 +305,26 @@ void ThumbnailTabHelper::StoreThumbnail(CaptureType type,
+@@ -300,6 +306,27 @@ void ThumbnailTabHelper::StoreThumbnail(CaptureType type,
    if (type == CaptureType::kVideoFrame) {
      capture_driver_.GotFrame();
    }
@@ -30,7 +37,8 @@ index dcad6b18df03f41f7f1f017d3debb04b5716e689..cdbfe9658158b277ac48516bc31f1f68
 +  // these captures against the tab's frame color before storing either
 +  // the live thumbnail or the copy kept for sleeping tabs.
 +  if (!bitmap.isOpaque() && web_contents() &&
-+      aux::IsAgentExtensionUrl(web_contents()->GetLastCommittedURL())) {
++      aux::IsAgentExtensionUrl(
++          web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL())) {
 +    SkBitmap backed;
 +    if (backed.tryAllocPixels(bitmap.info())) {
 +      const SkColor frame =

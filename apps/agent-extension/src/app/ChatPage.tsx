@@ -257,10 +257,14 @@ function VisibilityToggle({mode, onSettings}: {mode: VisibilityMode; onSettings(
   useEffect(() => {
     if (!isOpen) return;
     // Empty draggable sidebar space can leave focus in this document.
+    // A background window can also change tabs without a second blur.
+    const onVisibilityChange = () => { if (document.hidden) close(); };
     document.addEventListener('aux-native-outside-press', close);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', close);
     return () => {
       document.removeEventListener('aux-native-outside-press', close);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', close);
     };
   }, [isOpen, close]);
