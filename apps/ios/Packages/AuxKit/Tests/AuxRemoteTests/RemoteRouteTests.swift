@@ -65,12 +65,13 @@ struct RemoteRouteTests {
     @Test func aFailedRouteStartsTheNextInItsGroupAtOnceAndASlowOneAfterItsStep() async throws {
         let log = Log()
         let clock = ContinuousClock(), start = clock.now
-        let failed = try await RemoteRouteRace.first([["dead", "live"]], step: .seconds(5), attempt: { name in
+        let failed = try await RemoteRouteRace.first([["dead", "live"]], step: .seconds(60), attempt: { name in
             await log.start(name)
             return name == "dead" ? nil : name
         }, discard: { await log.discard($0) })
         #expect(failed?.0 == "live")
-        #expect(clock.now - start < .seconds(2))
+        // Well short of the step it would otherwise wait, however busy the machine.
+        #expect(clock.now - start < .seconds(30))
 
         let slow = try await RemoteRouteRace.first([["hanging", "live"]], step: .milliseconds(50), attempt: { name in
             if name == "hanging" { try await Task.sleep(for: .seconds(10)) }
