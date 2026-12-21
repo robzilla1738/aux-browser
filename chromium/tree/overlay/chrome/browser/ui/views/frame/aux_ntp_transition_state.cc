@@ -6,7 +6,6 @@
 #include <cmath>
 #include <memory>
 #include <optional>
-#include <string_view>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -50,14 +49,15 @@ constexpr base::TimeDelta kProbeRetryInterval = base::Milliseconds(50);
 constexpr base::TimeDelta kProfileCaptureTimeout = base::Milliseconds(50);
 
 // Checks whether the Agent page has painted its body background or entered
-// a transparent window-surface mode (glass or Aura).
+// a transparent window-surface mode (glass, Aura or New Tab grain).
 constexpr char16_t kBackgroundReadyScript[] =
     u"(() => {"
     u"  const body = document.body;"
     u"  if (!body) return false;"
     u"  const root = document.documentElement;"
     u"  if (root && (root.hasAttribute('data-aux-glass') ||"
-    u"               root.hasAttribute('data-aux-aura'))) {"
+    u"               root.hasAttribute('data-aux-aura') ||"
+    u"               root.hasAttribute('data-aux-ntp-grain'))) {"
     u"    return true;"
     u"  }"
     u"  const bg = getComputedStyle(body).backgroundColor;"
@@ -100,16 +100,14 @@ bool IsSidePanel(content::WebContents* contents) {
   return contents && extensions::SidePanelHelper::FromWebContents(contents);
 }
 
-// Every Agent page that fills a window (New Tab, the app's pages, Settings)
-// shares the Space's Aura. A warmed New Tab is adopted at newtab.html itself
-// rather than the New Tab alias, and leaves its ground clear all the same.
-bool IsAgentWindowPage(const GURL& url) {
-  if (!aux::IsAgentExtensionUrl(url)) {
-    return false;
-  }
-  const std::string_view path = url.path();
-  return path == "/newtab.html" || path == "/aux-app.html" ||
-         path == "/aux-settings.html";
+// Warmed New Tabs can be adopted at newtab.html instead of the alias.
+bool IsNewTabDocument(const GURL& url) {
+  return aux::IsAgentExtensionUrl(url) && url.path() == "/newtab.html";
+}
+
+bool IsAgentAppPage(const GURL& url) {
+  return aux::IsAgentExtensionUrl(url) &&
+         (url.path() == "/aux-app.html" || url.path() == "/aux-settings.html");
 }
 
 // The tab shows the Agent's New Tab: its visible address when that is a New
@@ -255,12 +253,19 @@ bool AuxNtpTransitionState::LeavesGroundClear() const {
                    widget->GetNativeWindow())
              : nullptr;
   content::WebContents* contents = web_contents();
-  return browser_view && contents &&
-         (CurrentEntryIsAgentNewTab(contents) ||
-          (!IsSidePanel(contents) &&
-           (IsAgentWindowPage(contents->GetVisibleURL()) ||
-            IsAgentWindowPage(contents->GetLastCommittedURL())))) &&
-         aux::WindowShowsAura(*browser_view);
+  if (!browser_view || !contents || IsSidePanel(contents)) {
+    return false;
+  }
+  const auto& visible = contents->GetVisibleURL();
+  const auto& committed = contents->GetLastCommittedURL();
+  const bool new_tab = CurrentEntryIsAgentNewTab(contents) ||
+                       IsNewTabDocument(visible) || IsNewTabDocument(committed);
+  if (!new_tab && !IsAgentAppPage(visible) && !IsAgentAppPage(committed)) {
+    return false;
+  }
+  const auto backdrop = aux::GetWindowBackdrop(*browser_view);
+  return backdrop == aux::WindowBackdrop::kAura ||
+         (new_tab && backdrop == aux::WindowBackdrop::kGrain);
 }
 
 bool AuxNtpTransitionState::UpdateAndShouldUseTransparentBackground() {

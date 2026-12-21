@@ -12,6 +12,7 @@
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
+#include "chrome/browser/aux/agent_extension_pages.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "content/public/browser/render_frame_host.h"
@@ -87,6 +88,30 @@ bool CanMove(NSWindow* window) {
 content::WebContents* Page(NSWindow* window) {
   auto* browser = BrowserView::GetBrowserViewForNativeWindow(gfx::NativeWindow(window));
   return browser && browser->GetIsNormalType() ? browser->GetActiveWebContents() : nullptr;
+}
+
+// Draggable chrome can keep focus in the renderer without delivering the
+// press to it. Let the active Agent page dismiss transient menus on that
+// press. A click in the page follows Blink's usual light-dismiss path.
+void NotifyChatOfOutsidePress(NSEvent* event) {
+  NSWindow* window = event.window;
+  auto* page = window ? Page(window) : nullptr;
+  auto* frame = page ? page->GetPrimaryMainFrame() : nullptr;
+  if (!frame || !IsAuxChatPage(frame->GetLastCommittedURL())) {
+    return;
+  }
+  NSView* root = window.contentView;
+  NSView* container = page->GetNativeView().GetNativeNSView();
+  NSPoint point = [root.superview convertPoint:event.locationInWindow
+                                     fromView:nil];
+  if (!container || [[root hitTest:point] isDescendantOf:container]) {
+    return;
+  }
+  if (frame->IsRenderFrameLive()) {
+    frame->ExecuteJavaScriptInIsolatedWorld(
+        u"document.dispatchEvent(new Event('aux-native-outside-press'))",
+        {}, ISOLATED_WORLD_ID_CHROME_INTERNAL);
+  }
 }
 
 constexpr auto kModifiers = NSEventModifierFlagControl | NSEventModifierFlagCommand |
@@ -214,7 +239,12 @@ void InstallWebHeaderDrag() {
       addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown |
                                            NSEventMaskLeftMouseDragged |
                                            NSEventMaskLeftMouseUp
-      handler:^NSEvent*(NSEvent* event) { return drag->Handle(event); }];
+      handler:^NSEvent*(NSEvent* event) {
+        if (event.type == NSEventTypeLeftMouseDown) {
+          NotifyChatOfOutsidePress(event);
+        }
+        return drag->Handle(event);
+      }];
   (void)monitor;
 }
 

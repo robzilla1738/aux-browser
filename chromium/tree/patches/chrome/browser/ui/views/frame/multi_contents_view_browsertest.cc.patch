@@ -1,11 +1,14 @@
 diff --git a/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc b/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc
-index cbfd15eb66474beb0ed4268e3c4897a351de29cf..098a7ef7607b0a138da30393e5841c19abd32126 100644
+index cbfd15eb66474beb0ed4268e3c4897a351de29cf..23abbb0374a29ad40a545b6634b3053dfdeabce0 100644
 --- a/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc
-@@ -4,6 +4,15 @@
+@@ -4,6 +4,18 @@
  
  #include "chrome/browser/ui/views/frame/multi_contents_view.h"
  
++#include "chrome/browser/aux/agent_extension_pages.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.h"
++#include "content/public/browser/navigation_entry.h"
 +#include "chrome/browser/ui/tabs/tab_enums.h"
 +#include "components/split_tabs/split_pane_tree.h"
 +#include "chrome/browser/ui/browser.h"
@@ -18,7 +21,7 @@ index cbfd15eb66474beb0ed4268e3c4897a351de29cf..098a7ef7607b0a138da30393e5841c19
  #include "base/check_deref.h"
  #include "base/files/file_path.h"
  #include "base/notreached.h"
-@@ -97,6 +106,106 @@ void CompareLayouts(const views::ProposedLayout::ChildLayoutList& expected,
+@@ -97,6 +109,149 @@ void CompareLayouts(const views::ProposedLayout::ChildLayoutList& expected,
  class MultiContentsViewBrowserTest
      : public SplitViewBrowserTestMixin<InProcessBrowserTest> {};
  
@@ -54,6 +57,49 @@ index cbfd15eb66474beb0ed4268e3c4897a351de29cf..098a7ef7607b0a138da30393e5841c19
 +  }
 +}
 +}  // namespace
++
++#if BUILDFLAG(IS_MAC)
++IN_PROC_BROWSER_TEST_F(MultiContentsViewBrowserTest,
++                       AuxSplitNoteKeepsItsToolbarBelowTheGrip) {
++  ASSERT_TRUE(AddTabAtIndex(1, GURL(url::kAboutBlankURL),
++                            ui::PAGE_TRANSITION_TYPED));
++  TabStripModel* model = browser()->GetTabStripModel();
++  BuildSplit(model, 2);
++  auto* view = multi_contents_view();
++  auto* pane = view->GetActiveContentsContainerView();
++  auto* grip = pane->mini_toolbar();
++  views::test::RunScheduledLayout(view);
++  const gfx::Rect original = pane->GetContentsViewBounds();
++
++  // Exercise the committed routes without requiring an installed extension.
++  auto* entry = model->GetActiveWebContents()->GetController().GetLastCommittedEntry();
++  ASSERT_TRUE(entry);
++  const std::string desk = std::string("chrome-extension://") +
++                           aux::kAgentExtensionId + "/aux-desk.html#";
++  const GURL note(desk + "note:41dc4418-c0ab-4b2c-999b-f0af60de7708");
++  auto show = [&](const GURL& url) {
++    entry->SetVirtualURL(url);
++    grip->UpdateContents();
++    views::test::RunScheduledLayout(view);
++  };
++  show(note);
++  const gfx::Rect editor = pane->GetContentsViewBounds();
++  EXPECT_GT(editor.y(), original.y());
++  EXPECT_EQ(editor.bottom(), original.bottom());
++  EXPECT_EQ(editor.y(), grip->bounds().bottom() + grip->kAuxPillTop);
++  for (bool visible : {true, false}) {
++    grip->SetVisible(visible);
++    views::test::RunScheduledLayout(view);
++    EXPECT_EQ(editor, pane->GetContentsViewBounds());
++  }
++  show(GURL(desk + "notes:1"));
++  EXPECT_EQ(original, pane->GetContentsViewBounds());
++  show(note);
++  model->RemoveSplit(*model->GetActiveTab()->GetSplit());
++  views::test::RunScheduledLayout(view);
++  EXPECT_EQ(0, view->GetActiveContentsContainerView()->mini_toolbar()->AuxNoteInset());
++}
++#endif
 +
 +// Closing a pane out of a split of three leaves two panes, and only the two
 +// split tabs' pages (with their chips) show: no pane of the closed tab stays.

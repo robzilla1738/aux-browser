@@ -23,6 +23,7 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/menu_source_type.mojom-shared.h"
+#include "ui/events/event_observer.h"
 #include "ui/gfx/animation/linear_animation.h"
 #include "ui/gfx/animation/slide_animation.h"
 #include "ui/gfx/geometry/rect.h"
@@ -35,7 +36,7 @@
 class BrowserWindowInterface;
 class Profile;
 class TabHoverCardController;
-namespace views { class Label; class ScrollView; class Textfield; }
+namespace views { class EventMonitor; class Label; class ScrollView; class Textfield; }
 namespace aux::organization { struct CommitResult; }
 namespace aux {
 class ActionMenu;
@@ -52,6 +53,7 @@ class AuxSidebarToast;
 // drag in progress survive a tab retitling or finishing its load.
 class AuxOrganizationTreeView final : public views::View,
                                       public views::AnimationDelegateViews,
+                                      public ui::EventObserver,
                                       public ui::SimpleMenuModel::Delegate {
   METADATA_HEADER(AuxOrganizationTreeView, views::View)
  public:
@@ -167,6 +169,8 @@ class AuxOrganizationTreeView final : public views::View,
   void AnimationEnded(const gfx::Animation*) override;
  private:
   friend class OrganizationTreeRow;
+  using views::View::OnEvent;
+  void OnEvent(const ui::Event& event) override;
   class VirtualRowsLayout;
   class ViewportObserver final : public views::ViewObserver {
    public:
@@ -451,6 +455,8 @@ class AuxOrganizationTreeView final : public views::View,
   base::OneShotTimer split_arm_;
   raw_ptr<OutsideDropTarget> outside_ = nullptr;
   raw_ptr<TabHoverCardController> hover_ = nullptr;
+  base::OneShotTimer rename_delay_;
+  std::unique_ptr<views::EventMonitor> rename_monitor_;
   std::string renaming_;
   // A folder just created here, named in place once its row exists.
   std::string pending_rename_;

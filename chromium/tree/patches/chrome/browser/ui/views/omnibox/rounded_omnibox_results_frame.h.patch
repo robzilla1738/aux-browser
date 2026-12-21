@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h
-index 0b17f381d6f677bea3867f9c5a70819e6dead1d1..b66b9b5069fe94a5f7f4cc53169844e99020f9bc 100644
+index 0b17f381d6f677bea3867f9c5a70819e6dead1d1..a401a8dbf3b92af75f463a6b4c80ca7cfa6d919b 100644
 --- a/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h
 +++ b/chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h
-@@ -10,6 +10,7 @@
+@@ -10,10 +10,12 @@
  #include "base/memory/raw_ptr.h"
  #include "ui/base/metadata/metadata_header_macros.h"
  #include "ui/gfx/geometry/insets.h"
@@ -10,7 +10,12 @@ index 0b17f381d6f677bea3867f9c5a70819e6dead1d1..b66b9b5069fe94a5f7f4cc53169844e9
  #include "ui/views/view.h"
  #include "ui/views/widget/widget.h"
  
-@@ -42,6 +43,9 @@ class RoundedOmniboxResultsFrame : public views::View {
+ class LocationBar;
++class LocationBarView;
+ class OmniboxPopupWebUIBaseContent;
+ 
+ // A class that wraps a Widget's content view to provide a custom results frame.
+@@ -42,6 +44,9 @@ class RoundedOmniboxResultsFrame : public views::View {
    // Returns the blur region taken up by the Omnibox popup shadows.
    static gfx::Insets GetShadowInsets();
  
@@ -20,7 +25,7 @@ index 0b17f381d6f677bea3867f9c5a70819e6dead1d1..b66b9b5069fe94a5f7f4cc53169844e9
    // Removes the `contents_` view and returns ownership to the caller.
    std::unique_ptr<views::View> ExtractContents();
  
-@@ -54,6 +58,23 @@ class RoundedOmniboxResultsFrame : public views::View {
+@@ -54,6 +59,34 @@ class RoundedOmniboxResultsFrame : public views::View {
  
    void SetCutoutVisibility(bool visible);
  
@@ -30,7 +35,18 @@ index 0b17f381d6f677bea3867f9c5a70819e6dead1d1..b66b9b5069fe94a5f7f4cc53169844e9
 +  // of the pane, retaining the same input, focus and selection.
 +  void SetListPane();
 +  bool list_pane() const { return list_pane_; }
-+  void AttachEditor(views::View& field, gfx::Rect& pane);
++  void AttachEditor(LocationBarView& field, gfx::Rect& pane);
++  // The original field's position within the pane can be on either side.
++  // Its two mirrored parts share these offsets for paint and input.
++  struct ListPaneHeader {
++    gfx::Rect field;
++    int width = 0;
++    bool rtl = false;
++
++    int EditorX() const { return rtl ? width - field.width() : 0; }
++    int ActionShift() const { return (rtl ? -1 : 1) * (width - field.width()); }
++    gfx::Point Forward(gfx::Point point, const gfx::Rect& actions) const;
++  };
 +  static void OnBeforeListPaneWidgetInit(views::Widget::InitParams* params);
 +  // Between the field and the pane under it.
 +  static constexpr int kListPaneGap = 0;
@@ -44,7 +60,7 @@ index 0b17f381d6f677bea3867f9c5a70819e6dead1d1..b66b9b5069fe94a5f7f4cc53169844e9
    static constexpr int kDefaultElevation = 16;
  
    // Updates whether mouse events should be forwarded to the underlying
-@@ -99,6 +120,9 @@ class RoundedOmniboxResultsFrame : public views::View {
+@@ -99,6 +132,9 @@ class RoundedOmniboxResultsFrame : public views::View {
    // True when the WebUI paints the popup's background, rounded corners and
    // drop shadow instead of this frame. Determined at construction.
    bool draw_shadow_in_webui_ = false;

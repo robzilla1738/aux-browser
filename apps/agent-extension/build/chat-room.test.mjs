@@ -210,12 +210,16 @@ test('narrow pages keep the reply in view, the model named and the search key’
 
     // Crossing into the flyout keeps it open. Moving off dismisses only the
     // flyout, then an outside click dismisses the model menu.
-    const hover = async selector => {
-      const point = await read(`(() => {
-        const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
-        return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
-      })()`);
-      await send('Input.dispatchMouseEvent', {type: 'mouseMoved', ...point});
+    const center = selector => read(`(() => {
+      const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+    })()`);
+    const hover = async selector => send('Input.dispatchMouseEvent', {type: 'mouseMoved', ...await center(selector)});
+    const click = async selector => {
+      const point = await center(selector);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', {type, button: 'left', ...point, clickCount: 1});
+      }
     };
     const openMenus = () => read(`new Promise(resolve => setTimeout(() => resolve(document.querySelectorAll('.kit-menu:popover-open').length), 250))`);
     await hover('.kit-menu__provider');
@@ -226,6 +230,85 @@ test('narrow pages keep the reply in view, the model named and the search key’
     assert.ok(await read(`!!document.querySelector('.kit-menu--model:popover-open')`));
     for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', {type, button: 'left', x: 8, y: 8, clickCount: 1});
     assert.equal(await openMenus(), 0);
+
+    const fastMode = await read(`[...document.querySelector('[aria-label="Composer state"]').options].find(option => option.textContent.includes('Fast mode')).value`);
+    for (const [width, dir, side] of [[1050, 'ltr', 'left'], [1050, 'rtl', 'right'], [530, 'ltr', 'inline'], [390, 'ltr', 'inline']]) {
+      await open(`aux-chat-preview.html?frame=page&chat=2&composer=${fastMode}&dir=${dir}`, width, 'button.composer-trigger--model');
+      await click('button.composer-trigger--model');
+      await waitForLayout('.kit-menu__effort');
+      await click('.kit-menu__effort');
+      await waitForLayout('label[data-menu-key="f"]');
+      const measured = await read(`(() => {
+        const row = document.querySelector('label[data-menu-key="f"]');
+        const label = row.querySelector('.kit-menu__name');
+        const menu = row.closest('.kit-menu');
+        const picker = document.querySelector('.kit-menu--model');
+        const rect = menu.getBoundingClientRect();
+        const parent = picker.getBoundingClientRect();
+        const fits = ['Fast mode', 'Швидкий режим', 'الوضع السريع'].every(text => {
+          label.textContent = text;
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          return range.getClientRects().length === 1 && label.scrollWidth <= label.clientWidth;
+        });
+        return {
+          fits, aligned: row.offsetHeight === menu.querySelector('[role="menuitemradio"]').offsetHeight,
+          side: menu === picker ? 'inline' : rect.right < parent.left ? 'left' : rect.left > parent.right ? 'right' : 'overlap',
+        };
+      })()`);
+      assert.deepEqual(measured, {fits: true, aligned: true, side});
+      await keypress('f', 70);
+      assert.equal(await read(`document.querySelector('label[data-menu-key="f"] input').checked`), true);
+      await click('label[data-menu-key="f"]');
+      assert.equal(await read(`document.querySelector('label[data-menu-key="f"] input').checked`), false);
+    }
+
+    // Light dismissal is local to the page. An adjacent tab takes focus
+    // without a pointer event in the chat.
+    const eye = '.chat-visibility-trigger';
+    await open('aux-app-preview.html?hash=%23%2Fu%2F4%2Ftasks%2Fc1', 1050, eye);
+    await click(eye);
+    assert.equal(await openMenus(), 1);
+    // In a native window a drag region receives the press before Blink.
+    // Only the header should move the window while this menu is open.
+    assert.deepEqual(await read(`(() => {
+      const menu = document.querySelector('.chat-visibility-menu');
+      const region = (node, pseudo) => getComputedStyle(node, pseudo).getPropertyValue('-webkit-app-region');
+      return [region(menu.closest('.chat-frame__header')), region(menu), region(menu, '::backdrop')];
+    })()`), ['drag', 'no-drag', 'none']);
+    await click('.composer-field');
+    assert.equal(await openMenus(), 0);
+    assert.ok(await read(`document.activeElement.matches('.composer-field')`));
+    await click(eye);
+    assert.equal(await openMenus(), 1);
+    await read(`document.dispatchEvent(new Event('aux-native-outside-press'))`);
+    assert.equal(await openMenus(), 0);
+    assert.equal(await read(`document.querySelector('.chat-visibility-trigger').ariaLabel`), 'Tool visibility: Show all');
+    await click(eye);
+    await keypress('Escape', 27);
+    assert.ok(await read(`document.activeElement.matches('.chat-visibility-trigger[aria-expanded="false"]')`));
+    await click(eye);
+    assert.equal(await openMenus(), 1);
+    // Activation can return before the renderer has actually changed
+    // tabs. Observe both transitions before inspecting the menu again.
+    const waitForVisibility = hidden => read(`new Promise(resolve => {
+      const check = () => {
+        if (document.hidden !== ${hidden}) return;
+        document.removeEventListener('visibilitychange', check);
+        resolve(true);
+      };
+      document.addEventListener('visibilitychange', check);
+      check();
+    })`);
+    assert.equal(await read('document.hidden'), false);
+    const other = await browser.send('Target.createTarget', {url: 'about:blank'});
+    await browser.send('Target.activateTarget', other);
+    await waitForVisibility(true);
+    await browser.send('Target.activateTarget', {targetId});
+    await waitForVisibility(false);
+    assert.equal(await openMenus(), 0);
+    await keypress('z', 90);
+    assert.equal(await read(`document.querySelector('.chat-visibility-trigger').ariaLabel`), 'Tool visibility: Show all');
 
     // A card under 440 (frame.css's narrow composer) with room to spare keeps the name; a longer one is cut to fit.
     await open('aux-chat-preview.html?frame=page&chat=2', 470, '.composer-trigger--model');

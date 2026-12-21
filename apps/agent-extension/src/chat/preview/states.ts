@@ -301,6 +301,8 @@ export const STATES: State[] = [
   {name: 'a new chat with a dictation notice', session: null, arrange: ({chat}) => chat.notify('Nothing was heard. Try again.')},
   {name: 'approval during Mac use', session: exactCard('mac-approval', LONG_COMMAND.repeat(6), 'Atlas'),
     replies: {'chats.macView': () => ({app: 'Notes', windowId: 4, live: true, at: 1, image: MAC_WINDOW, width: 1440, height: 900, corner: 24})}},
+  {name: 'a model with Fast mode', session: {model: {provider: 'openai-codex', modelId: 'codex', thinkingLevel: 'medium', fastMode: false}},
+    replies: {'models.listAvailable': [{provider: 'openai-codex', id: 'codex', name: 'Codex', availableThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'], supportsFastMode: true}]}},
 ];
 
 export const AGENT_TABS = [

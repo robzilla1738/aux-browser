@@ -1,5 +1,5 @@
 diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc b/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
-index 8a219011dc791c3deb8182c92a49e692183e44d1..76d48069410b41018154715b0fd3ee45d96581b1 100644
+index 8a219011dc791c3deb8182c92a49e692183e44d1..924a3384538ce6d83e80d9fc4f549a993c98fdba 100644
 --- a/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
 +++ b/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
 @@ -141,12 +141,14 @@ SkColor4f DarkModeFilter::AdjustDarkenColor(
@@ -43,3 +43,53 @@ index 8a219011dc791c3deb8182c92a49e692183e44d1..76d48069410b41018154715b0fd3ee45
      case ElementRole::kSelection: {
        if (!immutable_.color_filter)
          return color;
+@@ -176,9 +191,29 @@ SkColor4f DarkModeFilter::InvertColorIfNeeded(
+     const SkColor4f& color,
+     ElementRole role,
+     const SkColor4f& contrast_background) {
+-  return AdjustDarkenColor(
+-      InvertColorIfNeeded(color, role), role,
+-      InvertColorIfNeeded(contrast_background, ElementRole::kBackground));
++  const SkColor4f inverted = InvertColorIfNeeded(color, role);
++  const SkColor4f background =
++      InvertColorIfNeeded(contrast_background, ElementRole::kBackground);
++  const SkColor4f adjusted = AdjustDarkenColor(inverted, role, background);
++  if (role != ElementRole::kBorder || color.fA < 1.0f || adjusted == inverted) {
++    return adjusted;
++  }
++
++  // Dark() can step past the minimum contrast for a control edge. Blend
++  // back toward the inverted ink only for originally distinct borders.
++  // Keep subtle dividers subtle, even when inversion makes them bright.
++  const SkColor original_surface = color_utils::GetResultingPaintColor(
++      contrast_background.toSkColor(), SK_ColorWHITE);
++  if (color_utils::GetContrastRatio(color.toSkColor(), original_surface) <
++      color_utils::kMinimumVisibleContrastRatio) {
++    return adjusted;
++  }
++  const SkColor surface = color_utils::GetResultingPaintColor(
++      background.toSkColor(), SK_ColorDark);
++  const auto border = color_utils::BlendForMinContrast(
++      adjusted.toSkColor(), surface, inverted.toSkColor(),
++      color_utils::kMinimumVisibleContrastRatio);
++  return SkColor4f::FromColor(border.color);
+ }
+ 
+ SkColor4f DarkModeFilter::InvertColorIfNeeded(const SkColor4f& color,
+@@ -257,14 +292,8 @@ std::optional<cc::PaintFlags> DarkModeFilter::ApplyToFlagsIfNeeded(
+     return std::nullopt;
+ 
+   cc::PaintFlags dark_mode_flags = flags;
+-  SkColor4f flags_color = flags.getColor4f();
+-  if (ShouldApplyToColor(flags_color, role)) {
+-    flags_color = inverted_color_cache_->GetInvertedColor(
+-        immutable_.color_filter.get(), flags_color);
+-  }
+-  dark_mode_flags.setColor(AdjustDarkenColor(
+-      flags_color, role,
+-      InvertColorIfNeeded(contrast_background, ElementRole::kBackground)));
++  dark_mode_flags.setColor(
++      InvertColorIfNeeded(flags.getColor4f(), role, contrast_background));
+ 
+   return std::make_optional<cc::PaintFlags>(std::move(dark_mode_flags));
+ }

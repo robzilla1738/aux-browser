@@ -1149,6 +1149,74 @@ TEST_F(AuxSidebarDlViewsTest, BookmarkFolderCollapseTracksRowsAndReverses) {
   EXPECT_EQ(next->y(), expanded_next.y());
 }
 
+TEST_F(AuxSidebarDlViewsTest, FinalBookmarkFolderOwnsVisibleListHeight) {
+  gfx::ScopedAnimationDurationScaleMode duration(
+      gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
+  auto rich = gfx::AnimationTestApi::SetRichAnimationRenderMode(
+      gfx::Animation::RichAnimationRenderMode::FORCE_ENABLED);
+  auto motion = gfx::AnimationTestApi::SetPrefersReducedMotionForTesting(false);
+  auto* model = BookmarkModelFactory::GetForBrowserContext(profile_.get());
+  const auto* folder = model->AddFolder(model->bookmark_bar_node(), 0, u"Services");
+  for (int i = 0; i < 4; ++i)
+    model->AddFolder(folder, i, base::NumberToString16(i));
+
+  TestBrowserWindow browser(profile_.get());
+  TestTabStripModelDelegate delegate;
+  TabStripModel tabs(&delegate, profile_.get());
+  ON_CALL(browser, GetTabStripModel()).WillByDefault(Return(&tabs));
+  VerticalTabBookmarksView view(&browser, &tabs, nullptr, nullptr);
+  view.SetBounds(0, 0, 248, 208);
+  views::test::RunScheduledLayout(&view);
+  auto* box = views::AsViewClass<AuxFolderBox>(view.contents());
+  ASSERT_TRUE(box);
+  ASSERT_EQ(box->children().size(), 1u);
+  auto* header = views::AsViewClass<VerticalBookmarkRowView>(box->children()[0]);
+  ASSERT_TRUE(header);
+  const int closed = box->GetPreferredSize().height();
+  const ui::KeyEvent toggle(ui::EventType::kKeyPressed, ui::VKEY_RETURN, ui::EF_NONE);
+  ASSERT_TRUE(header->OnKeyPressed(toggle));
+  ASSERT_EQ(box->children().size(), 5u);
+  auto* last = views::AsViewClass<VerticalBookmarkRowView>(box->children()[4]);
+  ASSERT_TRUE(last);
+  const int open = last->bounds().bottom() + kFolderTabInset;
+  EXPECT_EQ(box->GetPreferredSize().height(), closed);
+  auto check_edge = [&] {
+    views::test::RunScheduledLayout(&view);
+    auto surface = box->SurfaceUnder(*header, {});
+    ASSERT_TRUE(surface);
+    EXPECT_EQ(surface->rect.bottom() + header->y(), box->GetPreferredSize().height());
+  };
+  check_edge();
+  task_environment()->FastForwardBy(base::Milliseconds(60));
+  check_edge();
+  const int partial = box->GetPreferredSize().height();
+  EXPECT_GT(partial, closed);
+  EXPECT_LT(partial, open);
+  EXPECT_FALSE(last->GetCanProcessEventsWithinSubtree());
+
+  ASSERT_TRUE(header->OnKeyPressed(toggle));
+  check_edge();
+  EXPECT_EQ(box->GetPreferredSize().height(), partial);
+  task_environment()->FastForwardBy(base::Milliseconds(60));
+  check_edge();
+  const int reversed = box->GetPreferredSize().height();
+  EXPECT_GT(reversed, closed);
+  EXPECT_LT(reversed, partial);
+  ASSERT_TRUE(header->OnKeyPressed(toggle));
+  check_edge();
+  EXPECT_EQ(box->GetPreferredSize().height(), reversed);
+  task_environment()->FastForwardBy(base::Milliseconds(250));
+  check_edge();
+  EXPECT_EQ(box->GetPreferredSize().height(), open);
+  EXPECT_TRUE(last->GetCanProcessEventsWithinSubtree());
+  ASSERT_TRUE(header->OnKeyPressed(toggle));
+  EXPECT_EQ(box->GetPreferredSize().height(), open);
+  task_environment()->FastForwardBy(base::Milliseconds(250));
+  views::test::RunScheduledLayout(&view);
+  EXPECT_EQ(box->GetPreferredSize().height(), closed);
+  EXPECT_EQ(box->children().size(), 1u);
+}
+
 TEST_F(AuxSidebarDlViewsTest, BookmarksFoldAtLiftCancelUnfoldAndReducedMotion) {
   auto* bm = BookmarkModelFactory::GetForBrowserContext(profile_.get());
   ASSERT_TRUE(bm && bm->loaded());

@@ -134,6 +134,7 @@
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/controls/textfield/textfield_controller.h"
 #include "ui/views/controls/throbber.h"
+#include "ui/views/event_monitor.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/layout_manager_base.h"
@@ -1567,6 +1568,8 @@ void AuxOrganizationTreeView::AddedToWidget() {
   OnViewportChanged();
 }
 void AuxOrganizationTreeView::RemovedFromWidget() {
+  rename_delay_.Stop();
+  rename_monitor_.reset();
   scroll_subscription_ = {};
   scroll_observation_.Reset();
   scroll_section_observation_.Reset();
@@ -3011,13 +3014,24 @@ bool AuxOrganizationTreeView::SecondPress(const std::string& id, const ui::Mouse
   return second;
 }
 void AuxOrganizationTreeView::BeginInlineRename(const std::string& id) {
+  if (!GetWidget()) return;
   // The click that started a double-click opens the tab, and the page takes
   // focus once it shows; edit after that so the field keeps it.
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
-      base::BindOnce(&AuxOrganizationTreeView::StartInlineRename, weak_.GetWeakPtr(), id),
-      base::Milliseconds(250));
+  rename_monitor_ = views::EventMonitor::CreateApplicationMonitor(
+      this, GetWidget()->GetNativeWindow(),
+      {ui::EventType::kMousePressed, ui::EventType::kKeyPressed});
+  rename_delay_.Start(FROM_HERE, base::Milliseconds(250),
+      base::BindOnce(&AuxOrganizationTreeView::StartInlineRename, weak_.GetWeakPtr(), id));
+}
+void AuxOrganizationTreeView::OnEvent(const ui::Event& event) {
+  // A new click or Escape during the focus handoff supersedes the rename.
+  if (event.IsKeyEvent() && event.AsKeyEvent()->key_code() != ui::VKEY_ESCAPE) return;
+  rename_delay_.Stop();
+  rename_monitor_.reset();
 }
 void AuxOrganizationTreeView::StartInlineRename(const std::string& id) {
+  rename_delay_.Stop();
+  rename_monitor_.reset();
   if (!renaming_.empty()) return;
   const auto idx = IndexOf(id);
   if (!idx) return;

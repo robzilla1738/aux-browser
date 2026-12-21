@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc b/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc
-index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d282538f49e 100644
+index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..2094c78ba9e525e72ba2c31ba1202e9775174a6f 100644
 --- a/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.cc
-@@ -4,23 +4,48 @@
+@@ -4,23 +4,50 @@
  
  #include "chrome/browser/ui/views/frame/multi_contents_view_mini_toolbar.h"
  
@@ -21,12 +21,14 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
 +#include "chrome/browser/ui/views/frame/multi_contents_view.h"
 +
  #include <optional>
++#include <string_view>
  
  #include "base/functional/bind.h"
  #include "base/metrics/user_metrics.h"
  #include "base/metrics/user_metrics_action.h"
 +#include "base/strings/string_split.h"
  #include "base/strings/utf_string_conversions.h"
++#include "base/uuid.h"
  #include "chrome/app/vector_icons/vector_icons.h"
  #include "chrome/browser/favicon/favicon_utils.h"
  #include "chrome/browser/search/search.h"
@@ -51,7 +53,7 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
  #include "chrome/browser/ui/views/frame/contents_web_view.h"
  #include "chrome/browser/ui/views/frame/themed_background.h"
  #include "chrome/grit/generated_resources.h"
-@@ -36,9 +61,12 @@
+@@ -36,9 +63,12 @@
  #include "ui/compositor/layer.h"
  #include "ui/gfx/geometry/insets.h"
  #include "ui/gfx/image/image_skia_operations.h"
@@ -64,7 +66,7 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
  #include "ui/views/controls/highlight_path_generator.h"
  #include "ui/views/controls/image_view.h"
  #include "ui/views/controls/label.h"
-@@ -48,7 +76,12 @@
+@@ -48,7 +78,12 @@
  #include "url/url_constants.h"
  
  namespace {
@@ -77,7 +79,7 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
  constexpr int kMiniToolbarDomainMaxWidth = 140;
  
  tabs::TabInterface* GetTabInterface(content::WebContents* web_contents) {
-@@ -100,6 +133,9 @@ MultiContentsViewMiniToolbar::MultiContentsViewMiniToolbar(
+@@ -100,6 +135,9 @@ MultiContentsViewMiniToolbar::MultiContentsViewMiniToolbar(
            .WithOrder(4));
    domain_label_->SetMaximumWidthSingleLine(kMiniToolbarDomainMaxWidth);
    domain_label_->SetElideBehavior(gfx::ELIDE_HEAD);
@@ -87,7 +89,7 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
    domain_label_->SetSubpixelRenderingEnabled(false);
    domain_label_->SetEnabledColor(kColorMultiContentsViewMiniToolbarForeground);
    domain_label_->SetBackgroundColor(kColorToolbar);
-@@ -121,6 +157,113 @@ MultiContentsViewMiniToolbar::MultiContentsViewMiniToolbar(
+@@ -121,6 +159,113 @@ MultiContentsViewMiniToolbar::MultiContentsViewMiniToolbar(
                                 views::MaximumFlexSizeRule::kPreferred)
            .WithOrder(1));
    views::InstallCircleHighlightPathGenerator(close_button_);
@@ -201,7 +203,7 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
  
    web_contents_attached_subscription_ =
        web_view->AddWebContentsAttachedCallback(
-@@ -138,19 +281,25 @@ MultiContentsViewMiniToolbar::~MultiContentsViewMiniToolbar() = default;
+@@ -138,19 +283,25 @@ MultiContentsViewMiniToolbar::~MultiContentsViewMiniToolbar() = default;
  
  void MultiContentsViewMiniToolbar::UpdateState(bool is_active,
                                                 bool is_highlighted) {
@@ -231,7 +233,7 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
        contents_container_outline_thickness,
        contents_container_outline_thickness);
  
-@@ -163,8 +312,253 @@ void MultiContentsViewMiniToolbar::UpdateState(bool is_active,
+@@ -163,25 +314,308 @@ void MultiContentsViewMiniToolbar::UpdateState(bool is_active,
    favicon_->SetVisible(!is_active);
    domain_label_->SetVisible(!is_active);
    alert_state_indicator_->SetVisible(!is_active);
@@ -251,8 +253,8 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
 +  aux_pane_drag_ = false;
 +  aux_drop_preview_.reset();
 +  aux_pointer_monitor_.reset();
-+}
-+
+ }
+ 
 +void MultiContentsViewMiniToolbar::LeaveAuxSplit() {
 +  aux_press_.reset();
 +  aux_pane_drag_ = false;
@@ -265,6 +267,13 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
 +
 +void MultiContentsViewMiniToolbar::OnEvent(const ui::Event& event) {
 +  UpdateAuxReveal(&event);
++}
++
++int MultiContentsViewMiniToolbar::AuxNoteInset() const {
++  // Reserve the same space with the grip hidden so hovering never moves text.
++  return aux_in_split_ && aux_note_
++             ? GetPreferredSize().height() + 2 * kAuxPillTop
++             : 0;
 +}
 +
 +void MultiContentsViewMiniToolbar::UpdateAuxReveal(const ui::Event* event) {
@@ -283,8 +292,12 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
 +      point = display::Screen::Get()->GetCursorScreenPoint();
 +      views::View::ConvertPointFromScreen(pane, &point);
 +    }
-+    const int band = std::max(kAuxRevealHeight, bounds().bottom() + 4);
-+    reveal = pane->GetLocalBounds().Contains(point) && point.y() < band;
++    const int top = aux_note_ ? y() - kAuxPillTop : 0;
++    const int bottom = aux_note_
++                           ? bounds().bottom() + kAuxPillTop
++                           : std::max(kAuxRevealHeight, bounds().bottom() + 4);
++    reveal = pane->GetLocalBounds().Contains(point) && point.y() >= top &&
++             point.y() < bottom;
 +  }
 +  if (aux_revealed_ == reveal && (!reveal || GetVisible())) {
 +    if (ghost && aux_in_split_ && !GetVisible()) {
@@ -334,8 +347,8 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
 +
 +bool MultiContentsViewMiniToolbar::IsAuxGhostPane() const {
 +  return web_contents_ && aux::ghost::IsGhost(web_contents_);
- }
- 
++}
++
 +void MultiContentsViewMiniToolbar::UpdateAuxGhostControls() {
 +  const bool ghost = IsAuxGhostPane();
 +  const bool expanded = !ghost || aux_revealed_;
@@ -483,12 +496,36 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
 +#endif
 +
  void MultiContentsViewMiniToolbar::UpdateContents() {
++  const GURL& committed =
++      web_contents_ ? web_contents_->GetLastCommittedURL() : GURL::EmptyGURL();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  constexpr std::string_view kNote = "note:";
++  const bool note = aux::IsAgentExtensionUrl(committed) &&
++                    committed.path() == "/aux-desk.html" &&
++                    committed.ref().starts_with(kNote) &&
++                    base::Uuid::ParseCaseInsensitive(
++                        committed.ref().substr(kNote.size())).is_valid();
++  if (aux_note_ != note) {
++    aux_note_ = note;
++    if (aux_in_split_ && parent()) {
++      parent()->InvalidateLayout();
++    }
++  }
++#endif
    auto* const interface = GetTabInterface(web_contents_);
    if (!interface) {
-@@ -178,10 +572,24 @@ void MultiContentsViewMiniToolbar::UpdateContents() {
-     domain_url = tab_ui_helper->GetLastCommittedURL();
+     return;
    }
  
+   TabUIHelper* const tab_ui_helper = TabUIHelper::From(interface);
++  GURL domain_url =
++      committed.is_valid() ? committed : tab_ui_helper->GetVisibleURL();
+ 
+-  GURL domain_url = tab_ui_helper->GetVisibleURL();
+-  if (tab_ui_helper->GetLastCommittedURL().is_valid()) {
+-    domain_url = tab_ui_helper->GetLastCommittedURL();
+-  }
+-
 -  // Create the formatted domain, this will match the hover card domain.
 +  // Display the domain as the pane label and keep the full address accessible.
    std::u16string domain;
@@ -511,7 +548,7 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
    } else if (domain_url.SchemeIsFile()) {
      domain = l10n_util::GetStringUTF16(IDS_HOVER_CARD_FILE_URL_SOURCE);
    } else if (domain_url.SchemeIsBlob()) {
-@@ -200,12 +608,23 @@ void MultiContentsViewMiniToolbar::UpdateContents() {
+@@ -200,12 +634,23 @@ void MultiContentsViewMiniToolbar::UpdateContents() {
          base::UnescapeRule::SPACES, nullptr, nullptr, nullptr);
    }
    domain_label_->SetText(domain);
@@ -536,7 +573,7 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
  
    UpdateFavicon(tab_ui_helper);
  }
-@@ -218,6 +637,8 @@ void MultiContentsViewMiniToolbar::UpdateWebContents(views::WebView* web_view) {
+@@ -218,9 +663,12 @@ void MultiContentsViewMiniToolbar::UpdateWebContents(views::WebView* web_view) {
  }
  
  void MultiContentsViewMiniToolbar::ClearWebContents(views::WebView*) {
@@ -545,7 +582,11 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
    tab_alert_status_subscription_.reset();
    OnAlertStatusIndicatorChanged(std::nullopt);
    web_contents_ = nullptr;
-@@ -244,6 +665,17 @@ void MultiContentsViewMiniToolbar::OnThemeChanged() {
++  UpdateContents();
+ }
+ 
+ void MultiContentsViewMiniToolbar::OnPaint(gfx::Canvas* canvas) {
+@@ -244,6 +692,17 @@ void MultiContentsViewMiniToolbar::OnThemeChanged() {
  }
  
  void MultiContentsViewMiniToolbar::RegisterTabSubscriptions() {
@@ -563,7 +604,7 @@ index 48a702d094da8b5e3cb8e7e2b260d48b2367f3da..a72ef7562224409e0c6eb5718b4e7d28
    if (auto* interface = GetTabInterface(web_contents_)) {
      auto* tab_alert_controller = tabs::TabAlertController::From(interface);
      OnAlertStatusIndicatorChanged(tab_alert_controller->GetAlertToShow());
-@@ -261,12 +693,23 @@ void MultiContentsViewMiniToolbar::RegisterTabSubscriptions() {
+@@ -261,12 +720,23 @@ void MultiContentsViewMiniToolbar::RegisterTabSubscriptions() {
  
  void MultiContentsViewMiniToolbar::OnAlertStatusIndicatorChanged(
      std::optional<tabs::TabAlert> new_alert) {

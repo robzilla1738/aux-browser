@@ -1,0 +1,58 @@
+diff --git a/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc b/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
+index dcad6b18df03f41f7f1f017d3debb04b5716e689..014f0fcc553f333ba9a3fdf6a445aee800aa145b 100644
+--- a/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
++++ b/chrome/browser/ui/thumbnails/thumbnail_tab_helper.cc
+@@ -13,6 +13,7 @@
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/no_destructor.h"
++#include "chrome/browser/aux/agent_extension_pages.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/thumbnails/thumbnail_scheduler.h"
+ #include "chrome/browser/ui/thumbnails/thumbnail_scheduler_impl.h"
+@@ -20,12 +21,17 @@
+ #include "components/viz/common/frame_sinks/copy_output_result.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_user_data.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkCanvas.h"
++#include "third_party/skia/include/core/SkImage.h"
++#include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+ #include "ui/native_theme/native_theme.h"
+ 
+@@ -300,6 +306,27 @@ void ThumbnailTabHelper::StoreThumbnail(CaptureType type,
+   if (type == CaptureType::kVideoFrame) {
+     capture_driver_.GotFrame();
+   }
++  // Aux pages can show the native frame through their transparent canvas.
++  // JPEG drops alpha, turning that canvas black under dark text. Flatten
++  // these captures against the tab's frame color before storing either
++  // the live thumbnail or the copy kept for sleeping tabs.
++  if (!bitmap.isOpaque() && web_contents() &&
++      aux::IsAgentExtensionUrl(
++          web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL())) {
++    SkBitmap backed;
++    if (backed.tryAllocPixels(bitmap.info())) {
++      const SkColor frame =
++          web_contents()->GetColorProvider().GetColor(ui::kColorFrameActive);
++      {
++        SkCanvas canvas(backed);
++        canvas.clear(SkColorSetA(frame, SK_AlphaOPAQUE));
++        canvas.drawImage(bitmap.asImage(), 0, 0);
++      }
++      backed.setImmutable();
++      thumbnail_->AssignSkBitmap(std::move(backed), frame_id);
++      return;
++    }
++  }
+   thumbnail_->AssignSkBitmap(bitmap, frame_id);
+ }
+ 

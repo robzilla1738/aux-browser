@@ -21,6 +21,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/task/sequenced_task_runner.h"
@@ -74,6 +75,7 @@
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/scoped_canvas.h"
+#include "ui/native_theme/native_theme.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
@@ -89,22 +91,15 @@
 namespace {
 #include "chrome/browser/ui/views/frame/aux_ghost_icons.inc"
 
-// A card: the page's picture over its icon and title, on a wash while chosen.
-// Radii nest: the pane's curve runs kPanelInsets outside the cards', theirs
-// kCardPadding outside the pictures'.
-constexpr int kCardPadding = 6;
-constexpr int kPreviewWidth = 200;
-constexpr int kPreviewHeight = 125;
-constexpr int kCaptionGap = 7;
-constexpr int kCaptionHeight = 18;
-constexpr int kCardWidth = kPreviewWidth + 2 * kCardPadding;
-constexpr int kCardHeight =
-    2 * kCardPadding + kPreviewHeight + kCaptionGap + kCaptionHeight;
-constexpr int kCardRadius = 12;
-constexpr int kPreviewRadius = kCardRadius - kCardPadding;
+// The preview, selection and glass share concentric corners.
+constexpr int kCardPadding = 8;
+constexpr int kCaptionGap = 8;
+constexpr int kCaptionHeight = 24;
+constexpr int kPreviewRadius = 14;
+constexpr int kCardRadius = kPreviewRadius + kCardPadding;
 constexpr int kBadgeSize = 28;
-constexpr int kGap = 6;
-constexpr int kPanelInsets = 8;
+constexpr int kGap = 8;
+constexpr int kPanelInsets = 16;
 constexpr int kPanelRadius = kCardRadius + kPanelInsets;
 // The pane casts its shadow into this clear margin of its window.
 constexpr int kShadowMargin = aux::AuxCommandBarSurface::kShadowMargin;
@@ -112,6 +107,36 @@ constexpr int kShadowMargin = aux::AuxCommandBarSurface::kShadowMargin;
 constexpr float kOpenScale = 0.94f;
 constexpr base::TimeDelta kOpenDuration = base::Milliseconds(170);
 constexpr base::TimeDelta kGlideDuration = base::Milliseconds(150);
+
+struct PickerLayout {
+  int count;
+  gfx::Size preview;
+
+  gfx::Size PanelSize() const {
+    return {2 * kPanelInsets + count * (preview.width() + 2 * kCardPadding) +
+                (count - 1) * kGap,
+            2 * (kPanelInsets + kCardPadding) + kCaptionHeight + kCaptionGap +
+                preview.height()};
+  }
+};
+
+// Keep up to five complete previews. Narrow the whole row evenly before
+// showing fewer cards. The selection can still traverse every tab.
+PickerLayout FitPicker(gfx::Size available, int tabs) {
+  constexpr int kWindowMargin = kShadowMargin;
+  constexpr int kMinPreviewWidth = 152;
+  constexpr int kMaxPreviewWidth = 212;
+  const int room = available.width() - 2 * (kWindowMargin + kPanelInsets);
+  const int count = std::clamp(
+      (room + kGap) / (kMinPreviewWidth + 2 * kCardPadding + kGap), 1,
+      std::min(5, tabs));
+  const int width = std::clamp(
+      (room + kGap) / count - kGap - 2 * kCardPadding, 1, kMaxPreviewWidth);
+  const int height = available.height() -
+                     2 * (kWindowMargin + kPanelInsets + kCardPadding) -
+                     kCaptionHeight - kCaptionGap;
+  return {count, gfx::Size(width, std::max(1, std::min(width * 3 / 4, height)))};
+}
 
 // A Space row outlives its local renderer. Only the invoking strip can supply
 // a thumbnail or a live activation, even if another window shows this row.
@@ -276,7 +301,6 @@ class AuxSwitcherPicture : public views::View {
 
  public:
   AuxSwitcherPicture(const ui::ImageModel& icon, const std::u16string& site) {
-    SetPreferredSize(gfx::Size(kPreviewWidth, kPreviewHeight));
     auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(0, 10), 8));
     layout->set_main_axis_alignment(views::BoxLayout::MainAxisAlignment::kCenter);
@@ -289,7 +313,13 @@ class AuxSwitcherPicture : public views::View {
           site, views::style::CONTEXT_MENU, views::style::STYLE_BODY_4));
       site_->SetEnabledColor(ui::kColorSysOnSurfaceSubtle);
       site_->SetElideBehavior(gfx::ELIDE_MIDDLE);
-      site_->SetMaximumWidthSingleLine(kPreviewWidth - 20);
+    }
+  }
+
+  void SetPreviewSize(const gfx::Size& size) {
+    SetPreferredSize(size);
+    if (site_) {
+      site_->SetMaximumWidthSingleLine(std::max(1, size.width() - 20));
     }
   }
 
@@ -400,28 +430,26 @@ class AuxSwitcherCard : public views::View {
         has_icon_ = true;
       }
     }
-    picture_ = AddChildView(std::make_unique<AuxSwitcherPicture>(icon, site));
-
-    auto* caption = AddChildView(std::make_unique<views::View>());
-    caption->SetPreferredSize(gfx::Size(kPreviewWidth, kCaptionHeight));
-    auto* line = caption->SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(0, 2), 7));
+    caption_ = AddChildView(std::make_unique<views::View>());
+    auto* line = caption_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(0, 8), 8));
     line->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kCenter);
-    favicon_ = caption->AddChildView(std::make_unique<views::ImageView>(icon));
+    favicon_ = caption_->AddChildView(std::make_unique<views::ImageView>(icon));
     favicon_->SetImageSize(gfx::Size(16, 16));
-    title_ = caption->AddChildView(std::make_unique<views::Label>(
-        title, views::style::CONTEXT_MENU, views::style::STYLE_BODY_4_MEDIUM));
+    title_ = caption_->AddChildView(std::make_unique<views::Label>(
+        title, views::style::CONTEXT_MENU, views::style::STYLE_BODY_3_MEDIUM));
     title_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
     title_->SetElideBehavior(gfx::ELIDE_TAIL);
     title_->SetEnabledColor(ui::kColorSysOnSurfaceSubtle);
     line->SetFlexForView(title_, 1);
     if (ghost && has_icon_) {
-      auto* badge = caption->AddChildView(std::make_unique<views::ImageView>(
+      auto* badge = caption_->AddChildView(std::make_unique<views::ImageView>(
           ui::ImageModel::FromVectorIcon(kGhostIcon,
                                          ui::kColorSysOnSurfaceSubtle, 14)));
       badge->SetImageSize(gfx::Size(14, 14));
     }
+    picture_ = AddChildView(std::make_unique<AuxSwitcherPicture>(icon, site));
 
     if (!ghost && !has_icon_ && target.url.is_valid()) {
       // A sleeping tab has no page to ask: History has its site's icon.
@@ -444,7 +472,6 @@ class AuxSwitcherCard : public views::View {
     if (helper) {
       auto thumbnail = helper->thumbnail();
       subscription_ = thumbnail->Subscribe();
-      subscription_->SetSizeHint(gfx::Size(kPreviewWidth, kPreviewHeight));
       subscription_->SetUncompressedImageCallback(base::BindRepeating(
           &AuxSwitcherCard::OnThumbnail, base::Unretained(this)));
       if (!ghost && !target.id.empty()) {
@@ -452,6 +479,17 @@ class AuxSwitcherCard : public views::View {
             &AuxSwitcherCard::OnCompressedThumbnail, base::Unretained(this)));
       }
       thumbnail->RequestThumbnailImage();
+    }
+  }
+
+  void SetPreviewSize(const gfx::Size& preview) {
+    if (picture_->GetPreferredSize() == preview) {
+      return;
+    }
+    caption_->SetPreferredSize(gfx::Size(preview.width(), kCaptionHeight));
+    picture_->SetPreviewSize(preview);
+    if (subscription_) {
+      subscription_->SetSizeHint(preview);
     }
   }
 
@@ -471,10 +509,6 @@ class AuxSwitcherCard : public views::View {
     if (selected && GetWidget() && GetWidget()->IsVisible()) {
       GetViewAccessibility().AnnouncePolitely(GetTooltipText());
     }
-  }
-
-  gfx::Size CalculatePreferredSize(const views::SizeBounds&) const override {
-    return gfx::Size(kCardWidth, kCardHeight);
   }
 
  private:
@@ -508,6 +542,7 @@ class AuxSwitcherCard : public views::View {
 
   const SwitchTarget target_;
   const base::WeakPtr<Profile> profile_;
+  raw_ptr<views::View> caption_;
   raw_ptr<AuxSwitcherPicture> picture_;
   raw_ptr<views::ImageView> favicon_;
   raw_ptr<views::Label> title_;
@@ -547,12 +582,8 @@ class AuxSwitcherPanel : public views::View, public gfx::AnimationDelegate {
     }
   }
 
-  // Puts the wash under the `slot`th card shown, gliding there from where it
-  // is when `glide`.
-  void Highlight(int slot, bool glide) {
-    const gfx::Insets insets = GetInsets();
-    const gfx::RectF to(insets.left() + slot * (kCardWidth + kGap), insets.top(),
-                        kCardWidth, kCardHeight);
+  void Highlight(const gfx::Rect& bounds, bool glide) {
+    const gfx::RectF to(bounds);
     if (highlight_ == to && !glide_.is_animating()) {
       return;
     }
@@ -579,12 +610,20 @@ class AuxSwitcherPanel : public views::View, public gfx::AnimationDelegate {
     }
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
-    flags.setColor(Ink(*this, 0x1a));
+    flags.setColor(Ink(*this, 0x20));
     gfx::RectF rect = *highlight_;
     if (base::i18n::IsRTL()) {
       rect.set_x(width() - rect.right());
     }
     canvas->DrawRoundRect(rect, kCardRadius, flags);
+    const bool contrast = GetNativeTheme()->preferred_contrast() ==
+                          ui::NativeTheme::PreferredContrast::kMore;
+    const float stroke = contrast ? 2.f : 1.f / canvas->image_scale();
+    flags.setStyle(cc::PaintFlags::kStroke_Style);
+    flags.setStrokeWidth(stroke);
+    flags.setColor(Ink(*this, contrast ? 0xb0 : 0x27));
+    rect.Inset(stroke / 2);
+    canvas->DrawRoundRect(rect, kCardRadius - stroke / 2, flags);
   }
 
  private:
@@ -647,12 +686,27 @@ class AuxSwitcherSession : public views::WidgetObserver,
   bool active() const { return active_; }
   bool held() const { return gesture_ == SwitchGesture::kControlTab; }
 
-  void OnWidgetBoundsChanged(views::Widget*, const gfx::Rect& bounds) override {
+  void OnWidgetBoundsChanged(views::Widget* widget,
+                             const gfx::Rect& bounds) override {
+    if (parent_.IsObservingSource(widget)) {
+      if (field_) {
+        field_->Offset(bounds.origin() - parent_origin_);
+      }
+      parent_origin_ = bounds.origin();
+      QueueRefresh();
+      return;
+    }
     if (surface_) {
       gfx::Rect pane(bounds.size());
       pane.Inset(kShadowMargin);
       surface_->SetShapes(
           {.capsule = gfx::RectF(pane), .capsule_radius = kPanelRadius});
+    }
+  }
+
+  void OnWidgetDestroying(views::Widget* widget) override {
+    if (parent_.IsObservingSource(widget)) {
+      Dismiss();
     }
   }
 
@@ -662,8 +716,8 @@ class AuxSwitcherSession : public views::WidgetObserver,
     }
   }
 
-  void OnWidgetActivationChanged(views::Widget*, bool active) override {
-    if (!active && active_ && picker_has_focus_) {
+  void OnWidgetActivationChanged(views::Widget* widget, bool active) override {
+    if (widget == widget_.get() && !active && active_ && picker_has_focus_) {
       Dismiss();
     }
   }
@@ -762,6 +816,7 @@ class AuxSwitcherSession : public views::WidgetObserver,
 
   void Dismiss() {
     active_ = false;
+    parent_.Reset();
     opening_.Stop();
     changes_ = {};
     order_pref_.Reset();
@@ -852,7 +907,7 @@ class AuxSwitcherSession : public views::WidgetObserver,
     selected_ = selected == tabs_.end()
                     ? std::min(selected_, static_cast<int>(tabs_.size()) - 1)
                     : static_cast<int>(selected - tabs_.begin());
-    if (widget_ && (!field_ || picker_has_focus_)) {
+    if (widget_) {
       widget_->SetBounds(WindowBounds());
     }
     UpdateSelection();
@@ -860,29 +915,23 @@ class AuxSwitcherSession : public views::WidgetObserver,
 
   gfx::Rect AvailableBounds() const {
     gfx::Rect bounds = browser_->GetWindow()->GetBounds();
-    if (field_) {
-      const gfx::Rect work_area =
-          display::Screen::Get()->GetDisplayMatching(*field_).work_area();
-      bounds.Intersect(work_area);
+    const gfx::Rect work_area =
+        display::Screen::Get()->GetDisplayMatching(field_.value_or(bounds))
+            .work_area();
+    bounds.Intersect(work_area);
+    if (bounds.IsEmpty()) {
+      return work_area;
     }
     return bounds;
   }
 
-  int VisibleCount() const {
-    const int available = AvailableBounds().width() - 32 - 2 * kPanelInsets;
-    return std::clamp((available + kGap) / (kCardWidth + kGap), 1,
-                      std::min(5, static_cast<int>(tabs_.size())));
-  }
-
   // Where the pane is: centered in the window, or after ⌘T's arrows where the
   // bar's field was.
-  gfx::Rect PanelBounds() const {
-    const int count = VisibleCount();
+  gfx::Rect PanelBounds() {
     const gfx::Rect available = AvailableBounds();
+    layout_ = FitPicker(available.size(), static_cast<int>(tabs_.size()));
     gfx::Rect bounds = available;
-    bounds.ClampToCenteredSize(
-        gfx::Size(2 * kPanelInsets + count * kCardWidth + (count - 1) * kGap,
-                  2 * kPanelInsets + kCardHeight));
+    bounds.ClampToCenteredSize(layout_.PanelSize());
     if (field_) {
       bounds.set_x(field_->CenterPoint().x() - bounds.width() / 2);
       bounds.set_y(field_->y());
@@ -892,7 +941,7 @@ class AuxSwitcherSession : public views::WidgetObserver,
   }
 
   // The pane's window, with the clear margin its shadow falls in.
-  gfx::Rect WindowBounds() const {
+  gfx::Rect WindowBounds() {
     gfx::Rect bounds = PanelBounds();
     bounds.Outset(kShadowMargin);
     return bounds;
@@ -968,6 +1017,8 @@ class AuxSwitcherSession : public views::WidgetObserver,
         browser_->GetWindow()->GetNativeWindow());
     if (parent) {
       params.parent = parent->GetNativeView();
+      parent_origin_ = parent->GetWindowBoundsInScreen().origin();
+      parent_.Observe(parent);
     }
     params.activatable = held() ? views::Widget::InitParams::Activatable::kNo
                                 : views::Widget::InitParams::Activatable::kYes;
@@ -999,7 +1050,6 @@ class AuxSwitcherSession : public views::WidgetObserver,
     if (!field_ && animate) {
       opening_.Start();
     }
-    widget_->LayoutRootViewIfNecessary();
     auto* selected = static_cast<AuxSwitcherCard*>(
         strip_->children()[selected_ - first_visible_]);
     selected->GetViewAccessibility().AnnouncePolitely(
@@ -1011,7 +1061,7 @@ class AuxSwitcherSession : public views::WidgetObserver,
     if (!strip_) {
       return;
     }
-    const int count = VisibleCount();
+    const int count = layout_.count;
     const int shown_from = first_visible_;
     first_visible_ =
         std::clamp(first_visible_, std::max(0, selected_ - count + 1),
@@ -1039,6 +1089,7 @@ class AuxSwitcherSession : public views::WidgetObserver,
               ? strip_->AddChildView(
                     std::make_unique<AuxSwitcherCard>(target, *profile_))
               : static_cast<AuxSwitcherCard*>(*match);
+      card->SetPreviewSize(layout_.preview);
       strip_->ReorderChildView(card, i);
       card->GetViewAccessibility().SetSetSize(static_cast<int>(tabs_.size()));
       card->GetViewAccessibility().SetPosInSet(first_visible_ + i + 1);
@@ -1046,13 +1097,17 @@ class AuxSwitcherSession : public views::WidgetObserver,
     }
     // The wash glides to the chosen card while the cards stay put; when they
     // slide to bring it into view it is already under it.
-    strip_->Highlight(selected_ - first_visible_,
-                      /*glide=*/shown_from == first_visible_);
+    widget_->LayoutRootViewIfNecessary();
+    const auto& selected = strip_->children()[selected_ - first_visible_];
+    strip_->Highlight(selected->bounds(), /*glide=*/shown_from == first_visible_);
   }
 
   const base::WeakPtr<BrowserWindowInterface> browser_;
   const base::WeakPtr<Profile> profile_;
   const SwitchGesture gesture_;
+  PickerLayout layout_{};
+  base::ScopedObservation<views::Widget, views::WidgetObserver> parent_{this};
+  gfx::Point parent_origin_;
   std::optional<gfx::Rect> field_;
   bool picker_has_focus_ = false;
   std::string origin_space_;

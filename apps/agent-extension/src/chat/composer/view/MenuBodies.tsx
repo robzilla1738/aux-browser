@@ -16,7 +16,7 @@ import {useModelPreferences} from '../use-model-preferences.ts';
 import {ACCESS_MODES, effortOf, MenuSurfaceContext, useMenuClose, type AttachChoices, type CompareChoice, type OtherModelChoice, type PlanSwitch, type RuntimeOptions, type ServiceTier, type ProjectChoice, type ProjectChooser, type ProjectPicker, type WorkingIn} from './Menus.tsx';
 
 const MODEL_LIST_WIDTH = 216;
-const EFFORT_WIDTH = 176;
+const EFFORT_WIDTH = 240;
 const PARAMETERS_WIDTH = 240;
 type ModelRow = ReturnType<typeof modelGroups>[number]['rows'][number];
 
@@ -313,7 +313,7 @@ function EffortChoices({available, current, onChoose, onRuntimeOptions}: {availa
           {shown.length ? <hr className="kit-menu__separator" /> : null}
           <label className="kit-menu__item kit-menu__item--small" title={fastHint} data-disabled={(fast.status !== 'free' && !current.fastMode) || undefined} data-menu-key="f" aria-keyshortcuts="f">
             <Zap size={16} strokeWidth={1.75} aria-hidden />
-            {t('Fast mode')}
+            <span className="kit-menu__name">{t('Fast mode')}</span>
             <input type="checkbox" role="switch" className="kit-switch" aria-keyshortcuts="f" checked={current.fastMode} disabled={fast.status !== 'free' && !current.fastMode} onChange={event => {
               onChoose({...current, fastMode: event.target.checked});
               if (tiers.length && onRuntimeOptions) onRuntimeOptions({serviceTier: event.target.checked ? 'priority' : 'auto'});
@@ -466,6 +466,21 @@ export function ModelMenuBody({available, current, needsImages, compare, provide
   const modelList = useRef<HTMLDivElement>(null);
   const previousPane = useRef<string | undefined>(undefined);
   const usesPanes = isNarrow || surface !== undefined;
+  const [effortFits, setEffortFits] = useState(true);
+  useLayoutEffect(() => {
+    const menu = modelList.current?.closest<HTMLElement>('.kit-menu--model');
+    if (!menu || usesPanes) return;
+    // A wide viewport can still leave too little room on either side of
+    // the trigger. Use the unscaled menu bounds even during its opening.
+    const viewport = menu.ownerDocument.documentElement;
+    const observer = new window.ResizeObserver(() => {
+      const room = Math.max(menu.offsetLeft, viewport.clientWidth - menu.offsetLeft - menu.offsetWidth);
+      setEffortFits(room >= EFFORT_WIDTH + 4 + 8); // pane gap and viewport inset
+    });
+    observer.observe(menu);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [usesPanes]);
   useLayoutEffect(() => {
     if (!usesPanes) return;
     const list = modelList.current;
@@ -578,7 +593,7 @@ export function ModelMenuBody({available, current, needsImages, compare, provide
           <MenuShortcut shortcutKey="h" />
         </button>
       ) : null}
-      {effort?.has && current && !pane && !search.trim() ? <EffortRow available={available} current={{...current, thinkingLevel: effort.selected}} onChoose={onEffort ?? onChoose} onRuntimeOptions={onRuntimeOptions} onOpenPane={usesPanes ? () => setEffortPane(true) : undefined} /> : null}
+      {effort?.has && current && !pane && !search.trim() ? <EffortRow available={available} current={{...current, thinkingLevel: effort.selected}} onChoose={onEffort ?? onChoose} onRuntimeOptions={onRuntimeOptions} onOpenPane={usesPanes || !effortFits ? () => setEffortPane(true) : undefined} /> : null}
       {hasParameters && !pane && !search.trim() ? (
         <>
           {effort?.has ? null : <hr className="kit-menu__separator" />}

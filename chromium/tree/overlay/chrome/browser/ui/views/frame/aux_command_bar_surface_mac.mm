@@ -61,6 +61,9 @@ namespace {
 // How much of the bar's sheet is its shade over the glass: 92%, so what is
 // under it is a soft blur of colour and never readable.
 constexpr SkAlpha kBarVeilAlpha = 0xeb;
+// Previews supply their own backgrounds. Let more of the blurred window
+// show through the margins and the short title row.
+constexpr SkAlpha kSwitcherVeilAlpha = 0xbf;
 
 using EditCommand = aux::AuxCommandBarSurface::EditCommand;
 
@@ -211,8 +214,8 @@ struct Shape {
 
 class AuxCommandBarSurfaceMac : public AuxCommandBarSurface {
  public:
-  explicit AuxCommandBarSurfaceMac(NSWindow* window)
-      : window_(window), content_(window.contentView) {
+  AuxCommandBarSurfaceMac(NSWindow* window, SkAlpha veil_alpha)
+      : window_(window), content_(window.contentView), veil_alpha_(veil_alpha) {
     for (NSView* child in content_.subviews) {
       // The compositor's view (native_widget_ns_window_bridge.mm), which
       // carries the page.
@@ -301,7 +304,7 @@ class AuxCommandBarSurfaceMac : public AuxCommandBarSurface {
           high_contrast ? 3.f : 2.15f).color;
     }
     const SkColor bar_fill =
-        SkColorSetA(bar_shade, translucent ? kBarVeilAlpha : SK_AlphaOPAQUE);
+        SkColorSetA(bar_shade, translucent ? veil_alpha_ : SK_AlphaOPAQUE);
     for (Shape* shape : {&capsule_, &panel_}) {
       shape->veil.layer.backgroundColor =
           skia::SkColorToSRGBNSColor(bar_fill).CGColor;
@@ -456,6 +459,7 @@ class AuxCommandBarSurfaceMac : public AuxCommandBarSurface {
 
   NSWindow* __weak window_;
   NSView* __weak content_;
+  const SkAlpha veil_alpha_;
   NSView* __weak compositor_ = nil;
   CALayer* __strong clip_ = nil;
   Shape capsule_;
@@ -476,14 +480,14 @@ std::unique_ptr<AuxCommandBarSurface> AuxCommandBarSurface::Create(
         [[AuxCommandBarDispatcher alloc] initWithWindow:window
                                                   edit:std::move(edit)], nil);
   }
-  return std::make_unique<AuxCommandBarSurfaceMac>(window);
+  return std::make_unique<AuxCommandBarSurfaceMac>(window, kBarVeilAlpha);
 }
 
 // static
 std::unique_ptr<AuxCommandBarSurface> AuxCommandBarSurface::CreateForTabSwitcher(
     views::Widget& widget) {
   return std::make_unique<AuxCommandBarSurfaceMac>(
-      widget.GetNativeWindow().GetNativeNSWindow());
+      widget.GetNativeWindow().GetNativeNSWindow(), kSwitcherVeilAlpha);
 }
 
 }  // namespace aux
