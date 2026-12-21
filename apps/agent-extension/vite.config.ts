@@ -11,7 +11,7 @@ import {daemonOrigin} from '../../scripts/lib/aux-ports.mjs';
 // Every Aux-built file lands under aux/ with a content hash, and every page is aux-<name>.html at the
 // root, so nothing here can take the name of a file the existing extension ships. build/check-dist.mjs
 // enforces that after each build.
-const PAGES = ['aux-tab-search.html', 'aux-notification.html', 'aux-chat.html', 'aux-settings.html', 'aux-newtab.html', 'aux-setup.html', 'aux-minipopup.html', 'aux-frame.html', 'aux-minipopup-options.html', 'aux-app.html', 'aux-feedback.html', 'aux-widgets.html', 'aux-desk.html'];
+const PAGES = ['aux-tab-search.html', 'aux-notification.html', 'aux-chat.html', 'aux-settings.html', 'aux-newtab.html', 'aux-setup.html', 'aux-minipopup.html', 'aux-frame.html', 'aux-minipopup-options.html', 'aux-app.html', 'aux-feedback.html', 'aux-widgets.html', 'aux-desk.html', 'aux-studio.html'];
 
 /** The route table platform/pages.ts imports, shipped as aux/routes.json for main.html. */
 const routes = (): Plugin => ({

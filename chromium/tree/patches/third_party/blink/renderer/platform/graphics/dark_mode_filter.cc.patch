@@ -1,8 +1,73 @@
 diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc b/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
-index 8a219011dc791c3deb8182c92a49e692183e44d1..924a3384538ce6d83e80d9fc4f549a993c98fdba 100644
+index 8a219011dc791c3deb8182c92a49e692183e44d1..d4c5888240d9a4d702c23132ba79b10a388f9b4e 100644
 --- a/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
 +++ b/third_party/blink/renderer/platform/graphics/dark_mode_filter.cc
-@@ -141,12 +141,14 @@ SkColor4f DarkModeFilter::AdjustDarkenColor(
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/platform/graphics/dark_mode_filter.h"
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <optional>
+ 
+@@ -35,6 +36,17 @@ namespace {
+ 
+ const size_t kMaxCacheSize = 1024u;
+ constexpr SkColor SK_ColorDark = SkColorSetARGB(0xFF, 0x12, 0x12, 0x12);
++// A white rounded control darkens to this (ForcedDarkSurfaceColor in
++// core/paint), the lightest surface white becomes.
++constexpr SkColor kDarkFloatingSurface = SkColorSetARGB(0xFF, 0x30, 0x30, 0x30);
++
++// What a see-through background is taken to sit on. Only the element's own
++// background is known here. Ink that reads on a floating control also reads on
++// the darker canvas, so assume the control.
++SkColor AssumedBackdrop(DarkModeFilter::ElementRole role) {
++  return role == DarkModeFilter::ElementRole::kForeground ? kDarkFloatingSurface
++                                                          : SK_ColorDark;
++}
+ 
+ bool IsRasterSideDarkModeForImagesEnabled() {
+   static bool enabled = base::CommandLine::ForCurrentProcess()->HasSwitch(
+@@ -94,14 +106,18 @@ class DarkModeInvertedColorCache {
+   ~DarkModeInvertedColorCache() = default;
+ 
+   SkColor4f GetInvertedColor(DarkModeColorFilter* filter, SkColor4f color) {
+-    SkColor key = color.toSkColor();
++    // A gradient or animation can supply several float colors that map to
++    // the same eight-bit key. Cache the RGB transform, never a previous
++    // stop's alpha, and verify the original channels before reusing it.
++    color.fA = 1.0f;
++    const SkColor key = color.toSkColor();
+     auto it = cache_.Get(key);
+-    if (it != cache_.end())
+-      return it->second;
+-
+-    SkColor4f inverted_color = filter->InvertColor(color);
+-    cache_.Put(key, inverted_color);
+-    return inverted_color;
++    if (it != cache_.end() && it->second.source == color) {
++      return it->second.inverted;
++    }
++    const SkColor4f inverted = filter->InvertColor(color);
++    cache_.Put(key, Entry{color, inverted});
++    return inverted;
+   }
+ 
+   void Clear() { cache_.Clear(); }
+@@ -109,7 +125,11 @@ class DarkModeInvertedColorCache {
+   size_t size() { return cache_.size(); }
+ 
+  private:
+-  base::HashingLRUCache<SkColor, SkColor4f> cache_;
++  struct Entry {
++    SkColor4f source;
++    SkColor4f inverted;
++  };
++  base::HashingLRUCache<SkColor, Entry> cache_;
+ };
+ 
+ DarkModeFilter::DarkModeFilter(const DarkModeSettings& settings)
+@@ -141,12 +161,14 @@ SkColor4f DarkModeFilter::AdjustDarkenColor(
      const SkColor4f& color,
      DarkModeFilter::ElementRole role,
      const SkColor4f& contrast_background) {
@@ -19,11 +84,11 @@ index 8a219011dc791c3deb8182c92a49e692183e44d1..924a3384538ce6d83e80d9fc4f549a99
 +      contrast_background.fA >= 1.0f
 +          ? contrast_background
 +          : SkColor4f::FromColor(color_utils::GetResultingPaintColor(
-+                contrast_background.toSkColor(), SK_ColorDark));
++                contrast_background.toSkColor(), AssumedBackdrop(role)));
  
    switch (role) {
      case ElementRole::kBorder: {
-@@ -160,6 +162,19 @@ SkColor4f DarkModeFilter::AdjustDarkenColor(
+@@ -160,6 +182,19 @@ SkColor4f DarkModeFilter::AdjustDarkenColor(
        return AdjustDarkenColor(Color::FromSkColor4f(color).Dark().toSkColor4f(),
                                 role, background);
      }
@@ -43,7 +108,7 @@ index 8a219011dc791c3deb8182c92a49e692183e44d1..924a3384538ce6d83e80d9fc4f549a99
      case ElementRole::kSelection: {
        if (!immutable_.color_filter)
          return color;
-@@ -176,9 +191,29 @@ SkColor4f DarkModeFilter::InvertColorIfNeeded(
+@@ -176,9 +211,45 @@ SkColor4f DarkModeFilter::InvertColorIfNeeded(
      const SkColor4f& color,
      ElementRole role,
      const SkColor4f& contrast_background) {
@@ -53,6 +118,22 @@ index 8a219011dc791c3deb8182c92a49e692183e44d1..924a3384538ce6d83e80d9fc4f549a99
 +  const SkColor4f inverted = InvertColorIfNeeded(color, role);
 +  const SkColor4f background =
 +      InvertColorIfNeeded(contrast_background, ElementRole::kBackground);
++  // A partially darkened mid-tone can still need dark text. Compare
++  // both inks on the resulting surface, including the alpha of each.
++  if (role == ElementRole::kForeground && color.fA > 0.0f &&
++      color != inverted) {
++    const SkColor surface = color_utils::GetResultingPaintColor(
++        background.toSkColor(), AssumedBackdrop(role));
++    const auto contrast = [surface](const SkColor4f& ink) {
++      return color_utils::GetContrastRatio(
++          color_utils::GetResultingPaintColor(ink.toSkColor(), surface),
++          surface);
++    };
++    if (contrast(inverted) < color_utils::kMinimumReadableContrastRatio &&
++        contrast(color) >= color_utils::kMinimumReadableContrastRatio) {
++      return color;
++    }
++  }
 +  const SkColor4f adjusted = AdjustDarkenColor(inverted, role, background);
 +  if (role != ElementRole::kBorder || color.fA < 1.0f || adjusted == inverted) {
 +    return adjusted;
@@ -76,7 +157,42 @@ index 8a219011dc791c3deb8182c92a49e692183e44d1..924a3384538ce6d83e80d9fc4f549a99
  }
  
  SkColor4f DarkModeFilter::InvertColorIfNeeded(const SkColor4f& color,
-@@ -257,14 +292,8 @@ std::optional<cc::PaintFlags> DarkModeFilter::ApplyToFlagsIfNeeded(
+@@ -186,12 +257,30 @@ SkColor4f DarkModeFilter::InvertColorIfNeeded(const SkColor4f& color,
+   if (!immutable_.color_filter)
+     return color;
+ 
+-  if (ShouldApplyToColor(color, role)) {
+-    return inverted_color_cache_->GetInvertedColor(
+-        immutable_.color_filter.get(), color);
++  float weight = 1.0f;
++  if (!ShouldApplyToColor(color, role)) {
++    if (role != ElementRole::kBackground)
++      return color;
++
++    // A neutral ramp can straddle the background classifier's cutoff.
++    // Darkening just its lighter stops turns e.g. #ccc to #ddd into a
++    // flash of light. Continue the same mapping into pale neutrals,
++    // fading it out toward mid-gray and saturated accent colors.
++    const auto [low, high] = std::minmax({color.fR, color.fG, color.fB});
++    if (low <= 0.5f || high - low >= 0.25f ||
++        !ShouldApplyToColor(SkColors::kWhite, role)) {
++      return color;
++    }
++    const float lightness = std::min(1.0f, (low - 0.5f) / 0.15f);
++    const float neutral = std::min(1.0f, (0.25f - (high - low)) / 0.15f);
++    weight = lightness * neutral;
+   }
+ 
+-  return color;
++  const SkColor4f inverted = inverted_color_cache_->GetInvertedColor(
++      immutable_.color_filter.get(), color);
++  return {std::lerp(color.fR, inverted.fR, weight),
++          std::lerp(color.fG, inverted.fG, weight),
++          std::lerp(color.fB, inverted.fB, weight), color.fA};
+ }
+ 
+ void DarkModeFilter::ApplyFilterToImage(Image* image,
+@@ -257,14 +346,8 @@ std::optional<cc::PaintFlags> DarkModeFilter::ApplyToFlagsIfNeeded(
      return std::nullopt;
  
    cc::PaintFlags dark_mode_flags = flags;

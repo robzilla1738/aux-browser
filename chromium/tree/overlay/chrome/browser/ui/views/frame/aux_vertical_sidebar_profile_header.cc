@@ -4,6 +4,7 @@
 #include "chrome/browser/ui/views/frame/aux_vertical_sidebar_profile_header.h"
 
 #include "chrome/browser/ui/views/location_bar/aux_agent_button.h"
+#include "chrome/browser/ui/views/frame/aux_compact_tabs.h"
 #include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
 #include "chrome/browser/ui/views/frame/aux_popup_surface.h"
 #include "chrome/browser/ui/views/frame/aux_shortcut_tip.h"
@@ -228,15 +229,27 @@ class NewMenuButton final : public ProfileSearchButton {
   METADATA_HEADER(NewMenuButton, ProfileSearchButton)
 
  public:
-  explicit NewMenuButton(BrowserView& view)
+  explicit NewMenuButton(BrowserView& view, bool below = false)
       : ProfileSearchButton(
             base::BindRepeating(&NewMenuButton::Toggle, base::Unretained(this)),
-            kFooterPlusIcon, l10n_util::GetStringUTF16(IDS_AUX_NEW_MENU)),
-        view_(view.GetAsWeakPtr()) {
-    ShortcutTip::Install(*this, l10n_util::GetStringUTF16(IDS_AUX_NEW_MENU));
+            below ? kMoreVertIcon : kFooterPlusIcon,
+            l10n_util::GetStringUTF16(IDS_AUX_NEW_MENU)),
+        view_(view.GetAsWeakPtr()),
+        below_(below) {
+    const auto name = l10n_util::GetStringUTF16(
+        below ? IDS_SETTINGS_MORE_ACTIONS : IDS_AUX_NEW_MENU);
+    GetViewAccessibility().SetName(name);
+    ShortcutTip::Install(*this, name);
   }
 
  private:
+  void VisibilityChanged(views::View* starting_from, bool visible) override {
+    ProfileSearchButton::VisibilityChanged(starting_from, visible);
+    if (!visible && menu_ && !menu_->IsClosed()) {
+      menu_->Close();
+    }
+  }
+
   // A pointer's press while the menu is open never gets here: SetPopupToggle
   // takes it and closes the menu. On the keyboard, Space opens the menu and
   // focus moves into it, so Escape closes it, as upstream's menus do; a key
@@ -249,15 +262,23 @@ class NewMenuButton final : public ProfileSearchButton {
       return;
     }
     if (!view_) return;
-    menu_ = ShowAuxNewMenu(view_->browser(), this);
+    menu_ = ShowAuxNewMenu(view_->browser(), this, below_);
     if (menu_) aux::SetPopupToggle(*this, *menu_);
   }
   const base::WeakPtr<BrowserView> view_;
+  const bool below_;
   base::WeakPtr<views::Widget> menu_;
 };
 BEGIN_METADATA(NewMenuButton)
 END_METADATA
 }  // namespace
+
+std::unique_ptr<views::Button> CreateCompactNewMenuButton(BrowserView& window) {
+  auto button = std::make_unique<NewMenuButton>(window, /*below=*/true);
+  button->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+  button->SetVisible(false);
+  return button;
+}
 
 // The running chats' button: the ring around the Agent and, open, the card
 // over it. Only that shape takes the pointer, so the rest of the footer still

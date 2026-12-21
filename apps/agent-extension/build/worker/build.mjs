@@ -26,6 +26,12 @@ const dist = path.resolve(process.argv[2] ?? path.join(root, 'dist'));
 export const ENTRIES = [
   {file: 'aux-worker/background.js', source: 'src/worker/background.ts', format: 'es'},
   {file: 'aux-content/core.js', source: 'src/content/core-entry.ts', format: 'iife'},
+  {file: 'aux-content/context-target.js', source: 'src/studio/context-target.ts', format: 'iife'},
+  {file: 'aux-content/zap.js', source: 'src/studio/zap.ts', format: 'iife'},
+  {file: 'aux-content/picker.js', source: 'src/studio/picker-entry.ts', format: 'iife'},
+  {file: 'aux-content/developer-pick.js', source: 'src/content/developer-pick.ts', format: 'iife'},
+  {file: 'aux-content/studio-hide.js', source: 'src/studio/apply-hides.ts', format: 'iife'},
+  {file: 'aux-content/studio.js', source: 'src/studio/apply.ts', format: 'iife'},
   {file: 'aux-content/zoom.js', source: 'src/content/zoom.ts', format: 'iife'},
   {file: 'aux-content/selection.js', source: 'src/content/selection.ts', format: 'iife'},
   {file: 'aux-content/translate.js', source: 'src/content/translate.ts', format: 'iife'},

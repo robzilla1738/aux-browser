@@ -60,9 +60,10 @@ bool ShowAuxNewSubmenu(content::WebContents* sender,
 base::ListValue AuxNewMenuItems(BrowserWindowInterface& browser);
 bool RunAuxNewMenuItem(BrowserWindowInterface& browser, std::string_view key);
 
-// The sidebar footer's + menu (New Space, New Folder, New Chat and the rest).
+// Opens above the sidebar footer or below the trailing toolbar button.
 base::WeakPtr<views::Widget> ShowAuxNewMenu(BrowserWindowInterface* browser,
-                                            views::View* anchor);
+                                            views::View* anchor,
+                                            bool below = false);
 // The top row's Space button's list: every Space to switch to, and New Space.
 // `closed` runs as the list closes.
 base::WeakPtr<views::Widget> ShowAuxSpaceSwitcher(BrowserWindowInterface* browser,

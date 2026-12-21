@@ -74,6 +74,7 @@
 #include "chrome/browser/ui/views/frame/aux_theme_picker.h"
 #include "chrome/browser/ui/views/frame/aux_vertical_sidebar_profile_button.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 #include "chrome/browser/ui/views/profiles/aux_profile_indicator_icon.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/bookmarks/browser/bookmark_model.h"
@@ -113,6 +114,7 @@
 #include "ui/gfx/vector_icon_types.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/animation/ink_drop.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
 #include "ui/views/bubble/bubble_border.h"
@@ -392,6 +394,7 @@ class AuxMenuRow : public views::Button {
     button->GetViewAccessibility().SetName(tooltip);
     button->SetTooltipText(tooltip);
     views::InstallCircleHighlightPathGenerator(button.get());
+    views::InkDrop::Get(button.get())->SetBaseColor(ui::kColorSysOnSurfaceSubtle);
     return AddChildView(std::move(button));
   }
 
@@ -1257,15 +1260,83 @@ AuxMenuRow* AddCommandItem(views::View& menu,
   return row;
 }
 
+// The same first row in the Desk menu and the native fallback. Close
+// before handing focus to the editor or to a new panel in the browser.
+void AddCompactActions(views::View& host, BrowserWindowInterface& browser) {
+  enum class Action { kNewTab, kCopy, kSite };
+  auto run = [](base::WeakPtr<BrowserWindowInterface> window, Action action) {
+    if (!window) {
+      return;
+    }
+    auto* view = BrowserView::GetBrowserViewForBrowser(window.get());
+    if (action == Action::kSite) {
+      if (view && view->GetLocationBarView()) {
+        view->GetLocationBarView()->ShowAuxSitePanel();
+      }
+    } else if (action == Action::kNewTab) {
+      RunAuxNewMenuItem(*window, "tab");
+    } else {
+      chrome::ExecuteCommand(window.get(), IDC_COPY_URL);
+    }
+  };
+  auto callback = [&](Action action) {
+    return base::BindRepeating(
+        [](views::View* owner, base::RepeatingClosure invoke) {
+          if (auto* widget = owner->GetWidget(); widget && !widget->IsClosed()) {
+            widget->Close();
+            base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE, std::move(invoke));
+          }
+        },
+        base::Unretained(&host),
+        base::RepeatingClosure(base::BindRepeating(run, browser.GetWeakPtr(), action)));
+  };
+  auto* row = host.AddChildView(std::make_unique<AuxMenuRow>(
+      callback(Action::kNewTab),
+      ui::ImageModel::FromVectorIcon(kPrimaryNewTabIcon, ui::kColorSysOnSurfaceSubtle, 16),
+      l10n_util::GetStringUTF16(IDS_AUX_NEW_TAB)));
+  auto* contents = browser.GetTabStripModel()->GetActiveWebContents();
+  if (contents && contents->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
+    row->AddTrailingButton(vector_icons::kLinkIcon, callback(Action::kCopy),
+                           l10n_util::GetStringUTF16(IDS_AUX_SITE_COPY_LINK))
+        ->SetPreferredSize(gfx::Size(28, 28));
+  }
+  row->AddTrailingButton(vector_icons::kTuneIcon, callback(Action::kSite),
+                         l10n_util::GetStringUTF16(IDS_AUX_SITE_CONTROLS))
+      ->SetPreferredSize(gfx::Size(28, 28));
+  AddMenuDivider(&host);
+}
+
+std::unique_ptr<views::View> CompactMenuBody(BrowserWindowInterface& browser,
+                                             std::unique_ptr<views::View> page) {
+  auto body = std::make_unique<views::View>();
+  body->SetLayoutManager(std::make_unique<views::BoxLayout>(
+      views::BoxLayout::Orientation::kVertical));
+  auto* header = body->AddChildView(std::make_unique<views::View>());
+  header->SetLayoutManager(std::make_unique<views::BoxLayout>(
+      views::BoxLayout::Orientation::kVertical, gfx::Insets::TLBR(4, 4, 0, 4)));
+  AddCompactActions(*header, browser);
+  body->AddChildView(std::move(page));
+  return body;
+}
+
 // The sidebar footer's + menu. Its last row is its own header, over the
 // control that opened it.
 class AuxNewMenu final : public MenuPopup {
  public:
-  AuxNewMenu(BrowserWindowInterface* browser, views::View* anchor)
-      : MenuPopup(browser, anchor, views::BubbleBorder::BOTTOM_LEFT) {
+  AuxNewMenu(BrowserWindowInterface* browser, views::View* anchor, bool below)
+      : MenuPopup(browser, anchor, below ? views::BubbleBorder::TOP_RIGHT
+                                         : views::BubbleBorder::BOTTOM_LEFT),
+        below_(below) {
     set_fixed_width(kNewMenuWidth);
+    if (below_) {
+      AddCompactActions(*rows(), *browser);
+    }
     int group = 0;
     for (const NewItem& item : NewItems(*browser)) {
+      if (below_ && item.key == "tab") {
+        continue;
+      }
       if (item.group != group) {
         AddMenuGap(rows());
         group = item.group;
@@ -1275,6 +1346,9 @@ class AuxNewMenu final : public MenuPopup {
                                          base::Unretained(this),
                                          std::string(item.key)));
     }
+    if (below_) {
+      return;
+    }
     AddMenuDivider(rows());
     rows()->AddChildView(std::make_unique<AuxMenuRow>(
         base::BindRepeating(&AuxNewMenu::CloseMenu, base::Unretained(this)),
@@ -1283,6 +1357,9 @@ class AuxNewMenu final : public MenuPopup {
   }
 
   gfx::Rect GetAnchorRect() const override {
+    if (below_) {
+      return aux::AuxMenuBubble::GetAnchorRect();
+    }
     const gfx::Point center =
         aux::AuxMenuBubble::GetAnchorRect().CenterPoint();
     return gfx::Rect(center.x() - kNewMenuAnchorWidth / 2,
@@ -1290,6 +1367,8 @@ class AuxNewMenu final : public MenuPopup {
   }
 
  private:
+  const bool below_;
+
   // Where the header row lands over the + control.
   static constexpr int kNewMenuAnchorWidth = 48;
   static constexpr int kNewMenuAnchorDrop = 19;
@@ -1639,6 +1718,7 @@ AuxSpaceRow::AuxSpaceRow(AuxSpaceListContainer& list,
   button->GetViewAccessibility().SetName(more);
   button->SetTooltipText(more);
   views::InstallCircleHighlightPathGenerator(button.get());
+  views::InkDrop::Get(button.get())->SetBaseColor(ui::kColorSysOnSurfaceSubtle);
   button->SetProperty(views::kMarginsKey,
                       gfx::Insets::TLBR(0, kRowButtonGap, 0, 0));
   more_ = AddChildView(std::move(button));
@@ -3198,8 +3278,9 @@ std::string_view NewItemSection(std::string_view key) {
 // nothing flashes as the pointer moves between sections.
 class DeskFlyout final : public aux::AuxMenuBubble {
  public:
-  explicit DeskFlyout(views::View* anchor)
-      : aux::AuxMenuBubble(anchor, views::BubbleBorder::LEFT_TOP) {
+  DeskFlyout(views::View* anchor, bool leading)
+      : aux::AuxMenuBubble(anchor, leading ? views::BubbleBorder::RIGHT_TOP
+                                           : views::BubbleBorder::LEFT_TOP) {
     SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
     SetShowCloseButton(false);
     SetUseAnchorWindowBounds(false);
@@ -3297,11 +3378,14 @@ class DeskMenuOwner : public base::SupportsUserData::Data {
 // closes it, as the page can, and its flyout goes with it.
 class DeskAddMenu final : public aux::AuxMenuBubble {
  public:
-  DeskAddMenu(BrowserWindowInterface& browser, views::View* anchor, int active)
+  DeskAddMenu(BrowserWindowInterface& browser, views::View* anchor,
+              int active, bool below)
       : aux::AuxMenuBubble(anchor,
-                           views::BubbleBorder::BOTTOM_LEFT,
+                           below ? views::BubbleBorder::TOP_RIGHT
+                                 : views::BubbleBorder::BOTTOM_LEFT,
                            views::BubbleBorder::DIALOG_SHADOW,
                            /*autosize=*/true),
+        below_(below),
         outside_press_(base::BindRepeating(&DeskAddMenu::OnPress,
                                            base::Unretained(this))) {
     SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
@@ -3320,19 +3404,27 @@ class DeskAddMenu final : public aux::AuxMenuBubble {
     const gfx::Size window =
         anchor->GetWidget()->GetWindowBoundsInScreen().size();
     const int width = std::clamp(window.width() - 16, 260, 352);
-    const int height = std::clamp(window.height() - 100, 220, 520);
+    const int height = std::clamp(window.height() - (below ? 144 : 100), 180, 520);
     const int initial =
         kUsualHeight +
         (browser.GetTabStripModel()->count() > 1 ? kRowHeight : 0);
     surface->SizeFromPage(gfx::Size(width, std::min(initial, height)),
                           gfx::Size(width, height));
-    surface_ = SetContentsView(std::move(surface));
+    surface_ = surface.get();
+    if (below_) {
+      SetContentsView(CompactMenuBody(browser, std::move(surface)));
+    } else {
+      SetContentsView(std::move(surface));
+    }
     DeskMenuOwner::For(*surface_->GetWebContents())
         .set_menu(weak_.GetWeakPtr());
   }
 
   // The page's own + lands over the control that opened it.
   gfx::Rect GetAnchorRect() const override {
+    if (below_) {
+      return aux::AuxMenuBubble::GetAnchorRect();
+    }
     const gfx::Point center = aux::AuxMenuBubble::GetAnchorRect().CenterPoint();
     return gfx::Rect(center.x() - kAnchorWidth / 2, center.y() + kAnchorDrop,
                      kAnchorWidth, 1);
@@ -3413,7 +3505,7 @@ class DeskAddMenu final : public aux::AuxMenuBubble {
       WatchFlyout();
       return true;
     }
-    auto panel = std::make_unique<DeskFlyout>(surface_.get());
+    auto panel = std::make_unique<DeskFlyout>(surface_.get(), below_);
     panel_ = panel->GetWeakPtr();
     panel->ShowContent(std::move(content), width, top);
     views::Widget* flyout = aux::CreateAuxBubble(std::move(panel));
@@ -3502,6 +3594,7 @@ class DeskAddMenu final : public aux::AuxMenuBubble {
     widget->Close();
   }
 
+  const bool below_;
   raw_ptr<DeskSurface> surface_ = nullptr;
   aux::MouseDownMonitor outside_press_;
   // The open tabs page while no flyout shows it.
@@ -3732,7 +3825,8 @@ bool RunAuxNewMenuItem(BrowserWindowInterface& browser, std::string_view key) {
 }
 
 base::WeakPtr<views::Widget> ShowAuxNewMenu(BrowserWindowInterface* browser,
-                                            views::View* anchor) {
+                                            views::View* anchor,
+                                            bool below) {
   if (!browser || !anchor || !anchor->GetWidget()) {
     return nullptr;
   }
@@ -3752,7 +3846,8 @@ base::WeakPtr<views::Widget> ShowAuxNewMenu(BrowserWindowInterface* browser,
                                  extensions::ExtensionRegistry::ENABLED) &&
       aux::AuxOrganizationWindowController::FromBrowser(browser)) {
     auto menu = std::make_unique<DeskAddMenu>(
-        *browser, anchor, sessions::SessionTabHelper::IdForTab(active).id());
+        *browser, anchor, sessions::SessionTabHelper::IdForTab(active).id(),
+        below);
     DeskAddMenu* add = menu.get();
     views::Widget* widget = aux::CreateAuxBubble(std::move(menu));
     if (model->count() > 1) {
@@ -3764,7 +3859,7 @@ base::WeakPtr<views::Widget> ShowAuxNewMenu(BrowserWindowInterface* browser,
     return widget->GetWeakPtr();
   }
   views::Widget* widget =
-      MenuPopup::Show(std::make_unique<AuxNewMenu>(browser, anchor));
+      MenuPopup::Show(std::make_unique<AuxNewMenu>(browser, anchor, below));
   return widget->GetWeakPtr();
 }
 

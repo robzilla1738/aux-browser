@@ -67,8 +67,12 @@ export function StepPage({title, subtitle, onBack, others = [], wayOn, hasMark =
   useEffect(() => {
     if (!wayOn || wayOn.isDisabled || wayOn.isSecondary) return;
     const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement;
-      if (pressesWayOn({key: event.key, repeat: event.repeat, hasModifier: event.metaKey || event.ctrlKey || event.altKey || event.shiftKey, targetTag: target.tagName, isLink: target.closest('a') !== null, isDialogOpen: document.querySelector('dialog[open]') !== null})) wayOn.onPress();
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || target.isContentEditable || event.defaultPrevented || event.isComposing) return;
+      if (pressesWayOn({key: event.key, repeat: event.repeat, hasModifier: event.metaKey || event.ctrlKey || event.altKey || event.shiftKey, targetTag: target.tagName, isLink: target.closest('a') !== null, isDialogOpen: document.querySelector('dialog[open]') !== null})) {
+        event.preventDefault();
+        wayOn.onPress();
+      }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);

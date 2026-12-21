@@ -1,9 +1,12 @@
 diff --git a/chrome/browser/ui/views/tabs/tab_container.cc b/chrome/browser/ui/views/tabs/tab_container.cc
-index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06eb6e9825 100644
+index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1f30e919c 100644
 --- a/chrome/browser/ui/views/tabs/tab_container.cc
 +++ b/chrome/browser/ui/views/tabs/tab_container.cc
-@@ -9,6 +9,10 @@
+@@ -7,8 +7,13 @@
+ #include <algorithm>
+ #include <memory>
  
++#include "base/auto_reset.h"
  #include "base/check.h"
  #include "base/i18n/rtl.h"
 +#include "cc/paint/paint_flags.h"
@@ -13,7 +16,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/browser/ui/views/frame/browser_root_view.h"
-@@ -31,6 +35,12 @@
+@@ -31,6 +36,12 @@
  #include "components/tab_groups/tab_group_id.h"
  #include "ui/base/metadata/metadata_impl_macros.h"
  #include "ui/base/mojom/menu_source_type.mojom.h"
@@ -26,7 +29,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
  #include "ui/display/screen.h"
  #include "ui/gfx/image/image_skia.h"
  #include "ui/gfx/image/image_skia_operations.h"
-@@ -144,9 +154,120 @@ TabContainer::~TabContainer() {
+@@ -144,9 +155,100 @@ TabContainer::~TabContainer() {
    // but before moving the mouse.
    RemoveMessageLoopObserver();
  
@@ -53,11 +56,14 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
 +  aux_rooms_ = std::move(rooms);
 +  if (IsDragSessionActive()) {
 +    InvalidateLayout();
-+  } else if (animate && GetWidget() && GetWidget()->IsVisible()) {
-+    // As a tab group collapses or expands: everything slides to its place, and
-+    // tabs coming back show at once while those going hide once they're gone.
++  } else if (animate && IsDrawn() &&
++             gfx::Animation::ShouldRenderRichAnimation()) {
++    // A second press can reverse the animation. The scroll container asks
++    // for our preferred width while computing targets. Use the new members
++    // for that measurement and let BoundsAnimator start at the current pixels.
++    base::AutoReset<bool> measuring(&measuring_aux_rooms_, true);
 +    AnimateToIdealBounds();
-+    SetTabSlotVisibility();
++    UpdateSlotVisibility();
 +  } else {
 +    CompleteAnimationAndLayout();
 +  }
@@ -83,71 +89,48 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
 +  const int top = GetLayoutConstant(LayoutConstant::kTabStripPadding);
 +  return gfx::Rect(xs[index] + TabStyle::Get()->GetBottomExtensionWidth(), top,
 +                   aux_rooms_[index].width,
-+                   GetLayoutConstant(LayoutConstant::kTabHeight) - top -
-+                       GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap));
++                   GetLayoutConstant(LayoutConstant::kTabStripHeight) - 2 * top);
 +}
 +
 +void TabContainer::PaintAuxFolderLines(gfx::Canvas* canvas) {
-+  // Chrome's tab group underline (TabGroupUnderline): a rounded line under the
-+  // group's header and its tabs, just above the toolbar, here in the strip's
-+  // own ink. It stops either side of the selected tab, which joins the page
-+  // card below it: a line across that join would cut it.
-+  const int bottom = GetLayoutConstant(LayoutConstant::kTabStripHeight) -
-+                     GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
-+  const int thickness = TabGroupUnderline::kStrokeThickness;
++  // The folder header and its visible members share a soft contour.
++  // Rooms are ordered by model position, so each tab is visited at most
++  // once. Ignore detached tabs and coordinates from the outgoing Space.
 +  const int ext = TabStyle::Get()->GetBottomExtensionWidth();
 +  cc::PaintFlags flags;
 +  flags.setAntiAlias(true);
 +  flags.setColor(SkColorSetA(
 +      aux_theme::TintedInk(GetColorProvider()->GetColor(ui::kColorFrameActive)),
-+      0x59));
-+  const auto draw = [&](int left, int right) {
-+    if (right - left <= thickness) {
-+      return;
-+    }
-+    canvas->DrawRoundRect(
-+        gfx::RectF(GetMirroredXWithWidthInView(left, right - left),
-+                   bottom - thickness, right - left, thickness),
-+        thickness / 2.0f, flags);
-+  };
++      0x0e));
++  const int count = GetTabCount();
 +  for (size_t i = 0; i < aux_rooms_.size(); ++i) {
 +    const AuxRoom& room = aux_rooms_[i];
-+    if (!room.folder || !room.view) {
++    if (!room.folder || !room.view || !room.view->GetVisible()) {
 +      continue;
 +    }
-+    int left = room.view->bounds().x();
-+    int right = room.view->bounds().right();
-+    std::optional<gfx::Rect> active;
-+    bool shows_tab = false;
-+    for (int t = 0; t < GetTabCount(); ++t) {
-+      const Tab* const tab = GetTabAtModelIndex(t);
-+      if (tab->aux_folder() != room.folder || !tab->GetVisible() ||
-+          tab->closing() || tab->parent() != this) {
-+        continue;
-+      }
-+      shows_tab = true;
-+      right = std::max(right, tab->bounds().right() - ext);
-+      if (tab->IsActive()) {
-+        active = tab->bounds();
++    gfx::Rect band = room.view->bounds();
++    const int end = i + 1 < aux_rooms_.size()
++                        ? std::min(count, aux_rooms_[i + 1].before)
++                        : count;
++    for (int t = std::max(0, room.before); t < end; ++t) {
++      const Tab* tab = GetTabAtModelIndex(t);
++      if (tab->aux_folder() == room.folder && tab->GetVisible() &&
++          !tab->closing() && tab->parent() == this && !tab->dragging()) {
++        band.set_width(std::max(band.width(),
++                                tab->bounds().right() - ext - band.x()));
 +      }
 +    }
-+    // A folder whose tabs are closed or hidden shows its chip alone, as a
-+    // collapsed group shows its header.
-+    if (!shows_tab) {
-+      continue;
++    if (band.width() > room.view->width()) {
++      canvas->DrawRoundRect(gfx::RectF(GetMirroredRect(band)),
++                            band.height() / 2.f, flags);
 +    }
-+    if (active) {
-+      draw(left, active->x());
-+      left = active->right();
-+    }
-+    draw(left, right);
 +  }
 +}
 +
  void TabContainer::SetAvailableWidthCallback(
      base::RepeatingCallback<int()> available_width_callback) {
    available_width_callback_ = available_width_callback;
-@@ -694,6 +815,13 @@ void TabContainer::AnimateToIdealBounds() {
+@@ -694,6 +796,13 @@ void TabContainer::AnimateToIdealBounds() {
      AnimateTabSlotViewTo(header, target_bounds);
    }
  
@@ -161,7 +144,53 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
    AnimateViewTo(&*overall_bounds_view_, gfx::Rect(GetIdealTrailingX(), 0));
  
    // Because the preferred size of the tabstrip depends on the IsAnimating()
-@@ -823,8 +951,10 @@ void TabContainer::SetTabSlotVisibility() {
+@@ -718,7 +827,7 @@ void TabContainer::CompleteAnimationAndLayout() {
+   UpdateIdealBounds();
+   SnapToIdealBounds();
+ 
+-  SetTabSlotVisibility();
++  UpdateSlotVisibility();
+   UpdateAccessibleTabIndicesIfNeeded();
+   SchedulePaint();
+ }
+@@ -765,7 +874,10 @@ void TabContainer::ExitTabClosingMode() {
+ 
+ void TabContainer::SetTabSlotVisibility() {
+   UpdateIdealBounds();
++  UpdateSlotVisibility();
++}
+ 
++void TabContainer::UpdateSlotVisibility() {
+   const std::optional<tab_groups::TabGroupId> focused_group =
+       controller_->GetFocusedGroup();
+ 
+@@ -773,6 +885,16 @@ void TabContainer::SetTabSlotVisibility() {
+   bool last_tab_visible = false;
+   std::optional<tab_groups::TabGroupId> last_tab_group;
+   std::vector<Tab*> tabs = layout_helper_->GetTabs();
++  // The scroll container may measure every slot to answer this. Share one
++  // width across the pass. Both current and destination slots must fit
++  // while the viewport grows or shrinks with the folder.
++  int available_width = tabs.empty() ? 0 : GetAvailableWidthForTabContainer();
++  if (!aux_rooms_.empty() && IsAnimating() && !IsDragSessionActive()) {
++    const int destination =
++        bounds_animator_.GetTargetBounds(&*overall_bounds_view_).right();
++    available_width = std::max(
++        {available_width, overall_bounds_view_->width(), destination});
++  }
+   for (auto it = tabs.rbegin(); true; ++it) {
+     Tab* tab = it != tabs.rend() ? *it : nullptr;
+     if (last_tab_group.has_value() &&
+@@ -802,7 +924,7 @@ void TabContainer::SetTabSlotVisibility() {
+     }
+ 
+     std::optional<tab_groups::TabGroupId> current_group = tab->group();
+-    last_tab_visible = ShouldTabBeVisible(tab);
++    last_tab_visible = ShouldTabBeVisible(tab, available_width);
+     last_tab_group = tab->closing() ? std::nullopt : current_group;
+ 
+     // Tabs outside the focused group are implicitly collapsed in focus mode,
+@@ -823,8 +945,10 @@ void TabContainer::SetTabSlotVisibility() {
          current_group.has_value() &&
          controller_->IsGroupCollapsed(current_group.value());
  
@@ -173,7 +202,12 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
          (tab->bounds().width() <= tab->tab_style()->GetTabOverlap());
      const bool should_be_visible = is_collapsed ? false : last_tab_visible;
  
-@@ -893,6 +1023,52 @@ void TabContainer::Layout(PassKey) {
+@@ -889,10 +1013,21 @@ void TabContainer::Layout(PassKey) {
+     SnapToIdealBounds();
+   }
+ 
+-  SetTabSlotVisibility();
++  UpdateSlotVisibility();
    UpdateAccessibleTabIndicesIfNeeded();
  }
  
@@ -183,42 +217,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
 +  if (!GetColorProvider()) {
 +    return;
 +  }
-+  // Pinned tabs share one tray with a soft fill behind
-+  // the run of them, where the other tabs sit bare on the strip. Pinned tabs
-+  // lead the model, and one being dragged is out of this container. A pin
-+  // that isn't open is a tile of the tray too (a pinned room).
-+  // The tray is the tiles' own extent: what a pinned tab fills on hover
-+  // (HorizontalTabStyleViews::GetPath, kHighlight).
-+  const TabStyle* const style = TabStyle::Get();
-+  const int top = GetLayoutConstant(LayoutConstant::kTabStripPadding);
-+  const int height = GetLayoutConstant(LayoutConstant::kTabHeight) - top -
-+                     GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
-+  gfx::Rect tray;
-+  for (int i = 0; i < GetTabCount(); ++i) {
-+    const Tab* const tab = GetTabAtModelIndex(i);
-+    if (!tab->data().pinned) {
-+      break;
-+    }
-+    if (tab->GetVisible() && !tab->closing()) {
-+      gfx::Rect body = tab->bounds();
-+      body.Inset(gfx::Insets::VH(0, style->GetBottomExtensionWidth()));
-+      tray.Union(gfx::Rect(body.x(), top, body.width(), height));
-+    }
-+  }
-+  for (const AuxRoom& room : aux_rooms_) {
-+    if (room.pinned && room.view && room.view->GetVisible()) {
-+      tray.Union(room.view->bounds());
-+    }
-+  }
-+  if (!tray.IsEmpty()) {
-+    cc::PaintFlags flags;
-+    flags.setAntiAlias(true);
-+    flags.setColor(SkColorSetA(
-+        aux_theme::TintedInk(GetColorProvider()->GetColor(ui::kColorFrameActive)),
-+        0x14));
-+    canvas->DrawRoundRect(gfx::RectF(GetMirroredRect(tray)),
-+                          style->GetTopCornerRadius(), flags);
-+  }
++  // Live and saved pins sit directly on the shared strip surface.
 +  PaintAuxFolderLines(canvas);
 +#endif
 +}
@@ -226,7 +225,35 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
  void TabContainer::PaintChildren(const views::PaintInfo& paint_info) {
    // N.B. We override PaintChildren only to define paint order for our children.
    // We do this instead of GetChildrenInZOrder because GetChildrenInZOrder is
-@@ -1202,7 +1378,14 @@ void TabContainer::UpdateIdealBounds() {
+@@ -1137,8 +1272,10 @@ void TabContainer::MouseMovedOutOfHost() {
+ }
+ 
+ void TabContainer::OnBoundsAnimatorProgressed(views::BoundsAnimator* animator) {
+-  // The rightmost tab (or the `overall_bounds_view_`) moving might have changed
+-  // our preferred width.
++  // Repaint the shared contour even when only the layer-backed header moved.
++  if (!aux_rooms_.empty()) {
++    SchedulePaint();
++  }
+   PreferredSizeChanged();
+ }
+ 
+@@ -1170,8 +1307,12 @@ void TabContainer::AnimateViewTo(
+     View* view,
+     const gfx::Rect& target,
+     std::unique_ptr<gfx::AnimationDelegate> delegate) {
+-  bounds_animator_.SetAnimationDuration(
+-      gfx::Animation::RichAnimationDuration(base::Milliseconds(200)));
++  // Give the dragged tab room promptly as it crosses a neighbor.
++  const bool reordering = IsDragSessionActive();
++  bounds_animator_.set_tween_type(reordering ? gfx::Tween::FAST_OUT_SLOW_IN_2
++                                             : gfx::Tween::EASE_OUT);
++  bounds_animator_.SetAnimationDuration(gfx::Animation::RichAnimationDuration(
++      base::Milliseconds(reordering ? 155 : 200)));
+   bounds_animator_.AnimateViewTo(view, target, std::move(delegate));
+ }
+ 
+@@ -1202,7 +1343,14 @@ void TabContainer::UpdateIdealBounds() {
      return;
    }
  
@@ -242,7 +269,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
  }
  
  void TabContainer::SnapToIdealBounds() {
-@@ -1222,6 +1405,12 @@ void TabContainer::SnapToIdealBounds() {
+@@ -1222,6 +1370,12 @@ void TabContainer::SnapToIdealBounds() {
      header_pair.second->UpdateBounds();
    }
  
@@ -255,7 +282,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
    overall_bounds_view_->SetBoundsRect(gfx::Rect(GetIdealTrailingX(), 0));
  
    // If a drag session is active, inform the parent container that the
-@@ -1392,10 +1581,14 @@ gfx::Rect TabContainer::GetTargetBoundsForClosingTab(
+@@ -1392,15 +1546,19 @@ gfx::Rect TabContainer::GetTargetBoundsForClosingTab(
  }
  
  int TabContainer::GetIdealTrailingX() const {
@@ -274,7 +301,14 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
  }
  
  std::optional<int> TabContainer::GetMidAnimationTrailingX() const {
-@@ -1491,6 +1684,9 @@ bool TabContainer::IsTabVisible(const Tab* tab) const {
+-  if (!controller_->IsAnimatingInTabStrip() || IsDragSessionActive() ||
+-      IsDragSessionEnding()) {
++  if (measuring_aux_rooms_ || !controller_->IsAnimatingInTabStrip() ||
++      IsDragSessionActive() || IsDragSessionEnding()) {
+     return std::nullopt;
+   }
+ 
+@@ -1491,6 +1649,9 @@ bool TabContainer::IsTabVisible(const Tab* tab) const {
    if (!tab) {
      return false;
    }
@@ -284,3 +318,45 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..4bb99873889dff645397a565ef4acd06
    if (tab->data().pinned) {
      return true;
    }
+@@ -1687,7 +1848,8 @@ Tab* TabContainer::FindTabHitByPoint(const gfx::Point& point) {
+   return nullptr;
+ }
+ 
+-bool TabContainer::ShouldTabBeVisible(const Tab* tab) const {
++bool TabContainer::ShouldTabBeVisible(const Tab* tab,
++                                      int available_width) const {
+   // Detached tabs should always be invisible (as they close).
+   if (tab->detached()) {
+     return false;
+@@ -1696,11 +1858,11 @@ bool TabContainer::ShouldTabBeVisible(const Tab* tab) const {
+   // If the tab would be clipped by the trailing edge of the strip, even if the
+   // tabstrip were resized to its greatest possible width, it shouldn't be
+   // visible.
+-  int right_edge = tab->bounds().right();
++  const int right_edge = tab->bounds().right();
+ 
+   const int tabstrip_right =
+       tab->parent() != this ? drag_position_delegate_->GetTabDragAreaWidth()
+-                            : GetAvailableWidthForTabContainer();
++                            : available_width;
+   if (right_edge > tabstrip_right) {
+     return false;
+   }
+@@ -1737,12 +1899,11 @@ bool TabContainer::ShouldTabBeVisible(const Tab* tab) const {
+   // calculation.
+   const Tab* active_tab =
+       GetTabAtModelIndex(controller_->GetActiveIndex().value());
+-  int active_tab_width = active_tab->width();
+-  if (IsAnimating()) {
+-    right_edge = bounds_animator_.GetTargetBounds(tab).right();
+-    active_tab_width = bounds_animator_.GetTargetBounds(active_tab).width();
+-  }
+-  return right_edge + active_tab_width - tab->width() <= tabstrip_right;
++  // Compare the two slots in the same frame. Mixing an expanding tab's
++  // current width with its final right edge made it blink out mid-slide.
++  const gfx::Rect target = bounds_animator_.GetTargetBounds(tab);
++  const int active_width = bounds_animator_.GetTargetBounds(active_tab).width();
++  return target.x() + active_width <= tabstrip_right;
+ }
+ 
+ gfx::Rect TabContainer::GetDropBounds(

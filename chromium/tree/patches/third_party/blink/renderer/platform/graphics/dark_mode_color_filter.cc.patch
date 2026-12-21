@@ -1,5 +1,5 @@
 diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
-index 5567a4cbac599fee81bdbf97a301de615fc377da..31a2d03f3d11656ded0bf1d3e075f8bf69b69f76 100644
+index 5567a4cbac599fee81bdbf97a301de615fc377da..079fd67e3bffdcc51d8c941e3c6ebf83a82a7fca 100644
 --- a/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
 +++ b/third_party/blink/renderer/platform/graphics/dark_mode_color_filter.cc
 @@ -4,7 +4,8 @@
@@ -24,25 +24,32 @@ index 5567a4cbac599fee81bdbf97a301de615fc377da..31a2d03f3d11656ded0bf1d3e075f8bf
  class LABColorFilter : public DarkModeColorFilter {
   public:
    LABColorFilter() : transformer_(lab::DarkModeSRGBLABTransformer()) {
-@@ -37,30 +33,54 @@ class LABColorFilter : public DarkModeColorFilter {
-     lab.x = std::min(110.0f - lab.x, 100.0f);
-     rgb = transformer_.LABToSRGB(lab);
+@@ -32,35 +28,57 @@ class LABColorFilter : public DarkModeColorFilter {
+   }
+ 
+   SkColor4f InvertColor(const SkColor4f& color) const override {
+-    SkV3 rgb = {color.fR, color.fG, color.fB};
+-    SkV3 lab = transformer_.SRGBToLAB(rgb);
+-    lab.x = std::min(110.0f - lab.x, 100.0f);
+-    rgb = transformer_.LABToSRGB(lab);
++    // Anchor white (including extended white) on the #121212 canvas.
++    constexpr float kCanvas = 18.0f / 255.0f;
++    if (std::min({color.fR, color.fG, color.fB}) >= 1.0f) {
++      return {kCanvas, kCanvas, kCanvas, color.fA};
++    }
  
 -    SkColor4f inverted_color{rgb.x, rgb.y, rgb.z, color.fA};
 -    return AdjustGray(inverted_color);
-+    // Anchor white at #121212, fading the adjustment out as the authored
-+    // color leaves the near-white range. Flattening all of these shades to
-+    // the canvas color erases the distinction between cards and their page.
-+    constexpr float kCanvas = 18.0f / 255.0f;
-+    constexpr float kNearWhite = 240.0f / 255.0f;
-+    // Extended sRGB values above white still map to the canvas.
-+    const float min_channel = std::min({color.fR, color.fG, color.fB, 1.0f});
-+    if (min_channel > kNearWhite) {
-+      const float weight = (1.0f - min_channel) / (1.0f - kNearWhite);
-+      return {std::lerp(kCanvas, rgb.x, weight),
-+              std::lerp(kCanvas, rgb.y, weight),
-+              std::lerp(kCanvas, rgb.z, weight), color.fA};
-+    }
++    SkV3 lab = transformer_.SRGBToLAB({color.fR, color.fG, color.fB});
++    // Give near-white gradients and neighboring surfaces more tonal range.
++    // The cubic meets the normal inversion at L*=80 with matching slope,
++    // maps L*=100 to the canvas and stays monotonic between those points.
++    // Changing only lightness keeps warm and cool tints distinct.
++    constexpr float kCanvasLightness = 5.464f;
++    const float t = std::clamp((lab.x - 80.0f) / 20.0f, 0.0f, 1.0f);
++    lab.x = std::min(110.0f - lab.x, 100.0f) +
++            t * t * std::lerp(20.0f, kCanvasLightness - 10.0f, t);
++    const SkV3 rgb = transformer_.LABToSRGB(lab);
 +    return {rgb.x, rgb.y, rgb.z, color.fA};
    }
  
@@ -88,7 +95,7 @@ index 5567a4cbac599fee81bdbf97a301de615fc377da..31a2d03f3d11656ded0bf1d3e075f8bf
        }
      }
      return best_color;
-@@ -69,29 +89,6 @@ class LABColorFilter : public DarkModeColorFilter {
+@@ -69,29 +87,6 @@ class LABColorFilter : public DarkModeColorFilter {
    sk_sp<cc::ColorFilter> ToColorFilter() const override { return filter_; }
  
   private:
@@ -118,7 +125,7 @@ index 5567a4cbac599fee81bdbf97a301de615fc377da..31a2d03f3d11656ded0bf1d3e075f8bf
    SkColor4f AdjustColorByLightness(const SkColor4f& reference_color,
                                     int lightness) {
      // Todo(1399566): SkColorToHSV and SkHSVToColor need SkColor4f versions.
-@@ -103,7 +100,9 @@ class LABColorFilter : public DarkModeColorFilter {
+@@ -103,7 +98,9 @@ class LABColorFilter : public DarkModeColorFilter {
      if (hsv[0] != hue)
        hsv[0] = hue;
  

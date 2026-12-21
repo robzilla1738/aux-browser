@@ -98,7 +98,7 @@ export function createCatalog({ctx, agentOf, cacheFile, changed = () => {}, log 
   const useWatchFs = typeof watchFs === 'function' ? watchFs : undefined;
   const cursorFile = `${cacheFile}.cursors.json`;
   /** Each store: `{id, tool, reader, store, entries: Map<nativeId, Entry>, error?}`. */
-  const stores = new Map();
+  const stores = new Map(), discoveryErrors = new Map();
   const folders = new Map(), reads = keptWhileUsed(KEPT_READ_MS), watchers = new Map(), pending = new Map(), afterScan = new Set();
   const savedCursors = new Map(), seenCursors = new Map();
   let scanning = null, scannedAt = 0, loaded = null, rows = [], byKey = new Map(), saving = Promise.resolve(), cursorSaving = Promise.resolve();
@@ -216,9 +216,12 @@ export function createCatalog({ctx, agentOf, cacheFile, changed = () => {}, log 
 
   /** One store's sessions read again from the tool's own index: `{changed, removed}`, the entries that are new or not as
    * they were (one listed as it was stays the object it was) and whether any session left. */
-  async function listStore(held) {
+  async function listStore(held, agent) {
     const known = held.entries;
-    const listed = await (held.tool === held.reader.tool ? held.reader.list(held.store, {...ctx(), known}) : listAcp(held.tool));
+    if (held.reader === acp) agent ??= await agentOf(held.tool);
+    const listed = held.reader === acp
+      ? (agent ? await acp.list(held.tool, agent, ctx()) : [])
+      : await held.reader.list(held.store, {...ctx(), known});
     const entries = new Map(), changed = [];
     for (const entry of listed) {
       const was = known.get(entry.nativeId), kept = was && sameEntry(was, entry) ? was : sharing(entry);
@@ -229,18 +232,22 @@ export function createCatalog({ctx, agentOf, cacheFile, changed = () => {}, log 
     delete held.error;
     return {changed, removed: [...known.keys()].some(id => !entries.has(id))};
   }
-  async function listAcp(tool) {
-    const agent = await agentOf(tool);
-    return agent ? acp.list(tool, agent, ctx()) : [];
+  // Discovery can fail before a store exists. Retain the last good list for
+  // that tool and let the others finish before reporting the scan as ready.
+  function discoveryFailed(tool, error) {
+    const reason = String(error?.message ?? error);
+    discoveryErrors.set(tool, reason);
+    log.warn?.('[native-sessions] discovery failed', tool, reason);
   }
 
   /** Every store of every tool, listed; a tool that fails keeps its last list and says why. Each store's sessions show as
    * soon as it is listed: a tool whose files are slow to open the first time doesn't hold the others back. */
   async function scanAll() {
+    discoveryErrors.clear();
     const seen = new Set(), scanSnapshots = new Map();
     await Promise.all([...FILE_READERS.map(async reader => {
       let found;
-      try { found = await reader.stores(ctx()); } catch (error) { log.warn?.('[native-sessions] stores failed', reader.tool, error?.message); found = []; }
+      try { found = await reader.stores(ctx()); } catch (error) { return discoveryFailed(reader.tool, error); }
       await Promise.all(found.map(async store => {
         const id = `${reader.tool}:${store.id}`;
         seen.add(id);
@@ -260,16 +267,23 @@ export function createCatalog({ctx, agentOf, cacheFile, changed = () => {}, log 
       }));
     }), ...ACP_TOOLS.map(async tool => {
       const id = `${tool}:acp`;
-      if (!await agentOf(tool)) return;
+      let agent;
+      // The ACP agents are detected in one pass: its failure is said for those with sessions here, never for tools this
+      // Mac may not have.
+      try { agent = await agentOf(tool); } catch (error) {
+        if (stores.has(id)) return discoveryFailed(tool, error);
+        return log.warn?.('[native-sessions] discovery failed', tool, error?.message);
+      }
+      if (!agent) return;
       seen.add(id);
       const held = stores.get(id) ?? {id, tool, reader: acp, store: {id: 'acp', root: ''}, entries: new Map()};
       stores.set(id, held);
-      try { await listStore(held); } catch (error) { held.error = String(error?.message ?? error); }
+      try { await listStore(held, agent); } catch (error) { held.error = String(error?.message ?? error); }
       await reindex();
       changed([id]);
     })]);
     let pruned = false, cursorsChanged = false;
-    for (const id of [...stores.keys()]) if (!seen.has(id)) {
+    for (const [id, held] of stores) if (!seen.has(id) && !discoveryErrors.has(held.tool)) {
       stores.delete(id);
       seenCursors.delete(id);
       if (savedCursors.delete(id)) cursorsChanged = true;
@@ -587,6 +601,9 @@ export function createCatalog({ctx, agentOf, cacheFile, changed = () => {}, log 
     /** Each tool with sessions here: how many, in how many folders, and why its list failed, if it did. */
     tools() {
       const summary = new Map();
+      for (const [tool, reason] of discoveryErrors) {
+        summary.set(tool, {tool, label: labelOf(tool), sessions: 0, folders: new Set(), error: {reason}});
+      }
       for (const held of stores.values()) {
         const tool = held.tool, item = summary.get(tool) ?? {tool, label: labelOf(tool), sessions: 0, folders: new Set()};
         if (held.error) item.error = {reason: held.error};

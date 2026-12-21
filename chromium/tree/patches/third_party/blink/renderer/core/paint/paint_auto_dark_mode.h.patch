@@ -1,0 +1,28 @@
+diff --git a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.h b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.h
+index a21d1472cde63a23ef834f102b0dd2a8bee17f59..90cd7aefcf8abe636ac1238756a555caed212ec0 100644
+--- a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.h
++++ b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.h
+@@ -15,11 +15,20 @@ namespace blink {
+ 
+ class LocalFrame;
+ 
++// Shared input to background painting and foreground contrast correction.
++// Both paths feed this color through the same dark mode filter exactly once.
++CORE_EXPORT Color ForcedDarkSurfaceColor(const ComputedStyle& style,
++                                         const Color& color);
++
+ inline AutoDarkMode PaintAutoDarkMode(const ComputedStyle& style,
+                                       DarkModeFilter::ElementRole role) {
+-  return AutoDarkMode(
+-      role, style.ForceDark(),
+-      style.VisitedDependentColorFast(GetCSSPropertyBackgroundColor()).Rgb());
++  const Color background =
++      style.VisitedDependentColorFast(GetCSSPropertyBackgroundColor());
++  if (style.ForceDark() && role != DarkModeFilter::ElementRole::kBackground) {
++    return AutoDarkMode(role, true,
++                        ForcedDarkSurfaceColor(style, background).Rgb());
++  }
++  return AutoDarkMode(role, style.ForceDark(), background.Rgb());
+ }
+ 
+ inline AutoDarkMode PaintAutoDarkMode(DarkModeFilter::ElementRole role,

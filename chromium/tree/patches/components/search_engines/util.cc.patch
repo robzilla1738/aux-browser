@@ -1,0 +1,46 @@
+diff --git a/components/search_engines/util.cc b/components/search_engines/util.cc
+index 454638a3f26ba47cf592a0f09512be2f4028458b..23bb7d55e5533462e73d62725981225805eed098 100644
+--- a/components/search_engines/util.cc
++++ b/components/search_engines/util.cc
+@@ -1079,6 +1079,41 @@ void GetSearchProvidersUsingKeywordResult(
+       keyword_result.had_starter_pack_decryption_failure,
+       removed_keyword_guids);
+ 
++#if defined(ENABLE_AUX_BROWSER)
++  // Make the site searches from Aux Mini available before the first visit.
++  // Let the regular keyword database own them so edits, removals and disabled
++  // shortcuts survive restarts. Never seed an existing or recovering database.
++  if (keyword_result.keywords.empty() &&
++      keyword_result.metadata.builtin_keyword_data_version == 0 &&
++      keyword_result.metadata.prepopulated_engines_migration_state.empty() &&
++      !keyword_result.metadata.HasStarterPackData() &&
++      !keyword_result.had_prepopulated_decryption_failure &&
++      !keyword_result.had_starter_pack_decryption_failure) {
++    const auto add_site = [&](const char16_t* name, const char16_t* keyword,
++                              const char* url) {
++      if ((default_search_provider &&
++           default_search_provider->keyword() == keyword) ||
++          std::ranges::any_of(*template_urls, [keyword](const auto& engine) {
++            return engine->keyword() == keyword;
++          })) {
++        return;
++      }
++      TemplateURLData data;
++      data.SetShortName(name);
++      data.SetKeyword(keyword);
++      data.SetURL(url);
++      data.is_active = TemplateURLData::ActiveStatus::kTrue;
++      template_urls->push_back(std::make_unique<TemplateURL>(data));
++    };
++    add_site(u"GitHub", u"github.com",
++             "https://github.com/search?q={searchTerms}");
++    add_site(u"YouTube", u"youtube.com",
++             "https://www.youtube.com/results?search_query={searchTerms}");
++    add_site(u"Wikipedia", u"wikipedia.org",
++             "https://en.wikipedia.org/w/index.php?search={searchTerms}");
++  }
++#endif
++
+   // If a data change happened, it should not cause a version downgrade.
+   // Upgrades (builtin > new) or feature-related merges (builtin == new) only
+   // are expected.

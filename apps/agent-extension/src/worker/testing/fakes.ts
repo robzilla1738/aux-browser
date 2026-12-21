@@ -71,6 +71,7 @@ function fakeStorage(data: Record<string, unknown>, changed: (changes: StorageCh
       if (keys === undefined || keys === null) return structuredClone(data);
       return Object.fromEntries([keys].flat().filter(key => key in data).map(key => [key, structuredClone(data[key])]));
     },
+    getKeys: async () => Object.keys(data),
     async set(items: Record<string, unknown>) {
       wrote();
       const changes: StorageChanges = {};
@@ -447,7 +448,10 @@ export function fakeBrowser() {
         auxBrowserImport: {startImport: async options => (native.push({call: 'startImport', request: options}), browser.importReply)},
         ...(browser.adblock ? {auxAdblock: browser.adblock} : {}),
         userScripts: {
-          getScripts: async () => userScripts.map(script => ({id: (script as {id: string}).id})),
+          getScripts: async filter => userScripts.map(script => ({...(script as {id: string; js?: {code?: string}[]})})).filter(script => !filter?.ids || filter.ids.includes(script.id)),
+          async update(scripts) {
+            for (const script of scripts as {id: string}[]) Object.assign(userScripts.find(registered => (registered as {id: string}).id === script.id)!, script);
+          },
           register: async scripts => void userScripts.push(...scripts),
           unregister: async ({ids}) => void userScripts.splice(0, userScripts.length, ...userScripts.filter(script => !ids.includes((script as {id: string}).id))),
           configureWorld: async properties => void native.push({call: 'configureWorld', request: properties}),

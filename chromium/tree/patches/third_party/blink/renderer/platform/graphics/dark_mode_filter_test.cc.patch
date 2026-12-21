@@ -1,5 +1,5 @@
 diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc b/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc
-index 7177af8553c22a670d673869aa4e4ac028b15aee..142f61d0fc05156ee7b97c2e1cbb5bc65204cb30 100644
+index 7177af8553c22a670d673869aa4e4ac028b15aee..1fe1bae5b3ab24d5a498d6b1b38bcfad29a8bb53 100644
 --- a/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc
 +++ b/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc
 @@ -4,12 +4,14 @@
@@ -17,7 +17,7 @@ index 7177af8553c22a670d673869aa4e4ac028b15aee..142f61d0fc05156ee7b97c2e1cbb5bc6
  
  namespace blink {
  namespace {
-@@ -183,5 +185,174 @@ TEST(DarkModeFilterTest, InvertedColorCacheZeroMaxKeys) {
+@@ -183,5 +185,180 @@ TEST(DarkModeFilterTest, InvertedColorCacheZeroMaxKeys) {
    EXPECT_EQ(2u, filter.GetInvertedColorCacheSizeForTesting());
  }
  
@@ -97,11 +97,15 @@ index 7177af8553c22a670d673869aa4e4ac028b15aee..142f61d0fc05156ee7b97c2e1cbb5bc6
 +  const SkColor4f blue = SkColor4f::FromColor(SkColorSetRGB(0x1d, 0x9b, 0xf0));
 +  const auto canvas = filter.InvertColorIfNeeded(
 +      SkColors::kWhite, DarkModeFilter::ElementRole::kBackground);
++  // The label may sit on the canvas or inside a floating control.
++  const SkColor4f control =
++      SkColor4f::FromColor(SkColorSetRGB(0x30, 0x30, 0x30));
 +  const auto label =
 +      filter.InvertColorIfNeeded(blue, role, SkColors::kTransparent);
-+  EXPECT_EQ(label, filter.InvertColorIfNeeded(blue, role, SkColors::kWhite));
-+  EXPECT_GE(color_utils::GetContrastRatio(label, canvas),
-+            color_utils::kMinimumReadableContrastRatio);
++  for (const SkColor4f& surface : {canvas, control}) {
++    EXPECT_GE(color_utils::GetContrastRatio(label, surface),
++              color_utils::kMinimumReadableContrastRatio);
++  }
 +
 +  cc::PaintFlags flags;
 +  flags.setColor(blue);
@@ -114,10 +118,12 @@ index 7177af8553c22a670d673869aa4e4ac028b15aee..142f61d0fc05156ee7b97c2e1cbb5bc6
 +  const auto lifted =
 +      filter.InvertColorIfNeeded(muted, role, SkColors::kTransparent);
 +  EXPECT_FLOAT_EQ(lifted.fA, muted.fA);
-+  const SkColor painted = color_utils::GetResultingPaintColor(
-+      lifted.toSkColor(), canvas.toSkColor());
-+  EXPECT_GE(color_utils::GetContrastRatio(painted, canvas.toSkColor()),
-+            color_utils::kMinimumReadableContrastRatio);
++  for (const SkColor4f& surface : {canvas, control}) {
++    const SkColor painted = color_utils::GetResultingPaintColor(
++        lifted.toSkColor(), surface.toSkColor());
++    EXPECT_GE(color_utils::GetContrastRatio(painted, surface.toSkColor()),
++              color_utils::kMinimumReadableContrastRatio);
++  }
 +}
 +
 +TEST(DarkModeFilterTest, ForegroundContrastEnforcedOverDarkBackdrop) {

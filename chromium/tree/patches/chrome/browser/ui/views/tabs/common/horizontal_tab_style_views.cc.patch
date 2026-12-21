@@ -1,19 +1,29 @@
 diff --git a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc b/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
-index eb4c423198c59c28f268c300344dbddab253f854..d86e614fb4e6f4cd141621d9110f1d4ddcb5cfcc 100644
+index eb4c423198c59c28f268c300344dbddab253f854..b3269f72cfaf544d8b1eadf4f4b230d487e3d9b1 100644
 --- a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
 +++ b/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
-@@ -12,6 +12,9 @@
+@@ -12,6 +12,8 @@
  #include "base/memory/raw_ptr.h"
  #include "base/numerics/safe_conversions.h"
  #include "cc/paint/paint_flags.h"
 +#include "chrome/browser/buildflags.h"
-+#include "ui/gfx/color_utils.h"
 +#include "chrome/browser/themes/aux_theme_editor.h"
  #include "chrome/browser/themes/theme_properties.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
  #include "chrome/browser/ui/color/chrome_color_id.h"
-@@ -33,6 +36,8 @@
+@@ -19,6 +21,7 @@
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/frame/aux_capsule.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/themed_background.h"
+@@ -31,13 +34,30 @@
+ #include "ui/base/theme_provider.h"
+ #include "ui/gfx/animation/tween.h"
  #include "ui/gfx/canvas.h"
++#include "ui/gfx/color_utils.h"
  #include "ui/gfx/favicon_size.h"
  #include "ui/gfx/geometry/insets.h"
 +#include "ui/gfx/geometry/insets_f.h"
@@ -21,7 +31,55 @@ index eb4c423198c59c28f268c300344dbddab253f854..d86e614fb4e6f4cd141621d9110f1d4d
  #include "ui/gfx/geometry/skia_conversions.h"
  #include "ui/gfx/scoped_canvas.h"
  #include "ui/views/controls/separator.h"
-@@ -357,6 +362,50 @@ std::optional<SkPath> HorizontalTabStyleViews::GetChildClipPath(
+ #include "ui/views/widget/widget.h"
+ 
++namespace {
++
++// Aux draws a detached pill. Its highlight, content and separators share
++// the full strip's center even though Chromium reserves a toolbar overlap.
++int TabFaceOverlap() {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  return 0;
++#else
++  return GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap);
++#endif
++}
++
++}  // namespace
++
+ HorizontalTabStyleViews::HorizontalTabStyleViews(
+     std::unique_ptr<TabStyleViewDelegate> delegate)
+     : delegate_(std::move(delegate)) {
+@@ -90,19 +110,22 @@ SkPath HorizontalTabStyleViews::GetPath(TabStyle::PathType path_type,
+   // Selected, hover, and inactive tab fills are a detached squarcle tab.
+   if (path_type == TabStyle::PathType::kHighlight ||
+       path_type == TabStyle::PathType::kHitTest) {
+-    float top_left_corner_radius = content_corner_radius;
+-    float top_right_corner_radius = content_corner_radius;
+-    float bottom_left_corner_radius = content_corner_radius;
+-    float bottom_right_corner_radius = content_corner_radius;
+     float tab_height = GetLayoutConstant(LayoutConstant::kTabHeight) * scale;
+ 
+     // The hit test extends the full height to make it easier to select tabs.
+     if (path_type != TabStyle::PathType::kHitTest) {
+       tab_height -= GetLayoutConstant(LayoutConstant::kTabStripPadding) * scale;
+-      tab_height -=
+-          GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) * scale;
++      tab_height -= TabFaceOverlap() * scale;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      content_corner_radius = tab_height / 2;
++#endif
+     }
+ 
++    float top_left_corner_radius = content_corner_radius;
++    float top_right_corner_radius = content_corner_radius;
++    float bottom_left_corner_radius = content_corner_radius;
++    float bottom_right_corner_radius = content_corner_radius;
++
+     // Don't round the bottom corners to avoid creating dead space between tabs.
+     if (path_type == TabStyle::PathType::kHitTest) {
+       bottom_left_corner_radius = 0;
+@@ -357,6 +380,58 @@ std::optional<SkPath> HorizontalTabStyleViews::GetChildClipPath(
  }
  
  void HorizontalTabStyleViews::PaintTab(gfx::Canvas* canvas) const {
@@ -30,6 +88,10 @@ index eb4c423198c59c28f268c300344dbddab253f854..d86e614fb4e6f4cd141621d9110f1d4d
 +  const bool active = state == TabStyle::TabSelectionState::kActive;
 +  const bool pinned = delegate_->IsPinned();
 +  const bool ghost = delegate_->IsGhost() && !pinned;
++  const bool lifted = delegate_->IsDragging();
++  if (!active && !pinned && !lifted && !ghost) {
++    PaintSeparators(canvas);
++  }
 +  const double strength =
 +      active ? 1.0
 +             : std::max({state == TabStyle::TabSelectionState::kSelected ? 0.7
@@ -45,34 +107,38 @@ index eb4c423198c59c28f268c300344dbddab253f854..d86e614fb4e6f4cd141621d9110f1d4d
 +  flags.setAntiAlias(true);
 +  flags.setColor(SkColorSetA(aux_theme::TintedInk(frame_color),
 +                             base::ClampRound<U8CPU>(
-+                                 (active && !pinned ? 0x24 : 0x2e) * strength)));
++                                 (active ? 0x24 : 0x2e) * strength)));
 +  gfx::ScopedCanvas scoped_canvas(canvas);
 +  const float scale = canvas->UndoDeviceScaleFactor();
-+  if (pinned) {
-+    canvas->DrawPath(GetPath(TabStyle::PathType::kHighlight, scale, {}), flags);
-+    return;
++  // Leave the frame visible below the tab. The fill, focus ring and Ghost
++  // rim share one outline, including the square edges inside a split.
++  const SkPath highlight = GetPath(TabStyle::PathType::kHighlight, scale, {});
++  // A moving lens needs an opaque, theme-matched backing. Otherwise the
++  // neighboring tab's title stays legible through the moving label.
++  if (lifted) {
++    flags.setColor(color_utils::AlphaBlend(
++        aux_theme::TintedInk(frame_color), SkColorSetA(frame_color, 0xff),
++        static_cast<SkAlpha>(color_utils::IsDark(frame_color) ? 0x48 : 0x22)));
 +  }
-+
-+  // The toolbar paints the overlap. Keep the tab's fill and Ghost rim on
-+  // the strip so that neither darkens the join a second time.
-+  gfx::RectF strip(
-+      gfx::ScaleToEnclosingRect(delegate_->GetView()->GetLocalBounds(), scale));
-+  strip.Inset(gfx::InsetsF::TLBR(
-+      0, 0, GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) * scale,
-+      0));
-+  canvas->ClipRect(strip);
-+  canvas->DrawPath(GetPath(TabStyle::PathType::kActiveTab, scale, {}), flags);
++  canvas->DrawPath(highlight, flags);
++  if ((active || lifted) && !ghost && !delegate_->IsSplit()) {
++    const gfx::RectF bounds = gfx::SkRectToRectF(highlight.getBounds());
++    aux::PaintAuxLensEdge(canvas, bounds, bounds.height() / 2, frame_color);
++    if (lifted) {
++      aux::PaintAuxSheen(canvas, bounds, bounds.height() / 2, frame_color);
++    }
++  }
 +  if (ghost) {
 +    flags.setStyle(cc::PaintFlags::kStroke_Style);
 +    flags.setStrokeWidth(scale);
 +    flags.setColor(aux_theme::GlassHairline(frame_color));
-+    canvas->DrawPath(GetPath(TabStyle::PathType::kBorder, scale, {}), flags);
++    canvas->DrawPath(highlight, flags);
 +  }
 +#else
    std::optional<int> active_tab_fill_id;
    if (delegate_->GetView()->GetThemeProvider()->HasCustomImage(
            IDR_THEME_TOOLBAR)) {
-@@ -374,6 +423,7 @@ void HorizontalTabStyleViews::PaintTab(gfx::Canvas* canvas) const {
+@@ -374,6 +449,7 @@ void HorizontalTabStyleViews::PaintTab(gfx::Canvas* canvas) const {
    } else {
      PaintTabBackground(canvas, IsHoverAnimationActive(), std::nullopt);
    }
@@ -80,19 +146,53 @@ index eb4c423198c59c28f268c300344dbddab253f854..d86e614fb4e6f4cd141621d9110f1d4d
  }
  
  void HorizontalTabStyleViews::PaintTabBackgroundWithImages(
-@@ -534,6 +584,11 @@ TabStyle::SeparatorOpacities HorizontalTabStyleViews::GetSeparatorOpacities(
+@@ -421,12 +497,8 @@ gfx::Insets HorizontalTabStyleViews::GetContentsInsets() const {
+     split_insets.set_right(total_separator_width / -2);
+   }
+ 
+-  gfx::Insets insets =
+-      gfx::Insets::TLBR(
+-          0, 0, GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap), 0) +
+-      base_style_insets + split_insets;
+-
+-  return insets;
++  return gfx::Insets::TLBR(0, 0, TabFaceOverlap(), 0) + base_style_insets +
++         split_insets;
+ }
+ 
+ bool HorizontalTabStyleViews::IsApparentlyActive() const {
+@@ -470,8 +542,7 @@ TabStyle::SeparatorBounds HorizontalTabStyleViews::GetSeparatorBounds(
+   // Factor out the amount of the tab strip that is overlapped by the toolbar.
+   const gfx::Rect visible_bounds = gfx::Rect(
+       original_bounds.x(), original_bounds.y(), original_bounds.width(),
+-      original_bounds.height() -
+-          GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap));
++      original_bounds.height() - TabFaceOverlap());
+   const gfx::RectF aligned_bounds =
+       ScaleAndAlignBounds(visible_bounds, scale, GetStrokeThickness());
+   const int corner_radius = tab_style()->GetBottomCornerRadius() * scale;
+@@ -534,6 +605,20 @@ TabStyle::SeparatorOpacities HorizontalTabStyleViews::GetSeparatorOpacities(
  
  float HorizontalTabStyleViews::GetSeparatorOpacity(bool for_layout,
                                                     bool leading) const {
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
-+  // Aux draws inactive tabs directly on the frame. Hover and
-+  // the active tab carry the only shapes, so separators are never painted.
-+  return 0.0f;
++  // A single soft divider between neighboring idle tabs. It fades away
++  // as either pill lights up, without moving the labels.
++  if (for_layout || leading) {
++    return 0.0f;
++  }
++  const auto* next = delegate_->GetAdjacentTab(leading);
++  if (!next || next->IsActive() || next->IsSelected() || next->IsPinned() ||
++      next->IsDragging() || next->IsGhost() || delegate_->IsSelected() ||
++      delegate_->IsSplit() || next->IsSplit() || next->IsHovering()) {
++    return 0.0f;
++  }
++  return 0.14f * (1.0f - GetHoverAnimationValue());
 +#else
    // Do not show separators if the tab strip is in a decluttered state.
    if (features::IsTabStripDeclutterEnabled() &&
        delegate_->GetTabCount() >=
-@@ -618,6 +673,7 @@ float HorizontalTabStyleViews::GetSeparatorOpacity(bool for_layout,
+@@ -618,6 +703,7 @@ float HorizontalTabStyleViews::GetSeparatorOpacity(bool for_layout,
  
    // Otherwise, default to showing the separator.
    return shown_separator_opacity;
@@ -100,7 +200,7 @@ index eb4c423198c59c28f268c300344dbddab253f854..d86e614fb4e6f4cd141621d9110f1d4d
  }
  
  float HorizontalTabStyleViews::GetHoverInterpolatedSeparatorOpacity(
-@@ -685,6 +741,14 @@ bool HorizontalTabStyleViews::ShouldPaintTabBackgroundColor(
+@@ -685,6 +771,14 @@ bool HorizontalTabStyleViews::ShouldPaintTabBackgroundColor(
      return true;
    }
  
@@ -115,3 +215,13 @@ index eb4c423198c59c28f268c300344dbddab253f854..d86e614fb4e6f4cd141621d9110f1d4d
    // In the active and selected cases, always paint the tab background. The fill
    // image may be transparent.
    if (selection_state == TabStyle::TabSelectionState::kActive ||
+@@ -962,8 +1056,7 @@ std::optional<SkPath> HorizontalTabStyleViews::GetPinnedPath(
+   float tab_height = GetLayoutConstant(LayoutConstant::kTabHeight) * scale;
+ 
+   tab_height -= GetLayoutConstant(LayoutConstant::kTabStripPadding) * scale;
+-  tab_height -=
+-      GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) * scale;
++  tab_height -= TabFaceOverlap() * scale;
+ 
+   float left = aligned_bounds.x() + extension_corner_radius;
+   float top = aligned_bounds.y() +

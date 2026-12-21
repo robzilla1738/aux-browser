@@ -1,6 +1,7 @@
 import {Check, ChevronDown, ChevronUp} from 'lucide-react';
 import {useEffect, useRef, useState} from 'react';
 import {Spinner} from '../settings/kit/Kit.tsx';
+import {StepStatus} from './StepStatus.tsx';
 import {whenReachable} from '../chat/session/reach.ts';
 import {t} from '../strings/t.ts';
 import type {SetupEnv} from './env.ts';
@@ -15,12 +16,21 @@ type Props = {env: SetupEnv; onNext(): void; onBack: (() => void) | undefined};
 export function Passwords({env, onNext, onBack}: Props) {
   const [accountId, setAccountId] = useState<number>();
   const [isOpen, setOpen] = useState(false);
-  // Asked again while the daemon isn't answering, as the other steps do: Continue waits for it.
+  const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState(false);
   useEffect(() => {
-    let isCurrent = true;
-    void whenReachable(() => env.daemon.binding(), (run, ms) => void (isCurrent && setTimeout(run, ms))).then(binding => isCurrent && setAccountId(binding.accountId), () => undefined);
-    return () => void (isCurrent = false);
-  }, []);
+    const controller = new AbortController();
+    const {signal} = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    setFailure(false);
+    void whenReachable(() => env.daemon.binding(signal), (run, ms) => {
+      if (!signal.aborted) timer = setTimeout(run, ms);
+    }).then(binding => !signal.aborted && setAccountId(binding.accountId), () => !signal.aborted && setFailure(true));
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [env, attempt]);
   const open = () => (accountId === undefined ? env.toaster.show({kind: 'error', title: t('Could not continue right now.')}) : setOpen(true));
   return (
     <StepPage
@@ -32,13 +42,17 @@ export function Passwords({env, onNext, onBack}: Props) {
       wayOn={{label: t('Continue'), isDisabled: accountId === undefined, onPress: open}}
     >
       <div className="setup-column">
-        <button type="button" role="radio" aria-checked className="pwm-card" onClick={open}>
-          <span>
-            <span className="pwm-card__title">{t('Connect my password manager')}</span>
-            <span className="pwm-card__text">{t('Choose the password manager you use with Aux.')}</span>
-          </span>
-          <span className="pwm-card__radio" data-on aria-hidden />
-        </button>
+        {accountId === undefined ? (
+          failure ? <StepStatus message={t('Could not continue right now.')} onRetry={() => setAttempt(value => value + 1)} /> : <StepStatus pending message={t('Getting your agent ready…')} />
+        ) : (
+          <button type="button" role="radio" aria-checked className="pwm-card" onClick={open}>
+            <span>
+              <span className="pwm-card__title">{t('Connect my password manager')}</span>
+              <span className="pwm-card__text">{t('Choose the password manager you use with Aux.')}</span>
+            </span>
+            <span className="pwm-card__radio" data-on aria-hidden />
+          </button>
+        )}
       </div>
       {isOpen && accountId !== undefined ? <ConnectDialog env={env} accountId={accountId} onClose={() => setOpen(false)} onFinish={() => (setOpen(false), onNext())} /> : null}
     </StepPage>

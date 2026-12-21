@@ -493,7 +493,10 @@ def extension_manifest(inputs, key):
         "sandbox": {"pages": ["aux-visual-frame.html", "aux-mcp-frame.html"]},
         "content_security_policy": {"extension_pages": extension_policy(origins["api"], inputs.release), "sandbox": SANDBOX_POLICY},
         "background": {"service_worker": worker.with_stem(f"{worker.stem}-{inputs.build}").as_posix(), "type": "module"},
-        "content_scripts": [{"matches": ["<all_urls>"], "js": [CONTENT], "run_at": "document_idle"}],
+        "content_scripts": [
+            {"matches": ["http://*/*", "https://*/*"], "js": ["aux-content/context-target.js"], "run_at": "document_start", "all_frames": True},
+            {"matches": ["<all_urls>"], "js": [CONTENT], "run_at": "document_idle"},
+        ],
     }
 
 

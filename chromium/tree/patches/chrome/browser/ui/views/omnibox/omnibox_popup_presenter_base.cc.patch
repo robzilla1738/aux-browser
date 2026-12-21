@@ -1,8 +1,13 @@
 diff --git a/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.cc b/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.cc
-index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b63093a9b0b6d 100644
+index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..af52e8d528cdcea30c45a8661b9a2ab069ca7a41 100644
 --- a/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.cc
 +++ b/chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.cc
-@@ -8,6 +8,7 @@
+@@ -4,10 +4,12 @@
+ 
+ #include "chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.h"
+ 
++#include <algorithm>
+ #include <memory>
  #include <optional>
  #include <utility>
  
@@ -10,15 +15,16 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
  #include "base/auto_reset.h"
  #include "base/check_is_test.h"
  #include "base/check_op.h"
-@@ -25,6 +26,7 @@
+@@ -25,6 +27,8 @@
  #include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
  #include "chrome/browser/ui/omnibox/omnibox_popup_webui_creation.h"
  #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
++#include "chrome/browser/ui/views/frame/aux_compact_tabs.h"
 +#include "chrome/browser/ui/views/frame/aux_popup_surface.h"
  #include "chrome/browser/ui/views/omnibox/omnibox_popup_presenter_delegate.h"
  #include "chrome/browser/ui/views/omnibox/omnibox_popup_webui_base_content.h"
  #include "chrome/browser/ui/views/omnibox/omnibox_popup_webui_content.h"
-@@ -40,6 +42,8 @@
+@@ -40,6 +44,8 @@
  #include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/web_contents.h"
  #include "ui/compositor/compositor.h"
@@ -27,7 +33,39 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
  #include "ui/gfx/geometry/rect.h"
  #include "ui/views/metadata/view_factory.h"
  #include "ui/views/view_class_properties.h"
-@@ -115,8 +119,53 @@ OmniboxPopupPresenterBase::~OmniboxPopupPresenterBase() {
+@@ -57,6 +63,31 @@ const void* kOmniboxWebUIPopupWidgetId = &kOmniboxWebUIPopupWidgetId;
+ 
+ namespace {
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++void CenterCompactSuggestions(LocationBarView& bar, gfx::Rect& pane) {
++  auto* owner = bar.browser()
++                    ? BrowserView::GetBrowserViewForBrowser(bar.browser())
++                    : nullptr;
++  if (!aux::UsesCompactTabs(owner) || owner->GetLocationBarView() != &bar) {
++    return;
++  }
++
++  // Center the final list width on the editing tab, keeping the list
++  // inside the visible part of the window on the field's display.
++  const gfx::Rect anchor = bar.BoundsInScreen();
++  gfx::Rect area = owner->GetWidget()->GetWindowBoundsInScreen();
++  area.Intersect(display::Screen::Get()->GetDisplayMatching(anchor).work_area());
++  constexpr int margin = RoundedOmniboxResultsFrame::kListPaneMargin;
++  if (area.width() > 2 * margin) {
++    area.Inset(gfx::Insets::VH(0, margin));
++    pane.set_width(std::min(pane.width(), area.width()));
++    pane.set_x(std::clamp(anchor.CenterPoint().x() - pane.width() / 2,
++                          area.x(), area.right() - pane.width()));
++  }
++  pane.set_y(anchor.bottom() + 5);
++}
++#endif
++
+ std::string_view CreationReasonToString(
+     OmniboxPopupPresenterBase::CreationReason reason) {
+   switch (reason) {
+@@ -115,8 +146,53 @@ OmniboxPopupPresenterBase::~OmniboxPopupPresenterBase() {
    widgets_pending_deletion_.clear();
  }
  
@@ -81,7 +119,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
    if (IsShown()) {
      // If a re-entrant `Show()` occurs while the widget is still visible but
      // WebContents was set to hidden by a preceding `Hide()`, ensure it is woken
-@@ -131,6 +180,8 @@ void OmniboxPopupPresenterBase::Show() {
+@@ -131,6 +207,8 @@ void OmniboxPopupPresenterBase::Show() {
      return;
    }
  
@@ -90,7 +128,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
    if (GetWebUIContent()) {
      auto* permission_manager =
          permissions::PermissionRequestManager::FromWebContents(
-@@ -238,7 +289,9 @@ void OmniboxPopupPresenterBase::ShowWidget(base::TimeTicks show_request_time) {
+@@ -238,7 +316,9 @@ void OmniboxPopupPresenterBase::ShowWidget(base::TimeTicks show_request_time) {
    }
    // If the derived class requests hiding for the initial layout pass, make the
    // widget transparent until we receive a valid content height.
@@ -101,7 +139,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
      widget_->SetOpacity(0.0f);
    }
    widget_->GetCompositor()->RequestPresentationTimeForNextFrame(base::BindOnce(
-@@ -255,6 +308,7 @@ void OmniboxPopupPresenterBase::ShowWidget(base::TimeTicks show_request_time) {
+@@ -255,6 +335,7 @@ void OmniboxPopupPresenterBase::ShowWidget(base::TimeTicks show_request_time) {
  }
  
  void OmniboxPopupPresenterBase::RequestFocus() {
@@ -109,7 +147,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
    if (ShouldPreserveRequestedFocus()) {
      focus_requested_ = true;
    }
-@@ -385,12 +439,24 @@ void OmniboxPopupPresenterBase::OnContentHeightChanged(int content_height) {
+@@ -385,12 +466,24 @@ void OmniboxPopupPresenterBase::OnContentHeightChanged(int content_height) {
    }
    content_height_ = content_height;
    // Restore opacity once we receive a valid content height.
@@ -135,7 +173,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
  void OmniboxPopupPresenterBase::SynchronizePopupBounds() {
    if (widget_) {
      // In unit tests, `location_bar_` may be null.
-@@ -404,6 +470,26 @@ void OmniboxPopupPresenterBase::SynchronizePopupBounds() {
+@@ -404,6 +497,32 @@ void OmniboxPopupPresenterBase::SynchronizePopupBounds() {
        return;
      }
  
@@ -145,13 +183,19 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
 +      pane.set_width(std::max(minimum_size_.width(), pane.width()));
 +      pane.set_height(std::max(1, content_height_));
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
++      LocationBarView* editor = nullptr;
 +      auto* field = presenter_delegate_->GetLocationBarFocusRestoreView();
 +      for (; field; field = field->parent()) {
 +        if (auto* bar = views::AsViewClass<LocationBarView>(field)) {
-+          if (bar->IsAuxSidebarNavigation()) GetResultsFrame()->AttachEditor(*bar, pane);
++          if (bar->IsAuxSidebarNavigation()) {
++            editor = bar;
++          } else {
++            CenterCompactSuggestions(*bar, pane);
++          }
 +          break;
 +        }
 +      }
++      GetResultsFrame()->SetListPaneEditor(editor, pane);
 +#endif
 +      if (widget_->GetWindowBoundsInScreen() != pane)
 +        widget_->SetBounds(pane);
@@ -162,7 +206,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
      // The width is known, and is the basis for consistent web content rendering
      // so width is specified exactly; then only height adjusts dynamically.
      gfx::Rect widget_bounds = location_bar_->BoundsInScreen();
-@@ -761,6 +847,9 @@ void OmniboxPopupPresenterBase::EnsureWidgetCreated() {
+@@ -761,6 +880,9 @@ void OmniboxPopupPresenterBase::EnsureWidgetCreated() {
    params.context = parent_widget->GetNativeWindow();
  
    RoundedOmniboxResultsFrame::OnBeforeWidgetInit(&params, widget_.get());
@@ -172,7 +216,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
  #if BUILDFLAG(IS_MAC)
    // Makes window managers move the browser window, not the popup.
    if (delegate().is_full_webui_omnibox()) {
-@@ -784,6 +873,9 @@ void OmniboxPopupPresenterBase::EnsureWidgetCreated() {
+@@ -784,6 +906,9 @@ void OmniboxPopupPresenterBase::EnsureWidgetCreated() {
    widget_->SetVisibilityChangedAnimationsEnabled(false);
  
    GetResultsFrame()->SetCutoutVisibility(ShouldShowLocationBarCutout());
@@ -182,7 +226,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
  }
  
  std::unique_ptr<RoundedOmniboxResultsFrame>
-@@ -813,6 +905,21 @@ void OmniboxPopupPresenterBase::
+@@ -813,6 +938,21 @@ void OmniboxPopupPresenterBase::
    delegate().OnPopupFirstVisuallyNonEmptyPaint();
  }
  
@@ -204,7 +248,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
  bool OmniboxPopupPresenterBase::ShouldReceiveFocus() const {
    return true;
  }
-@@ -965,6 +1072,7 @@ OmniboxPopupPresenterBase::CreateDeactivationBlocker() {
+@@ -965,6 +1105,7 @@ OmniboxPopupPresenterBase::CreateDeactivationBlocker() {
  }
  
  void OmniboxPopupPresenterBase::RegisterBlocker() {
@@ -212,7 +256,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
    deactivation_blockers_count_++;
  }
  
-@@ -981,7 +1089,9 @@ void OmniboxPopupPresenterBase::UnregisterBlocker() {
+@@ -981,7 +1122,9 @@ void OmniboxPopupPresenterBase::UnregisterBlocker() {
    }
  }
  
@@ -223,7 +267,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
  
  std::optional<OmniboxPopupHost::FocusStateToRestore>
  OmniboxPopupPresenterBase::TakeFocusStateToRestoreAfterModalDialog() {
-@@ -1011,6 +1121,7 @@ void OmniboxPopupPresenterBase::ResetPermissionPromptShowingState() {
+@@ -1011,6 +1154,7 @@ void OmniboxPopupPresenterBase::ResetPermissionPromptShowingState() {
  }
  
  void OmniboxPopupPresenterBase::HandlePermissionPromptDismissal() {
@@ -231,7 +275,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
    SetPermissionPromptShowing(false);
    // If the prompt was removed because the popup widget itself was hidden (e.g.
    // during browser window teardown), do not enter dismissal mode or refocus the
-@@ -1026,6 +1137,7 @@ void OmniboxPopupPresenterBase::HandlePermissionPromptDismissal() {
+@@ -1026,6 +1170,7 @@ void OmniboxPopupPresenterBase::HandlePermissionPromptDismissal() {
  }
  
  void OmniboxPopupPresenterBase::OnPromptAdded() {
@@ -239,7 +283,7 @@ index 876a4df81ee1a962d9b45c7359d37b2d38ccf99b..662a06b4c3e383f6649a96b6735b6309
    SetPermissionPromptShowing(true);
  }
  
-@@ -1052,6 +1164,7 @@ void OmniboxPopupPresenterBase::OnPermissionRequestManagerDestructed() {
+@@ -1052,6 +1197,7 @@ void OmniboxPopupPresenterBase::OnPermissionRequestManagerDestructed() {
  }
  
  void OmniboxPopupPresenterBase::OnWidgetActivated() {

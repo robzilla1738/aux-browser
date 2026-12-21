@@ -9,7 +9,7 @@ export {CONTINUE_EVENT, continueAddress, continueInTerminal, isTool, openContinu
 
 export type ToolSummary = {tool: ToolId; label: string; sessions: number; folders: number; error?: {reason: string}};
 export type Folder = {key: string; path: string; name: string; worktrees: string[]; counts: Partial<Record<ToolId, number>>; total: number; lastActive: number; projectId?: string};
-export type Scan = {state: 'ready' | 'scanning'; tools: ToolSummary[]; folders: Folder[]};
+export type Scan = {state: 'ready' | 'scanning'; isolated?: boolean; tools: ToolSummary[]; folders: Folder[]};
 export type SessionState = 'none' | 'inAux' | 'openElsewhere' | 'running';
 export type NativeSession = {
   key: string;

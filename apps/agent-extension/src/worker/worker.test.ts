@@ -609,6 +609,7 @@ test('worker state recovers after a rejected session.get, and selection storeFit
       Object.assign(stored, items);
     },
     async remove() {},
+    getKeys: async () => Object.keys(stored),
   };
   const slot = createState(session, createLease({uuid: () => 'u', isServiceWorker: true})).slot<Selections>('selections', {});
   await assert.rejects(slot.read(), /transient session read failure/);

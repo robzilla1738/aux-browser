@@ -542,7 +542,9 @@ export async function create(core: Core, daemon: Daemon, bindings: Bindings): Pr
         folder.lastActive = Math.max(folder.lastActive, row.lastActive);
         folders.set(row.folderKey, folder);
       }
-      return {state, tools, folders: [...folders.values()].sort((a, b) => b.lastActive - a.lastActive).map(({worktrees, ...folder}) => {
+      // The development launcher isolates session files even when a CLI is on PATH.
+      const isolated = process.env.AUX_DEVELOPMENT_HOME === homedir();
+      return {state, tools, isolated, folders: [...folders.values()].sort((a, b) => b.lastActive - a.lastActive).map(({worktrees, ...folder}) => {
         const project = path.isAbsolute(folder.key) ? projectHolding(projects, folder.key) : undefined;
         return {...folder, worktrees: [...worktrees], ...project ? {projectId: project.id} : {}};
       })};

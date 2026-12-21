@@ -1,5 +1,7 @@
 // Copyright 2026 Aux Authors. BSD-style license: see //LICENSE.
 #include "chrome/browser/ui/views/frame/aux_site_panel.h"
+#include "chrome/browser/extensions/api/aux_browser_preferences/aux_element_picker_event.h"
+#include "chrome/browser/ui/views/frame/aux_element_pick.h"
 
 #include <algorithm>
 #include <memory>
@@ -42,6 +44,7 @@
 #include "chrome/browser/ui/views/frame/aux_app_install.h"
 #include "chrome/browser/ui/views/frame/aux_chat_navigation.h"
 #include "chrome/browser/ui/views/frame/aux_developer_bar.h"
+#include "chrome/browser/ui/views/frame/aux_compact_tabs.h"
 #include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
 #include "chrome/browser/ui/views/frame/aux_live_folders.h"
 #include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
@@ -49,6 +52,7 @@
 #include "chrome/browser/ui/views/frame/aux_shortcut_tip.h"
 #include "chrome/browser/ui/views/frame/aux_sidebar_ink.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "components/tabs/public/tab_interface.h"
 #include "chrome/browser/ui/views/page_info/page_info_view_factory.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/web_applications/web_app_install_manager.h"
@@ -663,12 +667,24 @@ class SitePanelView final : public views::View,
     toggle->SetAction(l10n_util::GetStringUTF16(IDS_AUX_SITE_CONTROLS), {});
     toggle->GetViewAccessibility().SetDescription(l10n_util::GetStringUTF16(IDS_CLOSE));
     toggle->SetVisible(true);
+    auto* window = BrowserView::GetBrowserViewForBrowser(&browser);
+    if (UsesCompactTabs(window)) {
+      AddCompactTabControls(*this, *window);
+    }
     AddActions();
     if (auto* provider = app_tile_ ? web_app::WebAppProvider::GetForWebApps(browser_->GetProfile())
                                    : nullptr) {
       install_observation_.Observe(&provider->install_manager());
     }
     AddExtensions();
+    if (contents.GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
+        !site_engine::IsWebKit(&contents)) {
+      auto* studio = AddChildView(std::make_unique<SiteActionRow>(
+          base::BindRepeating(&SitePanelView::OpenStudio, base::Unretained(this)),
+          kBrushFilledIcon));
+      studio->SetAction(u"Site Studio", u"Hide elements and customize this site");
+      studio->SetVisible(true);
+    }
     AddEngineAction(contents);
     if (auto row = CreateAuxDarkPageRow(contents)) AddChildView(std::move(row));
     if (auto row = CreateDeveloperSiteRow(contents)) AddChildView(std::move(row));
@@ -726,6 +742,13 @@ class SitePanelView final : public views::View,
     chrome::ExecuteCommand(&browser_.get(), command);
   }
   void Close() { GetWidget()->Close(); }
+
+  void OpenStudio() {
+    if (auto* page = web_contents()) {
+      RunPageAction(*page, ElementPickerOp::kSiteStudio);
+    }
+    Close();
+  }
 
   void AddEngineAction(content::WebContents& page) {
     if (aux::preview::IsPreviewContents(&page) || IsWorkspaceBrowserGuest(&page))
@@ -1481,11 +1504,26 @@ views::Widget* ShowAuxSitePanel(BrowserWindowInterface& browser, content::WebCon
   bubble->SetInitiallyFocusedView(nullptr);
   SitePanelView& view = *bubble->SetContentsView(std::move(panel));
   auto* widget = CreateAuxBubble(std::move(bubble));
+  // Feed discovery can finish after a tab or orientation switch. Discard
+  // a stale panel instead of showing controls for the previous page.
   view.ShowWhenRead(base::BindOnce(
-      [](base::WeakPtr<views::Widget> widget) {
-        if (widget && !widget->IsClosed()) widget->Show();
+      [](base::WeakPtr<views::Widget> widget,
+         base::WeakPtr<BrowserWindowInterface> browser,
+         base::WeakPtr<content::WebContents> page) {
+        if (!widget || widget->IsClosed()) {
+          return;
+        }
+        auto* tab = browser ? browser->GetActiveTabInterface() : nullptr;
+        auto* bubble = widget->widget_delegate()->AsBubbleDialogDelegate();
+        auto* anchor = bubble ? bubble->GetAnchorView() : nullptr;
+        if (!tab || !page || tab->GetContents() != page.get() ||
+            !anchor || !anchor->IsDrawn() || anchor->GetVisibleBounds().IsEmpty()) {
+          widget->Close();
+          return;
+        }
+        widget->Show();
       },
-      widget->GetWeakPtr()));
+      widget->GetWeakPtr(), browser.GetWeakPtr(), contents.GetWeakPtr()));
   return widget;
 }
 }  // namespace aux

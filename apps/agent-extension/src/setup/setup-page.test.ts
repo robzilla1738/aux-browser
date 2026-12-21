@@ -210,7 +210,7 @@ test('Import: Arc first, the rest folded into Others; the data step leaves Defau
   await open({path: '/onboarding/import-browser', browsers: 'none'});
   assert.deepEqual([all('.setup-tile').map(tile => tile.textContent), all('.setup-tile .setup-tile__letter svg').length], [['Bookmarks file (HTML)'], 1], 'with no browser found, a bookmarks file from anywhere is still offered, drawn as a file');
   await open({path: '/onboarding/import-browser', browsers: 'unavailable'});
-  assert.match(all('.setup-muted')[0]!.textContent!, /^No other browsers found on this Mac\./);
+  assert.equal(all('.setup-status')[0]!.textContent, 'Browser import is unavailable in this version of Aux.');
 });
 
 test('Import: a browser the importer says was already imported cannot be chosen again, and the first one not imported is chosen', async () => {
@@ -569,6 +569,20 @@ test('Make it yours has no name to set, the agent being Aux; Permissions asks ma
   await act(async () => all<HTMLButtonElement>('button[aria-label="Allow Accessibility"]')[0]!.click());
   await settled();
   assert.deepEqual([permissions.calls.find(([path]) => path === 'chats.macAllow'), all('.setup-permissions li')[0]!.textContent?.endsWith('Allowed')], [['chats.macAllow', {accountId: 4, permission: 'accessibility', setup: true}], true]);
+});
+
+test('Permissions: a notification prompt left unanswered holds only its own row, and a failed read keeps the rows it had', async () => {
+  const reads: number[] = [];
+  await open({path: '/onboarding/permissions', onEnv: env => {
+    const {query} = env.daemon;
+    env.daemon.query = (path, ...rest) => path === 'chats.macAccess' && reads.push(reads.length) === 2 ? Promise.reject(new Error('The helper did not answer.')) : query(path, ...rest);
+    Object.assign(env.prefs!, {requestSystemNotifications: () => new Promise(() => {})});
+  }});
+  await act(async () => all<HTMLButtonElement>('button[aria-label="Allow Notifications"]')[0]!.click());
+  await until(() => reads.length > 1, 'the second read');
+  await settled();
+  assert.deepEqual([all('.setup-permissions li').length, all('.setup-status').length], [3, 0]);
+  assert.deepEqual(['Accessibility', 'Notifications'].map(name => all<HTMLButtonElement>(`button[aria-label="Allow ${name}"]`)[0]!.disabled), [false, true]);
 });
 
 test('Support is optional: each contribution opens its checkout and Skip for now goes to Done', async () => {

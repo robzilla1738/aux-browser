@@ -53,6 +53,7 @@ export type StorageArea = {
   get(keys?: string | string[] | null): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
   remove(keys: string | string[]): Promise<void>;
+  getKeys(): Promise<string[]>;
 };
 
 export type MessageListener = (message: unknown, sender: Sender, sendResponse: (response: unknown) => void) => boolean | undefined;
@@ -111,6 +112,8 @@ export type WorkerChrome = {
   };
   windows: {
     WINDOW_ID_NONE: number;
+    create?(options: {url: string; type: 'popup'; width: number; height: number; left?: number; top?: number; focused: boolean}): Promise<BrowserWindow>;
+    get?(id: number): Promise<{width?: number; height?: number; top?: number; left?: number}>;
     getLastFocused(filter?: {windowTypes?: string[]}): Promise<BrowserWindow>;
     getAll(filter?: {populate?: boolean; windowTypes?: string[]}): Promise<BrowserWindow[]>;
     update(windowId: number, change: {focused: true}): Promise<unknown>;
@@ -118,7 +121,7 @@ export type WorkerChrome = {
     onRemoved?: Listenable<(windowId: number) => void>;
   };
   scripting: {
-    executeScript(injection: {target: {tabId: number; frameIds?: number[]; allFrames?: boolean}; files?: string[]; func?: (...args: never[]) => unknown; args?: unknown[]; world?: 'ISOLATED' | 'MAIN'}): Promise<unknown>;
+    executeScript(injection: {target: {tabId: number; frameIds?: number[]; documentIds?: string[]; allFrames?: boolean}; files?: string[]; func?: (...args: never[]) => unknown; args?: unknown[]; world?: 'ISOLATED' | 'MAIN'; injectImmediately?: boolean}): Promise<unknown>;
     getRegisteredContentScripts(filter?: {ids?: string[]}): Promise<RegisteredScript[]>;
     registerContentScripts(scripts: RegisteredScript[]): Promise<void>;
     updateContentScripts(scripts: RegisteredScript[]): Promise<void>;
@@ -166,8 +169,9 @@ export type WorkerChrome = {
   /** The ad blocker, absent where the browser has none. */
   auxAdblock?: FilterApi & {getPausedSites?(): Promise<string[]>};
   userScripts?: {
-    getScripts(filter?: {ids?: string[]}): Promise<{id: string}[]>;
+    getScripts(filter?: {ids?: string[]}): Promise<{id: string; js?: {code?: string}[]}[]>;
     register(scripts: object[]): Promise<void>;
+    update(scripts: object[]): Promise<void>;
     unregister(filter: {ids: string[]}): Promise<void>;
     configureWorld(properties: {messaging: boolean}): Promise<void>;
   };

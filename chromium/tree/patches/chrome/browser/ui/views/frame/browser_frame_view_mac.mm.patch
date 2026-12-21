@@ -1,19 +1,20 @@
 diff --git a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
-index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb2503e69a 100644
+index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..41e774507420ce663ecbf46a5f9ddf47158cbee9 100644
 --- a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
 +++ b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
-@@ -2,6 +2,10 @@
+@@ -2,6 +2,11 @@
  // Use of this source code is governed by a BSD-style license that can be
  // found in the LICENSE file.
  
 +#include "ui/views/view_utils.h"
 +#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#import "components/remote_cocoa/app_shim/browser_native_widget_window_mac.h"
 +#include "chrome/browser/ui/views/frame/multi_contents_background_view.h"
 +#include "chrome/browser/ui/views/frame/multi_contents_view.h"
  #include "chrome/browser/ui/views/frame/browser_frame_view_mac.h"
  
  #include <algorithm>
-@@ -15,9 +19,22 @@
+@@ -15,9 +20,22 @@
  #include "base/numerics/safe_conversions.h"
  #include "base/time/time.h"
  #include "base/timer/timer.h"
@@ -36,7 +37,7 @@ index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb
  #include "chrome/browser/themes/theme_properties.h"
  #include "chrome/browser/themes/theme_service.h"
  #include "chrome/browser/themes/theme_service_factory.h"
-@@ -67,6 +84,7 @@
+@@ -67,6 +85,7 @@
  #include "ui/views/layout/layout_types.h"
  #include "ui/views/widget/widget.h"
  
@@ -44,7 +45,7 @@ index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb
  namespace {
  
  FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
-@@ -87,7 +105,12 @@ BrowserFrameViewMac::BrowserFrameViewMac(BrowserWidget* frame,
+@@ -87,7 +106,12 @@ BrowserFrameViewMac::BrowserFrameViewMac(BrowserWidget* frame,
                                           BrowserView* browser_view)
      : BrowserFrameView(frame, browser_view),
        fullscreen_session_timer_(std::make_unique<base::OneShotTimer>()) {
@@ -58,7 +59,7 @@ index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb
    if (auto* const glass_service = GlassFrameService::GetInstance()) {
      SetPaintToLayer();
      is_glass_frame_eligible_ =
-@@ -100,6 +123,7 @@ BrowserFrameViewMac::BrowserFrameViewMac(BrowserWidget* frame,
+@@ -100,6 +124,7 @@ BrowserFrameViewMac::BrowserFrameViewMac(BrowserWidget* frame,
                  &BrowserFrameViewMac::OnGlassFrameEligibilityChanged,
                  base::Unretained(this)));
    }
@@ -66,7 +67,22 @@ index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb
  
    if (web_app::AppBrowserController::IsWebApp(browser_view->browser())) {
      auto* provider =
-@@ -344,6 +368,11 @@ void BrowserFrameViewMac::PaintAsActiveChanged() {
+@@ -194,6 +219,14 @@ void BrowserFrameViewMac::OnTabStripStateChanged() {
+     return;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // The Aux frame can position its traffic lights directly. Changing the
++  // window style and forcing display here exposes a half-built toolbar.
++  if ([window respondsToSelector:@selector(relayoutTrafficLights)]) {
++    aux::frame_metrics::RelayoutWindowControls(*GetWidget());
++    return;
++  }
++#endif
+   // When switching between horizontal and vertical tab strip, the height of the
+   // caption button container may change so it needs to be repositioned.
+   // Toggling the full size content view mask is a hacky way to force the
+@@ -344,6 +377,11 @@ void BrowserFrameViewMac::PaintAsActiveChanged() {
  
  void BrowserFrameViewMac::OnThemeChanged() {
    UpdateCaptionButtonPlaceholderContainerBackground();
@@ -78,7 +94,7 @@ index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb
    BrowserFrameView::OnThemeChanged();
  }
  
-@@ -356,6 +385,15 @@ views::LayoutAlignment BrowserFrameViewMac::GetWindowTitleAlignment() const {
+@@ -356,6 +394,15 @@ views::LayoutAlignment BrowserFrameViewMac::GetWindowTitleAlignment() const {
  }
  
  gfx::RoundedCornersF BrowserFrameViewMac::GetWindowRoundedCorners() const {
@@ -94,7 +110,7 @@ index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb
    if (auto* const widget = GetWidget();
        widget && !widget->IsFullscreen() && !widget->IsMaximized()) {
      return gfx::RoundedCornersF(
-@@ -407,6 +445,22 @@ int BrowserFrameViewMac::NonClientHitTest(const gfx::Point& point) {
+@@ -407,6 +454,22 @@ int BrowserFrameViewMac::NonClientHitTest(const gfx::Point& point) {
    // those points.
    const int component =
        browser_widget()->client_view()->NonClientHitTest(point);
@@ -117,7 +133,7 @@ index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb
    return (component == HTNOWHERE && bounds().Contains(point)) ? HTCAPTION
                                                                : component;
  }
-@@ -509,6 +563,41 @@ void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
+@@ -509,6 +572,41 @@ void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
      return;
    }
  
@@ -159,7 +175,7 @@ index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb
    if (is_glass_frame_eligible_) {
      // In glass mode, painting to frame color happens in the opaque background
      // view instead.
-@@ -524,6 +613,7 @@ void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
+@@ -524,6 +622,7 @@ void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
    if (!theme_service->UsingSystemTheme()) {
      PaintThemedFrame(canvas);
    }
@@ -167,7 +183,7 @@ index 8615eb60acaf1a7a9a23a08b505577c8eefb700b..218cbf3bcbb4273151fb931ff85d83bb
  }
  
  void BrowserFrameViewMac::Layout(PassKey) {
-@@ -593,9 +683,13 @@ void BrowserFrameViewMac::UpdateCaptionButtonPlaceholderContainerBackground() {
+@@ -593,9 +692,13 @@ void BrowserFrameViewMac::UpdateCaptionButtonPlaceholderContainerBackground() {
    if (caption_button_placeholder_container_) {
      caption_button_placeholder_container_->SetBackground(
          views::CreateSolidBackground(
