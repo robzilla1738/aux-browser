@@ -57,6 +57,7 @@ test('a failed read fails only its own callers; the next read still runs', async
 test('cached tab activations reuse targets without re-reading, coalesce burst deletes, and invalidate on replace', async () => {
   let now = 1_000;
   let targetReads = 0;
+  const paneReads: number[] = [];
   let updates = 0;
   let stored: Targets = {};
   const liveTargets: Target[] = Array.from({length: 50}, (_, index) => ({id: `t-${index + 1}`, type: 'page', tabId: index + 1}));
@@ -85,6 +86,7 @@ test('cached tab activations reuse targets without re-reading, coalesce burst de
     },
     mutate: async (path, input) => { mutations.push({path, input}); return {}; },
     activeTab: async () => ({id: 1, url: 'https://a.example/'}),
+    isGhostTab: async tabId => { paneReads.push(tabId); return false; },
     now: () => now,
     timer(fire, ms) {
       const entry = {at: now + ms, fire};
@@ -100,7 +102,9 @@ test('cached tab activations reuse targets without re-reading, coalesce burst de
   };
 
   // First activation populates all 50 targets with 1 read and 1 session write; Context Awareness off skips reportTabSignal.
-  await tabs.activated(1, 'https://a.example/');
+  const cold = tabs.activated(1, 'https://a.example/');
+  assert.deepEqual(paneReads, [1], 'the first pane lookup overlaps the settings request');
+  await cold;
   await tabs.activated(2, 'https://b.example/');
   await tabs.activated(3, 'https://c.example/');
   await advance(2_500);
@@ -139,8 +143,11 @@ test('cached tab activations reuse targets without re-reading, coalesce burst de
   tabs.invalidateContextAwareness();
   await tabs.activated(31, 'https://f.example/');
   assert.equal(mutations.filter(call => call.path === 'contextAwareness.reportTabSignal').length, 0, 'paused Context Awareness sends no signal');
+  await tabs.activated(32, 'https://g.example/');
+  assert.deepEqual(paneReads, [1, 31], 'only a cold or invalidated setting needs a speculative lookup');
   await advance(10_000);
   await tabs.activated(31, 'https://f.example/');
+  assert.deepEqual(paneReads, [1, 31, 31], 'resuming capture checks the current pane');
   assert.equal(mutations.filter(call => call.path === 'contextAwareness.reportTabSignal').length, 1, 'resumes automatically once pausedUntil passes');
 });
 

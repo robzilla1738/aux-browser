@@ -1,21 +1,22 @@
 diff --git a/chrome/browser/ui/views/frame/contents_web_view.cc b/chrome/browser/ui/views/frame/contents_web_view.cc
-index 184614e93db97174631601f8b34dd1f9ecec550b..5f14c00fd28a2540ac0df5d635ffd9482649a29d 100644
+index 184614e93db97174631601f8b34dd1f9ecec550b..921ffc9cbab90f4343bc34e2e9147c82d58572bf 100644
 --- a/chrome/browser/ui/views/frame/contents_web_view.cc
 +++ b/chrome/browser/ui/views/frame/contents_web_view.cc
-@@ -5,6 +5,12 @@
+@@ -5,6 +5,13 @@
  #include "chrome/browser/ui/views/frame/contents_web_view.h"
  
  #include "base/debug/dump_without_crashing.h"
 +#include "base/functional/bind.h"
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
 +#include "chrome/browser/ui/views/frame/aux_ntp_transition_state.h"
++#include "chrome/browser/ui/views/frame/aux_page_arrival.h"
 +#include "chrome/browser/ui/views/frame/multi_contents_view.h"
 +#include "ui/views/view_utils.h"
 +#endif
  #include "build/build_config.h"
  #include "chrome/browser/ui/color/chrome_color_id.h"
  #include "chrome/browser/ui/views/animations/common_animation_values.h"
-@@ -48,6 +54,12 @@ ContentsWebView::ContentsWebView(content::BrowserContext* browser_context)
+@@ -48,6 +55,21 @@ ContentsWebView::ContentsWebView(content::BrowserContext* browser_context)
    status_bubble_ = std::make_unique<StatusBubbleViews>(this);
    status_bubble_->Reposition();
    web_contents_close_handler_ = std::make_unique<WebContentsCloseHandler>(this);
@@ -24,11 +25,20 @@ index 184614e93db97174631601f8b34dd1f9ecec550b..5f14c00fd28a2540ac0df5d635ffd948
 +      this, holder(),
 +      base::BindRepeating(&ContentsWebView::UpdateBackgroundColor,
 +                          base::Unretained(this)));
++  aux_page_arrival_ = std::make_unique<aux::PageArrival>(
++      *this, *holder(),
++      base::BindRepeating(&AuxNtpTransitionState::ShowsAgentPage,
++                          base::Unretained(aux_ntp_transition_.get())),
++      base::BindRepeating(
++          [](ContentsWebView* page) {
++            if (page->GetWidget()) page->UpdateBackgroundColor();
++          },
++          base::Unretained(this)));
 +#endif
  }
  
  ContentsWebView::~ContentsWebView() = default;
-@@ -82,7 +94,13 @@ void ContentsWebView::SetBackgroundRadii(const gfx::RoundedCornersF& radii) {
+@@ -82,7 +104,13 @@ void ContentsWebView::SetBackgroundRadii(const gfx::RoundedCornersF& radii) {
  
    CHECK(background_layer);
    background_layer->SetRoundedCornerRadius(radii);
@@ -42,12 +52,13 @@ index 184614e93db97174631601f8b34dd1f9ecec550b..5f14c00fd28a2540ac0df5d635ffd948
  }
  
  void ContentsWebView::SetIsAnimatingBounds(bool is_animating,
-@@ -156,8 +174,40 @@ void ContentsWebView::OnLetterboxingChanged() {
+@@ -156,8 +184,43 @@ void ContentsWebView::OnLetterboxingChanged() {
    }
  }
  
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
 +void ContentsWebView::CaptureAuxProfileSwitchOverlay() {
++  aux_page_arrival_->Finish();
 +  aux_ntp_transition_->CaptureProfileSwitchOverlay();
 +}
 +bool ContentsWebView::BeginAuxProfileSwitchCrossfade() {
@@ -71,19 +82,21 @@ index 184614e93db97174631601f8b34dd1f9ecec550b..5f14c00fd28a2540ac0df5d635ffd948
 +void ContentsWebView::PrepareAuxNtpTransition(
 +    content::WebContents* replacement) {
 +  aux_ntp_transition_->Prepare(replacement);
++  aux_page_arrival_->Prepare(replacement);
 +}
 +#endif
  void ContentsWebView::SetWebContents(content::WebContents* web_contents) {
    views::WebView::SetWebContents(web_contents);
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
 +  aux_ntp_transition_->Adopt(web_contents);
++  aux_page_arrival_->Adopt(web_contents);
 +  if (web_contents && GetWidget())
 +    UpdateBackgroundColor();
 +#endif
    if (web_contents == nullptr) {
      status_bubble_.reset();
      holder()->SetProperty(views::kIsBlockedByModalKey, false);
-@@ -208,7 +258,7 @@ void ContentsWebView::DidGetUserInteraction(const blink::WebInputEvent& event) {
+@@ -208,7 +271,7 @@ void ContentsWebView::DidGetUserInteraction(const blink::WebInputEvent& event) {
  #endif
  
  void ContentsWebView::UpdateBackgroundColor() {
@@ -92,20 +105,26 @@ index 184614e93db97174631601f8b34dd1f9ecec550b..5f14c00fd28a2540ac0df5d635ffd948
        is_letterboxing() ? kColorWebContentsBackgroundLetterboxing
                          : kColorWebContentsBackground);
    // `color` must be opaque, see RenderWidgetHostView::SetBackgroundColor() for
-@@ -221,6 +271,35 @@ void ContentsWebView::UpdateBackgroundColor() {
+@@ -221,6 +284,44 @@ void ContentsWebView::UpdateBackgroundColor() {
      }
    }
  
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
-+  const bool transparent =
++  const bool agent_transparent =
 +      aux_ntp_transition_->UpdateAndShouldUseTransparentBackground();
++  // The renderer of a site taking New Tab's place still gets its own opaque
++  // ground; only the pane under it waits.
++  const SkColor page_color = agent_transparent ? SK_ColorTRANSPARENT : color;
++  const bool keeps_ground = aux_page_arrival_->keeps_ground();
++  const bool transparent = agent_transparent || keeps_ground;
 +  if (transparent) {
 +    color = SK_ColorTRANSPARENT;
 +  }
 +  // Whether the page area's surface belongs under this page changed (New Tab
 +  // came or went, or the theme's light did): repaint the background surface
 +  // and let the container update docked DevTools clipping.
-+  const bool clear = aux_ntp_transition_->LeavesGroundClear();
++  const bool clear = aux_ntp_transition_->LeavesGroundClear() ||
++                     (keeps_ground && aux_leaves_ground_clear_);
 +  const bool clear_changed = clear != aux_leaves_ground_clear_;
 +  const bool transparent_changed =
 +      transparent != aux_uses_transparent_background_;
@@ -125,6 +144,18 @@ index 184614e93db97174631601f8b34dd1f9ecec550b..5f14c00fd28a2540ac0df5d635ffd948
 +    }
 +  }
 +#endif
++#if !BUILDFLAG(ENABLE_AUX_BROWSER)
++  const SkColor page_color = color;
++#endif
    auto* background_layer = layer()->AsSolidColor();
    background_layer->SetColor(
        SkColor4f::FromColor(background_visible_ ? color : SK_ColorTRANSPARENT));
+@@ -228,7 +329,7 @@ void ContentsWebView::UpdateBackgroundColor() {
+   SafeInvoke(web_contents())
+       .Then(&content::WebContents::GetRenderWidgetHostView)
+       .Then(&content::RenderWidgetHostView::SetBackgroundColor,
+-            background_visible_ ? color : SK_ColorTRANSPARENT);
++            background_visible_ ? page_color : SK_ColorTRANSPARENT);
+ }
+ 
+ std::unique_ptr<ui::Layer> ContentsWebView::RecreateLayer() {

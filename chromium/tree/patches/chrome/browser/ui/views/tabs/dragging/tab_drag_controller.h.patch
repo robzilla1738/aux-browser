@@ -1,0 +1,38 @@
+diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h
+index a962420a7f1f66c553b01a7b2555b36110577b67..0a048ae2570da539321dd677ceb7130688c48379 100644
+--- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h
++++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h
+@@ -8,6 +8,7 @@
+ #include <stddef.h>
+ 
+ #include <memory>
++#include <optional>
+ #include <tuple>
+ #include <variant>
+ #include <vector>
+@@ -46,6 +47,9 @@
+ #include "ui/aura/client/drag_drop_client_observer.h"
+ #endif  // defined(USE_AURA)
+ 
++namespace aux {
++class StripSplitDrop;
++}
+ namespace ui {
+ class ListSelectionModel;
+ class PresentationTimeRecorder;
+@@ -595,6 +599,15 @@ class TabDragController : public views::WidgetObserver,
+ 
+   std::unique_ptr<DraggingTabsSession> dragging_tabs_session_;
+ 
++  // Aux: true while a tab from the strip across the top is over the rest of its
++  // own window, where it can make a split and so isn't torn off.
++  std::optional<Liveness> UpdateAuxSplitDrop(
++      const gfx::Point& point_in_screen);
++  // Set while one tab is attached to such a strip.
++  std::unique_ptr<aux::StripSplitDrop> aux_split_drop_;
++  // The page `attached_context_` showed until the dragged tab took its place.
++  tabs::TabHandle aux_open_before_ = tabs::TabHandle::Null();
++
+   ui::mojom::DragEventSource event_source_ = ui::mojom::DragEventSource::kMouse;
+ 
+   // The TabDragContext the drag originated from. This is set to null

@@ -24,7 +24,7 @@ class LinkPolicyTests(unittest.TestCase):
         macros = read("host-proc-macro-allowlist.json")
         products = read("excluded-product-outputs.json")
         self.assertTrue(hosts and macros and products)
-        for build in ["AuxFast", "AuxRelease", "AuxPgoInstr"]:
+        for build in ["AuxBench", "AuxFast", "AuxRelease", "AuxPgoInstr"]:
             cwd = OUT / build
             for entry in hosts + macros:
                 output = entry["output"]

@@ -1,16 +1,17 @@
 diff --git a/chrome/browser/ui/views/location_bar/location_bar_view.h b/chrome/browser/ui/views/location_bar/location_bar_view.h
-index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347acc407d96 100644
+index c79755aa4707f6634a617df98bdfe52217641426..1046fae8d3316bc1891a7f7aeca436bc6df5cc55 100644
 --- a/chrome/browser/ui/views/location_bar/location_bar_view.h
 +++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
  #include <stddef.h>
  
  #include <memory>
++#include <optional>
 +#include <cstdint>
  #include <string>
  #include <string_view>
  #include <vector>
-@@ -30,6 +31,7 @@
+@@ -30,6 +32,7 @@
  #include "components/prefs/pref_change_registrar.h"
  #include "components/security_state/core/security_state.h"
  #include "services/device/public/cpp/geolocation/buildflags.h"
@@ -18,7 +19,12 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
  #include "third_party/metrics_proto/omnibox_event.pb.h"
  #include "third_party/skia/include/core/SkColor.h"
  #include "ui/base/metadata/metadata_header_macros.h"
-@@ -54,6 +56,7 @@
+@@ -50,10 +53,12 @@
+ 
+ #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+ #include "services/device/public/cpp/geolocation/geolocation_system_permission_manager.h"
++#include "url/gurl.h"
+ #endif  // BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
  
  class BrowserWindowInterface;
  class CommandUpdater;
@@ -26,7 +32,7 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
  class ContentSettingBubbleModelDelegate;
  class OmniboxController;
  class OmniboxContextMenu;
-@@ -63,10 +66,12 @@ class OmniboxPopupFileSelector;
+@@ -63,10 +68,12 @@ class OmniboxPopupFileSelector;
  class OmniboxPopupPresenterBase;
  class OmniboxPopupUI;
  class OmniboxPopupView;
@@ -39,7 +45,7 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
  class PrefChangeRegistrar;
  
  namespace page_actions {
-@@ -77,8 +82,15 @@ class PageActionController;
+@@ -77,8 +84,15 @@ class PageActionController;
  namespace views {
  class ImageButton;
  class Label;
@@ -55,7 +61,7 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
  /////////////////////////////////////////////////////////////////////////////
  //
  // LocationBarView class
-@@ -132,6 +144,14 @@ class LocationBarView
+@@ -132,6 +146,14 @@ class LocationBarView
    LocationBarView& operator=(const LocationBarView&) = delete;
    ~LocationBarView() override;
  
@@ -70,15 +76,28 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
    // Returns the location bar border radius in DIPs.
    int GetBorderRadius() const;
    static int ComputeBorderRadius(gfx::Size size);
-@@ -310,6 +330,30 @@ class LocationBarView
+@@ -310,6 +332,47 @@ class LocationBarView
    void OnLocationIconPressed(const ui::MouseEvent& event) override;
    void OnLocationIconDragged(const ui::MouseEvent& event) override;
    bool ShowPageInfoDialog() override;
 +  void ShowAuxSitePanel();
++  // What the field's layout reads of its page, besides its favicon.
++  struct AuxPageState {
++    bool operator==(const AuxPageState&) const = default;
++    // Only tells one page from another, and may outlive it.
++    raw_ptr<const void, DisableDanglingPtrDetection> contents = nullptr;
++    GURL visible_url;
++    GURL committed_url;
++    std::u16string title;
++    security_state::SecurityLevel security = security_state::NONE;
++    bool audible = false;
++  };
 +  // Reads the page's favicon, or the page glyph when it has none, into the
 +  // resting field's leading icon.
 +  void UpdateAuxRestingFavicon(content::WebContents* contents);
 +  bool IsAuxSidebarNavigation() const override;
++  // The active page's title, address, load, sound or favicon may have changed.
++  void OnAuxPageChanged(content::WebContents& contents);
 +  bool IsAuxSoftField() const override;
 +  // Every field but a high-contrast one is Aux's rounded fill (RefreshBackground).
 +  bool IsAuxField() const;
@@ -89,6 +108,10 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
 +  // what the sidebar's narrow width asks for (no page title beside the site)
 +  // still follows IsAuxSidebarNavigation().
 +  bool IsAuxWindowField() const;
++  // Whether a press at `point` moves the window. With the tabs in the toolbar's
++  // row the field draws only the editor open in the active tab, and the rest of
++  // its row is as blank as it looks.
++  bool IsPositionInWindowCaption(const gfx::Point& point) const;
 +  // Whether the compact tabs stand where the address goes. A draft kept from
 +  // an earlier edit is out of sight then, so the field speaks for the page.
 +  bool DoTabsCoverAddress() const override;
@@ -101,7 +124,7 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
    SkColor GetSecurityChipColor(
        security_state::SecurityLevel security_level) const override;
    ui::ImageModel GetLocationIcon(
-@@ -568,7 +612,21 @@ class LocationBarView
+@@ -568,7 +631,21 @@ class LocationBarView
    const raw_ptr<BrowserWindowInterface> browser_;
  
    // May be nullptr in tests.
@@ -124,7 +147,7 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
  
    // The omnibox controller.
    std::unique_ptr<OmniboxController> omnibox_controller_;
-@@ -616,6 +674,35 @@ class LocationBarView
+@@ -616,6 +693,36 @@ class LocationBarView
    // feature flag is disabled.
    raw_ptr<views::Label> omnibox_additional_text_view_ = nullptr;
  
@@ -150,6 +173,7 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
 +  // that is still fetching its icon keeps it.
 +  base::WeakPtr<content::WebContents> aux_favicon_contents_;
 +  std::string aux_favicon_host_;
++  std::optional<AuxPageState> aux_page_state_;
 +  std::unique_ptr<ExpandOnHoverLock> aux_site_panel_lock_;
 +  // The Site panel, from its press until it closes, including the moment it
 +  // waits hidden for the page's feeds.
@@ -160,7 +184,7 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
    // The following views are used to provide hints and remind the user as to
    // what is going in the edit. They are all added a children of the
    // LocationBarView. At most one is visible at a time. These autocollapse when
-@@ -642,6 +729,18 @@ class LocationBarView
+@@ -642,6 +749,18 @@ class LocationBarView
    // Animation to change whole location bar background color on hover.
    gfx::SlideAnimation hover_animation_{this};
  
@@ -179,7 +203,7 @@ index c79755aa4707f6634a617df98bdfe52217641426..625614b04044f17907694784479c347a
    // Whether we're in popup mode (i.e. location bar is situated within a popup
    // window). This value also controls whether the location bar is read-only.
    const bool is_popup_mode_;
-@@ -700,6 +799,8 @@ class LocationBarView
+@@ -700,6 +819,8 @@ class LocationBarView
  
    base::CallbackListSubscription tab_dragging_status_subscription_;
  

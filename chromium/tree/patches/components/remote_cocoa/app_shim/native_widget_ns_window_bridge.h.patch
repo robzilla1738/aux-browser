@@ -1,5 +1,5 @@
 diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
-index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b9387438e53 100644
+index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..638aaba5fa985dd714c10b8a30e05e1817e4008e 100644
 --- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
 +++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
 @@ -7,6 +7,7 @@
@@ -18,15 +18,17 @@ index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b93
  #include "components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h"
  #include "components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.h"
  #include "components/remote_cocoa/app_shim/immersive_mode_transparent_titlebar_controller_cocoa.h"
-@@ -36,6 +38,7 @@
+@@ -36,7 +38,9 @@
  #include "ui/display/display_observer.h"
  #include "ui/gfx/geometry/rect.h"
  #include "ui/gfx/geometry/size.h"
 +#include "ui/gfx/geometry/vector2d.h"
  
++@class AuxPopupBlurView;
  @class BridgedContentView;
  @class ModalShowAnimationWithLayer;
-@@ -68,6 +71,33 @@ using remote_cocoa::CocoaMouseCaptureDelegate;
+ @class NativeWidgetMacNSWindow;
+@@ -68,6 +72,33 @@ using remote_cocoa::CocoaMouseCaptureDelegate;
  REMOTE_COCOA_APP_SHIM_EXPORT extern NSString* const
      kOpaqueFrameBackgroundViewIdentifier;
  
@@ -60,7 +62,7 @@ index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b93
  // A bridge to an NSWindow managed by an instance of NativeWidgetMac or
  // DesktopNativeWidgetMac. Serves as a helper class to bridge requests from the
  // NativeWidgetMac to the Cocoa window. Behaves a bit like an aura::Window.
-@@ -87,6 +117,7 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+@@ -87,6 +118,7 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
    static NativeWidgetNSWindowBridge* GetFromId(
        uint64_t bridged_native_widget_id);
    static NativeWidgetNSWindowBridge* GetFromNSWindow(NSWindow* window);
@@ -68,7 +70,7 @@ index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b93
  
    // Create an NSWindow for the specified parameters.
    static NativeWidgetMacNSWindow* CreateNSWindow(
-@@ -320,6 +351,14 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+@@ -320,6 +352,14 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
                            bool is_resizable,
                            bool is_maximizable) override;
    void SetOpacity(float opacity) override;
@@ -83,7 +85,7 @@ index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b93
    void SetWindowLevel(int32_t level) override;
    void SetActivationIndependence(bool independence) override;
    void SetAspectRatio(const gfx::SizeF& aspect_ratio,
-@@ -402,6 +441,16 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+@@ -402,6 +442,16 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
    // frame.
    void OnLiveResizeToFrame(NSRect new_window_frame);
  
@@ -100,7 +102,7 @@ index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b93
    // Update `host_` and its compositor with a new NSWindow frame size.
    // can be done in response to the -[NSWindow frame] attribute changing, or
    // in anticipation of a live-resize, in which case
-@@ -413,6 +462,38 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+@@ -413,6 +463,42 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
   private:
    friend class views::test::BridgedNativeWidgetTestApi;
  
@@ -130,6 +132,10 @@ index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b93
 +  // Sets how far the window server blurs what is behind this window: the
 +  // person's amount for a frosted window or its popup, none otherwise.
 +  void ApplyWindowBackgroundBlur();
++
++  // Gives a frosted window's popup the blur chosen in Appearance, within the
++  // popup's own corners.
++  void ApplyPopupBlur();
 +  // Fades the window in from where its popover motion starts.
 +  void AnimatePopoverIn();
 +  // Moves a popover's window to `frame` over `duration`, its travel tracked.
@@ -139,7 +145,7 @@ index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b93
    // Attach child windows, if the window is visible (see comment inline).
    void OrderChildren();
  
-@@ -499,6 +580,33 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
+@@ -499,6 +585,33 @@ class REMOTE_COCOA_APP_SHIM_EXPORT NativeWidgetNSWindowBridge
    bool is_tooltip_ = false;
    bool window_initialized_ = false;
    bool is_tracked_by_occlusion_checker_ = false;
@@ -150,8 +156,8 @@ index ff8d4c7855004d7fa47d3be97dbf45d2e4778d92..d83f320befce4860fed9cf8d52764b93
 +  // The window is in full screen; follows AppKit's transitions once each has
 +  // finished (FullscreenControllerTransitionComplete).
 +  bool window_material_fullscreen_ = false;
-+  // A menu or bubble of a frosted window: it blurs what is behind it too.
-+  bool popup_blurs_background_ = false;
++  // In a menu or bubble of a frosted window, what blurs behind it too.
++  AuxPopupBlurView* __strong popup_blur_view_ = nil;
 +  // The corner radius asked for when the content view was created, if any, and
 +  // whether the system's popup material lies under the content.
 +  std::optional<int> content_corner_radius_;

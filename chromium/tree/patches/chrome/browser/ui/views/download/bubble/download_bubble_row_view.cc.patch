@@ -1,8 +1,59 @@
 diff --git a/chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc b/chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc
-index 288a747807d9f41a963743a34a14d4fa42349247..870aa221ebfbd0da5c769fd5188fb4f773a9b6cf 100644
+index 288a747807d9f41a963743a34a14d4fa42349247..f0f39f101dc173f253203fdcb7feae66916a2e52 100644
 --- a/chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc
 +++ b/chrome/browser/ui/views/download/bubble/download_bubble_row_view.cc
-@@ -1078,3 +1078,9 @@ void DownloadBubbleRowView::SetInputProtectorForTesting(
+@@ -9,6 +9,7 @@
+ 
+ #include "base/files/file_path.h"
+ #include "base/functional/callback.h"
++#include "base/i18n/rtl.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/string_util.h"
+ #include "base/time/time.h"
+@@ -453,8 +454,12 @@ DownloadBubbleRowView::DownloadBubbleRowView(
+   AddQuickAction(DownloadCommands::OPEN_WHEN_COMPLETE);
+   quick_action_holder_->SetVisible(false);
+   quick_action_holder_->SetProperty(views::kViewIgnoredByLayoutKey, true);
++#if !BUILDFLAG(ENABLE_AUX_BROWSER) || !BUILDFLAG(IS_MAC)
++  // Aux's row keeps its words clear of the actions instead (UpdateButtons): a
++  // solid patch would show on the see-through pane.
+   quick_action_holder_->SetBackground(
+       views::CreateSolidBackground(ui::kColorDialogBackground));
++#endif
+ 
+   subpage_icon_holder_ =
+       AddChildView(std::make_unique<views::FlexLayoutView>());
+@@ -728,6 +733,19 @@ void DownloadBubbleRowView::UpdateButtons() {
+   }
+ 
+   subpage_icon_->SetVisible(info_->has_subpage());
++
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The actions appear over the row's trailing end on hover. The words leave
++  // that room all the time, so nothing is covered or rewrapped as they do.
++  const int actions = quick_action_holder_->GetPreferredSize().width();
++  const auto clear_of_actions = base::i18n::IsRTL()
++                                    ? gfx::Insets::TLBR(0, actions, 0, 0)
++                                    : gfx::Insets::TLBR(0, 0, 0, actions);
++  if (primary_label_->GetInsets() != clear_of_actions) {
++    primary_label_->SetBorder(views::CreateEmptyBorder(clear_of_actions));
++    secondary_label_->SetBorder(views::CreateEmptyBorder(clear_of_actions));
++  }
++#endif
+ }
+ 
+ void DownloadBubbleRowView::UpdateProgressBar() {
+@@ -937,7 +955,8 @@ void DownloadBubbleRowView::ShowContextMenuForViewImpl(
+ 
+ void DownloadBubbleRowView::UpdateStatusText() {
+   secondary_label_->SetText(info_->model()->GetStatusTextForLabel(
+-      secondary_label_->font_list(), secondary_label_->width()));
++      secondary_label_->font_list(),
++      secondary_label_->GetContentsBounds().width()));
+ }
+ 
+ bool DownloadBubbleRowView::AcceleratorPressed(
+@@ -1078,3 +1097,9 @@ void DownloadBubbleRowView::SetInputProtectorForTesting(
  
  BEGIN_METADATA(DownloadBubbleRowView)
  END_METADATA

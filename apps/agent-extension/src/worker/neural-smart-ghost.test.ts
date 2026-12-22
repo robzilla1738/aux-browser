@@ -14,11 +14,59 @@ import {createTabs, type Targets} from './tabs.ts';
 import {mentionItems} from '../chat/composer/mentions.ts';
 import {world} from './testing/world.ts';
 
+test('restored tabs share one cold filter read, retry failures and cannot replace a newer settings change', async () => {
+  let reads = 0;
+  let scans = 0;
+  const pushed: boolean[] = [];
+  const stale = Promise.withResolvers<{enabled: boolean}>();
+  const obsolete = Promise.withResolvers<{enabled: boolean}>();
+  const worker = createNeuralFilterWorker({
+    accountId: async () => 1,
+    query: async () => {
+      reads++;
+      if (reads === 1) throw new Error('offline');
+      if (reads === 3) return stale.promise;
+      if (reads === 5) return obsolete.promise;
+      if (reads === 6) return {enabled: true, rules: [{enabled: true, scope: 'global', id: 'r', text: 'Mute spoilers'}]};
+      return {enabled: reads === 2, rules: []};
+    },
+    mutate: async () => {},
+    tabs: async () => { scans++; return []; },
+    pausedSites: async () => [],
+    syncNativeState: async state => { pushed.push(state.enabled); },
+    tabUrl: async () => undefined,
+    spaceIdForTab: async () => undefined,
+    isGhostTab: async () => false,
+    sendToTab: async () => assert.fail('no active rule'),
+    openSettings: async () => {},
+    strings: () => ({mutedFormat: '{1}', mutedPrefix: 'Muted', show: 'Show', hide: 'Hide'}),
+    warn: () => {},
+  });
+  assert.equal(await worker.warm(), false);
+  await Promise.all([worker.warm(), ...Array.from({length: 500}, (_, id) => worker.consider(id, 'https://news.example/'))]);
+  assert.equal(reads, 2);
+  assert.deepEqual(pushed, [true]);
+  const previous = worker.syncFromSettings();
+  await worker.syncFromSettings();
+  stale.resolve({enabled: true});
+  await previous;
+  assert.equal(reads, 4);
+  assert.deepEqual(pushed, [true, false]);
+  assert.equal(scans, 0);
+  const superseded = worker.syncFromSettings();
+  await worker.syncFromSettings();
+  obsolete.resolve({enabled: false});
+  await superseded;
+  assert.deepEqual(pushed, [true, false, true]);
+  assert.equal(scans, 1, 'only the latest edit broadcasts rules to open tabs');
+});
+
 test('Neural Filter worker has zero tab IPC when empty, syncs Site Panel mutations, skips paused sites, and marks Ghost tabs ephemeral', async () => {
   const sentToTabs: Array<[number, object]> = [];
   const nativeStates: unknown[] = [];
   const mutations: Array<[string, object]> = [];
   let settingsOpened = 0;
+  let urlReads = 0;
   let rules: Array<{id: string; text: string; scope: 'global' | 'space'; spaceId?: string; enabled: boolean}> = [];
   let filterEnabled = true;
 
@@ -47,6 +95,7 @@ test('Neural Filter worker has zero tab IPC when empty, syncs Site Panel mutatio
       {id: 11, url: 'https://paused.example/feed'},
       {id: 12, url: 'https://news.ycombinator.com/'},
     ],
+    tabUrl: async () => { urlReads++; return 'https://x.com/home'; },
     spaceIdForTab: async tabId => (tabId === 10 ? 'space-work' : 'space-personal'),
     isGhostTab: async tabId => tabId === 12,
     pausedSites: async () => ['paused.example'],
@@ -58,6 +107,8 @@ test('Neural Filter worker has zero tab IPC when empty, syncs Site Panel mutatio
 
   // With 0 rules: consider() sends ZERO messages to the tab.
   await worker.consider(10, 'https://x.com/home');
+  await worker.onTabActivated(10);
+  assert.equal(urlReads, 0, 'no tab lookup when the filter has no active rules');
   assert.equal(sentToTabs.length, 0, 'zero tab IPC when no mute rules exist');
 
   // Add a global rule from Site Panel -> syncs x.com and HN, skips paused.example!
@@ -105,6 +156,7 @@ test('Neural Filter worker warms open tabs on startup, tracks Space switches on 
     },
     sendToTab: async (tabId, message) => { sentToTabs.push([tabId, message]); return {ok: true}; },
     tabs: async () => [{id: 20, url: 'https://x.com/home'}],
+    tabUrl: async () => 'https://x.com/demo_writer',
     spaceIdForTab: async () => activeSpace,
     isGhostTab: async () => false,
     pausedSites: async () => [],
@@ -128,7 +180,7 @@ test('Neural Filter worker warms open tabs on startup, tracks Space switches on 
 
   // Switching to space-personal (which has no rules) disables filtering on the activated tab.
   activeSpace = 'space-personal';
-  await worker.onTabActivated(20, 'https://x.com/demo_writer');
+  await worker.onTabActivated(20);
   assert.equal(sentToTabs.some(([id, m]) => id === 20 && (m as {type: string}).type === 'neural-filter:disable'), true);
 
   // Native add failure notifies Site Panel with addError: true so the user's input is never silently lost.

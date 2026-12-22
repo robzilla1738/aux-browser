@@ -1,5 +1,6 @@
 // Copyright 2026 Aux Authors. BSD-style license: see //LICENSE.
 #include "chrome/browser/ui/views/frame/aux_site_panel.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "chrome/browser/extensions/api/aux_browser_preferences/aux_element_picker_event.h"
 #include "chrome/browser/ui/views/frame/aux_element_pick.h"
 
@@ -32,6 +33,7 @@
 #include "chrome/browser/ui/views/aux_dark_page_row.h"
 #include "chrome/browser/ui/views/aux_neural_filter_row.h"
 #include "chrome/browser/ui/views/aux_since_visit_row.h"
+#include "chrome/browser/ui/views/aux_site_row.h"
 #include "chrome/browser/aux/component_bootstrap.h"
 #include "chrome/browser/extensions/extension_context_menu_model.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -64,6 +66,7 @@
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/page_info/page_info.h"
 #include "components/page_info/page_info_ui.h"
+#include "components/url_formatter/url_formatter.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "extensions/common/api/extension_action/action_info.h"
@@ -97,13 +100,10 @@
 #include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/image_view.h"
-#include "ui/views/controls/label.h"
 #include "chrome/browser/ui/views/frame/aux_action_menu.h"
 #include "ui/views/controls/menu/menu_runner.h"
-#include "ui/views/controls/separator.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/fill_layout.h"
-#include "ui/views/layout/table_layout.h"
 #include "ui/views/widget/widget.h"
 #include <cmath>
 #include <map>
@@ -130,13 +130,15 @@ namespace aux {
 namespace {
 
 constexpr int kInset = 12;
-constexpr int kColumns = 6;
+// The page's own actions and Add extension fill the first row exactly when it
+// has them all.
+constexpr int kColumns = 8;
 // Every tile is this square: the page's own actions in the first row and the
 // extensions under them share one grid.
-constexpr int kTile = 34;
+constexpr int kTile = 32;
 constexpr int kGap = 6;
-// Between the panel's sections: twice the gap between tiles.
-constexpr int kSectionGap = 2 * kGap;
+// Between the panel's sections: more than the gap between tiles.
+constexpr int kSectionGap = 10;
 constexpr int kContentWidth = kColumns * kTile + (kColumns - 1) * kGap;
 constexpr int kIconSize = 16;
 // A carried tile is lifted this much; the others slide aside in this time.
@@ -164,6 +166,7 @@ constexpr int kEngineSettings = 7;
 #include "chrome/browser/ui/views/frame/aux_footer_icons.inc"
 // A live folder's feed glyph, for Follow in a Live Folder.
 #include "chrome/browser/ui/views/frame/aux_live_folder_icons.inc"
+#include "chrome/browser/ui/views/frame/aux_site_row_icons.inc"
 
 SkColor Ink(const views::View& view) {
   return SidebarInk(view, view.GetColorProvider()->GetColor(ui::kColorLabelForeground));
@@ -489,153 +492,6 @@ class TileGrid final : public views::View {
 BEGIN_METADATA(TileGrid)
 END_METADATA
 
-std::unique_ptr<views::Label> SectionLabel(int message) {
-  auto label = std::make_unique<views::Label>(l10n_util::GetStringUTF16(message));
-  label->SetSubpixelRenderingEnabled(false);
-  label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  label->SetTextStyle(views::style::STYLE_SECONDARY);
-  label->SetTextContext(views::style::CONTEXT_LABEL);
-  // A heading over its group, not one more row of it.
-  label->SetFontList(label->font_list().DeriveWithWeight(gfx::Font::Weight::MEDIUM));
-  // Its first letter lines up with the tiles' leading edge.
-  label->SetBorder(nullptr);
-  return label;
-}
-
-// A heading and what it heads, the gap of a grid between them.
-views::View* AddSection(views::View& parent, int heading) {
-  auto* section = parent.AddChildView(std::make_unique<views::View>());
-  section->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kVertical, gfx::Insets(), kGap));
-  section->AddChildView(SectionLabel(heading));
-  return section;
-}
-
-// A whole-row button's well: a faint fill at rest, the pressed fill under
-// the pointer, in the controls' corner.
-void PaintRowWell(const views::Button& row, gfx::Canvas* canvas) {
-  cc::PaintFlags flags;
-  flags.setAntiAlias(true);
-  const PopupSurface surface = GetPopupSurface(row);
-  flags.setColor(row.GetState() == views::Button::STATE_NORMAL ? SkColorSetA(surface.row, 0x14)
-                                                               : surface.row_pressed);
-  canvas->DrawRoundRect(row.GetLocalBounds(), frame_metrics::ControlRadius(), flags);
-}
-
-// Single-action rows use the same well and keyboard focus as the site footer.
-class SiteActionRow final : public views::Button {
-  METADATA_HEADER(SiteActionRow, views::Button)
-
- public:
-  explicit SiteActionRow(PressedCallback pressed,
-                         const gfx::VectorIcon& glyph,
-                         bool menu = false)
-      : views::Button(std::move(pressed)), glyph_(glyph) {
-    SetFocusBehavior(FocusBehavior::ALWAYS);
-    auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(0, 10), 8));
-    layout->set_cross_axis_alignment(views::BoxLayout::CrossAxisAlignment::kCenter);
-    icon_ = AddChildView(std::make_unique<views::ImageView>());
-    label_ = AddChildView(std::make_unique<views::Label>());
-    label_->SetSubpixelRenderingEnabled(false);
-    label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-    layout->SetFlexForView(label_, 1);
-    if (menu) {
-      GetViewAccessibility().SetHasPopup(ax::mojom::HasPopup::kMenu);
-      arrow_ = AddChildView(std::make_unique<views::ImageView>());
-    }
-    for (views::View* child : children()) child->SetCanProcessEventsWithinSubtree(false);
-    SetPreferredSize(gfx::Size(kContentWidth, kTile));
-    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
-                                                  frame_metrics::ControlRadius());
-    views::FocusRing::Install(this);
-    SetVisible(false);
-  }
-  void SetAction(const std::u16string& name, const std::u16string& tip) {
-    label_->SetText(name);
-    GetViewAccessibility().SetName(name);
-    if (!tip.empty()) ShortcutTip::Install(*this, tip);
-  }
-
- private:
-  void OnThemeChanged() override {
-    views::Button::OnThemeChanged();
-    const auto ink = SkColorSetA(Ink(*this), 0xb8);
-    icon_->SetImage(ui::ImageModel::FromVectorIcon(*glyph_, ink, kIconSize));
-    if (arrow_)
-      arrow_->SetImage(ui::ImageModel::FromVectorIcon(kKeyboardArrowDownIcon, ink, 14));
-  }
-  void StateChanged(ButtonState) override { SchedulePaint(); }
-  void OnPaintBackground(gfx::Canvas* canvas) override { PaintRowWell(*this, canvas); }
-
-  const raw_ref<const gfx::VectorIcon> glyph_;
-  raw_ptr<views::ImageView> icon_ = nullptr;
-  raw_ptr<views::ImageView> arrow_ = nullptr;
-  raw_ptr<views::Label> label_ = nullptr;
-};
-BEGIN_METADATA(SiteActionRow)
-END_METADATA
-
-// The panel's last row: the connection, or for a page without one the site's
-// information, the whole row opening the full site information.
-class FooterRow final : public views::Button {
-  METADATA_HEADER(FooterRow, views::Button)
-
- public:
-  explicit FooterRow(PressedCallback pressed) : views::Button(std::move(pressed)) {
-    SetFocusBehavior(FocusBehavior::ALWAYS);
-    const std::u16string name = l10n_util::GetStringUTF16(IDS_AUX_SITE_INFO);
-    GetViewAccessibility().SetName(name);
-    // The row shows the connection; its tip says what it opens.
-    ShortcutTip::Install(*this, name);
-    auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(0, 10), 8));
-    layout->set_cross_axis_alignment(views::BoxLayout::CrossAxisAlignment::kCenter);
-    icon_ = AddChildView(std::make_unique<views::ImageView>());
-    label_ = AddChildView(std::make_unique<views::Label>(name));
-    label_->SetSubpixelRenderingEnabled(false);
-    label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-    layout->SetFlexForView(label_, 1);
-    more_ = AddChildView(std::make_unique<views::ImageView>());
-    for (views::View* child : children()) child->SetCanProcessEventsWithinSubtree(false);
-    SetPreferredSize(gfx::Size(kContentWidth, kTile));
-    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
-                                                  frame_metrics::ControlRadius());
-    views::FocusRing::Install(this);
-  }
-  // `secure` is unset on a page with no connection to speak of.
-  void SetConnection(std::optional<bool> secure) {
-    secure_ = secure;
-    label_->SetText(l10n_util::GetStringUTF16(
-        !secure ? IDS_AUX_SITE_INFO : *secure ? IDS_AUX_SITE_SECURE : IDS_AUX_SITE_NOT_SECURE));
-    UpdateIcons();
-  }
-
- private:
-  void UpdateIcons() {
-    if (!GetColorProvider()) return;
-    const SkColor ink = Ink(*this);
-    icon_->SetImage(ui::ImageModel::FromVectorIcon(
-        !secure_ ? kAuxSiteInfoIcon : *secure_ ? kAuxSiteLockIcon : kAuxSiteLockOpenIcon,
-        SkColorSetA(ink, 0xb8), kIconSize));
-    more_->SetImage(ui::ImageModel::FromVectorIcon(kAuxMoreIcon, SkColorSetA(ink, 0xb8),
-                                                   kIconSize));
-  }
-  void OnThemeChanged() override {
-    views::Button::OnThemeChanged();
-    UpdateIcons();
-  }
-  void StateChanged(ButtonState) override { SchedulePaint(); }
-  void OnPaintBackground(gfx::Canvas* canvas) override { PaintRowWell(*this, canvas); }
-
-  raw_ptr<views::ImageView> icon_ = nullptr;
-  raw_ptr<views::Label> label_ = nullptr;
-  raw_ptr<views::ImageView> more_ = nullptr;
-  std::optional<bool> secure_;
-};
-BEGIN_METADATA(FooterRow)
-END_METADATA
-
 class SitePanelView final : public views::View,
                             public PageInfoUI,
                             public content::WebContentsObserver,
@@ -659,17 +515,12 @@ class SitePanelView final : public views::View,
     auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical));
     layout->set_between_child_spacing(kSectionGap);
-    // Keep the sliders at the point of the click, with the actions below.
-    // This row closes the panel without changing any site setting.
-    auto* toggle = AddChildView(std::make_unique<SiteActionRow>(
-        base::BindRepeating(&SitePanelView::Close, base::Unretained(this)),
-        vector_icons::kTuneIcon));
-    toggle->SetAction(l10n_util::GetStringUTF16(IDS_AUX_SITE_CONTROLS), {});
-    toggle->GetViewAccessibility().SetDescription(l10n_util::GetStringUTF16(IDS_CLOSE));
-    toggle->SetVisible(true);
     auto* window = BrowserView::GetBrowserViewForBrowser(&browser);
     if (UsesCompactTabs(window)) {
+      // The Space and the account, which have no place of their own there.
       AddCompactTabControls(*this, *window);
+    } else {
+      AddHeader(contents);
     }
     AddActions();
     if (auto* provider = app_tile_ ? web_app::WebAppProvider::GetForWebApps(browser_->GetProfile())
@@ -677,46 +528,7 @@ class SitePanelView final : public views::View,
       install_observation_.Observe(&provider->install_manager());
     }
     AddExtensions();
-    if (contents.GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
-        !site_engine::IsWebKit(&contents)) {
-      auto* studio = AddChildView(std::make_unique<SiteActionRow>(
-          base::BindRepeating(&SitePanelView::OpenStudio, base::Unretained(this)),
-          kBrushFilledIcon));
-      studio->SetAction(u"Site Studio", u"Hide elements and customize this site");
-      studio->SetVisible(true);
-    }
-    AddEngineAction(contents);
-    if (auto row = CreateAuxDarkPageRow(contents)) AddChildView(std::move(row));
-    if (auto row = CreateDeveloperSiteRow(contents)) AddChildView(std::move(row));
-    if (auto row = CreateAuxSinceVisitRow(contents)) AddChildView(std::move(row));
-    if (auto row = CreateAuxAudioBrainRow(
-            contents,
-            base::BindRepeating(&SitePanelView::Close, base::Unretained(this)))) {
-      AddChildView(std::move(row));
-    }
-    if (auto row = CreateAuxNeuralFilterRow(
-            browser_.get(), contents,
-            base::BindRepeating(&SitePanelView::Resize, base::Unretained(this)),
-            base::BindRepeating(&SitePanelView::Close, base::Unretained(this)))) {
-      AddChildView(std::move(row));
-    }
-    settings_ = AddSection(*this, IDS_AUX_SITE_SETTINGS);
-    permissions_ = settings_->AddChildView(std::make_unique<views::View>());
-    permissions_->SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kVertical, gfx::Insets(), 2));
-    // A page that names a feed can be followed in a live folder; the panel
-    // opens once the page has said (ShowWhenRead).
-    if (AuxLiveFolders::For(browser_->GetProfile())) {
-      live_folder_ = AddChildView(std::make_unique<SiteActionRow>(
-          base::BindRepeating(&SitePanelView::FollowInLiveFolder, base::Unretained(this)),
-          kLiveFeedIcon));
-      feeds_read_ = false;
-      AuxLiveFolders::FindFeeds(contents, base::BindOnce(&SitePanelView::FeedsFound,
-                                                         weak_.GetWeakPtr()));
-    }
-    AddChildView(std::make_unique<views::Separator>())->SetColorId(ui::kColorMenuSeparator);
-    footer_ = AddChildView(std::make_unique<FooterRow>(
-        base::BindRepeating(&SitePanelView::ShowPageInfo, base::Unretained(this))));
+    AddSettings(contents);
     presenter_.InitializeUiState(this, base::DoNothing());
   }
   ~SitePanelView() override {
@@ -750,20 +562,90 @@ class SitePanelView final : public views::View,
     Close();
   }
 
-  void AddEngineAction(content::WebContents& page) {
+  // The site, over everything about it. The sliders stay at the point of the
+  // click, so a second one closes the panel without changing a setting.
+  void AddHeader(content::WebContents& page) {
+    const GURL& url = page.GetLastCommittedURL();
+    auto* holder = AddChildView(std::make_unique<views::View>());
+    // On the grid of the rows below, which stand in their group's inset.
+    holder->SetLayoutManager(std::make_unique<views::BoxLayout>(
+        views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(0, kSiteGroupInset)));
+    const std::u16string name = l10n_util::GetStringUTF16(IDS_AUX_SITE_CONTROLS);
+    auto* header = holder->AddChildView(std::make_unique<SiteRow>(
+        base::BindRepeating(&SitePanelView::Close, base::Unretained(this)),
+        &vector_icons::kTuneIcon,
+        url.SchemeIsHTTPOrHTTPS() ? url_formatter::IDNToUnicode(url.host()) : name));
+    header->GetViewAccessibility().SetName(name);
+    header->GetViewAccessibility().SetDescription(l10n_util::GetStringUTF16(IDS_CLOSE));
+  }
+
+  // Everything this site can be set to, in one group: each row's name on one
+  // line and its value on the right.
+  void AddSettings(content::WebContents& contents) {
+    auto* group = AddChildView(std::make_unique<SiteRowGroup>());
+    group->GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
+    group->GetViewAccessibility().SetName(l10n_util::GetStringUTF16(IDS_AUX_SITE_SETTINGS));
+    const auto close = base::BindRepeating(&SitePanelView::Close, base::Unretained(this));
+    const auto resize = base::BindRepeating(&SitePanelView::Resize, base::Unretained(this));
+    if (auto row = CreateAuxDarkPageRow(contents)) group->AddChildView(std::move(row));
+    if (auto row = CreateAuxSinceVisitRow(contents)) group->AddChildView(std::move(row));
+    if (auto row = CreateDeveloperSiteRow(contents)) group->AddChildView(std::move(row));
+    AddEngineRow(*group, contents);
+    if (auto row = CreateAuxAudioBrainRow(contents, close)) group->AddChildView(std::move(row));
+    if (auto row = CreateAuxNeuralFilterRow(browser_.get(), contents, resize, close))
+      group->AddChildView(std::move(row));
+    // A page that names a feed can be followed in a live folder; the panel
+    // opens once the page has said (ShowWhenRead).
+    if (AuxLiveFolders::For(browser_->GetProfile())) {
+      auto row = std::make_unique<SiteRow>(
+          base::BindRepeating(&SitePanelView::FollowInLiveFolder, base::Unretained(this)),
+          &kLiveFeedIcon, std::u16string());
+      live_folder_ = row.get();
+      live_folder_reveal_ = group->AddChildView(
+          std::make_unique<SiteReveal>(std::move(row), /*shown=*/false, resize));
+      feeds_read_ = false;
+      AuxLiveFolders::FindFeeds(contents, base::BindOnce(&SitePanelView::FeedsFound,
+                                                         weak_.GetWeakPtr()));
+    }
+    permissions_ = group->AddChildView(std::make_unique<views::View>());
+    permissions_->SetLayoutManager(
+        std::make_unique<views::BoxLayout>(views::BoxLayout::Orientation::kVertical));
+    // The connection, or for a page without one the site's information; the
+    // row's tip says what it opens.
+    connection_ = group->AddChildView(std::make_unique<SiteRow>(
+        base::BindRepeating(&SitePanelView::ShowPageInfo, base::Unretained(this)),
+        &kAuxSiteInfoIcon, std::u16string(), SiteRow::Trailing::kMore));
+    ShortcutTip::Install(*connection_, l10n_util::GetStringUTF16(IDS_AUX_SITE_INFO));
+    SetConnection(std::nullopt);
+  }
+
+  // `secure` is unset on a page with no connection to speak of.
+  void SetConnection(std::optional<bool> secure) {
+    const std::u16string info = l10n_util::GetStringUTF16(IDS_AUX_SITE_INFO);
+    connection_->SetIcon(!secure   ? kAuxSiteInfoIcon
+                         : *secure ? kAuxSiteLockIcon
+                                   : kAuxSiteLockOpenIcon);
+    connection_->SetTitle(
+        !secure ? info
+                : l10n_util::GetStringUTF16(*secure ? IDS_AUX_SITE_SECURE
+                                                    : IDS_AUX_SITE_NOT_SECURE));
+    if (secure)
+      connection_->GetViewAccessibility().SetName(connection_->title() + u", " + info);
+  }
+
+  void AddEngineRow(views::View& group, content::WebContents& page) {
     if (aux::preview::IsPreviewContents(&page) || IsWorkspaceBrowserGuest(&page))
       return;
     const GURL url = site_engine::PageURL(&page);
     if (!url.SchemeIsHTTPOrHTTPS()) return;
     engine_site_ = url::Origin::Create(url);
     const auto site = base::UTF8ToUTF16(site_engine::SiteKey(url));
-    engine_row_ = AddChildView(std::make_unique<SiteActionRow>(
+    const std::u16string name = l10n_util::GetStringUTF16(IDS_AUX_WEBKIT_ENGINE);
+    engine_row_ = group.AddChildView(std::make_unique<SiteRow>(
         base::BindRepeating(&SitePanelView::OpenEngineMenu, base::Unretained(this)),
-        kGlobeIcon, true));
-    const auto name = l10n_util::GetStringFUTF16(IDS_AUX_WEBKIT_ENGINE,
-        site_engine::IsWebKit(&page) ? u"WebKit" : u"Chromium");
-    engine_row_->SetAction(name, name + u" · " + site);
-    engine_row_->SetVisible(true);
+        &kSiteEngineIcon, name, SiteRow::Trailing::kMenu));
+    engine_row_->SetFullName(name + u" · " + site);
+    engine_row_->SetValue(site_engine::IsWebKit(&page) ? u"WebKit" : u"Chromium");
     engine_menu_.AddItemWithStringId(kWebKitOnce, IDS_AUX_WEBKIT_ONCE);
     engine_menu_.AddItem(kWebKitAlways,
                          l10n_util::GetStringFUTF16(IDS_AUX_WEBKIT_ALWAYS, site));
@@ -774,11 +656,7 @@ class SitePanelView final : public views::View,
   }
 
   void OpenEngineMenu(const ui::Event& event) {
-    engine_runner_ = std::make_unique<views::MenuRunner>(
-        &engine_menu_, views::MenuRunner::HAS_MNEMONICS);
-    engine_runner_->RunMenuAt(GetWidget(), nullptr, engine_row_->GetBoundsInScreen(),
-                              views::MenuAnchorPosition::kTopLeft,
-                              ui::GetMenuSourceTypeForEvent(event));
+    engine_row_->RunMenu(&engine_menu_, event);
   }
 
   void ChooseEngine(site_engine::Choice choice) {
@@ -791,7 +669,7 @@ class SitePanelView final : public views::View,
 
   void AddActions() {
     auto* row = AddChildView(std::make_unique<views::View>());
-    // At most six, so they fill the grid's first row exactly.
+    // At most eight, so they fill the grid's first row exactly.
     row->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), kGap));
     auto add = [&](base::RepeatingClosure pressed, int name, const gfx::VectorIcon& icon) {
@@ -839,6 +717,17 @@ class SitePanelView final : public views::View,
     const int adblock = paused ? IDS_AUX_SITE_RESUME_BLOCKING : IDS_AUX_SITE_PAUSE_BLOCKING;
     add_command(kAuxToggleSiteAdblock, adblock, paused ? kAuxShieldOffIcon : kAuxShieldIcon,
                 adblock);
+    if (web_contents()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() &&
+        !site_engine::IsWebKit(web_contents())) {
+      auto* studio = row->AddChildView(std::make_unique<Tile>(
+          base::BindRepeating(&SitePanelView::OpenStudio, base::Unretained(this)),
+          u"Site Studio", kTile, kSiteStudioIcon));
+      ShortcutTip::Install(*studio, u"Site Studio: hide elements and customize this site");
+    }
+    // Last here rather than after the extensions, so that a page without any
+    // has one row of tiles.
+    add(base::BindRepeating(&SitePanelView::OpenWebStore, base::Unretained(this)),
+        IDS_AUX_SITE_ADD_EXTENSION, kFooterPlusIcon);
   }
 
   // The star: filled in the Space's colour once the page is bookmarked, where
@@ -966,13 +855,12 @@ class SitePanelView final : public views::View,
       feeds_ = std::move(feeds);
       // One feed is followed from here; of several, Settings asks which.
       const bool one = feeds_.size() == 1;
-      live_folder_->SetAction(
-          l10n_util::GetStringUTF16(one ? IDS_AUX_LIVE_FOLDER_FOLLOW
-                                        : IDS_AUX_LIVE_FOLDER_FOLLOW_CHOOSE),
-          base::UTF8ToUTF16(one ? feeds_.front().url.spec()
-                                : web_contents()->GetLastCommittedURL().spec()));
-      live_folder_->SetVisible(true);
-      Resize();
+      live_folder_->SetTitle(l10n_util::GetStringUTF16(
+          one ? IDS_AUX_LIVE_FOLDER_FOLLOW : IDS_AUX_LIVE_FOLDER_FOLLOW_CHOOSE));
+      ShortcutTip::Install(
+          *live_folder_, base::UTF8ToUTF16(one ? feeds_.front().url.spec()
+                                               : web_contents()->GetLastCommittedURL().spec()));
+      live_folder_reveal_->SetShown(true);
     }
     ShowNow();
   }
@@ -1012,15 +900,13 @@ class SitePanelView final : public views::View,
   // ---- The extensions: Chromium's toolbar actions, in its own order.
 
   void AddExtensions() {
-    auto* section = AddSection(*this, IDS_AUX_SITE_EXTENSIONS);
-    grid_ = section->AddChildView(std::make_unique<TileGrid>());
+    grid_ = AddChildView(std::make_unique<TileGrid>());
+    grid_->GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
+    grid_->GetViewAccessibility().SetName(l10n_util::GetStringUTF16(IDS_AUX_SITE_EXTENSIONS));
     auto* container = BrowserView::GetBrowserViewForBrowser(&browser_.get())
                           ->toolbar()->extensions_container();
     toolbar_model_ = container ? container->GetToolbarViewModel() : nullptr;
     if (toolbar_model_) toolbar_model_->AddObserver(this);
-    add_ = grid_->AddChildView(std::make_unique<Tile>(
-        base::BindRepeating(&SitePanelView::OpenWebStore, base::Unretained(this)),
-        l10n_util::GetStringUTF16(IDS_AUX_SITE_ADD_EXTENSION), kTile, kFooterPlusIcon));
     BuildTiles();
   }
   ToolbarActionsModel* ActionsModel() {
@@ -1042,10 +928,9 @@ class SitePanelView final : public views::View,
     return extension_tiles::Order(model ? model->pinned_action_ids() : extension_tiles::Ids(),
                                   by_name);
   }
-  // Every extension's tile, in order, then the store's; each shows its own
+  // Every extension's tile, in order; each shows its own
   // icon as the toolbar would, and again whenever it changes.
   void BuildTiles() {
-    std::unique_ptr<Tile> add = grid_->RemoveChildViewT(add_.get());
     tiles_.clear();
     icon_updates_.clear();
     grid_->RemoveAllChildViews();
@@ -1068,7 +953,7 @@ class SitePanelView final : public views::View,
         UpdateIcon(id);
       }
     }
-    add_ = grid_->AddChildView(std::move(add));
+    grid_->SetVisible(!tiles_.empty());
     UpdateStates();
     Resize();
   }
@@ -1322,38 +1207,22 @@ class SitePanelView final : public views::View,
                          ChosenObjectInfoList) override {
     permissions_->RemoveAllChildViews();
     // Only what this site has been given or refused; defaults are noise here.
-    bool any = false;
+    // Each opens the site information, where it is changed.
     for (const auto& permission : permissions) {
-      if (!permission.setting)
-        continue;
-      any = true;
-      auto* row = permissions_->AddChildView(std::make_unique<views::View>());
-      // On the tiles' grid: the icon in a tile's width, the name from where a
-      // tile's would start.
-      auto* layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
-          views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(4, 0), 8));
-      layout->set_cross_axis_alignment(views::BoxLayout::CrossAxisAlignment::kCenter);
-      auto* icon = row->AddChildView(std::make_unique<views::ImageView>(
-          PageInfoViewFactory::GetPermissionIcon(permission)));
-      icon->SetPreferredSize(gfx::Size(kIconSize, kIconSize));
-      auto* name = row->AddChildView(std::make_unique<views::Label>(
-          PageInfoUI::PermissionTypeToUIString(permission.type)));
-      name->SetSubpixelRenderingEnabled(false);
-      name->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-      layout->SetFlexForView(name, 1);
-      auto* state = row->AddChildView(std::make_unique<views::Label>(
-          PageInfoUI::PermissionStateToUIString(&ui_delegate_, permission)));
-      state->SetSubpixelRenderingEnabled(false);
-      state->SetTextStyle(views::style::STYLE_SECONDARY);
+      if (!permission.setting) continue;
+      auto* row = permissions_->AddChildView(std::make_unique<SiteRow>(
+          base::BindRepeating(&SitePanelView::ShowPageInfo, base::Unretained(this)),
+          /*icon=*/nullptr, PageInfoUI::PermissionTypeToUIString(permission.type)));
+      row->SetImage(PageInfoViewFactory::GetPermissionIcon(permission));
+      row->SetValue(PageInfoUI::PermissionStateToUIString(&ui_delegate_, permission));
     }
-    settings_->SetVisible(any);
     Resize();
   }
 
   void SetIdentityInfo(const IdentityInfo& info) override {
     // Aux's own pages and chrome:// have no connection to speak of.
     const bool page = web_contents()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS();
-    footer_->SetConnection(page ? std::optional<bool>(GetSecurityDescription(info)->summary_style ==
+    SetConnection(page ? std::optional<bool>(GetSecurityDescription(info)->summary_style ==
                                                       SecuritySummaryColor::GREEN)
                                 : std::nullopt);
     Resize();
@@ -1379,21 +1248,19 @@ class SitePanelView final : public views::View,
   ui::SimpleMenuModel app_menu_{this};
   base::ScopedObservation<web_app::WebAppInstallManager, web_app::WebAppInstallManagerObserver>
       install_observation_{this};
-  raw_ptr<views::View> settings_ = nullptr;
   raw_ptr<views::View> permissions_ = nullptr;
-  raw_ptr<FooterRow> footer_ = nullptr;
-  raw_ptr<SiteActionRow> engine_row_ = nullptr;
+  raw_ptr<SiteRow> connection_ = nullptr;
+  raw_ptr<SiteRow> engine_row_ = nullptr;
   url::Origin engine_site_;
   ui::SimpleMenuModel engine_menu_{this};
-  std::unique_ptr<views::MenuRunner> engine_runner_;
-  raw_ptr<SiteActionRow> live_folder_ = nullptr;
+  raw_ptr<SiteRow> live_folder_ = nullptr;
+  raw_ptr<SiteReveal> live_folder_reveal_ = nullptr;
   std::vector<AuxLiveFolders::FoundFeed> feeds_;
   bool feeds_read_ = true;
   base::OnceClosure show_;
   base::OneShotTimer feeds_wait_;
   raw_ptr<views::View> grid_ = nullptr;
   raw_ptr<ExtensionsToolbarViewModel> toolbar_model_ = nullptr;
-  raw_ptr<Tile> add_ = nullptr;
   std::vector<raw_ptr<Tile>> tiles_;
   std::vector<base::CallbackListSubscription> icon_updates_;
   ExtensionActionContextMenuRunner extension_context_menu_;
@@ -1402,6 +1269,7 @@ class SitePanelView final : public views::View,
   size_t drop_slot_ = 0;
   bool committing_ = false;
   gfx::LinearAnimation settle_{this};
+  DisplayClock clock_{*this, {raw_ref<gfx::Animation>(settle_)}};
   std::map<std::string, gfx::Vector2dF> settle_from_;
   std::string settled_id_;
   base::WeakPtrFactory<SitePanelView> weak_{this};
@@ -1477,9 +1345,10 @@ class SiteBubble final : public views::BubbleDialogDelegate {
     gfx::Rect bounds = views::BubbleDialogDelegate::GetAnchorRect();
     if (!sidebar_) return bounds;
     const auto center = bounds.CenterPoint();
-    // The first row's 10-point inset precedes a 16-point glyph.
-    return gfx::Rect(center.x() - kInset - 10 - kIconSize / 2,
-                     center.y() - kInset - kTile / 2 - 1, 1, 1);
+    // The header's sliders land under the pointer that opened the panel.
+    return gfx::Rect(
+        center.x() - kInset - kSiteGroupInset - kSiteRowInset - kSiteRowIcon / 2,
+        center.y() - kInset - kSiteRowHeight / 2 - 1, 1, 1);
   }
  private:
   const bool sidebar_;

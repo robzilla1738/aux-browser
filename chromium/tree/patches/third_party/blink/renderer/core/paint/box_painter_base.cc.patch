@@ -1,8 +1,8 @@
 diff --git a/third_party/blink/renderer/core/paint/box_painter_base.cc b/third_party/blink/renderer/core/paint/box_painter_base.cc
-index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16e3017444 100644
+index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f20f058ab 100644
 --- a/third_party/blink/renderer/core/paint/box_painter_base.cc
 +++ b/third_party/blink/renderer/core/paint/box_painter_base.cc
-@@ -4,6 +4,7 @@
+@@ -4,11 +4,13 @@
  
  #include "third_party/blink/renderer/core/paint/box_painter_base.h"
  
@@ -10,7 +10,102 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16
  #include <optional>
  
  #include "base/containers/adapters.h"
-@@ -632,7 +633,8 @@ BoxPainterBase::FillLayerInfo::FillLayerInfo(
+ #include "third_party/blink/renderer/core/animation/element_animations.h"
+ #include "third_party/blink/renderer/core/css/background_color_paint_image_generator.h"
++#include "third_party/blink/renderer/core/css/css_gradient_value.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+@@ -39,6 +41,7 @@
+ #include "third_party/blink/renderer/platform/graphics/bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/blend_mode.h"
+ #include "third_party/blink/renderer/platform/graphics/draw_looper_builder.h"
++#include "third_party/blink/renderer/platform/graphics/gradient_generated_image.h"
+ #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
+ #include "third_party/blink/renderer/platform/graphics/graphics_context_state_saver.h"
+ #include "third_party/blink/renderer/platform/graphics/image_node_animation_info.h"
+@@ -255,7 +258,9 @@ bool ShadowIsFullyObscured(const ShadowData& shadow) {
+ template <ShadowStyle shadow_style>
+ std::optional<Color> ResolveShadowColor(const ShadowData& shadow,
+                                         const ComputedStyle& style,
+-                                        GraphicsContext& context) {
++                                        GraphicsContext& context,
++                                        const LayoutObject* layout_object,
++                                        const gfx::SizeF& size) {
+   if (shadow.Style() != shadow_style) {
+     return std::nullopt;
+   }
+@@ -268,12 +273,20 @@ std::optional<Color> ResolveShadowColor(const ShadowData& shadow,
+       style.UsedColorScheme());
+   // DarkModeFilter::ApplyToFlagsIfNeeded does not apply dark mode to the draw
+   // looper used for shadows so we need to apply dark mode to the color here.
+-  return style.ForceDark()
+-             ? Color::FromSkColor4f(
+-                   context.GetDarkModeFilter()->InvertColorIfNeeded(
+-                       resolved_shadow_color.toSkColor4f(),
+-                       DarkModeFilter::ElementRole::kBackground))
+-             : resolved_shadow_color;
++  if (!style.ForceDark()) {
++    return resolved_shadow_color;
++  }
++  // A hard shadow repeats the box: the other bars of a menu icon.
++  std::optional<AutoDarkMode> ink;
++  if (layout_object && !shadow.BlurRadius() && shadow.Spread() <= 0) {
++    ink = ForcedDarkInk(*layout_object, size, size, &resolved_shadow_color,
++                        /*gradient=*/nullptr);
++  }
++  const AutoDarkMode mode =
++      ink.value_or(AutoDarkMode(DarkModeFilter::ElementRole::kBackground, true));
++  return Color::FromSkColor4f(context.GetDarkModeFilter()->InvertColorIfNeeded(
++      resolved_shadow_color.toSkColor4f(), mode.role,
++      SkColor4f::FromColor(mode.contrast_color)));
+ }
+ 
+ }  // namespace
+@@ -284,7 +297,8 @@ void BoxPainterBase::PaintNormalBoxShadow(
+     const ComputedStyle& style,
+     std::optional<BorderShapeReferenceRects> border_shape_rects,
+     PhysicalBoxSides sides_to_include,
+-    bool background_is_skipped) {
++    bool background_is_skipped,
++    const LayoutObject* layout_object) {
+   if (!style.BoxShadow())
+     return;
+   GraphicsContext& context = info.context;
+@@ -303,7 +317,9 @@ void BoxPainterBase::PaintNormalBoxShadow(
+   for (wtf_size_t i = shadow_list->Shadows().size(); i--;) {
+     const ShadowData& shadow = shadow_list->Shadows()[i];
+     std::optional<Color> shadow_color =
+-        ResolveShadowColor<ShadowStyle::kNormal>(shadow, style, context);
++        ResolveShadowColor<ShadowStyle::kNormal>(shadow, style, context,
++                                                 layout_object,
++                                                 gfx::SizeF(paint_rect.size));
+     if (!shadow_color.has_value()) {
+       continue;
+     }
+@@ -425,7 +441,9 @@ void BoxPainterBase::PaintInsetBoxShadowForBorderShape(
+     const ShadowData& shadow = shadow_list->Shadows()[i];
+ 
+     std::optional<Color> shadow_color =
+-        ResolveShadowColor<ShadowStyle::kInset>(shadow, style, context);
++        ResolveShadowColor<ShadowStyle::kInset>(shadow, style, context,
++                                                /*layout_object=*/nullptr,
++                                                gfx::SizeF());
+     if (!shadow_color.has_value()) {
+       continue;
+     }
+@@ -530,7 +548,9 @@ void BoxPainterBase::PaintInsetBoxShadow(const PaintInfo& info,
+     const ShadowData& shadow = shadow_list->Shadows()[i];
+ 
+     std::optional<Color> shadow_color =
+-        ResolveShadowColor<ShadowStyle::kInset>(shadow, style, context);
++        ResolveShadowColor<ShadowStyle::kInset>(shadow, style, context,
++                                                /*layout_object=*/nullptr,
++                                                gfx::SizeF());
+     if (!shadow_color.has_value()) {
+       continue;
+     }
+@@ -632,7 +652,8 @@ BoxPainterBase::FillLayerInfo::FillLayerInfo(
                       layer.Clip() == EFillBox::kBorder),
        is_clipped_with_local_scrolling(is_scroll_container &&
                                        layer.Attachment() ==
@@ -20,7 +115,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16
    // When printing backgrounds is disabled or using economy mode,
    // change existing background colors and images to a solid white background.
    // If there's no bg color or image, leave it untouched to avoid affecting
-@@ -804,6 +806,11 @@ PhysicalRect GetSubsetDestRectForImage(const BackgroundImageGeometry& geometry,
+@@ -804,6 +825,27 @@ PhysicalRect GetSubsetDestRectForImage(const BackgroundImageGeometry& geometry,
  // The tile_size is the total image size. The mapping from this size
  //   to the unsnapped_dest_rect size defines the scaling of the image for
  //   sprite computation.
@@ -29,46 +124,58 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16
 +         mode == BlendMode::kColorBurn;
 +}
 +
++ImageAutoDarkMode BackgroundImageAutoDarkMode(
++    LocalFrame& frame,
++    const ComputedStyle& style,
++    const BoxPainterBase::FillLayerInfo& info,
++    const gfx::RectF& dest_rect,
++    const gfx::RectF& src_rect) {
++  if (info.is_mask) {
++    return ImageAutoDarkMode::Disabled();
++  }
++  if (info.image_ink) {
++    return ImageAutoDarkMode(*info.image_ink);
++  }
++  return ImageClassifierHelper::GetImageAutoDarkMode(frame, style, dest_rect,
++                                                     src_rect);
++}
++
  void DrawTiledBackground(
      LocalFrame* frame,
      GraphicsContext& context,
-@@ -813,7 +820,8 @@ void DrawTiledBackground(
+@@ -813,7 +855,8 @@ void DrawTiledBackground(
      SkBlendMode op,
      RespectImageOrientationEnum respect_orientation,
      ReportPaintTiming report_paint_timing,
 -    const ImageNodeAnimationInfo* image_node_animation_info) {
 +    const ImageNodeAnimationInfo* image_node_animation_info,
-+    bool is_mask) {
++    const BoxPainterBase::FillLayerInfo& info) {
    DCHECK(!geometry.TileSize().IsEmpty());
  
    const PhysicalRect& snapped_dest = geometry.SnappedDestRect();
-@@ -827,8 +835,10 @@ void DrawTiledBackground(
+@@ -827,8 +870,8 @@ void DrawTiledBackground(
                                            geometry.UnsnappedDestRect().size);
    if (std::optional<gfx::RectF> single_tile_src = OptimizeToSingleTileDraw(
            geometry, dest_rect_for_subset, image, respect_orientation)) {
 -    auto image_auto_dark_mode = ImageClassifierHelper::GetImageAutoDarkMode(
 -        *frame, style, dest_rect, *single_tile_src);
-+    auto image_auto_dark_mode =
-+        is_mask ? ImageAutoDarkMode::Disabled()
-+                : ImageClassifierHelper::GetImageAutoDarkMode(
-+                      *frame, style, dest_rect, *single_tile_src);
++    auto image_auto_dark_mode = BackgroundImageAutoDarkMode(
++        *frame, style, info, dest_rect, *single_tile_src);
      context.DrawImage(image, Image::kSyncDecode, image_auto_dark_mode,
                        report_paint_timing, dest_rect, &*single_tile_src, op,
                        respect_orientation, Image::kClampImageToSourceRect,
-@@ -872,8 +882,10 @@ void DrawTiledBackground(
+@@ -872,8 +915,8 @@ void DrawTiledBackground(
    tiling_info.scale = {ref_tile_width / tiling_info.image_rect.width(),
                         ref_tile_height / tiling_info.image_rect.height()};
  
 -  auto image_auto_dark_mode = ImageClassifierHelper::GetImageAutoDarkMode(
 -      *frame, style, dest_rect, tiling_info.image_rect);
-+  auto image_auto_dark_mode =
-+      is_mask ? ImageAutoDarkMode::Disabled()
-+              : ImageClassifierHelper::GetImageAutoDarkMode(
-+                    *frame, style, dest_rect, tiling_info.image_rect);
++  auto image_auto_dark_mode = BackgroundImageAutoDarkMode(
++      *frame, style, info, dest_rect, tiling_info.image_rect);
    // This call takes the unscaled image, applies the given scale, and paints
    // it into the snapped_dest_rect using phase from one_tile_rect and the
    // given repeat spacing. Note the phase is already scaled.
-@@ -1022,6 +1034,18 @@ inline bool CanUseBottomLayerFastPath(
+@@ -1022,6 +1065,22 @@ inline bool CanUseBottomLayerFastPath(
    return true;
  }
  
@@ -78,6 +185,10 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16
 +                       const FloatRoundedRect& rect) {
 +  const bool forced = style.ForceDark() && !context.IsAutoDarkModePaused() &&
 +                      !info.is_mask && !info.is_printing;
++  if (forced && info.color_ink) {
++    context.FillRoundedRect(rect, info.color, *info.color_ink);
++    return;
++  }
 +  const Color color =
 +      forced ? ForcedDarkSurfaceColor(style, info.color) : info.color;
 +  context.FillRoundedRect(
@@ -87,7 +198,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16
  inline bool PaintFastBottomLayer(const Document& document,
                                   Node* node,
                                   const LayoutObject* paint_timing_layout_object,
-@@ -1097,9 +1121,7 @@ inline bool PaintFastBottomLayer(const Document& document,
+@@ -1097,9 +1156,7 @@ inline bool PaintFastBottomLayer(const Document& document,
      // animated. Otherwise, paint it directly into the context.
      if (!PaintBGColorWithPaintWorklet(document, info, node, style, color_border,
                                        context)) {
@@ -98,21 +209,18 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16
      }
    }
  
-@@ -1112,8 +1134,11 @@ inline bool PaintFastBottomLayer(const Document& document,
+@@ -1112,8 +1169,8 @@ inline bool PaintFastBottomLayer(const Document& document,
        inspector_paint_image_event::Data, node, *info.image,
        gfx::RectF(image->Rect()), gfx::RectF(image_border.Rect()));
  
 -  auto image_auto_dark_mode = ImageClassifierHelper::GetImageAutoDarkMode(
 -      *document.GetFrame(), style, image_border.Rect(), src_rect);
-+  auto image_auto_dark_mode =
-+      info.is_mask ? ImageAutoDarkMode::Disabled()
-+                   : ImageClassifierHelper::GetImageAutoDarkMode(
-+                         *document.GetFrame(), style, image_border.Rect(),
-+                         src_rect);
++  auto image_auto_dark_mode = BackgroundImageAutoDarkMode(
++      *document.GetFrame(), style, info, image_border.Rect(), src_rect);
  
    Image::ImageClampingMode clamping_mode =
        Image::ImageClampingMode::kClampImageToSourceRect;
-@@ -1252,9 +1277,8 @@ void PaintFillLayerBackground(const Document& document,
+@@ -1252,9 +1309,8 @@ void PaintFillLayerBackground(const Document& document,
      if (!PaintBGColorWithPaintWorklet(document, info, node, style,
                                        FloatRoundedRect(background_rect),
                                        context)) {
@@ -124,18 +232,42 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16
      }
    }
  
-@@ -1277,7 +1301,7 @@ void PaintFillLayerBackground(const Document& document,
+@@ -1277,7 +1333,7 @@ void PaintFillLayerBackground(const Document& document,
                          ComputeReportPaintTiming(
                              paint_timing_layout_object, *image, *info.image,
                              context, gfx::RectF(geometry.SnappedDestRect())),
 -                        &image_animation);
-+                        &image_animation, info.is_mask);
++                        &image_animation, info);
    }
  }
  
-@@ -1357,6 +1381,12 @@ void BoxPainterBase::PaintFillLayer(
+@@ -1342,7 +1398,7 @@ void BoxPainterBase::PaintFillLayer(
+   if (rect.IsEmpty())
+     return;
+ 
+-  const FillLayerInfo fill_layer_info =
++  FillLayerInfo fill_layer_info =
+       GetFillLayerInfo(color, bg_layer, bleed_avoidance,
+                        paint_info.IsPaintingBackgroundInContentsSpace(),
+                        paint_info.GetPaintFlags());
+@@ -1356,7 +1412,27 @@ void BoxPainterBase::PaintFillLayer(
+     return;
    }
  
++  const EFillBox effective_clip = bg_paint_context.EffectiveClip(bg_layer);
++  const LayoutObject* layout_object = node_ ? node_->GetLayoutObject() : nullptr;
++  if (style_.ForceDark() && !fill_layer_info.is_mask && layout_object) {
++    const gfx::SizeF size(rect.size);
++    const bool is_text = effective_clip == EFillBox::kText;
++    if (fill_layer_info.should_paint_color) {
++      // A color under an image is the surface the image is seen on.
++      fill_layer_info.color_ink = ForcedDarkInk(
++          *layout_object, size, size,
++          style_.HasBackgroundImage() ? nullptr : &fill_layer_info.color,
++          /*gradient=*/nullptr, is_text);
++    }
++  }
++
    GraphicsContext& context = paint_info.context;
 +  // CSS mask-image layers encode alpha/luminance visibility rather than visible
 +  // colors; pause auto dark mode so mask gradients/shapes are never darkened.
@@ -146,7 +278,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16
    GraphicsContextStateSaver clip_with_scrolling_state_saver(
        context, fill_layer_info.is_clipped_with_local_scrolling);
    auto scrolled_paint_rect = rect;
-@@ -1378,8 +1408,12 @@ void BoxPainterBase::PaintFillLayer(
+@@ -1378,8 +1454,12 @@ void BoxPainterBase::PaintFillLayer(
      // Prepare compositing state first so that it's ready in case the layer
      // references an SVG <mask> element.
      if (ShouldApplyBlendOperation(fill_layer_info, bg_layer)) {
@@ -161,3 +293,36 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c64c4b20d4dc08fcd62852386a836f16
      }
  
      if (NeedsMaskLuminanceLayer(bg_layer)) {
+@@ -1419,11 +1499,23 @@ void BoxPainterBase::PaintFillLayer(
+               DocumentLifecycle::kPrePaintClean);
+     geometry.Calculate(bg_layer, bg_paint_context, rect, scrolled_paint_rect,
+                        paint_info);
+-
+     const Node* node = node_;
+     image = fill_layer_info.image->GetImage(
+         bg_paint_context.ImageClient(), node ? *node : document_, image_style,
+         gfx::SizeF(geometry.TileSize()));
++    if (style_.ForceDark() && !fill_layer_info.is_mask && layout_object &&
++        fill_layer_info.image->IsGeneratedImage()) {
++      const bool is_gradient =
++          image && IsA<cssvalue::CSSGradientValue>(
++                       fill_layer_info.image->CssValue());
++      fill_layer_info.image_ink = ForcedDarkInk(
++          *layout_object, gfx::SizeF(rect.size),
++          gfx::SizeF(geometry.SnappedDestRect().size), /*color=*/nullptr,
++          is_gradient ? &static_cast<GradientGeneratedImage&>(*image)
++                             .GetGradient()
++                      : nullptr,
++          effective_clip == EFillBox::kText);
++    }
+ 
+     image_rendering_settings_context.emplace(context,
+                                              style_.GetInterpolationQuality(),
+@@ -1459,7 +1551,6 @@ void BoxPainterBase::PaintFillLayer(
+     return;
+   }
+ 
+-  const EFillBox effective_clip = bg_paint_context.EffectiveClip(bg_layer);
+   const bool is_border_area_clip =
+       (effective_clip == EFillBox::kBorderArea ||
+        effective_clip == EFillBox::kBorderAreaText) &&

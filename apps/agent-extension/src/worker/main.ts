@@ -46,7 +46,7 @@ import {createRelay, EMPTY_RELAY, PROTOCOL_VERSION, type RelayState} from './rel
 import {createReproController, REPRO_PENDING_KEY, REPRO_PORT} from './repro.ts';
 import {createTeachCoordinator} from './teach.ts';
 import type {CompiledStep} from '../platform/playbooks.ts';
-import {createRouter, messageOf} from './router.ts';
+import {createRouter, messageOf, type Message} from './router.ts';
 import {createSelectionContext, type Selections} from './selection.ts';
 import {createState, type Slot} from './state.ts';
 import {translator} from './strings.ts';
@@ -117,6 +117,11 @@ export function startWorker(env: WorkerEnv): Worker {
     return {accountId, profileId};
   };
   const sendToTab = (tabId: number, message: object) => lease.physical('chrome-tabs-message', () => chrome.tabs.sendMessage(tabId, message));
+  const sendToMainFrame = (tabId: number, message: object) => lease.physical('chrome-tabs-message', () => chrome.tabs.sendMessage(tabId, message, {frameId: 0}));
+  const allTabs = () => chrome.tabs.query({});
+  const getTab = (tabId: number) => chrome.tabs.get(tabId);
+  const findTab = (tabId: number) => getTab(tabId).catch(() => undefined);
+  const tabUrl = async (tabId: number) => (await getTab(tabId)).url;
   const activeTab = async () => {
     const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
     return tab?.id === undefined ? undefined : {id: tab.id, url: tab.url ?? ''};
@@ -204,7 +209,7 @@ export function startWorker(env: WorkerEnv): Worker {
     ...ownDebug,
     send: (tabId: number, method: string, params?: object) => debug.send(tabId, method, params),
     async target(tabId: number) {
-      const tab = await chrome.tabs.get(tabId);
+      const tab = await getTab(tabId);
       return {targetId: await tabs.targetOf(tabId), url: tab.url || tab.pendingUrl || '', incognito: tab.incognito, windowId: tab.windowId};
     },
     refuse: (_: number, tab: {incognito?: boolean}) => (tab.incognito ? 'The picker doesn’t run in private windows.' : null),
@@ -229,7 +234,7 @@ export function startWorker(env: WorkerEnv): Worker {
   const tabOfTarget = async (targetId: string): Promise<number | undefined> => {
     const cached = await tabs.knownTabFor(targetId).catch(() => undefined);
     if (cached !== undefined) {
-      const live = await chrome.tabs.get(cached).catch(() => undefined);
+      const live = await findTab(cached);
       if (live?.id === cached) return cached;
       tabs.debuggerDetached(cached);
     }
@@ -247,10 +252,10 @@ export function startWorker(env: WorkerEnv): Worker {
     tabOfTarget,
     async hasTab(tabId) {
       try {
-        await chrome.tabs.get(tabId);
+        await getTab(tabId);
         return true;
       } catch {
-        return (await chrome.tabs.query({})).some(tab => tab.id === tabId);
+        return (await allTabs()).some(tab => tab.id === tabId);
       }
     },
     attach: tabId => chrome.debugger.attach({tabId}, PROTOCOL_VERSION),
@@ -262,9 +267,7 @@ export function startWorker(env: WorkerEnv): Worker {
       const reply = await chrome.auxBrowserPreferences.validateTabReferences!({references: [reference]});
       return reply.success ? undefined : reply.error || 'The selected tab document changed; select it again.';
     }),
-    async tabUrl(tabId) {
-      return (await chrome.tabs.get(tabId)).url;
-    },
+    tabUrl,
     async rebind(reference) {
       const reply = await chrome.auxBrowserPreferences.rebindTabReference?.(reference);
       return reply?.success && reply.targetId && reply.url && reply.documentCapability ? {targetId: reply.targetId, url: reply.url, documentCapability: reply.documentCapability} : undefined;
@@ -395,7 +398,7 @@ export function startWorker(env: WorkerEnv): Worker {
       },
       stop: picker.stop,
     },
-    tab: tabId => chrome.tabs.get(tabId).catch(() => undefined),
+    tab: findTab,
     tabsIn: windowId => chrome.tabs.query({windowId}),
   });
   const tasks = createTasks({
@@ -425,10 +428,10 @@ export function startWorker(env: WorkerEnv): Worker {
     // The task's target check: warm cache + tabs.get validation first, then retrying read, and the worker's own browser mode (12d.2).
     async tabOfTarget(targetId) {
       const cached = await tabs.knownTabFor(targetId).catch(() => undefined);
-      let tab = cached !== undefined ? await chrome.tabs.get(cached).catch(() => undefined) : undefined;
+      let tab = cached !== undefined ? await findTab(cached) : undefined;
       if (!tab) {
         if (cached !== undefined) tabs.debuggerDetached(cached);
-        tab = await chrome.tabs.get(await tabs.tabFor(targetId));
+        tab = await getTab(await tabs.tabFor(targetId));
       }
       if ((tab.incognito === true) !== chrome.extension.inIncognitoContext) throw new Error('The target tab belongs to a different browser mode.');
       return tab;
@@ -516,7 +519,7 @@ export function startWorker(env: WorkerEnv): Worker {
   const translation = createTranslation({
     state: state.slot<Translations>('translations', {}),
     uuid,
-    tabUrl: async tabId => (await chrome.tabs.get(tabId)).url,
+    tabUrl,
     send: sendToTab,
   });
   // Settings › Experiments' switches (platform/experiments.ts): read at start, and again when a page says one changed.
@@ -529,9 +532,9 @@ export function startWorker(env: WorkerEnv): Worker {
         tracked: async tabId => (await experiments).sinceLastVisit && !(await isGhostTab(tabId)) && (await preferences.getSinceVisitTab!(tabId)).tracked,
         sites: () => preferences.getSinceVisitSites!(),
         report: (tabId, sinceVisitState) => lease.physical('native-since-visit-state', () => preferences.setSinceVisitState!(tabId, sinceVisitState)),
-        send: (tabId, message) => lease.physical('chrome-tabs-message', () => chrome.tabs.sendMessage(tabId, message, {frameId: 0})),
-        tabs: () => chrome.tabs.query({}),
-        tabUrl: async tabId => (await chrome.tabs.get(tabId)).url,
+        send: sendToMainFrame,
+        tabs: allTabs,
+        tabUrl,
         wait: ms => new Promise<void>(resolve => timer(resolve, ms)),
       })
     : undefined;
@@ -593,7 +596,7 @@ export function startWorker(env: WorkerEnv): Worker {
       if (activeWeb) return activeWeb;
       return candidates.find(tab => tab.id !== undefined && tab.url && /^https?:|^file:/i.test(tab.url));
     },
-    getTab: tabId => chrome.tabs.get(tabId),
+    getTab,
     streamId: tabId => chrome.tabCapture.getMediaStreamId({targetTabId: tabId}),
     sendToTab,
     openSidePanel: (tabId, windowId) => lease.physical('chrome-side-panel-open', () => chrome.sidePanel.open({tabId, ...(windowId !== undefined ? {windowId} : {})})),
@@ -607,8 +610,9 @@ export function startWorker(env: WorkerEnv): Worker {
         accountId: daemon.accountId,
         query: daemon.query,
         mutate,
-        sendToTab: (tabId, message) => lease.physical('chrome-tabs-message', () => chrome.tabs.sendMessage(tabId, message, {frameId: 0})),
-        tabs: () => chrome.tabs.query({}),
+        sendToTab: sendToMainFrame,
+        tabs: allTabs,
+        tabUrl,
         spaceIdForTab,
         isGhostTab,
         pausedSites: async () => (await chrome.auxAdblock?.getPausedSites?.().catch(() => [])) ?? [],
@@ -654,8 +658,8 @@ export function startWorker(env: WorkerEnv): Worker {
         query: daemon.query,
         mutate,
         native: preferences,
-        sendToTab: (tabId, message) => lease.physical('chrome-tabs-message', () => chrome.tabs.sendMessage(tabId, message, {frameId: 0})),
-        getTab: tabId => chrome.tabs.get(tabId),
+        sendToTab: sendToMainFrame,
+        getTab,
         spaceForTab,
         openSidePanel: windowId => lease.physical('chrome-side-panel-open', () => chrome.sidePanel.open({windowId})),
         broadcastToPanels: broadcastAudioBrain,
@@ -668,8 +672,8 @@ export function startWorker(env: WorkerEnv): Worker {
     spaceIdForTab,
     isGhostTab,
     mutate,
-    sendToTab: (tabId, message) => lease.physical('chrome-tabs-message', () => chrome.tabs.sendMessage(tabId, message, {frameId: 0})),
-    tabUrl: async tabId => (await chrome.tabs.get(tabId)).url,
+    sendToTab: sendToMainFrame,
+    tabUrl,
     strings: () => ({
       filledOne: localizedText('smartPasteFilledOne'),
       filledMany: localizedText('smartPasteFilledMany'),
@@ -724,7 +728,7 @@ export function startWorker(env: WorkerEnv): Worker {
     isEnabled: readDownloadNamesEnabled,
     isEnabledSync: () => downloadNamesEnabled,
     ids,
-    tabs: () => chrome.tabs.query({}),
+    tabs: allTabs,
     visibleText: async tabId => String(((await chrome.scripting.executeScript({target: {tabId, frameIds: [0]}, func: () => document.body?.innerText.slice(0, 2000) ?? ''})) as {result?: unknown}[])[0]?.result ?? ''),
     mutate,
     uuid,
@@ -734,7 +738,7 @@ export function startWorker(env: WorkerEnv): Worker {
   const remix = createRemix({
     forTab,
     route: daemon.route,
-    tabUrl: async tabId => (await chrome.tabs.get(tabId)).url,
+    tabUrl,
     targetOf: tabs.targetOf,
     mutate,
     query: daemon.query,
@@ -905,7 +909,7 @@ export function startWorker(env: WorkerEnv): Worker {
   });
   const isAgentTab = async (tabId: number, knownTab?: {groupId?: number}) => {
     if (await relay.attachedTo(tabId).catch(() => undefined)) return true;
-    const groupId = knownTab?.groupId ?? (await chrome.tabs.get(tabId).catch(() => undefined))?.groupId;
+    const groupId = knownTab?.groupId ?? (await findTab(tabId))?.groupId;
     if (groupId !== undefined && groupId >= 0) {
       const group = await chrome.tabGroups.get(groupId).catch(() => undefined);
       if (group?.title === env.config.agentGroupTitle) return true;
@@ -958,41 +962,20 @@ export function startWorker(env: WorkerEnv): Worker {
       openPanel: msg.openPanel !== false,
     });
   });
-  router.on('audio-brain:stop', async (msg, sender) => {
-    if (!isOwnPage(sender) || !audioBrain) return {ok: false};
-    const tabId = typeof msg.tabId === 'number' ? msg.tabId : (await activeTab())?.id;
-    return tabId !== undefined ? audioBrain.stopForTab(tabId, 'user') : {ok: false};
-  });
-  router.on('audio-brain:pause', async (msg, sender) => {
-    if (!isOwnPage(sender) || !audioBrain) return {ok: false};
-    const tabId = typeof msg.tabId === 'number' ? msg.tabId : (await activeTab())?.id;
-    return tabId !== undefined ? audioBrain.pauseForTab(tabId) : {ok: false};
-  });
-  router.on('audio-brain:resume', async (msg, sender) => {
-    if (!isOwnPage(sender) || !audioBrain) return {ok: false};
-    const tabId = typeof msg.tabId === 'number' ? msg.tabId : (await activeTab())?.id;
-    return tabId !== undefined ? audioBrain.resumeForTab(tabId) : {ok: false};
-  });
-  router.on('audio-brain:set-mic', async (msg, sender) => {
-    if (!isOwnPage(sender) || !audioBrain) return {ok: false, enabled: false};
-    const tabId = typeof msg.tabId === 'number' ? msg.tabId : (await activeTab())?.id;
-    return tabId !== undefined ? audioBrain.setMicForTab(tabId, msg.enabled === true) : {ok: false, enabled: false};
-  });
-  router.on('audio-brain:mark-moment', async (msg, sender) => {
-    if (!isOwnPage(sender) || !audioBrain) return {ok: false};
-    const tabId = typeof msg.tabId === 'number' ? msg.tabId : (await activeTab())?.id;
-    return tabId !== undefined ? audioBrain.markMomentForTab(tabId, typeof msg.label === 'string' ? msg.label : undefined) : {ok: false};
-  });
-  router.on('audio-brain:seek-tab', async (msg, sender) => {
-    if (!isOwnPage(sender) || !audioBrain) return {ok: false};
-    const tabId = typeof msg.tabId === 'number' ? msg.tabId : (await activeTab())?.id;
-    return tabId !== undefined ? audioBrain.seekTab(tabId, Number(msg.seconds), msg.play !== false) : {ok: false};
-  });
-  router.on('audio-brain:get-tab-context', async (msg, sender) => {
-    if (!isOwnPage(sender) || !audioBrain) return null;
-    const tabId = typeof msg.tabId === 'number' ? msg.tabId : (await activeTab())?.id;
-    return tabId !== undefined ? audioBrain.getTabContext(tabId) : null;
-  });
+  function onAudioTab(type: string, run: (audio: NonNullable<typeof audioBrain>, tabId: number, message: Message) => unknown, unavailable: unknown = {ok: false}) {
+    router.on(type, async (msg, sender) => {
+      if (!isOwnPage(sender) || !audioBrain) return unavailable;
+      const tabId = typeof msg.tabId === 'number' ? msg.tabId : (await activeTab())?.id;
+      return tabId !== undefined ? run(audioBrain, tabId, msg) : unavailable;
+    });
+  }
+  onAudioTab('audio-brain:stop', (audio, id) => audio.stopForTab(id, 'user'));
+  onAudioTab('audio-brain:pause', (audio, id) => audio.pauseForTab(id));
+  onAudioTab('audio-brain:resume', (audio, id) => audio.resumeForTab(id));
+  onAudioTab('audio-brain:set-mic', (audio, id, msg) => audio.setMicForTab(id, msg.enabled === true), {ok: false, enabled: false});
+  onAudioTab('audio-brain:mark-moment', (audio, id, msg) => audio.markMomentForTab(id, typeof msg.label === 'string' ? msg.label : undefined));
+  onAudioTab('audio-brain:seek-tab', (audio, id, msg) => audio.seekTab(id, Number(msg.seconds), msg.play !== false));
+  onAudioTab('audio-brain:get-tab-context', (audio, id) => audio.getTabContext(id), null);
   router.on('audio-brain:dismiss-nudge', async (msg, sender) => {
     if (!isOwnPage(sender) || !audioBrain) return {ok: false};
     const tabId = typeof msg.tabId === 'number' ? msg.tabId : (await activeTab())?.id;
@@ -1002,7 +985,7 @@ export function startWorker(env: WorkerEnv): Worker {
   router.on('audio-brain:take-intent', (msg, sender) => (isOwnPage(sender) && audioBrain ? {intent: audioBrain.takeIntent(typeof msg.spaceId === 'string' ? msg.spaceId : undefined)} : {intent: null}));
   router.on('audio-brain:open-panel', async (msg, sender) => {
     if (!isOwnPage(sender) || !audioBrain) return {ok: false};
-    const tab = typeof msg.tabId === 'number' ? await chrome.tabs.get(msg.tabId).catch(() => undefined) : await activeTab();
+    const tab = typeof msg.tabId === 'number' ? await findTab(msg.tabId) : await activeTab();
     if (tab?.id !== undefined) {
       const mode = msg.mode === 'library' || msg.mode === 'ask-aux' ? msg.mode : 'live';
       await audioBrain.handleNativeEvent({kind: 'ui-action', tabId: tab.id, action: mode === 'ask-aux' ? 'ask-aux' : 'open-panel'});
@@ -1052,7 +1035,7 @@ export function startWorker(env: WorkerEnv): Worker {
   const preview = createPreview({
     async tabOfTarget(targetId) {
       const tabId = await tabOfTarget(targetId);
-      return tabId === undefined ? undefined : chrome.tabs.get(tabId).catch(() => undefined);
+      return tabId === undefined ? undefined : findTab(tabId);
     },
     streamId: tabId => chrome.tabCapture.getMediaStreamId({targetTabId: tabId}),
   });
@@ -1062,7 +1045,7 @@ export function startWorker(env: WorkerEnv): Worker {
   router.onPort(DEV_PREVIEW_PORT, pagePort(port => {
     if (URL.parse(port.sender?.url ?? '')?.pathname !== '/aux-app.html') return port.disconnect();
     connectDevPreview({
-      ...ownDebug, tab: tabId => chrome.tabs.get(tabId), targets: () => chrome.debugger.getTargets(),
+      ...ownDebug, tab: getTab, targets: () => chrome.debugger.getTargets(),
       updated: chrome.tabs.onUpdated, removed: chrome.tabs.onRemoved, detached: chrome.debugger.onDetach,
       onEvent: chrome.debugger.onEvent,
       pick: (tabId, url, signal) => selectPreviewComponent({onEvent: chrome.debugger.onEvent, send: ownDebug.send}, tabId, url, signal),
@@ -1108,14 +1091,26 @@ export function startWorker(env: WorkerEnv): Worker {
   chrome.runtime.onConnect.addListener(port => {
     router.connect(port);
   });
+  // The startup event can itself wake the worker. Share its initial menu pass
+  // with worker initialization, but always rebuild on install and retry failures.
+  let initialMenus: Promise<void> | undefined;
+  function ensureInitialMenus(rebuild = false) {
+    if (rebuild || !initialMenus) {
+      initialMenus = (rebuild ? menus.rebuild() : menus.sync()).catch(failure => {
+        initialMenus = undefined;
+        warn('Context menus were not updated', messageOf(failure));
+      });
+    }
+    return initialMenus;
+  }
   const studioFailed = (error: unknown) => warn('A site’s Studio changes were not restored', messageOf(error));
   chrome.runtime.onInstalled.addListener(details => {
-    quietly('Context menus were not rebuilt', menus.rebuild());
+    void ensureInitialMenus(true);
     quietly('Site Studio was not restored', restoreSites(chrome, studioFailed));
     if (details?.reason === 'install') quietly('What\u2019s new was not started', startWhatsNew(chrome));
   });
   chrome.runtime.onStartup.addListener(() => {
-    quietly('Context menus were not updated', menus.sync());
+    void ensureInitialMenus();
     quietly('Site Studio was not restored', restoreSites(chrome, studioFailed));
   });
   chrome.action.onClicked.addListener(tab => quietly('The side panel did not open', lease.physical('chrome-side-panel-open', () => chrome.sidePanel.open({windowId: tab.windowId}))));
@@ -1149,7 +1144,7 @@ export function startWorker(env: WorkerEnv): Worker {
       picker.stop(tabId);
       return;
     }
-    const tab = await chrome.tabs.get(tabId);
+    const tab = await getTab(tabId);
     if (!tab.url || !['http:', 'https:'].includes(new URL(tab.url).protocol)) return;
     if (request.op === 'zap' && typeof request.documentId === 'string') {
       const target = {tabId, documentIds: [request.documentId]};
@@ -1162,8 +1157,9 @@ export function startWorker(env: WorkerEnv): Worker {
       const existing = (await chrome.tabs.query({url: url.split('#')[0]})).find(t => t.url === url);
       if (existing) return chrome.windows.update(existing.windowId, {focused: true});
       const parent = await chrome.windows.get?.(tab.windowId);
+      // The Style tab's height, the tallest, with the title bar: no tab scrolls at rest.
       const width = 386;
-      const height = Math.min(706, parent?.height ?? 706);
+      const height = Math.min(636, parent?.height ?? 636);
       const left = (parent?.left ?? 0) + Math.max(0, (parent?.width ?? width) - width - 12);
       const top = (parent?.top ?? 0) + Math.min(48, Math.max(0, (parent?.height ?? height) - height));
       return chrome.windows.create?.({url, type: 'popup', focused: true, width, height, left, top});
@@ -1186,7 +1182,7 @@ export function startWorker(env: WorkerEnv): Worker {
         }).auxDeveloperPick()})) as {result?: Record<string, unknown>; documentId?: string}[];
       const item = rows[0]?.result;
       const documentId = rows[0]?.documentId;
-      if (!item || item.url !== (await chrome.tabs.get(tabId)).url) return;
+      if (!item || item.url !== (await getTab(tabId)).url) return;
       const element = viewportFraction(item);
       const image = documentId && element && preferences.startPageCapture
         ? await lease.physical('native-page-capture', () => preferences.startPageCapture!({tabId, documentId, element})).catch(() => undefined)
@@ -1277,7 +1273,7 @@ export function startWorker(env: WorkerEnv): Worker {
   chrome.tabs.onActivated.addListener(({tabId}) => {
     teach.onTabActivated(tabId);
     inFront(tabId);
-    quietly('An activated tab was not synced for neural filter', chrome.tabs.get(tabId).then(tab => neuralFilter?.onTabActivated(tabId, tab.url)));
+    quietly('An activated tab was not synced for neural filter', neuralFilter?.onTabActivated(tabId));
   });
   /** `chrome-extension://<id>/aux-app.html?aux-worker-trace=1` (or `=0`) opened in any tab sets the trace (trace.ts). */
   const followTraceSwitch = (url: string | undefined) => {
@@ -1295,11 +1291,11 @@ export function startWorker(env: WorkerEnv): Worker {
     quietly('A tab opened by an agent tab was not adopted', (async () => {
       const opener = await relay.attachedTo(sourceTabId);
       if (!opener || sourceTabId === tabId) return;
-      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      const tab = await findTab(tabId);
       if (!tab || tab.id !== tabId) return;
       const targetId = await tasks.adopt(tab, opener);
       if (!targetId) return;
-      const openerTab = await chrome.tabs.get(sourceTabId).catch(() => undefined);
+      const openerTab = await findTab(sourceTabId);
       const openerGroup = openerTab?.groupId !== undefined && openerTab.groupId >= 0
         ? await chrome.tabGroups.get(openerTab.groupId).catch(() => undefined)
         : undefined;
@@ -1363,7 +1359,7 @@ export function startWorker(env: WorkerEnv): Worker {
     if (change.status === 'complete' && tab.active) inFront(tabId);
   });
   chrome.tabs.onZoomChange.addListener(change => {
-    void chrome.tabs.get(change.tabId).then(tab => (showsZoom(change, tab, extensionOrigin) ? sendToTab(change.tabId, {type: 'current-zoom-indicator:show', zoomFactor: change.newZoomFactor}) : undefined), () => {});
+    void getTab(change.tabId).then(tab => (showsZoom(change, tab, extensionOrigin) ? sendToTab(change.tabId, {type: 'current-zoom-indicator:show', zoomFactor: change.newZoomFactor}) : undefined), () => {});
   });
   const refreshCollections = focusRefresher('Followed collections', async () => mutate('collections.refresh', {accountId: await daemon.accountId()}), now, warn);
   const refreshLiveFolders = focusRefresher('Live folders', async () => ((await experiments).liveFolders ? mutate('liveFolders.refresh', {accountId: await daemon.accountId(), stale: true}) : undefined), now, warn);
@@ -1413,7 +1409,7 @@ export function startWorker(env: WorkerEnv): Worker {
     await Promise.all([
       bridge.ensure().catch(failure => warn('The extension bridge did not connect at start-up', messageOf(failure))),
       ensureAlarms(chrome.alarms, lease).catch(failure => warn('Alarms were not created', messageOf(failure))),
-      menus.sync().catch(failure => warn('Context menus were not updated', messageOf(failure))),
+      ensureInitialMenus(),
       readDownloadNamesEnabled().catch(() => {}),
       remix.start().catch(failure => warn('Remix scripts were not registered', messageOf(failure))),
       neuralFilter && !startupSession['aux.neuralFilter.warmed']

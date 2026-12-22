@@ -1,0 +1,81 @@
+diff --git a/third_party/blink/renderer/platform/graphics/gradient.cc b/third_party/blink/renderer/platform/graphics/gradient.cc
+index f6b47eae99b438acee3e7f8ccbf85ab0bd565fe5..0b6cd9e107d0ed3fd06cfa4067d54b8cc8a4bd34 100644
+--- a/third_party/blink/renderer/platform/graphics/gradient.cc
++++ b/third_party/blink/renderer/platform/graphics/gradient.cc
+@@ -93,6 +93,20 @@ void Gradient::SortStopsIfNecessary() const {
+   std::stable_sort(stops_.begin(), stops_.end(), CompareStops);
+ }
+ 
++bool Gradient::HasCutEdge(float zoom) const {
++  constexpr float kMaxSoftness = 3;
++  SortStopsIfNecessary();
++  const float length = Length(zoom);
++  for (wtf_size_t i = 1; i < stops_.size(); ++i) {
++    if (stops_[i - 1].color.IsFullyTransparent() !=
++            stops_[i].color.IsFullyTransparent() &&
++        (stops_[i].stop - stops_[i - 1].stop) * length <= kMaxSoftness) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ static SkColor4f ResolveStopColorWithMissingParams(
+     const Color& color,
+     const Color& neighbor,
+@@ -332,7 +346,8 @@ sk_sp<PaintShader> Gradient::CreateShaderInternal(
+   if (is_dark_mode_enabled_) {
+     for (auto& color : colors) {
+       color = EnsureDarkModeFilter().InvertColorIfNeeded(
+-          color, DarkModeFilter::ElementRole::kBackground);
++          color, dark_mode_role_,
++          SkColor4f::FromColor(dark_mode_contrast_color_));
+     }
+   }
+   sk_sp<PaintShader> shader = CreateShader(
+@@ -345,8 +360,12 @@ sk_sp<PaintShader> Gradient::CreateShaderInternal(
+ void Gradient::ApplyToFlags(cc::PaintFlags& flags,
+                             const SkMatrix& local_matrix,
+                             const ImageDrawOptions& draw_options) {
+-  if (is_dark_mode_enabled_ != draw_options.apply_dark_mode) {
++  if (is_dark_mode_enabled_ != draw_options.apply_dark_mode ||
++      dark_mode_role_ != draw_options.dark_mode_role ||
++      dark_mode_contrast_color_ != draw_options.dark_mode_contrast_color) {
+     is_dark_mode_enabled_ = draw_options.apply_dark_mode;
++    dark_mode_role_ = draw_options.dark_mode_role;
++    dark_mode_contrast_color_ = draw_options.dark_mode_contrast_color;
+     cached_shader_.reset();
+   }
+   if (!cached_shader_ || local_matrix != cached_shader_->GetLocalMatrix() ||
+@@ -387,6 +406,10 @@ class LinearGradient final : public Gradient {
+         p1_(p1) {}
+ 
+  protected:
++  float Length(float zoom) const override {
++    return (p1_ - p0_).Length() / zoom;
++  }
++
+   sk_sp<PaintShader> CreateShader(
+       const ColorBuffer& colors,
+       const OffsetBuffer& pos,
+@@ -433,6 +456,10 @@ class RadialGradient final : public Gradient {
+         aspect_ratio_(aspect_ratio) {}
+ 
+  protected:
++  float Length(float zoom) const override {
++    return std::abs(r1_ - r0_) / zoom;
++  }
++
+   sk_sp<PaintShader> CreateShader(
+       const ColorBuffer& colors,
+       const OffsetBuffer& pos,
+@@ -495,6 +522,9 @@ class ConicGradient final : public Gradient {
+         end_angle_(end_angle) {}
+ 
+  protected:
++  // The arc through the middle of an icon, about a pixel for every 5 degrees.
++  float Length(float) const override { return (end_angle_ - start_angle_) / 5; }
++
+   sk_sp<PaintShader> CreateShader(
+       const ColorBuffer& colors,
+       const OffsetBuffer& pos,

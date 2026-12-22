@@ -58,6 +58,7 @@ constexpr std::string_view kSimplePrefKeys[] = {
     "aux.peek_links_enabled",
     "aux.peek_shift_click_enabled",
     "aux.peek_other_sites_enabled",
+    "aux.pull_to_refresh_enabled",
     // Settings › Experiments (aux_experiments.h).
     "aux.experiments.ghost_tabs",
     "aux.experiments.live_folders",

@@ -20,7 +20,7 @@ class View;
 namespace aux {
 
 // Collapsible "Content filters" row for the Site Panel: stays as a single
-// quiet 34px row when collapsed (showing muted count only when > 0), and
+// quiet row when collapsed (its value is the muted count when > 0), and
 // expands inline to add, toggle, or remove natural-language Space or global
 // mute rules. Null on non-http(s), off-the-record, and Ghost pages.
 std::unique_ptr<views::View> CreateAuxNeuralFilterRow(

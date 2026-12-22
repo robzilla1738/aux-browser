@@ -16,6 +16,9 @@
 #include <utility>
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/uuid.h"
@@ -289,12 +292,33 @@ bool IsAuxSiteAdblockPaused(BrowserWindowInterface* browser) {
   return active.contents && aux_adblock::FilterService::Get(browser->GetProfile())->Paused(
       active.contents->GetPrimaryMainFrame()->GetLastCommittedURL());
 }
-bool IsAuxFeatureCommandEnabled(BrowserWindowInterface* browser, int command) {
+namespace {
+// Every menu item asks whether it is enabled on each key press, and admission
+// reads the profile's folders on disk. One pass over the menus, within one task,
+// shares an answer. Running a command always asks again.
+bool ProfileAdmittedForMenus(Profile* profile) {
+  if (!profile) return false;
+  struct Answer {
+    base::WeakPtr<Profile> profile;
+    bool admitted = false;
+  };
+  static base::NoDestructor<std::optional<Answer>> answer;
+  if (!*answer || (*answer)->profile.get() != profile) {
+    if (!*answer) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce([] { answer->reset(); }));
+    }
+    *answer = Answer{profile->GetWeakPtr(), IsAuxLocalProfileAdmitted(profile)};
+  }
+  return (*answer)->admitted;
+}
+
+bool CommandEnabled(BrowserWindowInterface* browser, int command, bool (*admitted)(Profile*)) {
   const bool audio_brain_command =
       command == kAuxToggleAudioBrain || command == kAuxAskAudioBrain ||
       command == kAuxMarkAudioBrainMoment;
   if (!IsAuxFeatureCommand(command) || !browser ||
-      !IsAuxLocalProfileAdmitted(browser->GetProfile())) return false;
+      !admitted(browser->GetProfile())) return false;
   if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL &&
       !(audio_brain_command && preview::GetKind(browser).has_value())) {
     return false;
@@ -372,12 +396,17 @@ bool IsAuxFeatureCommandEnabled(BrowserWindowInterface* browser, int command) {
   }
   return command == kAuxShowKeyboardShortcuts || command == kAuxSendBetaFeedback;
 }
+}  // namespace
+
+bool IsAuxFeatureCommandEnabled(BrowserWindowInterface* browser, int command) {
+  return CommandEnabled(browser, command, &ProfileAdmittedForMenus);
+}
 bool CreateAuxFolderWithSelectedTab(BrowserWindowInterface* browser) {
   return browser && AuxOrganizationWindowController::FromBrowser(browser) &&
          NewAuxFolder(*browser, true);
 }
 bool ExecuteAuxFeatureCommand(BrowserWindowInterface* browser, int command) {
-  if (!IsAuxFeatureCommandEnabled(browser, command)) return false;
+  if (!CommandEnabled(browser, command, &IsAuxLocalProfileAdmitted)) return false;
   auto* strip = browser->GetTabStripModel();
   auto* controller = AuxOrganizationWindowController::FromBrowser(browser);
   const auto weak = browser->GetWeakPtr();

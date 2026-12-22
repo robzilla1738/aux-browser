@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/browser_actions.cc b/chrome/browser/ui/browser_actions.cc
-index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d06f6fd6d9 100644
+index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e0f912e22 100644
 --- a/chrome/browser/ui/browser_actions.cc
 +++ b/chrome/browser/ui/browser_actions.cc
 @@ -11,6 +11,7 @@
@@ -70,7 +70,24 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
            kActionNewIsolatedWindow, IDS_NEW_ISOLATED_WINDOW,
            IDS_NEW_ISOLATED_WINDOW,
            features::IsRoundedIconsEnabled()
-@@ -1419,11 +1434,153 @@ void BrowserActions::InitializeChromeMenuActions() {
+@@ -1348,9 +1363,13 @@ void BrowserActions::InitializeChromeMenuActions() {
+                   // The controller is only instantiated for normal browsers.
+                   return;
+                 }
+-                bool collapse = controller->GetCollapseState() ==
+-                                tabs::VerticalTabStripCollapseState::kExpanded;
+-                controller->RequestCollapse(collapse);
++                const bool collapse =
++                    controller->GetCollapseState() ==
++                    tabs::VerticalTabStripCollapseState::kExpanded;
++                chrome::ToggleCollapseVerticalTabs(bwi);
++                if (!controller->ShouldDisplayVerticalTabs()) {
++                  return;
++                }
+                 if (context.GetProperty(chrome::kActionInvocationSourceKey) ==
+                     chrome::ActionInvocationSource::kKeyboardShortcut) {
+                   base::RecordAction(base::UserMetricsAction(
+@@ -1419,11 +1438,153 @@ void BrowserActions::InitializeChromeMenuActions() {
              .Build());
    }
  
@@ -224,7 +241,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
                  const NewTabTypes new_tab_type =
                      context.GetProperty(chrome::kActionInvocationSourceKey) ==
                              chrome::ActionInvocationSource::kViewButton
-@@ -1433,9 +1590,19 @@ void BrowserActions::InitializeChromeMenuActions() {
+@@ -1433,9 +1594,19 @@ void BrowserActions::InitializeChromeMenuActions() {
                },
                bwi))
            .SetActionId(kActionNewTab)
@@ -244,7 +261,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
            .SetAccelerator(
                ui::Accelerator(GetAcceleratorForCommandId(IDC_NEW_TAB)))
            .SetImage(ui::ImageModel::FromVectorIcon(
-@@ -1948,6 +2115,13 @@ void BrowserActions::InitializeChromeMenuActions() {
+@@ -1948,6 +2119,13 @@ void BrowserActions::InitializeChromeMenuActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -258,7 +275,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
                  BrowserSelectFileDialogController::From(bwi)->OpenFile();
                },
                bwi))
-@@ -2398,10 +2572,16 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -2398,10 +2576,16 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -275,7 +292,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
                },
                bwi))
            .SetActionId(kActionInstallPwa)
-@@ -2900,14 +3080,15 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -2900,14 +3084,15 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
    root_action_item_->AddChild(
        actions::ActionItem::Builder(
            base::BindRepeating(
@@ -293,7 +310,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
            .SetActionId(kUseSystemTitleBar)
            .Build());
  #endif  // BUILDFLAG(IS_LINUX)
-@@ -3214,15 +3395,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -3214,15 +3399,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -310,7 +327,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
                },
                bwi))
            .SetActionId(kActionCycleToNextTab)
-@@ -3233,15 +3406,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -3233,15 +3410,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -327,7 +344,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
                },
                bwi))
            .SetActionId(kActionCycleToPrevTab)
-@@ -3711,6 +3876,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -3711,6 +3880,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -339,7 +356,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
                  if (!BrowserWindow::FromBrowser(bwi)->IsLocationBarVisible()) {
                    return;
                  }
-@@ -3727,6 +3897,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -3727,6 +3901,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
                   actions::ActionInvocationContext context) {
                  base::RecordAction(
                      base::UserMetricsAction("Accel_Focus_Search"));
@@ -351,7 +368,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..b663cfd43da72c675ec6b520a84453d0
                  chrome::FocusSearch(bwi);
                },
                bwi))
-@@ -5717,3 +5892,342 @@ void BrowserActions::InitializeSubmenuActions() {
+@@ -5717,3 +5896,342 @@ void BrowserActions::InitializeSubmenuActions() {
            /*is_pinnable=*/false)
            .Build());
  }

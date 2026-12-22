@@ -3,9 +3,10 @@
 // instead, once: it opens the badge with the account's real number. Either way it is shown once per account and profile
 // (kit/badge.ts BADGE_SEEN_KEY); Settings › Account opens it any time.
 import {X} from 'lucide-react';
-import {lazy, Suspense, useEffect, useId, useState} from 'react';
+import {lazy, Suspense, useEffect, useId, useRef, useState} from 'react';
 import {ArtTile} from '../../kit/ArtTile.tsx';
 import {isBadgeDue, memberOf, badgeDigits, type Member} from '../../kit/badge.ts';
+import {useFadeAway} from '../../kit/use-fade-away.ts';
 import {t} from '../../strings/t.ts';
 import type {Around} from './Around.tsx';
 import type {WelcomeFlag} from './Welcome.tsx';
@@ -23,6 +24,8 @@ type Account = {mode?: string; authStatus?: string; memberNumber?: number; membe
 export function MemberBadge({around, accountId, seen, welcome, onSettled, onCard, onPaused}: {around: Around; accountId: number; seen: BadgeSeen; welcome: WelcomeFlag | undefined; onSettled(): void; onCard(isUp: boolean): void; onPaused(paused: boolean): void}) {
   const [member, setMember] = useState<Member>();
   const [shown, setShown] = useState<'card' | 'badge'>();
+  const card = useRef<HTMLDivElement>(null);
+  useFadeAway(card, shown === 'card');
   const title = useId();
   useEffect(() => {
     onCard(shown === 'card');
@@ -57,7 +60,7 @@ export function MemberBadge({around, accountId, seen, welcome, onSettled, onCard
   if (shown === 'badge') return <Suspense fallback={null}><BadgeOverlay member={member} onClose={() => (setShown(undefined), onSettled())} /></Suspense>;
   const putAway = () => (seen.set(member.number), setShown(undefined));
   return (
-    <div className="nt-welcome nt-badge" role="dialog" aria-labelledby={title}>
+    <div ref={card} className="nt-welcome nt-badge" role="dialog" aria-labelledby={title}>
       <ArtTile className="nt-welcome__art nt-badge__art" motif="mark" hue="dusk">
         <Suspense fallback={null}><BadgeThumb member={member} /></Suspense>
       </ArtTile>

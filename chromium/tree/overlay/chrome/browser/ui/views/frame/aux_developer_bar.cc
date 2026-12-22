@@ -20,6 +20,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/aux_site_row.h"
 #include "chrome/browser/ui/views/frame/aux_capture.h"
 #include "chrome/browser/ui/views/frame/aux_element_pick.h"
 #include "chrome/browser/ui/views/frame/aux_shortcut_tip.h"
@@ -39,7 +40,6 @@
 #include "ui/base/menu_source_utils.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
-#include "ui/base/models/simple_combobox_model.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -47,13 +47,9 @@
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/image_button_factory.h"
 #include "ui/views/controls/button/label_button.h"
-#include "ui/views/controls/combobox/combobox.h"
 #include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/highlight_path_generator.h"
-#include "ui/views/controls/label.h"
 #include "chrome/browser/ui/views/frame/aux_action_menu.h"
-#include "ui/views/layout/flex_layout.h"
-#include "ui/views/view_class_properties.h"
 #include "url/origin.h"
 
 namespace aux {
@@ -212,35 +208,23 @@ std::unique_ptr<views::View> CreateDeveloperSiteRow(
   auto* prefs =
       Profile::FromBrowserContext(page.GetBrowserContext())->GetPrefs();
   const std::string site = Site(url);
-  auto row = std::make_unique<views::View>();
-  // Keep translated choices and the title readable in the narrow popover.
-  row->SetLayoutManager(std::make_unique<views::FlexLayout>())
-      ->SetOrientation(views::LayoutOrientation::kVertical)
-      .SetCrossAxisAlignment(views::LayoutAlignment::kStretch)
-      .SetInteriorMargin(gfx::Insets::VH(3, 0));
-  const auto title = l10n_util::GetStringUTF16(IDS_AUX_DEV_SITE);
-  auto* label = row->AddChildView(std::make_unique<views::Label>(title));
-  label->SetSubpixelRenderingEnabled(false);
-  label->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  label->SetMultiLine(true);
-  label->SetTooltipText(base::UTF8ToUTF16(site));
-  label->SetProperty(views::kMarginsKey, gfx::Insets().set_bottom(5));
-  std::vector<ui::SimpleComboboxModel::Item> choices;
+  std::vector<std::u16string> choices;
   for (int id : {IDS_AUX_DEV_AUTO, IDS_AUX_DEV_ALWAYS, IDS_AUX_DEV_HIDE}) {
-    choices.emplace_back(l10n_util::GetStringUTF16(id));
+    choices.push_back(l10n_util::GetStringUTF16(id));
   }
-  auto* box = row->AddChildView(std::make_unique<views::Combobox>(
-      std::make_unique<ui::SimpleComboboxModel>(std::move(choices))));
-  box->GetViewAccessibility().SetName(title);
+  const auto title = l10n_util::GetStringUTF16(IDS_AUX_DEV_SITE);
   const auto current = prefs->GetDict(kSites).FindBool(site);
-  box->SetSelectedIndex(!current ? 0 : *current ? 1 : 2);
-  box->SetCallback(base::BindRepeating(
-      [](PrefService* prefs, const std::string& site, views::Combobox* box) {
-        if (auto choice = box->GetSelectedIndex()) {
-          SetChoice(prefs, site, *choice);
-        }
-      },
-      base::Unretained(prefs), site, base::Unretained(box)));
+  auto row = std::make_unique<SiteChoiceRow>(
+      kDevConsoleIcon, title, std::move(choices),
+      !current   ? 0
+      : *current ? 1
+                 : 2,
+      base::BindRepeating(
+          [](PrefService* prefs, const std::string& site, size_t choice) {
+            SetChoice(prefs, site, choice);
+          },
+          base::Unretained(prefs), site));
+  row->SetFullName(title + u" · " + base::UTF8ToUTF16(site));
   return row;
 }
 

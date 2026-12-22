@@ -441,6 +441,9 @@ void ShortcutTip::Show(bool at_once) {
   shown_ = true;
   const bool fade = !at_once && !ReduceMotion();
   fade_.SetSlideDuration(kFade);
+  clock_.emplace(*widget->GetRootView(),
+                 std::initializer_list<raw_ref<gfx::Animation>>{
+                     raw_ref<gfx::Animation>(fade_)});
   fade_.Reset(fade ? 0 : 1);
   widget->SetOpacity(fade_.GetCurrentValue());
   widget->ShowInactive();

@@ -46,8 +46,11 @@ STEPS = ("check", "fetch", "reference", "chromium", "browser", "web", "daemon", 
 VERSION = "1.0.0"
 BUILD = 833
 TARGETS = ("chrome", "native_cli_open")
-# The development build and the official release build, each with its own args and build folder.
-CONFIGURATIONS = {False: ("out/AuxFast", "flags.dev.gn"), True: ("out/AuxRelease", "flags.release.gn")}
+# The development build, the official release build and the benchmark build (the release's optimizations in a
+# development build), each with its own args and build folder.
+BENCH = "bench"
+CONFIGURATIONS = {False: ("out/AuxFast", "flags.dev.gn"), True: ("out/AuxRelease", "flags.release.gn"),
+                  BENCH: ("out/AuxBench", "flags.bench.gn")}
 PGO_TARGET = "mac-arm"
 LOCK = os.environ.get("AUX_BUILD_LOCK", "/tmp/aux-build.lock")
 PNPM = "11.27.1"
@@ -192,7 +195,9 @@ class Build:
         self.modules = modules.resolve(strict=True) if modules else None
         require(not self.modules or self.release, "--from-source-modules is for a --release build")
         require(self.build > 0, "Expected a positive build number")
-        self.build_dir, self.flags = CONFIGURATIONS[self.release]
+        self.bench = getattr(args, "bench", False)
+        require(not (self.bench and self.release), "--bench is a development build; leave out --release")
+        self.build_dir, self.flags = CONFIGURATIONS[BENCH if self.bench else self.release]
 
     def input(self, name):
         path = self.cache / name
@@ -321,7 +326,7 @@ class Build:
 
     def browser(self):
         src = self.chromium_src()
-        if self.release:
+        if self.release or self.bench:
             self.pgo_profile()
         flags = self.browser_flags()
         config = src / self.build_dir / "args.gn"
@@ -411,6 +416,9 @@ def main():
                              "instead of the Aux 833 copies")
     parser.add_argument("--release", action="store_true",
                         help="Build the official optimized browser with symbols in out/AuxRelease (flags.release.gn)")
+    parser.add_argument("--bench", action="store_true",
+                        help="Compile the browser with the release's optimizations and a development build's identity "
+                             "in out/AuxBench (flags.bench.gn), to measure speed; never for release")
     args = parser.parse_args()
     os.umask(0o022)
     selected = STEPS if "all" in args.steps else [step for step in STEPS if step in args.steps]

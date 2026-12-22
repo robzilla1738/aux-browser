@@ -1,0 +1,83 @@
+diff --git a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller_browsertest.cc b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller_browsertest.cc
+index ddefe863946479d8ba53bfb0414ea4b0415a8c35..1c606d1cd61b56da491d5f91b46c07335f991271 100644
+--- a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller_browsertest.cc
++++ b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller_browsertest.cc
+@@ -7,6 +7,7 @@
+ #include "base/files/file_path.h"
+ #include "base/test/run_until.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/download/download_browsertest_utils.h"
+ #include "chrome/browser/download/offline_item_utils.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -37,6 +38,43 @@
+ #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+ #include "ui/views/controls/image_view.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_toolbar_downloads_button.h"
++#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
++#include "ui/gfx/animation/animation.h"
++#include "ui/views/test/button_test_api.h"
++
++// The window's downloads button: Aux's own in a toolbar that has it, else
++// Chromium's pinned action.
++class DownloadsButtonAccessor {
++ public:
++  explicit DownloadsButtonAccessor(BrowserWindowInterface* browser)
++      : pinned_(browser, kActionShowDownloads) {
++    auto* view = BrowserView::GetBrowserViewForBrowser(browser);
++    auto* toolbar = view ? view->toolbar() : nullptr;
++    button_ = toolbar ? toolbar->aux_downloads_button() : nullptr;
++  }
++
++  bool GetVisible() const {
++    return button_ ? button_->GetVisible() : pinned_.GetVisible();
++  }
++  bool GetEnabled() const {
++    return button_ ? button_->GetEnabled() : pinned_.GetEnabled();
++  }
++  void Click() {
++    if (button_) {
++      views::test::ButtonTestApi(button_).NotifyDefaultMouseClick();
++    } else {
++      pinned_.Click();
++    }
++  }
++
++ private:
++  PinnedActionTestAccessor pinned_;
++  raw_ptr<views::Button> button_;
++};
++#endif
++
+ // This tests the download button view in the toolbar.
+ // TODO(chlily): Add more tests to cover all functionality.
+ class DownloadToolbarUIControllerBrowserTest : public DownloadTestBase {
+@@ -55,6 +93,10 @@ class DownloadToolbarUIControllerBrowserTest : public DownloadTestBase {
+     override_registration_ =
+         web_app::OsIntegrationTestOverrideImpl::OverrideForTesting();
+     DownloadTestBase::SetUpOnMainThread();
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // Aux's button takes its place at once, with nothing to wait for.
++    gfx::Animation::SetPrefersReducedMotionForTesting(true);
++#endif
+   }
+ 
+   void TearDownOnMainThread() override {
+@@ -66,9 +108,15 @@ class DownloadToolbarUIControllerBrowserTest : public DownloadTestBase {
+     DownloadTestBase::TearDownOnMainThread();
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  DownloadsButtonAccessor download_button(BrowserWindowInterface* browser) {
++    return DownloadsButtonAccessor(browser);
++  }
++#else
+   PinnedActionTestAccessor download_button(BrowserWindowInterface* browser) {
+     return PinnedActionTestAccessor(browser, kActionShowDownloads);
+   }
++#endif
+ 
+   WebAppFrameToolbarTestHelper& toolbar_helper() {
+     return web_app_frame_toolbar_helper_;

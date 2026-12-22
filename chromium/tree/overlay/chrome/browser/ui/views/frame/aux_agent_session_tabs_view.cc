@@ -1,6 +1,7 @@
 // Copyright 2026 Aux Authors. BSD-3-Clause; see //LICENSE.
 
 #include "chrome/browser/ui/views/frame/aux_agent_session_tabs_view.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 
 #include <algorithm>
 #include <cmath>
@@ -150,6 +151,7 @@ class AgentSessionGroupView final : public views::View,
   std::map<tabs::TabHandle, Row> rows_;
   bool collapsed_;
   gfx::SlideAnimation expand_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(expand_)}};
   base::ScopedObservation<views::View, views::ViewObserver>
       close_all_observation_{this};
   base::WeakPtrFactory<AgentSessionGroupView> weak_{this};

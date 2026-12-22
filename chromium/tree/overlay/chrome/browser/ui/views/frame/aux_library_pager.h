@@ -6,6 +6,7 @@
 #include <string>
 
 #include "base/callback_list.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
@@ -25,7 +26,9 @@ class VerticalTabStripRegionView;
 namespace ui { class Compositor; }
 
 namespace aux {
+class AuxChatsController;
 class AuxLibraryView;
+class AuxSidebarToast;
 
 // Library and Widgets flank the active Space in the sidebar. The same swipe
 // moves it, the Show Library command and its back button spring it, and
@@ -57,6 +60,10 @@ class AuxLibraryPager final : public views::ViewObserver,
   bool tracking() const { return swipe_.phase() == LibrarySwipe::Phase::kTracking; }
   bool moving() const { return swipe_.moving(); }
   bool shown() const { return swipe_.phase() == LibrarySwipe::Phase::kShown; }
+  // The Library is out, or on its way there.
+  bool library_target() const {
+    return swipe_.phase() != LibrarySwipe::Phase::kHidden && swipe_.target() < 0;
+  }
 
  private:
   void Dispatch(LibrarySwipe::Event event);
@@ -117,10 +124,24 @@ class AuxLibraryPager final : public views::ViewObserver,
   base::WeakPtrFactory<AuxLibraryPager> weak_factory_{this};
 };
 
-// Shows `browser`'s Library and focuses its search, as the swipe would open
-// it. False when this window has no Library to show.
+// The Library's view for `browser`, wherever it is shown: in the sidebar or
+// beside the page. `chats` and `toast` find its feed and its notices, and
+// `back` puts it away.
+std::unique_ptr<AuxLibraryView> CreateLibraryView(
+    BrowserWindowInterface& browser,
+    base::RepeatingCallback<AuxChatsController*()> chats,
+    base::RepeatingCallback<AuxSidebarToast*()> toast,
+    base::RepeatingClosure back);
+
+// Shows `browser`'s Library and focuses its search: in the sidebar as the
+// swipe would open it, or beside the page with tabs across the top. False when
+// this window has no Library to show.
 bool ShowAuxLibrary(BrowserWindowInterface& browser);
+// The Library's button: shows it, or puts it away.
+bool ToggleAuxLibrary(BrowserWindowInterface& browser);
 bool CanShowAuxLibrary(BrowserWindowInterface& browser);
+// Whether it shows now, or is on its way in.
+bool IsAuxLibraryShown(BrowserWindowInterface& browser);
 }  // namespace aux
 
 #endif  // CHROME_BROWSER_UI_VIEWS_FRAME_AUX_LIBRARY_PAGER_H_

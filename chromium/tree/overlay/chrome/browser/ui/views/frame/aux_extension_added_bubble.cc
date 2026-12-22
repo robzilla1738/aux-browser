@@ -1,5 +1,6 @@
 // Copyright 2026 Aux Authors. BSD-style license: see //LICENSE.
 #include "chrome/browser/ui/views/frame/aux_extension_added_bubble.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 
 #include <algorithm>
 #include <memory>
@@ -350,6 +351,7 @@ class ExtensionAddedBubble final : public views::BubbleDialogDelegate,
     contents_ = SetContentsView(std::move(contents));
 
     fade_.SetSlideDuration(kFade);
+    clock_.emplace(*contents_, std::initializer_list<raw_ref<gfx::Animation>>{raw_ref<gfx::Animation>(fade_)});
     RegisterWindowClosingCallback(base::BindOnce(
         &ExtensionAddedBubble::Detach, base::Unretained(this)));
   }
@@ -498,6 +500,7 @@ class ExtensionAddedBubble final : public views::BubbleDialogDelegate,
   bool fades_ = false;
   base::OneShotTimer stay_;
   gfx::SlideAnimation fade_{this};
+  std::optional<aux::DisplayClock> clock_;
   std::unique_ptr<MouseDownMonitor> outside_press_;
 };
 

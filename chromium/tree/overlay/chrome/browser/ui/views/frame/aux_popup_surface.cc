@@ -33,7 +33,6 @@
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect_f.h"
-#include "ui/gfx/geometry/rrect_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/geometry/vector2d.h"
@@ -461,8 +460,10 @@ void BlurBehindPopupSurface(ui::Layer& layer,
                             const PopupSurface& surface) {
   layer.SetBackgroundBlur(surface.glass ? kBlurSigma : 0.f);
   if (surface.glass && !bounds.IsEmpty()) {
-    layer.SetBackdropFilterBounds(
-        gfx::RRectF(bounds, frame_metrics::PopoverRadius()));
+    // The curve the fill and hairline are drawn with (gfx::Canvas), so no
+    // blur shows past them at a corner.
+    layer.SetBackdropFilterBounds(gfx::ContinuousRoundRectPath(
+        bounds, frame_metrics::PopoverRadius()));
   } else {
     layer.ClearBackdropFilterBounds();
   }

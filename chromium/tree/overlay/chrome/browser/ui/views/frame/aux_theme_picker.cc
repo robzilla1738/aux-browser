@@ -1,5 +1,6 @@
 // Copyright 2026 Aux Authors. BSD-style license: see //LICENSE.
 #include "chrome/browser/ui/views/frame/aux_theme_picker.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 
 #include <algorithm>
 #include <array>
@@ -25,17 +26,24 @@
 #include "base/timer/timer.h"
 #include "cc/paint/paint_flags.h"
 #include "cc/paint/paint_shader.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/aux_theme_editor.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+#include "chrome/browser/ui/views/aux_site_row.h"
 #include "chrome/browser/ui/views/frame/aux_capsule.h"
+#include "chrome/browser/ui/views/frame/aux_compact_tabs.h"
 #include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
 #include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
 #include "chrome/browser/ui/views/frame/aux_popup_surface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/themed_background.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkPath.h"
@@ -53,7 +61,12 @@
 #include "ui/color/color_provider_key.h"
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
+#include "ui/compositor/layer.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/gfx/animation/animation.h"
+#include "ui/gfx/animation/animation_delegate.h"
+#include "ui/gfx/animation/linear_animation.h"
+#include "ui/gfx/animation/tween.h"
 #include "ui/gfx/aux_continuous_corners.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
@@ -93,6 +106,9 @@ namespace extensions {
 bool ReadAuxWindowVibrancyEnabled();
 bool ReadAuxWindowFrosted();
 bool WriteAuxWindowVibrancyEnabled(bool enabled, bool frosted);
+int AuxWindowBlurMax();
+int ReadAuxWindowBlur();
+bool WriteAuxWindowBlur(int blur);
 }  // namespace extensions
 
 namespace aux {
@@ -130,6 +146,31 @@ void RestoreWindowAppearance(base::WeakPtr<Profile> profile,
   }
 }
 
+// How much shows through a transparent window's sidebar, on every window.
+void SetSidebarOpacity(int opacity) {
+  if (opacity == aux_theme::GetFrostedSidebarOpacity())
+    return;
+  g_browser_process->local_state()->SetInteger(
+      aux_theme::kFrostedSidebarOpacityPref, opacity);
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [](BrowserWindowInterface* browser) {
+        if (auto* view = BrowserView::GetBrowserViewForBrowser(browser)) {
+          view->InvalidateLayout();
+          if (view->GetWidget())
+            ThemedBackground::RepaintAuxWindowSurface(*view->GetWidget());
+        }
+        return true;
+      });
+}
+
+// Every window reads these two where they are kept, so they move live there and
+// go back when the picker is dismissed.
+void WriteAmounts(int blur, int opacity) {
+  if (blur != extensions::ReadAuxWindowBlur())
+    extensions::WriteAuxWindowBlur(blur);
+  SetSidebarOpacity(opacity);
+}
+
 void NotifyThemeIfProfileAlive(base::WeakPtr<Profile> profile) {
   if (profile)
     aux_theme::NotifyProfileThemeChanged(profile.get());
@@ -148,21 +189,23 @@ int CornerRadius() { return frame_metrics::PopoverRadius(); }
 // The segmented controls' track and their selected segment, 30 high.
 float TrackRadius() { return aux_theme::CapsuleStyle() ? 15.f : 8.f; }
 float SegmentRadius() { return aux_theme::CapsuleStyle() ? 13.f : 6.f; }
-constexpr int kFieldHeight = 136;
+constexpr int kFieldHeight = 128;
 constexpr int kFieldInset = 14;  // Rings stay inside the rounded plane.
 constexpr size_t kMaxColors = 3;
 constexpr double kDefaultIntensity = 0.6;
 constexpr SkColor kDefaultColor = SkColorSetRGB(0x4B, 0x51, 0x60);
 constexpr int kTileColumns = 3;
-// Each tile reserves 4px around its swatch for the macOS color-well selection
-// ring (2px gap + 2px stroke = 4px outset), so a 0px slot gap produces an 8px
-// visual gap between adjacent swatches and rings never clip at viewport edges.
-constexpr int kRingOutset = 4;
-constexpr int kTileSlotGap = 0;
-constexpr int kTileShadeHeight = 48;
-constexpr int kTileHeight = kRingOutset + kTileShadeHeight + 25;  // 77px
+// The swatches fill their columns, so the grid's edges are the controls' edges
+// above and below it. The chosen one is marked inside its own shape.
+constexpr int kTileGap = 8;
+constexpr int kTileRowGap = 6;
+constexpr int kTileShadeHeight = 52;
+constexpr int kTileHeight = kTileShadeHeight + 24;
+constexpr float kTileRadius = 10;
 constexpr int kSliderValueWidth = 36;
 constexpr base::TimeDelta kPreviewInterval = base::Milliseconds(33);
+// The picker fits what it shows; it moves to a new height in one motion.
+constexpr base::TimeDelta kResizeDuration = base::Milliseconds(180);
 
 SkColor Ink(const views::View& view) {
   return view.GetColorProvider()
@@ -424,6 +467,10 @@ struct ThemeState {
   }
 };
 
+// What a material can be adjusted by, on every window: Frosted's blur, and how
+// solid the sidebar is over a transparent window.
+enum class MaterialAmount { kBlur, kSidebarOpacity };
+
 class PickerModel {
  public:
   virtual ~PickerModel() = default;
@@ -442,6 +489,9 @@ class PickerModel {
                                 const std::u16string& new_name,
                                 bool restore_focus) = 0;
   virtual bool IsTileMenuOpen(const std::string& id) const = 0;
+  // From 0 to 1.
+  virtual double GetAmount(MaterialAmount amount) const = 0;
+  virtual void SetAmount(MaterialAmount amount, double value) = 0;
 };
 
 // The mode a theme shows in now: its own, or the window's.
@@ -486,8 +536,7 @@ std::unique_ptr<views::Label> Caption(int id) {
 // A quiet heading over a group of tiles or controls.
 std::unique_ptr<views::Label> SectionHeading(int id) {
   auto label = Caption(id);
-  label->SetFontList(Font(11, gfx::Font::Weight::SEMIBOLD));
-  label->SetProperty(views::kMarginsKey, gfx::Insets::TLBR(2, 3, -2, 3));
+  label->SetFontList(Font(12, gfx::Font::Weight::SEMIBOLD));
   return label;
 }
 
@@ -1497,10 +1546,8 @@ class ThemeTile final : public views::Button,
     GetViewAccessibility().SetName(name_);
     views::InstallRoundRectHighlightPathGenerator(
         this,
-        gfx::Insets::TLBR(kRingOutset, kRingOutset,
-                          kTileHeight - kRingOutset - kTileShadeHeight,
-                          kRingOutset),
-        10);
+        // The keyboard's ring stays inside the grid's edges.
+        gfx::Insets::TLBR(3, 3, kTileHeight - kTileShadeHeight + 3, 3), 8);
     if (is_saved()) {
       set_context_menu_controller(this);
       more_ = AddChildView(std::make_unique<TileMoreButton>(
@@ -1572,14 +1619,13 @@ class ThemeTile final : public views::Button,
     LayoutSuperclass<views::Button>(this);
     if (more_) {
       const int kSize = 22;
-      const int kInset = kRingOutset + 4;
+      const int kInset = 5;
       const int x =
           base::i18n::IsRTL() ? kInset : std::max(kInset, width() - kInset - kSize);
       more_->SetBounds(x, kInset, kSize, kSize);
     }
     if (rename_field_ && rename_field_->GetVisible()) {
-      rename_field_->SetBounds(2, kRingOutset + kTileShadeHeight + 2,
-                               std::max(0, width() - 4), 22);
+      rename_field_->SetBounds(0, kTileShadeHeight + 2, width(), 22);
     }
   }
 
@@ -1654,11 +1700,10 @@ class ThemeTile final : public views::Button,
     const SkColor ink = Ink(*this);
     const bool dark = ShownDark(*this, model_->state());
     const bool hot = GetState() == STATE_HOVERED || GetState() == STATE_PRESSED;
-    const gfx::RectF shade(kRingOutset, kRingOutset,
-                           width() - 2 * kRingOutset, kTileShadeHeight);
+    const gfx::RectF shade(0, 0, width(), kTileShadeHeight);
     {
       gfx::ScopedCanvas clip(canvas);
-      canvas->ClipPath(gfx::ContinuousRoundRectPath(shade, 10), true);
+      canvas->ClipPath(gfx::ContinuousRoundRectPath(shade, kTileRadius), true);
       base::DictValue look = tokens_.Clone();
       if (!is_saved()) {
         // Built-in tiles reflect the current Flat/Aura choice.
@@ -1681,19 +1726,10 @@ class ThemeTile final : public views::Button,
     edge.setColor(SkColorSetA(ink, hot ? 0x59 : 0x26));
     gfx::RectF inner = shade;
     inner.Inset(0.5f);
-    canvas->DrawRoundRect(inner, 9.5f, edge);
+    canvas->DrawRoundRect(inner, kTileRadius - 0.5f, edge);
 
-    // Outset macOS color-well selection ring (true 2px gap + 2px stroke outside swatch).
-    if (selected_) {
-      cc::PaintFlags ring;
-      ring.setAntiAlias(true);
-      ring.setStyle(cc::PaintFlags::kStroke_Style);
-      ring.setStrokeWidth(2.f);
-      ring.setColor(ink);
-      gfx::RectF outer = shade;
-      outer.Outset(3.f);
-      canvas->DrawRoundRect(outer, 13.f, ring);
-    }
+    if (selected_)
+      PaintChosen(canvas, shade);
 
     if (!renaming_) {
       canvas->DrawStringRectWithFlags(
@@ -1701,8 +1737,7 @@ class ThemeTile final : public views::Button,
           Font(11, selected_ ? gfx::Font::Weight::MEDIUM
                              : gfx::Font::Weight::NORMAL),
           SkColorSetA(ink, selected_ ? 0xff : 0xb3),
-          gfx::Rect(kRingOutset, kRingOutset + kTileShadeHeight + 5,
-                    std::max(0, width() - 2 * kRingOutset), 16),
+          gfx::Rect(0, kTileShadeHeight + 5, width(), 16),
           gfx::Canvas::TEXT_ALIGN_CENTER);
     }
   }
@@ -1711,6 +1746,44 @@ class ThemeTile final : public views::Button,
   template <typename T>
   static bool Equal(const T* a, const T* b) {
     return a && b ? *a == *b : a == b;
+  }
+
+  // A ring just inside the swatch, parted from its color by a line of the
+  // picker's own shade, and a check: neither depends on the theme's colors.
+  void PaintChosen(gfx::Canvas* canvas, gfx::RectF shade) {
+    const SkColor ink = Ink(*this);
+    cc::PaintFlags ring;
+    ring.setAntiAlias(true);
+    ring.setStyle(cc::PaintFlags::kStroke_Style);
+    ring.setStrokeWidth(2.f);
+    ring.setColor(ink);
+    gfx::RectF line = shade;
+    line.Inset(1.f);
+    canvas->DrawRoundRect(line, kTileRadius - 1, ring);
+    ring.setStrokeWidth(1.5f);
+    ring.setColor(BubbleShade(*this));
+    line.Inset(1.75f);
+    canvas->DrawRoundRect(line, kTileRadius - 2.75f, ring);
+
+    const gfx::PointF center(
+        base::i18n::IsRTL() ? 15.f : shade.right() - 15.f,
+        shade.bottom() - 15.f);
+    cc::PaintFlags disc;
+    disc.setAntiAlias(true);
+    disc.setColor(ink);
+    canvas->DrawCircle(center, 8.f, disc);
+    cc::PaintFlags mark;
+    mark.setAntiAlias(true);
+    mark.setStyle(cc::PaintFlags::kStroke_Style);
+    mark.setStrokeWidth(1.6f);
+    mark.setStrokeCap(cc::PaintFlags::kRound_Cap);
+    mark.setStrokeJoin(cc::PaintFlags::kRound_Join);
+    mark.setColor(color_utils::GetColorWithMaxContrast(ink));
+    SkPathBuilder check;
+    check.moveTo(center.x() - 3.2f, center.y() + 0.2f);
+    check.lineTo(center.x() - 0.9f, center.y() + 2.5f);
+    check.lineTo(center.x() + 3.4f, center.y() - 2.3f);
+    canvas->DrawPath(check.detach(), mark);
   }
 
   void OnMorePressed(const ui::Event& event) {
@@ -1849,19 +1922,20 @@ class ThemeGrid final : public views::View {
       return gfx::Size(kInnerWidth, 0);
     const int rows =
         (static_cast<int>(tiles_.size()) + kTileColumns - 1) / kTileColumns;
-    return gfx::Size(kInnerWidth, rows * kTileHeight + (rows - 1) * 4);
+    return gfx::Size(kInnerWidth,
+                     rows * kTileHeight + (rows - 1) * kTileRowGap);
   }
 
   void Layout(PassKey) override {
     if (tiles_.empty())
       return;
-    const int cell =
-        (width() - (kTileColumns - 1) * kTileSlotGap) / kTileColumns;
+    const int cell = (width() - (kTileColumns - 1) * kTileGap) / kTileColumns;
     for (size_t i = 0; i < tiles_.size(); ++i) {
       const int column = static_cast<int>(i) % kTileColumns;
       const int row = static_cast<int>(i) / kTileColumns;
-      tiles_[i]->SetBounds(column * (cell + kTileSlotGap),
-                           row * (kTileHeight + 4), cell, kTileHeight);
+      tiles_[i]->SetBounds(column * (cell + kTileGap),
+                           row * (kTileHeight + kTileRowGap), cell,
+                           kTileHeight);
     }
   }
 
@@ -1915,14 +1989,28 @@ END_METADATA
 class ThemeSlider final : public views::View {
   METADATA_HEADER(ThemeSlider, views::View)
  public:
-  enum class Kind { kIntensity, kGrain, kHeight, kSpread, kGlow };
+  enum class Kind {
+    kIntensity,
+    kGrain,
+    kHeight,
+    kSpread,
+    kGlow,
+    kBlur,
+    kSidebarOpacity,
+  };
   ThemeSlider(PickerModel& model, Kind kind, int label_width)
       : model_(model), kind_(kind), label_width_(label_width) {
     SetFocusBehavior(FocusBehavior::ALWAYS);
     const auto name = l10n_util::GetStringUTF16(NameId());
     GetViewAccessibility().SetRole(ax::mojom::Role::kSlider);
-    GetViewAccessibility().SetName(name);
     label_ = AddChildView(Caption(NameId()));
+    // The row under Material says "Opacity"; the whole name is the sidebar's.
+    const auto full_name =
+        kind_ == Kind::kSidebarOpacity
+            ? l10n_util::GetStringUTF16(IDS_AUX_THEME_SIDEBAR_OPACITY)
+            : name;
+    GetViewAccessibility().SetName(full_name);
+    label_->SetTooltipText(full_name);
     value_ = AddChildView(std::make_unique<views::Label>(
         std::u16string(), views::style::CONTEXT_LABEL,
         views::style::STYLE_SECONDARY));
@@ -2050,12 +2138,21 @@ class ThemeSlider final : public views::View {
            : kind_ == Kind::kGrain   ? IDS_AUX_THEME_GRAIN
            : kind_ == Kind::kHeight  ? IDS_AUX_THEME_AURA_HEIGHT
            : kind_ == Kind::kSpread  ? IDS_AUX_THEME_AURA_SPREAD
-                                     : IDS_AUX_THEME_AURA_GLOW;
+           : kind_ == Kind::kBlur    ? IDS_AUX_THEME_BLUR
+           : kind_ == Kind::kSidebarOpacity ? IDS_AUX_THEME_OPACITY
+                                            : IDS_AUX_THEME_AURA_GLOW;
   }
   const char* AuraField() const {
     return kind_ == Kind::kHeight   ? "height"
            : kind_ == Kind::kSpread ? "spread"
                                     : "glow";
+  }
+  std::optional<MaterialAmount> Amount() const {
+    if (kind_ == Kind::kBlur)
+      return MaterialAmount::kBlur;
+    if (kind_ == Kind::kSidebarOpacity)
+      return MaterialAmount::kSidebarOpacity;
+    return std::nullopt;
   }
   double Minimum() const {
     return kind_ == Kind::kHeight   ? aux_theme::kAuraMinHeight
@@ -2075,6 +2172,8 @@ class ThemeSlider final : public views::View {
                       std::max(0.f, right - left), 6.f);
   }
   double Value() const {
+    if (const auto amount = Amount())
+      return model_->GetAmount(*amount);
     const auto& state = model_->state();
     if (kind_ == Kind::kIntensity)
       return state.intensity;
@@ -2098,6 +2197,11 @@ class ThemeSlider final : public views::View {
   }
   void SetValue(double value) {
     value = std::clamp(value, Minimum(), 1.0);
+    if (const auto amount = Amount()) {
+      model_->SetAmount(*amount, value);
+      Sync();
+      return;
+    }
     auto& state = model_->state();
     if (kind_ == Kind::kIntensity)
       state.intensity = value;
@@ -2371,6 +2475,7 @@ void DrawTextPlain(views::View* view) {
 
 class ThemePickerView final : public views::View,
                               public PickerModel,
+                              public gfx::AnimationDelegate,
                               public ui::SimpleMenuModel::Delegate {
   METADATA_HEADER(ThemePickerView, views::View)
  public:
@@ -2455,6 +2560,12 @@ class ThemePickerView final : public views::View,
                           IDS_AUX_THEME_WINDOW_MATERIAL_LABEL),
                       label_font),
                   MeasureTextWidth(
+                      l10n_util::GetStringUTF16(IDS_AUX_THEME_BLUR),
+                      label_font),
+                  MeasureTextWidth(
+                      l10n_util::GetStringUTF16(IDS_AUX_THEME_OPACITY),
+                      label_font),
+                  MeasureTextWidth(
                       l10n_util::GetStringUTF16(IDS_AUX_THEME_AURA_HEIGHT),
                       label_font),
                   MeasureTextWidth(
@@ -2516,7 +2627,14 @@ class ThemePickerView final : public views::View,
       hint->SetMultiLine(true);
     }
 
-    // Scrollable body pinned to a consistent height across Themes ↔ Customize.
+    // Light, dark or the Mac's: every theme has both, so it stays above both
+    // tabs.
+    auto mode = std::make_unique<ModeControl>(*this);
+    mode_ = mode.get();
+    AddChildView(std::make_unique<InlineRow>(
+        IDS_AUX_THEME_SECTION_MODE, inline_label_w, std::move(mode)));
+
+    // The body is as tall as what it shows, up to a limit; then it scrolls.
     scroll_ = AddChildView(std::make_unique<views::ScrollView>());
     scroll_->SetBackgroundColor(std::nullopt);
     scroll_->SetDrawOverflowIndicator(false);
@@ -2541,11 +2659,6 @@ class ThemePickerView final : public views::View,
 
     // ---- Themes tab ----
     themes_ = make_section(10);
-    auto mode = std::make_unique<ModeControl>(*this);
-    mode_ = mode.get();
-    themes_->AddChildView(std::make_unique<InlineRow>(
-        IDS_AUX_THEME_SECTION_MODE, inline_label_w, std::move(mode)));
-
     builtin_grid_ = themes_->AddChildView(std::make_unique<ThemeGrid>(*this));
     builtin_grid_->Add(aux_theme::DefaultTokens(),
                        l10n_util::GetStringUTF16(IDS_AUX_THEME_DEFAULT));
@@ -2554,46 +2667,66 @@ class ThemePickerView final : public views::View,
                          l10n_util::GetStringUTF16(preset.name_id));
     }
 
-    // My Themes section (saved custom themes + inline Undo banner + empty state).
-    themes_->AddChildView(SectionHeading(IDS_AUX_THEME_SECTION_MY_THEMES));
+    // My Themes: its name and Add on one row, then the saved themes.
+    auto* my_themes = themes_->AddChildView(std::make_unique<views::View>());
+    auto* my_themes_layout =
+        my_themes->SetLayoutManager(std::make_unique<views::BoxLayout>(
+            views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 8));
+    my_themes_layout->set_cross_axis_alignment(
+        views::BoxLayout::CrossAxisAlignment::kCenter);
+    my_themes_layout->SetFlexForView(
+        my_themes->AddChildView(
+            SectionHeading(IDS_AUX_THEME_SECTION_MY_THEMES)),
+        1);
+    add_theme_btn_ = my_themes->AddChildView(std::make_unique<GlyphButton>(
+        base::BindRepeating(&ThemePickerView::AddCurrentToMyThemes,
+                            base::Unretained(this)),
+        Glyph::kAdd, l10n_util::GetStringUTF16(IDS_AUX_THEME_ADD_TO_MY_THEMES)));
     undo_banner_ = themes_->AddChildView(std::make_unique<UndoBanner>(
         base::BindRepeating(&ThemePickerView::UndoDeleteSaved,
                             base::Unretained(this))));
     saved_grid_ = themes_->AddChildView(std::make_unique<ThemeGrid>(*this));
-    empty_add_button_ = themes_->AddChildView(std::make_unique<ActionButton>(
-        base::BindRepeating(&ThemePickerView::AddCurrentToMyThemes,
-                            base::Unretained(this)),
-        l10n_util::GetStringUTF16(IDS_AUX_THEME_ADD_TO_MY_THEMES)));
-    empty_add_button_->SetTooltipText(
-        l10n_util::GetStringUTF16(IDS_AUX_THEME_ADD_TO_MY_THEMES_TIP));
 
-    // Collapsed global Window disclosure row at the bottom of Themes.
+    // The window's own look, for every window: one row that opens in place.
+    auto* window = themes_->AddChildView(std::make_unique<views::View>());
+    window->SetLayoutManager(std::make_unique<views::BoxLayout>(
+                                 views::BoxLayout::Orientation::kVertical))
+        ->set_cross_axis_alignment(
+            views::BoxLayout::CrossAxisAlignment::kStretch);
     window_disclosure_ =
-        themes_->AddChildView(std::make_unique<WindowDisclosureRow>(
+        window->AddChildView(std::make_unique<WindowDisclosureRow>(
             base::BindRepeating(&ThemePickerView::ToggleWindowDrawer,
                                 base::Unretained(this))));
-    window_drawer_ = themes_->AddChildView(std::make_unique<views::View>());
-    window_drawer_->SetLayoutManager(std::make_unique<views::BoxLayout>(
-                                         views::BoxLayout::Orientation::kVertical,
-                                         gfx::Insets::TLBR(2, 0, 2, 0), 8))
+    window_drawer_ = window->AddChildView(std::make_unique<SiteReveal>(
+        std::make_unique<views::View>(), /*shown=*/false,
+        base::BindRepeating(&ThemePickerView::OnWindowDrawerMoved,
+                            base::Unretained(this))));
+    views::View* window_rows = window_drawer_->content();
+    window_rows->SetLayoutManager(std::make_unique<views::BoxLayout>(
+                                      views::BoxLayout::Orientation::kVertical,
+                                      gfx::Insets::TLBR(8, 0, 0, 0), 8))
         ->set_cross_axis_alignment(
             views::BoxLayout::CrossAxisAlignment::kStretch);
     auto style_base = std::make_unique<StyleBaseControl>(base::BindRepeating(
         &ThemePickerView::PreviewGlass, base::Unretained(this)));
     style_base_ = style_base.get();
-    window_drawer_->AddChildView(std::make_unique<InlineRow>(
+    window_rows->AddChildView(std::make_unique<InlineRow>(
         IDS_AUX_THEME_WINDOW_STYLE_LABEL, inline_label_w,
         std::move(style_base)));
-    capsule_row_ = window_drawer_->AddChildView(std::make_unique<CapsuleRow>(
+    capsule_row_ = window_rows->AddChildView(std::make_unique<CapsuleRow>(
         base::BindRepeating(&ThemePickerView::PreviewCapsule,
                             base::Unretained(this))));
     auto material = std::make_unique<MaterialControl>(base::BindRepeating(
         &ThemePickerView::PreviewMaterial, base::Unretained(this)));
     material_ = material.get();
-    window_drawer_->AddChildView(std::make_unique<InlineRow>(
+    window_rows->AddChildView(std::make_unique<InlineRow>(
         IDS_AUX_THEME_WINDOW_MATERIAL_LABEL, inline_label_w,
         std::move(material)));
-    window_drawer_->SetVisible(false);
+    // What the chosen material can be adjusted by.
+    blur_slider_ = window_rows->AddChildView(std::make_unique<ThemeSlider>(
+        *this, ThemeSlider::Kind::kBlur, slider_label_w));
+    opacity_slider_ = window_rows->AddChildView(std::make_unique<ThemeSlider>(
+        *this, ThemeSlider::Kind::kSidebarOpacity, slider_label_w));
 
     // ---- Customize tab ----
     custom_ = make_section(8);
@@ -2603,6 +2736,10 @@ class ThemePickerView final : public views::View,
     }
     plane_ = custom_->AddChildView(std::make_unique<ColorPlane>(*this));
     colors_ = custom_->AddChildView(std::make_unique<ColorsRow>(*this));
+    intensity_ = custom_->AddChildView(std::make_unique<ThemeSlider>(
+        *this, ThemeSlider::Kind::kIntensity, slider_label_w));
+    grain_ = custom_->AddChildView(std::make_unique<ThemeSlider>(
+        *this, ThemeSlider::Kind::kGrain, slider_label_w));
 
     auto effect = std::make_unique<ChoiceControl>(
         *this,
@@ -2622,13 +2759,23 @@ class ThemePickerView final : public views::View,
           state.Customized();
         }));
     effect_ = effect.get();
-    custom_->AddChildView(std::make_unique<InlineRow>(
+    // The effect, and under it what shapes the light when there is one.
+    auto* light = custom_->AddChildView(std::make_unique<views::View>());
+    light->SetLayoutManager(std::make_unique<views::BoxLayout>(
+                                views::BoxLayout::Orientation::kVertical))
+        ->set_cross_axis_alignment(
+            views::BoxLayout::CrossAxisAlignment::kStretch);
+    light->AddChildView(std::make_unique<InlineRow>(
         IDS_AUX_THEME_SECTION_EFFECT, inline_label_w, std::move(effect)));
 
-    aura_ = custom_->AddChildView(std::make_unique<views::View>());
+    aura_reveal_ = light->AddChildView(std::make_unique<SiteReveal>(
+        std::make_unique<views::View>(), state_.Lit(),
+        base::BindRepeating(&ThemePickerView::ApplyHeight,
+                            base::Unretained(this))));
+    aura_ = aura_reveal_->content();
     aura_->SetLayoutManager(std::make_unique<views::BoxLayout>(
                                 views::BoxLayout::Orientation::kVertical,
-                                gfx::Insets(), 8))
+                                gfx::Insets::TLBR(8, 0, 0, 0), 8))
         ->set_cross_axis_alignment(
             views::BoxLayout::CrossAxisAlignment::kStretch);
     const bool rtl = base::i18n::IsRTL();
@@ -2661,11 +2808,6 @@ class ThemePickerView final : public views::View,
     glow_ = aura_->AddChildView(std::make_unique<ThemeSlider>(
         *this, ThemeSlider::Kind::kGlow, slider_label_w));
     rim_ = aura_->AddChildView(std::make_unique<RimRow>(*this));
-
-    intensity_ = custom_->AddChildView(std::make_unique<ThemeSlider>(
-        *this, ThemeSlider::Kind::kIntensity, slider_label_w));
-    grain_ = custom_->AddChildView(std::make_unique<ThemeSlider>(
-        *this, ThemeSlider::Kind::kGrain, slider_label_w));
 
     // Save-to-My-Themes action row (single button normally; Update "<name>" +
     // "…" Save as new overflow when editing an existing saved theme).
@@ -2711,6 +2853,7 @@ class ThemePickerView final : public views::View,
     error_->SetVisible(false);
     error_->GetViewAccessibility().SetRole(ax::mojom::Role::kAlert);
 
+    resize_animation_.SetDuration(kResizeDuration);
     focus_observer_ = std::make_unique<RenameCommitObserver>(this);
     RebuildSavedGrid();
 
@@ -2730,6 +2873,11 @@ class ThemePickerView final : public views::View,
     if (!finished_) {
       const bool changed = RestoreWindowAppearanceState(
           style_preview_token_, material_preview_token_);
+      // Off this stack: it repaints the windows.
+      if (amounts_changed_) {
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(&WriteAmounts, opened_blur_, opened_opacity_));
+      }
       if (changed) {
         base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
             FROM_HERE, base::BindOnce(&NotifyThemeIfProfileAlive, profile_));
@@ -2743,6 +2891,16 @@ class ThemePickerView final : public views::View,
     views::View::AddedToWidget();
     if (GetFocusManager())
       focus_observer_->Start(GetFocusManager());
+    // The sidebar's opacity is for a window with a sidebar, as in Settings.
+    auto* primary = GetWidget()->GetPrimaryWindowWidget();
+    auto* view = primary ? BrowserView::GetBrowserViewForNativeWindow(
+                               primary->GetNativeWindow())
+                         : nullptr;
+    const auto* tabs =
+        view ? tabs::VerticalTabStripStateController::From(view->browser())
+             : nullptr;
+    has_sidebar_ = !tabs || tabs->ShouldDisplayVerticalTabs();
+    SyncWindowControls();
   }
 
   void RemovedFromWidget() override {
@@ -2751,6 +2909,31 @@ class ThemePickerView final : public views::View,
   }
 
   ThemeState& state() override { return state_; }
+
+  double GetAmount(MaterialAmount amount) const override {
+    return amount == MaterialAmount::kBlur
+               ? static_cast<double>(blur_) / extensions::AuxWindowBlurMax()
+               : static_cast<double>(opacity_) /
+                     aux_theme::kMaxFrostedSidebarOpacity;
+  }
+
+  void SetAmount(MaterialAmount amount, double value) override {
+    if (finished_)
+      return;
+    if (amount == MaterialAmount::kBlur) {
+      blur_ = static_cast<int>(
+          std::round(value * extensions::AuxWindowBlurMax()));
+    } else {
+      opacity_ = static_cast<int>(
+          std::round(value * aux_theme::kMaxFrostedSidebarOpacity));
+    }
+    amounts_changed_ = true;
+    if (!amounts_timer_.IsRunning()) {
+      amounts_timer_.Start(FROM_HERE, kPreviewInterval,
+                           base::BindOnce(&ThemePickerView::ApplyAmounts,
+                                          base::Unretained(this)));
+    }
+  }
 
   void Changed() override {
     reset_ = false;
@@ -2868,6 +3051,8 @@ class ThemePickerView final : public views::View,
     }
     finished_ = true;
     preview_timer_.Stop();
+    if (amounts_changed_)
+      ApplyAmounts();
     const int saved_material = aux_theme::GetWindowMaterial();
     const bool commit_material =
         previewed_material_ && *previewed_material_ != saved_material;
@@ -2909,6 +3094,9 @@ class ThemePickerView final : public views::View,
       return;
     finished_ = true;
     preview_timer_.Stop();
+    amounts_timer_.Stop();
+    if (amounts_changed_)
+      WriteAmounts(opened_blur_, opened_opacity_);
     if (draft_done_) {
       std::move(draft_done_).Run(std::nullopt);
     } else if (profile_ &&
@@ -2922,10 +3110,31 @@ class ThemePickerView final : public views::View,
 
   void LimitHeight(int available) {
     available_height_ = available;
-    ClipScroll();
+    ApplyHeight();
   }
 
  private:
+  // gfx::AnimationDelegate:
+  void AnimationProgressed(const gfx::Animation* animation) override {
+    if (arriving_) {
+      arriving_->layer()->SetOpacity(
+          static_cast<float>(gfx::Tween::CalculateValue(
+              gfx::Tween::EASE_OUT, animation->GetCurrentValue())));
+    }
+    ApplyHeight();
+  }
+  void AnimationEnded(const gfx::Animation*) override {
+    FinishResize();
+    ApplyHeight();
+    ShowPendingTile();
+  }
+  void AnimationCanceled(const gfx::Animation*) override { FinishResize(); }
+
+  void ApplyAmounts() {
+    amounts_timer_.Stop();
+    WriteAmounts(blur_, opacity_);
+  }
+
   bool IsAtPresetLimit() const {
     return saved_presets_.size() >= aux_theme::kMaxSavedPresets;
   }
@@ -2975,7 +3184,6 @@ class ThemePickerView final : public views::View,
     }
     const bool has_saved = !saved_presets_.empty();
     saved_grid_->SetVisible(has_saved);
-    empty_add_button_->SetVisible(!has_saved);
     if (!editing_saved_id_.empty() && !FindSavedById(editing_saved_id_))
       editing_saved_id_.clear();
     if (!active_saved_id_.empty() && !FindSavedById(active_saved_id_))
@@ -3014,6 +3222,7 @@ class ThemePickerView final : public views::View,
     undo_banner_->Show(base::UTF8ToUTF16(last_deleted_->name));
     RebuildSavedGrid();
     Sync();
+    Resize();
   }
 
   void UndoDeleteSaved() {
@@ -3046,6 +3255,7 @@ class ThemePickerView final : public views::View,
       active_saved_id_ = restored_id;
       RebuildSavedGrid();
       Sync();
+      Resize();
     }
   }
 
@@ -3058,12 +3268,7 @@ class ThemePickerView final : public views::View,
     if (auto existing_id = FindMatchingSavedId(tokens)) {
       active_saved_id_ = *existing_id;
       editing_saved_id_.clear();
-      SetCustom(false);
-      Sync();
-      if (auto* tile = saved_grid_->FindBySavedId(*existing_id)) {
-        body_->DeprecatedLayoutImmediately();
-        tile->ScrollViewToVisible();
-      }
+      ShowSavedTile(*existing_id, /*rename=*/false);
       return;
     }
     if (IsAtPresetLimit())
@@ -3077,14 +3282,34 @@ class ThemePickerView final : public views::View,
     active_saved_id_ = *saved_id;
     editing_saved_id_.clear();
     RebuildSavedGrid();
-    SetCustom(false);
+    ShowSavedTile(*saved_id, /*rename=*/true);
+  }
+
+  // Themes, with this saved theme in view and, when it is new, its name ready
+  // to type. The tile comes once the picker has its new height.
+  void ShowSavedTile(const std::string& id, bool rename) {
+    pending_tile_id_ = id;
+    pending_rename_ = rename;
+    const bool from_custom = custom_->GetVisible();
+    if (from_custom)
+      SetCustom(false);
     Sync();
-    // Scroll the newly created tile into view and begin inline rename.
+    if (!from_custom)
+      Resize();
+  }
+
+  void ShowPendingTile() {
+    if (pending_tile_id_.empty())
+      return;
+    auto* tile =
+        saved_grid_->FindBySavedId(std::exchange(pending_tile_id_, {}));
+    if (!tile)
+      return;
+    scroll_->DeprecatedLayoutImmediately();
     body_->DeprecatedLayoutImmediately();
-    if (auto* tile = saved_grid_->FindBySavedId(*saved_id)) {
-      tile->ScrollViewToVisible();
+    tile->ScrollViewToVisible();
+    if (std::exchange(pending_rename_, false))
       tile->BeginRename();
-    }
   }
 
   void OnSaveCustomAction() {
@@ -3099,11 +3324,7 @@ class ThemePickerView final : public views::View,
           active_saved_id_ = *updated;
           editing_saved_id_.clear();
           RebuildSavedGrid();
-          SetCustom(false);
-          Sync();
-          body_->DeprecatedLayoutImmediately();
-          if (auto* tile = saved_grid_->FindBySavedId(*updated))
-            tile->ScrollViewToVisible();
+          ShowSavedTile(*updated, /*rename=*/false);
         }
         return;
       }
@@ -3127,55 +3348,88 @@ class ThemePickerView final : public views::View,
   }
 
   void ToggleWindowDrawer() {
-    const bool open = !window_drawer_->GetVisible();
-    window_drawer_->SetVisible(open);
+    const bool open = !window_disclosure_->expanded();
     window_disclosure_->SetExpanded(open);
-    // Expanding scrolls into view inside the existing ScrollView without
-    // resizing or re-anchoring the bubble.
-    body_->InvalidateLayout();
-    scroll_->DeprecatedLayoutImmediately();
-    if (open)
-      window_drawer_->ScrollViewToVisible();
+    window_drawer_->SetShown(open);
   }
 
-  // Locks the scroll viewport to a consistent height across Themes ↔ Customize
-  // so tab switches and expanding Window never make the bubble jump.
-  void ClipScroll() {
-    int fixed = header_->GetHeightForWidth(kInnerWidth) + 10 +
+  void OnWindowDrawerMoved() {
+    ApplyHeight();
+    // Where the picker is already as tall as it gets, the rows come into view
+    // as they open.
+    if (window_disclosure_->expanded() && GetWidget()) {
+      scroll_->DeprecatedLayoutImmediately();
+      window_drawer_->ScrollViewToVisible();
+    }
+  }
+
+  // What is showing sets the height, up to Customize's with every control out:
+  // a long list of saved themes scrolls there rather than filling the screen.
+  int BodyHeight() const {
+    const int customize = custom_->GetHeightForWidth(kInnerWidth) -
+                          aura_reveal_->GetHeightForWidth(kInnerWidth) +
+                          aura_->GetHeightForWidth(kInnerWidth);
+    int fixed = header_->GetHeightForWidth(kInnerWidth) + 10 + kRowHeight + 10 +
                 footer_->GetPreferredSize().height() + 10 + 2 * kBubbleMargin +
                 kScreenGap;
     if (error_->GetVisible())
       fixed += error_->GetHeightForWidth(kInnerWidth) + 10;
-    const int max_scroll = std::max(kMinScrollHeight, available_height_ - fixed);
+    const views::View& shown = custom_->GetVisible() ? *custom_ : *themes_;
+    return std::min({shown.GetHeightForWidth(kInnerWidth), customize,
+                     std::max(kMinScrollHeight, available_height_ - fixed)});
+  }
 
-    if (locked_scroll_height_ == 0) {
-      // Lock the viewport to Customize's natural height (~516px) so Customize
-      // fits cleanly without dead space even when a user has 32 saved themes,
-      // and Themes scrolls smoothly inside the same fixed viewport.
-      const bool prev_custom = custom_->GetVisible();
-      const bool prev_aura = aura_->GetVisible();
-      custom_->SetVisible(true);
-      aura_->SetVisible(true);
-      locked_scroll_height_ = custom_->GetHeightForWidth(kInnerWidth);
-      custom_->SetVisible(prev_custom);
-      aura_->SetVisible(prev_aura);
+  void ApplyHeight() {
+    int height = BodyHeight();
+    if (resize_animation_.is_animating()) {
+      height = gfx::Tween::IntValueBetween(
+          gfx::Tween::CalculateValue(gfx::Tween::FAST_OUT_SLOW_IN,
+                                     resize_animation_.GetCurrentValue()),
+          from_height_, height);
     }
+    scroll_->ClipHeightTo(height, height);
+    body_->InvalidateLayout();
+    if (!GetWidget() || !GetWidget()->IsVisible())
+      return;
+    if (auto* bubble =
+            GetWidget()->widget_delegate()->AsBubbleDialogDelegate()) {
+      bubble->SizeToContents();
+    }
+  }
 
-    const int target =
-        std::min(max_scroll, std::max(kMinScrollHeight, locked_scroll_height_));
-    scroll_->ClipHeightTo(target, target);
+  // Moves to the height of what now shows; `arriving` fades in meanwhile.
+  void Resize(views::View* arriving = nullptr) {
+    resize_animation_.Stop();
+    FinishResize();
+    from_height_ = scroll_->height();
+    const bool smooth = GetWidget() && GetWidget()->IsVisible() &&
+                        (arriving || from_height_ != BodyHeight()) &&
+                        gfx::Animation::ShouldRenderRichAnimation() &&
+                        !gfx::Animation::PrefersReducedMotion();
+    if (!smooth) {
+      ApplyHeight();
+      ShowPendingTile();
+      return;
+    }
+    if (arriving) {
+      arriving_ = arriving;
+      arriving->SetPaintToLayer();
+      arriving->layer()->SetFillsBoundsOpaquely(false);
+      arriving->layer()->SetOpacity(0);
+    }
+    resize_animation_.Start();
+    ApplyHeight();
+  }
+
+  void FinishResize() {
+    if (views::View* arrived = std::exchange(arriving_, nullptr))
+      arrived->DestroyLayer();
   }
 
   void ShowError(int message_id) {
     error_->SetText(l10n_util::GetStringUTF16(message_id));
     error_->SetVisible(true);
-    ClipScroll();
-    if (GetWidget()) {
-      GetWidget()
-          ->widget_delegate()
-          ->AsBubbleDialogDelegate()
-          ->SizeToContents();
-    }
+    ApplyHeight();
   }
 
   bool SavedUnchanged() {
@@ -3251,6 +3505,18 @@ class ThemePickerView final : public views::View,
     style_base_->Sync();
     capsule_row_->Sync();
     material_->Sync();
+    blur_slider_->Sync();
+    opacity_slider_->Sync();
+    const int material = aux_theme::EffectiveWindowMaterial();
+    const bool blur = material == 2;
+    const bool opacity = material == 1 && has_sidebar_;
+    if (blur == blur_slider_->GetVisible() &&
+        opacity == opacity_slider_->GetVisible()) {
+      return;
+    }
+    blur_slider_->SetVisible(blur);
+    opacity_slider_->SetVisible(opacity);
+    window_drawer_->Refresh();
   }
 
   bool FinishAppearanceCommit(bool material_committed) {
@@ -3317,11 +3583,12 @@ class ThemePickerView final : public views::View,
       if (overflow_was_visible && save_overflow_btn_->parent())
         save_overflow_btn_->parent()->InvalidateLayout();
     }
-    const bool empty_can_add = !IsAtPresetLimit();
-    empty_add_button_->SetEnabled(empty_can_add);
-    empty_add_button_->SetTooltipText(l10n_util::GetStringUTF16(
-        empty_can_add ? IDS_AUX_THEME_ADD_TO_MY_THEMES_TIP
-                      : IDS_AUX_THEME_MY_THEMES_FULL));
+    const bool can_add = !IsAtPresetLimit() ||
+                         FindMatchingSavedId(state_.Tokens()).has_value();
+    add_theme_btn_->SetEnabled(can_add);
+    add_theme_btn_->SetTooltipText(l10n_util::GetStringUTF16(
+        can_add ? IDS_AUX_THEME_ADD_TO_MY_THEMES
+                : IDS_AUX_THEME_MY_THEMES_FULL));
   }
 
   void Sync() {
@@ -3344,11 +3611,7 @@ class ThemePickerView final : public views::View,
       slider->Sync();
     }
     rim_->Sync();
-    const bool lit = state_.Lit();
-    if (aura_->GetVisible() != lit) {
-      aura_->SetVisible(lit);
-      body_->InvalidateLayout();
-    }
+    aura_reveal_->SetShown(state_.Lit());
     SyncSaveAction();
   }
 
@@ -3357,7 +3620,7 @@ class ThemePickerView final : public views::View,
     custom_->SetVisible(custom);
     switcher_->Sync(custom);
     scroll_->ScrollToOffset(gfx::PointF(0, 0));
-    body_->InvalidateLayout();
+    Resize(custom ? custom_ : themes_);
   }
 
   void Preview() {
@@ -3406,7 +3669,14 @@ class ThemePickerView final : public views::View,
   raw_ptr<views::ScrollView> scroll_ = nullptr;
   raw_ptr<views::View> body_ = nullptr;
   int available_height_ = 0;
-  int locked_scroll_height_ = 0;
+  // The height it moves from, and the tab that fades in, while it resizes.
+  int from_height_ = 0;
+  raw_ptr<views::View> arriving_ = nullptr;
+  gfx::LinearAnimation resize_animation_{this};
+  DisplayClock clock_{*this, {raw_ref<gfx::Animation>(resize_animation_)}};
+  // A saved theme to bring into view once the picker has its height.
+  std::string pending_tile_id_;
+  bool pending_rename_ = false;
   raw_ptr<views::View> footer_ = nullptr;
   raw_ptr<views::Label> error_ = nullptr;
   base::OnceCallback<void(std::optional<base::DictValue>)> draft_done_;
@@ -3417,18 +3687,21 @@ class ThemePickerView final : public views::View,
   raw_ptr<ThemeGrid> builtin_grid_ = nullptr;
   raw_ptr<UndoBanner> undo_banner_ = nullptr;
   raw_ptr<ThemeGrid> saved_grid_ = nullptr;
-  raw_ptr<ActionButton> empty_add_button_ = nullptr;
+  raw_ptr<GlyphButton> add_theme_btn_ = nullptr;
   raw_ptr<WindowDisclosureRow> window_disclosure_ = nullptr;
-  raw_ptr<views::View> window_drawer_ = nullptr;
+  raw_ptr<SiteReveal> window_drawer_ = nullptr;
   raw_ptr<StyleBaseControl> style_base_ = nullptr;
   raw_ptr<CapsuleRow> capsule_row_ = nullptr;
   raw_ptr<MaterialControl> material_ = nullptr;
+  raw_ptr<ThemeSlider> blur_slider_ = nullptr;
+  raw_ptr<ThemeSlider> opacity_slider_ = nullptr;
 
   raw_ptr<views::View> custom_ = nullptr;
   raw_ptr<DraftPreviewCard> draft_preview_ = nullptr;
   raw_ptr<ColorPlane> plane_ = nullptr;
   raw_ptr<ColorsRow> colors_ = nullptr;
   raw_ptr<ChoiceControl> effect_ = nullptr;
+  raw_ptr<SiteReveal> aura_reveal_ = nullptr;
   raw_ptr<views::View> aura_ = nullptr;
   raw_ptr<ChoiceControl> origin_ = nullptr;
   raw_ptr<ThemeSlider> height_ = nullptr;
@@ -3446,6 +3719,14 @@ class ThemePickerView final : public views::View,
   std::unique_ptr<ActionMenu> save_overflow_runner_;
   std::unique_ptr<RenameCommitObserver> focus_observer_;
   base::OneShotTimer preview_timer_;
+  // The material's amounts as they were on opening, and as they are now.
+  const int opened_blur_ = extensions::ReadAuxWindowBlur();
+  const int opened_opacity_ = aux_theme::GetFrostedSidebarOpacity();
+  int blur_ = opened_blur_;
+  int opacity_ = opened_opacity_;
+  bool amounts_changed_ = false;
+  base::OneShotTimer amounts_timer_;
+  bool has_sidebar_ = true;
   bool dirty_ = false;
   bool finished_ = false;
   base::WeakPtrFactory<ThemePickerView> weak_{this};
@@ -3597,7 +3878,20 @@ void ShowAuxThemePicker(views::View* anchor,
                         Profile* profile,
                         std::string space_id,
                         std::u16string caption) {
-  OpenThemePicker(anchor, views::BubbleBorder::LEFT_BOTTOM, profile,
+  // Beside the sidebar's controls, or hanging from the toolbar's where the tabs
+  // run across the top.
+  auto* primary = anchor && anchor->GetWidget()
+                      ? anchor->GetWidget()->GetPrimaryWindowWidget()
+                      : nullptr;
+  auto* view = primary ? BrowserView::GetBrowserViewForNativeWindow(
+                             primary->GetNativeWindow())
+                       : nullptr;
+  const bool from_toolbar =
+      UsesCompactTabs(view) && view->top_container()->Contains(anchor);
+  OpenThemePicker(anchor,
+                  from_toolbar ? views::BubbleBorder::TOP_RIGHT
+                               : views::BubbleBorder::LEFT_BOTTOM,
+                  profile,
                   std::move(space_id), std::move(caption));
 }
 

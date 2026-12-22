@@ -12,7 +12,7 @@ HEADER = (HERE / "tree/overlay/chrome/browser/aux/aux_development_build.h").read
 def constants(branch):
     """{name: port} declared in one branch of the header's OFFICIAL_BUILD switch."""
     official, development = re.search(
-        r"#if defined\(OFFICIAL_BUILD\)\n(.*?)#else\n(.*?)#endif", HEADER, re.S).groups()
+        r"#if defined\(OFFICIAL_BUILD\) && !defined\(AUX_DEVELOPMENT_IDENTITY\)\n(.*?)#else\n(.*?)#endif", HEADER, re.S).groups()
     text = official if branch == "release" else development
     return {name: int(value) for name, value in
             re.findall(r"inline constexpr uint16_t (\w+) = (\d+);", text)}
@@ -46,6 +46,17 @@ class DevelopmentBuildTests(unittest.TestCase):
         identity = {path.name for path in (HERE / "identity").rglob("*.in")
                     if re.search(r"\b(21520|45203)\b", path.read_text())}
         self.assertEqual(identity, set())
+
+    def test_a_benchmark_build_never_takes_the_release_identity(self):
+        # It is official in every way but identity, so a switch on OFFICIAL_BUILD alone would give it the account's home.
+        # The files named here only turn off development tools.
+        tools = {"migrator.cc", "migrator_probe.cc", "aux_frame_metrics.h", "aux_frame_metrics.mm", "aux_update_toast.mm"}
+        sources = [path for folder in ("identity", "tree/overlay/chrome", "tree/overlay/components")
+                   for path in (HERE / folder).rglob("*") if path.suffix in {".h", ".cc", ".mm", ".in"}]
+        found = {path.name for path in sources if path.name not in tools
+                 for line in path.read_text(errors="replace").splitlines()
+                 if re.match(r"#\s*(el)?if.*OFFICIAL_BUILD", line) and "AUX_DEVELOPMENT_IDENTITY" not in line}
+        self.assertEqual(found, set())
 
 
 if __name__ == "__main__":

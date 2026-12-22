@@ -1,5 +1,5 @@
 diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc b/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc
-index 7177af8553c22a670d673869aa4e4ac028b15aee..1fe1bae5b3ab24d5a498d6b1b38bcfad29a8bb53 100644
+index 7177af8553c22a670d673869aa4e4ac028b15aee..431de15a2ae0fa834fb23795a9939bfddfe8817c 100644
 --- a/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc
 +++ b/third_party/blink/renderer/platform/graphics/dark_mode_filter_test.cc
 @@ -4,12 +4,14 @@
@@ -17,7 +17,7 @@ index 7177af8553c22a670d673869aa4e4ac028b15aee..1fe1bae5b3ab24d5a498d6b1b38bcfad
  
  namespace blink {
  namespace {
-@@ -183,5 +185,180 @@ TEST(DarkModeFilterTest, InvertedColorCacheZeroMaxKeys) {
+@@ -183,5 +185,178 @@ TEST(DarkModeFilterTest, InvertedColorCacheZeroMaxKeys) {
    EXPECT_EQ(2u, filter.GetInvertedColorCacheSizeForTesting());
  }
  
@@ -137,8 +137,8 @@ index 7177af8553c22a670d673869aa4e4ac028b15aee..1fe1bae5b3ab24d5a498d6b1b38bcfad
 +  };
 +
 +  // Light blue (#93C5FD) inverts to a dark blue under LAB lightness inversion
-+  // whose contrast over inverted white (#121212) is below 4.5:1; foreground
-+  // contrast adjustment must lift it to WCAG AA 4.5:1 while preserving hue.
++  // whose contrast over inverted white (#121212) is below 4.5:1. The authored
++  // blue already reads there, so it stays as it is.
 +  DarkModeSettings default_settings;
 +  DarkModeFilter default_filter(default_settings);
 +  const SkColor4f inverted_white_bg = default_filter.InvertColorIfNeeded(
@@ -153,11 +153,9 @@ index 7177af8553c22a670d673869aa4e4ac028b15aee..1fe1bae5b3ab24d5a498d6b1b38bcfad
 +  EXPECT_GE(color_utils::GetContrastRatio(lifted_from_inverted,
 +                                          inverted_white_bg),
 +            color_utils::kMinimumReadableContrastRatio);
-+  EXPECT_LE(
-+      hue_diff(plain_inverted.toSkColor(), lifted_from_inverted.toSkColor()),
-+      5.0f);
-+  EXPECT_LE(hue_diff(light_blue.toSkColor(), lifted_from_inverted.toSkColor()),
-+            15.0f);
++  EXPECT_LT(color_utils::GetContrastRatio(plain_inverted, inverted_white_bg),
++            color_utils::kMinimumReadableContrastRatio);
++  EXPECT_EQ(light_blue, lifted_from_inverted);
 +
 +  // Even when a foreground color is above the foreground brightness threshold
 +  // (not inverted by the classifier), if its contrast over a dark backdrop is

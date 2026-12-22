@@ -1,8 +1,33 @@
 diff --git a/third_party/blink/renderer/core/style/computed_style.cc b/third_party/blink/renderer/core/style/computed_style.cc
-index 36d5557a8316c4b0838533445d76c34e25dc7759..f191b9e260e5c2508cd5caa07467d394a77283cd 100644
+index 36d5557a8316c4b0838533445d76c34e25dc7759..1575e7c0eba4323d17d8dbc77925201f57ce7110 100644
 --- a/third_party/blink/renderer/core/style/computed_style.cc
 +++ b/third_party/blink/renderer/core/style/computed_style.cc
-@@ -2763,6 +2763,15 @@ blink::Color ComputedStyle::GetCurrentColor(bool* is_current_color) const {
+@@ -475,6 +475,13 @@ ComputedStyle::ComputeDifferenceIgnoringInheritedFirstLineStyle(
+       old_style.IsScrollContainer() != new_style.IsScrollContainer()) {
+     return Difference::kDescendantAffecting;
+   }
++  // These two have a custom compare, so the checks below miss them. Generated
++  // text (an icon font's ::before) takes its style from its box and would keep
++  // painting for the old scheme when dark mode is switched on an open page.
++  if (old_style.DarkColorScheme() != new_style.DarkColorScheme() ||
++      old_style.ColorSchemeForced() != new_style.ColorSchemeForced()) {
++    return Difference::kInherited;
++  }
+   if (!old_style.NonIndependentInheritedEqual(new_style)) {
+     return Difference::kInherited;
+   }
+@@ -804,6 +811,10 @@ StyleDifference ComputedStyle::VisualInvalidationDiff(
+   if (field_diff & kFilterData) {
+     diff.filter_changed = true;
+   }
++  // Forced dark can add to an icon's filter (see PaintLayer).
++  if (HasFilter() && ForceDark() != other.ForceDark()) {
++    diff.filter_changed = true;
++  }
+   if (field_diff & kInert) {
+     if (IsInert() != other.IsInert()) {
+       diff.ax_visibility_or_inert_changed = true;
+@@ -2763,6 +2774,15 @@ blink::Color ComputedStyle::GetCurrentColor(bool* is_current_color) const {
    return Color().Resolve(blink::Color(), UsedColorScheme());
  }
  
@@ -18,7 +43,7 @@ index 36d5557a8316c4b0838533445d76c34e25dc7759..f191b9e260e5c2508cd5caa07467d394
  blink::Color ComputedStyle::GetInternalVisitedCurrentColor(
      bool* is_current_color) const {
    DCHECK(!InternalVisitedColor().IsCurrentColor());
-@@ -3149,6 +3158,10 @@ void ComputedStyleBuilder::PropagateIndependentInheritedProperties(
+@@ -3149,6 +3169,10 @@ void ComputedStyleBuilder::PropagateIndependentInheritedProperties(
      const ComputedStyle& parent_style) {
    ComputedStyleBuilderBase::PropagateIndependentInheritedProperties(
        parent_style);

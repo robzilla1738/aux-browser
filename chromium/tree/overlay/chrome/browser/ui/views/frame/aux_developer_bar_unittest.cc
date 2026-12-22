@@ -3,7 +3,11 @@
 
 #include <algorithm>
 #include <memory>
+#include <string>
+#include <vector>
 
+#include "base/test/bind.h"
+#include "chrome/browser/ui/views/aux_site_row.h"
 #include "chrome/browser/ui/views/frame/aux_devtools_layout.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
@@ -12,8 +16,9 @@
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/views/controls/combobox/combobox.h"
-#include "ui/views/test/combobox_test_api.h"
+#include "ui/gfx/vector_icon_types.h"
+#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/test/button_test_api.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
 
@@ -60,29 +65,52 @@ TEST_F(DeveloperBarTest, OverrideFollowsOriginAndRestoresAutomatic) {
   auto second = Page("http://localhost:4000/b");
   auto row = CreateDeveloperSiteRow(*first);
   ASSERT_TRUE(row);
-  auto* box = views::AsViewClass<views::Combobox>(row->children().back());
-  ASSERT_TRUE(box);
-  views::test::ComboboxTestApi menu(box);
+  auto* choice = views::AsViewClass<SiteChoiceRow>(row.get());
+  ASSERT_TRUE(choice);
+  EXPECT_EQ(0u, choice->current());
+  EXPECT_EQ(kSiteRowHeight, row->GetPreferredSize({}).height());
   EXPECT_TRUE(bar.UpdateOmnibox(first.get(), 400));
-  menu.PerformActionAt(2);
+  choice->Choose(2);
+  EXPECT_EQ(2u, choice->current());
   EXPECT_FALSE(bar.UpdateOmnibox(first.get(), 400));
   EXPECT_TRUE(bar.UpdateOmnibox(second.get(), 400));
   content::WebContentsTester::For(first.get())
       ->NavigateAndCommit(GURL("http://localhost:3000/another?route"));
   EXPECT_FALSE(bar.UpdateOmnibox(first.get(), 400));
-  menu.PerformActionAt(0);
+  choice->Choose(0);
   EXPECT_TRUE(bar.UpdateOmnibox(first.get(), 400));
   auto staging = Page("https://staging.example.test/");
   EXPECT_FALSE(bar.UpdateOmnibox(staging.get(), 400));
   auto staging_row = CreateDeveloperSiteRow(*staging);
   ASSERT_TRUE(staging_row);
-  auto* staging_box =
-      views::AsViewClass<views::Combobox>(staging_row->children().back());
-  ASSERT_TRUE(staging_box);
-  views::test::ComboboxTestApi(staging_box).PerformActionAt(1);
+  auto* staging_choice = views::AsViewClass<SiteChoiceRow>(staging_row.get());
+  ASSERT_TRUE(staging_choice);
+  staging_choice->Choose(1);
   EXPECT_TRUE(bar.UpdateOmnibox(staging.get(), 400));
   staging.reset();
   EXPECT_FALSE(bar.ShowInPane());
+}
+
+// The site panel's rows stay one line tall whatever their words, name
+// themselves in full to screen readers, and report what they turn to.
+TEST_F(DeveloperBarTest, SiteRowsKeepOneHeight) {
+  SiteRow row(views::Button::PressedCallback(), &gfx::VectorIcon::EmptyIcon(),
+              std::u16string(200, u'x'), SiteRow::Trailing::kMore);
+  row.SetValue(std::u16string(200, u'y'));
+  EXPECT_EQ(kSiteRowHeight, row.GetHeightForWidth(200));
+  row.SetTitle(u"Camera");
+  row.SetValue(u"Allowed");
+  EXPECT_EQ(u"Camera, Allowed", row.GetViewAccessibility().GetCachedName());
+
+  std::vector<bool> turned;
+  SiteSwitchRow toggle(gfx::VectorIcon::EmptyIcon(), u"Changes", false,
+                       base::BindLambdaForTesting(
+                           [&](bool on) { turned.push_back(on); }));
+  EXPECT_EQ(kSiteRowHeight, toggle.GetHeightForWidth(200));
+  views::test::ButtonTestApi(&toggle).NotifyDefaultMouseClick();
+  EXPECT_TRUE(toggle.GetIsOn());
+  views::test::ButtonTestApi(&toggle).NotifyDefaultMouseClick();
+  EXPECT_EQ(std::vector<bool>({true, false}), turned);
 }
 
 TEST_F(DeveloperBarTest, NarrowDockUsesTheAreaBelowThePage) {

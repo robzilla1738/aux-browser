@@ -173,10 +173,25 @@ test('messages: ensure, and a type nothing handles is left unanswered', async ()
   assert.equal(await life.send('not an object'), undefined);
 });
 
-test('install and startup never race to create the same context menu item', async () => {
+test('a browser startup that wakes the worker updates each persisted menu just once', async t => {
+  const {boot, browser} = world();
+  const first = boot();
+  await first.worker.started;
+  first.kill();
+  const life = boot();
+  const update = t.mock.method(life.chrome.contextMenus, 'update');
+  life.events.onStartup.fire();
+  await life.worker.started;
+  await settle();
+  assert.equal(update.mock.callCount(), Object.keys(MENU).length);
+  assert.equal(browser.menus.size, Object.keys(MENU).length);
+});
+
+test('install and startup never race to create the same context menu item', async t => {
   const {browser, boot} = world();
   const life = boot();
   const menus = life.chrome.contextMenus;
+  const update = t.mock.method(menus, 'update');
   const create = menus.create;
   const duplicates: string[] = [];
   menus.create = (item, done) => {
@@ -188,6 +203,7 @@ test('install and startup never race to create the same context menu item', asyn
   await life.worker.started;
   await settle();
   assert.deepEqual(duplicates, []);
+  assert.equal(update.mock.callCount(), 0, 'install already rebuilt the complete menu');
   assert.equal(browser.menus.size, Object.keys(MENU).length);
 });
 
@@ -420,6 +436,7 @@ test('Context Awareness off skips tab signal mutations until enabled and refresh
   let caSetting: Record<string, unknown> = {enabled: false, pausedUntil: null};
   server.state.answerQuery = (path, input) => {
     if (path === 'settings.get' && (input as {key?: string})?.key === 'contextAwareness') return caSetting;
+    if (path === 'sessions.tabs.resolveByTarget' && (input as {targetId: string}).targetId === 'target-1') return {sessionId: 's1', sessionTabId: 't1'};
     return null;
   };
   const life = boot();
@@ -442,6 +459,7 @@ test('Context Awareness off skips tab signal mutations until enabled and refresh
   await life.clock.advance(2_500);
   await settle();
   assert.equal(server.mutations.filter(call => call.path === 'contextAwareness.reportTabSignal').length, 0);
+  assert.deepEqual(server.mutations.find(call => call.path === 'sessions.update')?.input, {accountId: 7, sessionId: 's1', activeTabTargetId: 'target-1'});
 
   // Content scripts are refused context-awareness:refresh.
   const script = {...PAGE(2), url: 'https://site.example/', origin: 'https://site.example'};
@@ -846,4 +864,19 @@ test('Side Chat belongs to the tab through a prerender swap and ends on close ev
   life.events.onRemoved.fire(2, {windowId: 1, isWindowClosing: false});
   await settle();
   assert.equal(browser.session[panelTabKey(2)], undefined);
+});
+
+test('Audio Brain routes explicit and active tabs and preserves unavailable responses for web senders', async () => {
+  const {browser, boot} = world();
+  const life = boot();
+  await life.worker.started;
+  const seek = {type: 'audio-brain:seek-tab', seconds: '10', play: false};
+  assert.deepEqual(await life.send(seek, PAGE(1)), {ok: false});
+  assert.deepEqual(await life.send({type: 'audio-brain:set-mic', enabled: true}, PAGE(1)), {ok: false, enabled: false});
+  assert.equal(await life.send({type: 'audio-brain:get-tab-context'}, PAGE(1)), null);
+  assert.deepEqual(await life.send(seek, OWN_PAGE), {ok: true});
+  assert.deepEqual(await life.send({...seek, tabId: 2}, OWN_PAGE), {ok: true});
+  assert.deepEqual(browser.tabMessages.filter(sent => sent.message.type === 'audio-brain:seek'), [1, 2].map(tabId => ({
+    tabId, message: {type: 'audio-brain:seek', seconds: 10, play: false},
+  })));
 });

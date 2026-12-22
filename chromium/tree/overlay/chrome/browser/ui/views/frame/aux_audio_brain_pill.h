@@ -4,6 +4,7 @@
 
 #include <memory>
 
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/aux/aux_audio_brain.h"
@@ -94,6 +95,7 @@ class AuxAudioBrainPill final : public views::View,
   gfx::SlideAnimation hover_{this};
   // Single subtle 1-shot cue when transitioning into live listening (no loop).
   gfx::SlideAnimation start_cue_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(hover_), raw_ref<gfx::Animation>(start_cue_)}};
   audio_brain::SessionStatus last_status_ = audio_brain::SessionStatus::kIdle;
   bool is_nudge_ = false;
   bool mic_active_ = false;

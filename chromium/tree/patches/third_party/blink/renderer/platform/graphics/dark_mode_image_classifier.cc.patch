@@ -1,0 +1,84 @@
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_image_classifier.cc b/third_party/blink/renderer/platform/graphics/dark_mode_image_classifier.cc
+index ff66f21e8c7b50011c681044040bef519d23c821..093dda30a70e3ff836acc1b0b089aead060752cb 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_image_classifier.cc
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_image_classifier.cc
+@@ -68,6 +68,13 @@ constexpr float kFeatureLowSaturationRatioThreshold = 0.1f;
+ // anti-aliased fringes or minor chroma noise stays below this floor.
+ constexpr float kFeatureChromaticPixelRatioThreshold = 0.5f;
+ 
++// A light mark on the image's own dark ground (a white on black logo) is already
++// right on a dark page.
++constexpr int kBlackLuma = 64;
++constexpr int kWhiteLuma = 200;
++constexpr float kFeatureBlackPixelRatioThreshold = 0.5f;
++constexpr float kFeatureWhitePixelRatioThreshold = 0.02f;
++
+ bool IsColorGray(const SkColor& color) {
+   return abs(static_cast<int>(SkColorGetR(color)) -
+              static_cast<int>(SkColorGetG(color))) +
+@@ -80,12 +87,15 @@ bool IsColorTransparent(const SkColor& color) {
+   return (SkColorGetA(color) < 128);
+ }
+ 
++// ITU-R BT.601 Y'CbCr based luma calculation.
++int Luma(const SkColor& color) {
++  return (SkColorGetR(color) * 299 + SkColorGetG(color) * 587 +
++          SkColorGetB(color) * 114) /
++         1000;
++}
++
+ bool IsColorLight(const SkColor& color) {
+-  // ITU-R BT.601 Y'CbCr based luma calculation.
+-  int luma = (SkColorGetR(color) * 299 + SkColorGetG(color) * 587 +
+-              SkColorGetB(color) * 114) /
+-             1000;
+-  return luma >= kHighLightnessThreshold;
++  return Luma(color) >= kHighLightnessThreshold;
+ }
+ 
+ bool IsColorSaturated(const SkColor& color) {
+@@ -256,6 +266,8 @@ DarkModeImageClassifier::Features DarkModeImageClassifier::ComputeFeatures(
+   int high_luma_pixels = 0;
+   int saturated_pixels = 0;
+   int chromatic_pixels = 0;
++  int black_pixels = 0;
++  int white_pixels = 0;
+   for (const SkColor& sample : sampled_pixels) {
+     if (!IsColorGray(sample)) {
+       color_pixels++;
+@@ -272,6 +284,13 @@ DarkModeImageClassifier::Features DarkModeImageClassifier::ComputeFeatures(
+     if (IsColorChromatic(sample)) {
+       chromatic_pixels++;
+     }
++
++    const int luma = Luma(sample);
++    if (luma < kBlackLuma) {
++      black_pixels++;
++    } else if (luma >= kWhiteLuma) {
++      white_pixels++;
++    }
+   }
+ 
+   ColorMode color_mode = (color_pixels > samples_count / 100)
+@@ -290,6 +309,8 @@ DarkModeImageClassifier::Features DarkModeImageClassifier::ComputeFeatures(
+       static_cast<float>(saturated_pixels) / samples_count;
+   features.chromatic_pixel_ratio =
+       static_cast<float>(chromatic_pixels) / samples_count;
++  features.black_pixel_ratio = static_cast<float>(black_pixels) / samples_count;
++  features.white_pixel_ratio = static_cast<float>(white_pixels) / samples_count;
+ 
+   return features;
+ }
+@@ -362,6 +383,12 @@ DarkModeResult DarkModeImageClassifier::ClassifyUsingDecisionTree(
+     return DarkModeResult::kDoNotApplyFilter;
+   }
+ 
++  if (features.transparency_ratio <= kFeatureTransparencyRatioThreshold &&
++      features.black_pixel_ratio > kFeatureBlackPixelRatioThreshold &&
++      features.white_pixel_ratio > kFeatureWhitePixelRatioThreshold) {
++    return DarkModeResult::kDoNotApplyFilter;
++  }
++
+   // Skip filtering for images with a limited palette dominated by highly
+   // saturated colors. Inverting such images would replace their semantic
+   // colors with the complements, which is usually wrong (a saturated red

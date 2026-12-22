@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc b/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc
-index cbfd15eb66474beb0ed4268e3c4897a351de29cf..23abbb0374a29ad40a545b6634b3053dfdeabce0 100644
+index cbfd15eb66474beb0ed4268e3c4897a351de29cf..c5572ac9e536b879e6948b57b278e1a49c5aba32 100644
 --- a/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_view_browsertest.cc
 @@ -4,6 +4,18 @@
@@ -21,7 +21,17 @@ index cbfd15eb66474beb0ed4268e3c4897a351de29cf..23abbb0374a29ad40a545b6634b3053d
  #include "base/check_deref.h"
  #include "base/files/file_path.h"
  #include "base/notreached.h"
-@@ -97,6 +109,149 @@ void CompareLayouts(const views::ProposedLayout::ChildLayoutList& expected,
+@@ -45,6 +57,9 @@
+ #include "ui/base/ozone_buildflags.h"
+ #include "ui/base/page_transition_types.h"
+ #include "ui/compositor/layer_tree_owner.h"
++#include "ui/events/event.h"
++#include "ui/events/event_observer.h"
++#include "ui/gfx/animation/animation_test_api.h"
+ #include "ui/ozone/public/ozone_platform.h"
+ #include "ui/views/controls/separator.h"
+ #include "ui/views/interaction/element_tracker_views.h"
+@@ -97,6 +112,161 @@ void CompareLayouts(const views::ProposedLayout::ChildLayoutList& expected,
  class MultiContentsViewBrowserTest
      : public SplitViewBrowserTestMixin<InProcessBrowserTest> {};
  
@@ -60,7 +70,7 @@ index cbfd15eb66474beb0ed4268e3c4897a351de29cf..23abbb0374a29ad40a545b6634b3053d
 +
 +#if BUILDFLAG(IS_MAC)
 +IN_PROC_BROWSER_TEST_F(MultiContentsViewBrowserTest,
-+                       AuxSplitNoteKeepsItsToolbarBelowTheGrip) {
++                       AuxSplitNoteStartsAtTheTopOfItsPane) {
 +  ASSERT_TRUE(AddTabAtIndex(1, GURL(url::kAboutBlankURL),
 +                            ui::PAGE_TRANSITION_TYPED));
 +  TabStripModel* model = browser()->GetTabStripModel();
@@ -83,21 +93,33 @@ index cbfd15eb66474beb0ed4268e3c4897a351de29cf..23abbb0374a29ad40a545b6634b3053d
 +    views::test::RunScheduledLayout(view);
 +  };
 +  show(note);
-+  const gfx::Rect editor = pane->GetContentsViewBounds();
-+  EXPECT_GT(editor.y(), original.y());
-+  EXPECT_EQ(editor.bottom(), original.bottom());
-+  EXPECT_EQ(editor.y(), grip->bounds().bottom() + grip->kAuxPillTop);
++  // The grip floats in the gap of the note's toolbar: shown or hidden, it takes
++  // no room from the page.
++  EXPECT_EQ(original, pane->GetContentsViewBounds());
 +  for (bool visible : {true, false}) {
 +    grip->SetVisible(visible);
 +    views::test::RunScheduledLayout(view);
-+    EXPECT_EQ(editor, pane->GetContentsViewBounds());
++    EXPECT_EQ(original, pane->GetContentsViewBounds());
 +  }
-+  show(GURL(desk + "notes:1"));
-+  EXPECT_EQ(original, pane->GetContentsViewBounds());
-+  show(note);
-+  model->RemoveSplit(*model->GetActiveTab()->GetSplit());
-+  views::test::RunScheduledLayout(view);
-+  EXPECT_EQ(0, view->GetActiveContentsContainerView()->mini_toolbar()->AuxNoteInset());
++
++  // It comes for a pointer in the middle of the toolbar, not over the buttons
++  // at its ends. With reduced motion it shows and hides at once.
++  const auto still =
++      gfx::AnimationTestApi::SetPrefersReducedMotionForTesting(true);
++  const auto move = [&](int x) {
++    gfx::Point point(x, grip->kAuxPillTop + 4);
++    views::View::ConvertPointToWidget(pane, &point);
++    const ui::MouseEvent event(ui::EventType::kMouseMoved, point, point,
++                               base::TimeTicks(), 0, 0);
++    static_cast<ui::EventObserver*>(grip)->OnEvent(event);
++    views::test::RunScheduledLayout(view);
++  };
++  move(pane->width() / 2);
++  EXPECT_TRUE(grip->GetVisible());
++  EXPECT_EQ(grip->y(), original.y() + grip->kAuxPillTop);
++  EXPECT_NEAR(grip->bounds().CenterPoint().x(), pane->width() / 2, 1);
++  move(12);
++  EXPECT_FALSE(grip->GetVisible());
 +}
 +#endif
 +

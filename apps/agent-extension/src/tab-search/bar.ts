@@ -126,6 +126,8 @@ export type Presentation = {
   /** The scope the bar is narrowed to, where one applies. */
   scope: Scope | undefined;
   showsNoResults: boolean;
+  /** The query, or the scope just chosen, has not been answered yet. */
+  isSearching: boolean;
   /** Whether Tab can turn the bar to asking Aux here, and whether it has. */
   canAsk: boolean;
   isAsking: boolean;
@@ -516,6 +518,7 @@ export function createBar(env: Env) {
       ...ghostOf(current.items[clampSelection(state.selected, current.items.length)], current.effectiveIsAsking),
       completion: completionOf(current.items, state),
       showsNoResults: !current.effectiveIsAsking && current.sections.length === 0 && !state.error && ((settled?.query === query && settled.revision === state.revision && settled.scope === state.scope) || holdsNoResults),
+      isSearching: !querySettled(),
     };
     presented = {state, nowBucket, value};
     return value;

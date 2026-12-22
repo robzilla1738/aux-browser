@@ -1,15 +1,49 @@
 diff --git a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.h b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.h
-index a21d1472cde63a23ef834f102b0dd2a8bee17f59..90cd7aefcf8abe636ac1238756a555caed212ec0 100644
+index a21d1472cde63a23ef834f102b0dd2a8bee17f59..a45b31d7677b0cc46d2b8edbf4a864bb6eb1d301 100644
 --- a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.h
 +++ b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.h
-@@ -15,11 +15,20 @@ namespace blink {
+@@ -5,6 +5,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_PAINT_PAINT_AUTO_DARK_MODE_H_
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_PAINT_PAINT_AUTO_DARK_MODE_H_
  
++#include <optional>
++
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/css/properties/longhands.h"
+ #include "third_party/blink/renderer/core/style/computed_style.h"
+@@ -13,13 +15,45 @@
+ 
+ namespace blink {
+ 
++class FilterOperations;
++class Gradient;
++class LayoutObject;
  class LocalFrame;
  
 +// Shared input to background painting and foreground contrast correction.
 +// Both paths feed this color through the same dark mode filter exactly once.
 +CORE_EXPORT Color ForcedDarkSurfaceColor(const ComputedStyle& style,
 +                                         const Color& color);
++
++// Most backgrounds are surfaces and go dark. Some are the ink itself: an icon
++// cut out by a mask or a clip path, text filled by its background, the bars and
++// dots an icon is built from. Returns how to darken those, or nullopt for a
++// surface. |size| is the box and |painted_size| the part of it that is filled.
++// The fill is |color| or |gradient|. Without either, only a cut out box is ink.
++CORE_EXPORT std::optional<AutoDarkMode> ForcedDarkInk(
++    const LayoutObject& object,
++    const gfx::SizeF& size,
++    const gfx::SizeF& painted_size,
++    const Color* color,
++    const Gradient* gradient,
++    bool is_clipped_to_text = false);
++
++// Filters run after darkening, so an icon that is already light can be filtered
++// back to black (brightness(0), invert(1)). True when |object| is such an icon
++// on a dark surface.
++CORE_EXPORT bool ForcedDarkFilterHidesIcon(const LayoutObject& object,
++                                           const gfx::SizeF& size,
++                                           const FilterOperations& filter);
 +
  inline AutoDarkMode PaintAutoDarkMode(const ComputedStyle& style,
                                        DarkModeFilter::ElementRole role) {
@@ -26,3 +60,15 @@ index a21d1472cde63a23ef834f102b0dd2a8bee17f59..90cd7aefcf8abe636ac1238756a555ca
  }
  
  inline AutoDarkMode PaintAutoDarkMode(DarkModeFilter::ElementRole role,
+@@ -39,6 +73,11 @@ class ImageClassifierHelper {
+       DarkModeFilter::ElementRole role =
+           DarkModeFilter::ElementRole::kBackground);
+ 
++  // Whether a box painted at |size|, layout zoom included, is icon or logo
++  // sized.
++  CORE_EXPORT static bool IsIconSize(LocalFrame& local_frame,
++                                     const gfx::SizeF& size);
++
+   CORE_EXPORT static DarkModeFilter::ImageType GetSVGDocumentType(
+       LocalFrame& local_frame,
+       const gfx::Rect& size);

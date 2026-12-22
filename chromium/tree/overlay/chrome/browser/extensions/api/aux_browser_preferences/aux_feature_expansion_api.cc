@@ -622,6 +622,7 @@ ExtensionFunction::ResponseAction AuxFeatureExpansionFunction::RunAux() {
                                     std::pair{"minimal", "aux.minimal_ui_enabled"}, std::pair{"peekLinks", "aux.peek_links_enabled"},
                                     std::pair{"peekShiftClick", "aux.peek_shift_click_enabled"},
                                     std::pair{"peekOtherSites", "aux.peek_other_sites_enabled"},
+                                    std::pair{"pullToRefresh", "aux.pull_to_refresh_enabled"},
                                     std::pair{"littleAuxLinks", "aux.little_aux_links_enabled"}}) {
         if (auto value = request->FindBool(key)) {
           if (prefs->IsManagedPreference(pref)) return RespondNow(Error("This setting is managed"));
@@ -638,10 +639,11 @@ ExtensionFunction::ResponseAction AuxFeatureExpansionFunction::RunAux() {
                                     std::pair{"minimal", "aux.minimal_ui_enabled"},
                                     std::pair{"littleAuxLinks", "aux.little_aux_links_enabled"}})
         if (auto value = request->FindBool(key)) prefs->SetBoolean(pref, *value);
-      // Peek's settings are the browser's, the same in every Space.
+      // Peek's and the page's settings are the browser's, the same in every Space.
       for (const auto [key, pref] : {std::pair{"peekLinks", "aux.peek_links_enabled"},
                                     std::pair{"peekShiftClick", "aux.peek_shift_click_enabled"},
-                                    std::pair{"peekOtherSites", "aux.peek_other_sites_enabled"}})
+                                    std::pair{"peekOtherSites", "aux.peek_other_sites_enabled"},
+                                    std::pair{"pullToRefresh", "aux.pull_to_refresh_enabled"}})
         if (auto value = request->FindBool(key))
           aux::shared_browser_settings::MirrorPreference(profile(), pref, base::Value(*value));
       if (address) prefs->SetString(kAddressPosition, *address);
@@ -652,6 +654,7 @@ ExtensionFunction::ResponseAction AuxFeatureExpansionFunction::RunAux() {
       .Set("peekLinks", prefs->GetBoolean("aux.peek_links_enabled"))
       .Set("peekShiftClick", prefs->GetBoolean("aux.peek_shift_click_enabled"))
       .Set("peekOtherSites", prefs->GetBoolean("aux.peek_other_sites_enabled"))
+      .Set("pullToRefresh", prefs->GetBoolean("aux.pull_to_refresh_enabled"))
       .Set("littleAuxLinks", prefs->GetBoolean("aux.little_aux_links_enabled"))
       .Set("addressPosition", prefs->GetString("aux.sidebar_address_position") == "tabs" ? "tabs" : "top")));
   }

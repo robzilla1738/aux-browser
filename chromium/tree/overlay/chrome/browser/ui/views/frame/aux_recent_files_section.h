@@ -5,6 +5,7 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "base/callback_list.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/views/frame/aux_section_view.h"
@@ -63,6 +64,7 @@ class AuxRecentFilesSection final : public AuxSectionView,
   bool expanded_ = true;
   bool refresh_pending_ = false;
   gfx::SlideAnimation animation_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(animation_)}};
   base::WeakPtrFactory<AuxRecentFilesSection> weak_factory_{this};
 };
 }  // namespace aux

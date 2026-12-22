@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac10f51a7a 100644
+index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942ecf4907c2 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 @@ -3,6 +3,18 @@
@@ -234,7 +234,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
      if (search::IsNewTabOrigin(url) || search::IsNewTabOrigin(virtual_url)) {
        return true;
      }
-@@ -1007,9 +1133,35 @@ bool BrowserWebContentsDelegate::ShouldUseInstancedSystemMediaControls() const {
+@@ -1007,9 +1133,37 @@ bool BrowserWebContentsDelegate::ShouldUseInstancedSystemMediaControls() const {
           (browser_->GetType() == BrowserWindowInterface::Type::TYPE_APP_POPUP);
  }
  
@@ -260,8 +260,10 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
      const std::vector<blink::mojom::DraggableRegionPtr>& regions,
      content::WebContents* contents) {
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // The document's own address: New Tab's tab shows chrome://newtab.
 +  if (contents && browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
-+      aux::IsAgentExtensionUrl(contents->GetLastCommittedURL())) {
++      aux::IsAgentExtensionUrl(
++          contents->GetPrimaryMainFrame()->GetLastCommittedURL())) {
 +    aux::SetDragRegion(*contents, regions);
 +  }
 +  if (auto* view = BrowserView::GetBrowserViewForBrowser(&*browser_))
@@ -270,7 +272,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
    if (app_browser_controller_) {
      app_browser_controller_->DraggableRegionsChanged(regions, contents);
    }
-@@ -1068,6 +1220,16 @@ bool BrowserWebContentsDelegate::IsWebContentsCreationOverridden(
+@@ -1068,6 +1222,16 @@ bool BrowserWebContentsDelegate::IsWebContentsCreationOverridden(
      const GURL& opener_url,
      const std::string& frame_name,
      const GURL& target_url) {
@@ -287,7 +289,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
    if (actor::HasActorTaskPreventingNewWebContents(opener)) {
      // If an ExecutionEngine is acting on the opener, prevent it from creating a
      // new WebContents. We'll instead force the navigation to happen in the same
-@@ -1104,6 +1266,13 @@ content::WebContents* BrowserWebContentsDelegate::CreateCustomWebContents(
+@@ -1104,6 +1268,13 @@ content::WebContents* BrowserWebContentsDelegate::CreateCustomWebContents(
      const blink::mojom::WindowFeatures& window_features,
      const content::StoragePartitionConfig& partition_config,
      content::SessionStorageNamespaceHandle* session_storage_namespace) {
@@ -301,7 +303,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
    if (auto* opener_contents = content::WebContents::FromRenderFrameHost(opener);
        actor::HasActorTaskPreventingNewWebContents(opener)) {
      // If an ExecutionEngine is acting on the opener, we force the navigation
-@@ -1154,6 +1323,10 @@ void BrowserWebContentsDelegate::WebContentsCreated(
+@@ -1154,6 +1325,10 @@ void BrowserWebContentsDelegate::WebContentsCreated(
    // to track `new_contents` after it is added to its TabModel this override can
    // be removed.
    CreateSessionServiceTabHelper(new_contents);
@@ -312,7 +314,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
  }
  
  void BrowserWebContentsDelegate::RendererUnresponsive(
-@@ -1182,6 +1355,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
+@@ -1182,6 +1357,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
  content::JavaScriptDialogManager*
  BrowserWebContentsDelegate::GetJavaScriptDialogManager(
      content::WebContents* source) {
@@ -326,7 +328,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
    if (content::JavaScriptDialogManager* interceptor =
            actor::JavaScriptDialogInterceptor::MaybeGetForWebContents(source)) {
      return interceptor;
-@@ -1200,6 +1380,13 @@ void BrowserWebContentsDelegate::RunFileChooser(
+@@ -1200,6 +1382,13 @@ void BrowserWebContentsDelegate::RunFileChooser(
      content::RenderFrameHost* render_frame_host,
      scoped_refptr<content::FileSelectListener> listener,
      const blink::mojom::FileChooserParams& params) {
@@ -340,7 +342,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
    FileSelectHelper::RunFileChooser(render_frame_host, std::move(listener),
                                     params);
  }
-@@ -1258,6 +1445,13 @@ ui::mojom::WindowShowState BrowserWebContentsDelegate::GetWindowShowState()
+@@ -1258,6 +1447,13 @@ ui::mojom::WindowShowState BrowserWebContentsDelegate::GetWindowShowState()
  
  bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
      content::RenderFrameHost* requesting_frame) {
@@ -354,7 +356,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
    // If the tab strip isn't editable then a drag session is in progress, and it
    // is not safe to enter fullscreen. https://crbug.com/40059349
    if (!browser_->GetTabStripModel()->delegate()->IsTabStripEditable()) {
-@@ -1271,12 +1465,23 @@ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
+@@ -1271,12 +1467,23 @@ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
  void BrowserWebContentsDelegate::EnterFullscreenModeForTab(
      content::RenderFrameHost* requesting_frame,
      const blink::mojom::FullscreenOptions& options) {
@@ -378,7 +380,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4ceaa1ba382ed2fd950cd5e53e50daac
    exclusive_access_manager_->fullscreen_controller()->ExitFullscreenModeForTab(
        web_contents);
  }
-@@ -1290,6 +1495,14 @@ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
+@@ -1290,6 +1497,14 @@ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
  
  content::FullscreenState BrowserWebContentsDelegate::GetFullscreenState(
      const content::WebContents* web_contents) const {

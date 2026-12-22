@@ -9,6 +9,10 @@
 // lives inside it, and the daemon's Keychain items are scoped by its path), and
 // a local signature, ad hoc or personal, with the expected identifiers. Code
 // directory hashes still pin every image wherever the release pins them.
+//
+// AUX_DEVELOPMENT_IDENTITY gives an official, fully optimized build the
+// development identity, so its speed can be measured beside an installed Aux
+// (chromium/flags.bench.gn). It is never shipped.
 #ifndef CHROME_BROWSER_AUX_AUX_DEVELOPMENT_BUILD_H_
 #define CHROME_BROWSER_AUX_AUX_DEVELOPMENT_BUILD_H_
 
@@ -26,7 +30,7 @@
 
 namespace aux::development {
 
-#if defined(OFFICIAL_BUILD)
+#if defined(OFFICIAL_BUILD) && !defined(AUX_DEVELOPMENT_IDENTITY)
 inline constexpr bool kBuild = false;
 inline constexpr uint16_t kDaemonPort = 21520;
 inline constexpr uint16_t kBrowserCdpPort = 45203;

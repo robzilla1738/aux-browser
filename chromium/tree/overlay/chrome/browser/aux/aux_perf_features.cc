@@ -83,13 +83,6 @@ void RegisterAuxPerformanceFeatures(base::FeatureList* feature_list) {
       {"AuxPerfPreventDuplicateImageDecodes", "PreventDuplicateImageDecodes", {}},
       {"AuxPerfCADisplayLinkInGpu", "CADisplayLinkInGpu", {}},
       {"AuxPerfCanvas2dDeferredFlush", "Canvas2dDeferredFlush", {}},
-      {"AuxPerfThrottleNoDamageFrames",
-       "ThrottleRepeatedNoDamageFrames",
-       {{"repeated_no_damage_frame_throttling_threshold1", "360"},
-        {"repeated_no_damage_frame_throttling_threshold2", "60"}}},
-      {"AuxPerfSingleVideoFrameRateThrottle",
-       "SingleVideoFrameRateThrottling",
-       {}},
 
       // V8, Blink, Fonts, & WebUI execution throughput (Speedometer 3, JetStream 3).
       // V8Flag_sqrt_allocation_limits (80/80/20/1.1/4.0) graduated to default-ON
@@ -230,20 +223,13 @@ void RegisterAuxPerformanceFeatures(base::FeatureList* feature_list) {
        "ForwardMemoryPressureToBlinkIsolates",
        {}},
 
-      // Renderer process scaling & site-isolated same-site reuse (keeps strict
-      // Site Isolation intact and MainFrameProcessReuseAllowIPAndLocalhost OFF
-      // for DevTools localhost isolation).
-      {"AuxPerfRestoreRendererProcessLimit",
-       "RemoveRendererProcessLimit",
-       {},
-       /*enable=*/false},
+      // Search results pages don't all share one process. Otherwise renderers
+      // follow upstream: no cap on their number, and at most two tabs of a site
+      // in one, so a busy tab holds up as few others as it can.
       {"AuxPerfProcessPerSiteGeneral",
        "ProcessPerSiteForDSE",
        {},
        /*enable=*/false},
-      {"AuxPerfProcessPerSiteThreshold",
-       "ProcessPerSiteUpToMainFrameThreshold",
-       {{"ProcessPerSiteMainFrameThreshold", "4"}}},
 
       // PartitionAlloc memory reclaimer & Blink/base memory consumers (exact
       // Chromium 159 macOS fieldtrial_testing_config defaults).

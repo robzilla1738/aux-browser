@@ -1,5 +1,6 @@
 // Copyright 2026 Aux Authors. BSD-style license: see //LICENSE.
 #include "chrome/browser/ui/views/frame/aux_bookmark_bubble.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 
 #include <algorithm>
 #include <memory>
@@ -307,6 +308,7 @@ class PagePicture final : public views::View, public gfx::AnimationDelegate {
   gfx::ImageSkia glyph_;
   gfx::ImageSkia picture_;
   gfx::SlideAnimation fade_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(fade_)}};
 };
 BEGIN_METADATA(PagePicture)
 END_METADATA

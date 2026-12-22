@@ -22,6 +22,8 @@ void RegisterProfileGateProfilePrefs(user_prefs::PrefRegistrySyncable* registry)
   registry->RegisterBooleanPref("aux.peek_links_enabled", false);
   registry->RegisterBooleanPref("aux.peek_shift_click_enabled", true);
   registry->RegisterBooleanPref("aux.peek_other_sites_enabled", true);
+  // Pull a page down from its top to refresh it (aux_pull_to_refresh_mac.h).
+  registry->RegisterBooleanPref("aux.pull_to_refresh_enabled", true);
   // Open links from other apps in Little Aux.
   registry->RegisterBooleanPref("aux.little_aux_links_enabled", true);
   registry->RegisterBooleanPref("aux.vertical_tabs.recent_files_expanded", true);

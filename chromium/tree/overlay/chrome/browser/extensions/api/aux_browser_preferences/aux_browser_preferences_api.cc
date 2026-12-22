@@ -1055,7 +1055,7 @@ ExtensionFunction::ResponseAction AuxBrowserPreferencesFunction::RunAux() {
     if (method == "requestAppPreviewCalendarAccess")
       aux::AuxMacCalendar::Get().RequestAccess(std::move(answer));
     else
-      std::move(answer).Run(aux::AuxMacCalendar::Get().access());
+      aux::AuxMacCalendar::Get().CheckAccess(std::move(answer));
     return did_respond() ? AlreadyResponded() : RespondLater();
   }
   if (method == "setAppPreviewMacCalendarOn") {

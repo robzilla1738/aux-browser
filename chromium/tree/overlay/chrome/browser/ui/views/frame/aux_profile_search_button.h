@@ -32,6 +32,9 @@ class ProfileSearchButton : public views::Button {
   ~ProfileSearchButton() override;
   // Another glyph in the same place, size and ink.
   void SetIcon(const gfx::VectorIcon& icon);
+  // Pressed in, for a button that turns something on: it keeps a quiet wash
+  // while the thing is on, and says so to assistive technology.
+  void SetSelected(bool selected);
   gfx::Size CalculatePreferredSize(
       const views::SizeBounds& available_size) const override;
   void OnThemeChanged() override;
@@ -44,6 +47,7 @@ class ProfileSearchButton : public views::Button {
 
  private:
   void UpdateImage();
+  bool selected_ = false;
   raw_ptr<views::ImageView> image_ = nullptr;
   raw_ref<const gfx::VectorIcon> icon_;
 };

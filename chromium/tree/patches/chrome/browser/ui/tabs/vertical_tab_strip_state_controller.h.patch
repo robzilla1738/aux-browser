@@ -1,12 +1,13 @@
 diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h
-index 4fcb26f9e68181c6ead71d8cb06283715632e06d..3284289573f2cfdbbfb571d328a90acc39d07f30 100644
+index 4fcb26f9e68181c6ead71d8cb06283715632e06d..ade3874eff55f3c21ec62878c27c1cc11a0839b5 100644
 --- a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h
 +++ b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h
-@@ -5,12 +5,18 @@
+@@ -5,12 +5,19 @@
  #ifndef CHROME_BROWSER_UI_TABS_VERTICAL_TAB_STRIP_STATE_CONTROLLER_H_
  #define CHROME_BROWSER_UI_TABS_VERTICAL_TAB_STRIP_STATE_CONTROLLER_H_
  
 +#include <cstdint>
++#include <optional>
 +
  #include "base/callback_list.h"
 +#include "build/build_config.h"
@@ -21,11 +22,21 @@ index 4fcb26f9e68181c6ead71d8cb06283715632e06d..3284289573f2cfdbbfb571d328a90acc
  namespace tabs {
  
  // The collapse state for the vertical tab strip.
-@@ -102,6 +108,16 @@ class VerticalTabStripStateController {
+@@ -102,9 +109,31 @@ class VerticalTabStripStateController {
    base::CallbackListSubscription RegisterOnModeChanged(
        StateChangedCallback callback);
  
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // With tabs across the top, the Library opens beside the page where the
++  // sidebar would be. The window remembers whether it is open and how wide,
++  // as it does the sidebar's own state.
++  virtual void RestoreAuxLibrary(std::optional<bool> open,
++                                 std::optional<int> width) = 0;
++  virtual void SetAuxLibraryOpen(bool open) = 0;
++  virtual void SetAuxLibraryWidth(int width) = 0;
++  base::CallbackListSubscription RegisterOnAuxLibraryChanged(
++      base::RepeatingClosure callback);
++
 +  // Internal same-window profile transaction. Preserve the actual window's
 +  // collapse/width and all view/action/delegate subscriptions; cached preview
 +  // geometry is deliberately different and is not a restored window state.
@@ -38,3 +49,24 @@ index 4fcb26f9e68181c6ead71d8cb06283715632e06d..3284289573f2cfdbbfb571d328a90acc
    static constexpr char kCollapsedKey[] = "vertical_tab_strip_collapsed";
    static constexpr char kUncollapsedWidthKey[] =
        "vertical_tab_strip_uncollapsed_width";
++  static constexpr char kAuxLibraryOpenKey[] = "aux_library_open";
++  static constexpr char kAuxLibraryWidthKey[] = "aux_library_width";
+ 
+  protected:
+   explicit VerticalTabStripStateController(BrowserWindowInterface& browser);
+@@ -114,6 +143,7 @@ class VerticalTabStripStateController {
+   void NotifyExpandOnHoverEnabledChanged(bool expand_on_hover_enabled);
+   void NotifyModeWillChange();
+   void NotifyModeChanged();
++  void NotifyAuxLibraryChanged();
+ 
+  private:
+   base::RepeatingCallbackList<void(VerticalTabStripCollapseState)>
+@@ -125,6 +155,7 @@ class VerticalTabStripStateController {
+       on_mode_will_change_callback_list_;
+   base::RepeatingCallbackList<void(VerticalTabStripStateController*)>
+       on_mode_changed_callback_list_;
++  base::RepeatingClosureList on_aux_library_changed_callback_list_;
+ 
+   ui::ScopedUnownedUserData<VerticalTabStripStateController>
+       scoped_unowned_user_data_;

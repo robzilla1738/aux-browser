@@ -1,5 +1,5 @@
 diff --git a/ui/views/controls/scroll_view.cc b/ui/views/controls/scroll_view.cc
-index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..2ee3f8c6f5cd74f4f454931af1715f580dd6edf2 100644
+index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..745f562cd1bc6eafc8c8249afd3ca6cc83842a8b 100644
 --- a/ui/views/controls/scroll_view.cc
 +++ b/ui/views/controls/scroll_view.cc
 @@ -38,6 +38,7 @@
@@ -94,7 +94,21 @@ index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..2ee3f8c6f5cd74f4f454931af1715f58
        container_size = contents_->GetPreferredSize(available_size);
      }
      container_size.SetToMax(viewport_bounds.size());
-@@ -1085,8 +1108,10 @@ void ScrollView::OnScrollEvent(ui::ScrollEvent* event) {
+@@ -1007,7 +1030,12 @@ void ScrollView::Layout(PassKey) {
+                           scroll_with_layers_enabled_);
+   ConstrainScrollToBounds(contents_viewport_, contents_,
+                           scroll_with_layers_enabled_);
+-  SchedulePaint();
++  // Contents that scroll with layers draw into their own, and a scroll bar or
++  // header that moved has asked for its paint; this view's own drawing follows
++  // its size.
++  if (!ScrollsWithLayers()) {
++    SchedulePaint();
++  }
+   UpdateScrollBarPositions();
+   if (contents_) {
+     UpdateOverflowIndicatorVisibility(CurrentOffset());
+@@ -1085,8 +1113,10 @@ void ScrollView::OnScrollEvent(ui::ScrollEvent* event) {
  
    ui::ScrollInputHandler* compositor_scroller =
        GetWidget()->GetCompositor()->scroll_input_handler();
@@ -107,7 +121,7 @@ index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..2ee3f8c6f5cd74f4f454931af1715f58
      if (compositor_scroller->OnScrollEvent(e, contents_->layer())) {
        e.SetHandled();
        e.StopPropagation();
-@@ -1631,6 +1656,15 @@ void ScrollView::SetUseContentsPreferredSize(bool use_contents_preferred_size) {
+@@ -1631,6 +1661,15 @@ void ScrollView::SetUseContentsPreferredSize(bool use_contents_preferred_size) {
    OnPropertyChanged(&use_contents_preferred_size_, PropertyEffects::kLayout);
  }
  

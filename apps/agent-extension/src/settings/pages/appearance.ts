@@ -56,6 +56,7 @@ export const ROWS = {
   resetTheme: {title: t('Reset theme'), description: t('Go back to Aux’s own colors and light.')},
   sidebarNavigation: {title: t('Navigation in sidebar'), description: t('Keep the address and navigation controls in the open sidebar.')},
   minimal: {title: t('Minimal browser UI'), description: t('Hide the sidebar so the page fills the window. Hover the left edge to bring it back. Ctrl-Command-S.')},
+  pullToRefresh: {title: t('Pull down to refresh'), description: t('At the top of a page, pull down with two fingers and let go to reload it.'), terms: ['reload', 'refresh', 'trackpad', 'gesture', 'swipe', 'scroll']},
   // Peek: a link previewed in a panel over the page, kept as a tab with Command-O.
   peekShiftClick: {title: t('Open Peek when clicking links with Shift held'), description: t('Shift-click a link to preview it over the page. Command-O keeps it as a tab.'), terms: ['preview', 'link preview', 'shift-click']},
   peekOtherSites: {title: t('Open Peek for links to other sites'), description: t('Links that open another site in a new tab, as in mail and chat, preview in Peek instead.'), terms: ['preview', 'new tab', 'external links']},
@@ -79,8 +80,8 @@ export const ROWS = {
 } as const;
 
 export const FRAME_KEYS = ['sidebarNavigation', 'minimal', 'peekLinks', 'littleAuxLinks'] as const;
-/** Frame switches a browser older than Peek's own settings doesn't report: their rows show only when it does. */
-export const LATER_FRAME_KEYS = ['peekShiftClick', 'peekOtherSites'] as const;
+/** Frame switches an older browser doesn't report: their rows show only when it does. */
+export const LATER_FRAME_KEYS = ['peekShiftClick', 'peekOtherSites', 'pullToRefresh'] as const;
 export type FrameKey = (typeof FRAME_KEYS)[number] | (typeof LATER_FRAME_KEYS)[number];
 
 /** Where the sidebar's URL bar sits: at the top above the pins, or in the list right above Tabs. */
@@ -103,7 +104,7 @@ export const APPEARANCE: PageDefinition = {
     {title: SECTIONS.sidebar, fields: [ROWS.sidebarNavigation, ROWS.minimal, ROWS.addressPosition, ROWS.sidebarBookmarks, ROWS.spacesAtBottom, ROWS.fullUrl]},
     {title: SECTIONS.chat, fields: [ROWS.chatWidth, ROWS.chatLineHeight]},
     {title: SECTIONS.peek, fields: [ROWS.peekShiftClick, ROWS.peekOtherSites, ROWS.peekLinks]},
-    {title: SECTIONS.browsing, fields: [ROWS.darkPages, ROWS.zoom, ROWS.littleAuxLinks, ROWS.advanced]},
+    {title: SECTIONS.browsing, fields: [ROWS.darkPages, ROWS.zoom, ROWS.pullToRefresh, ROWS.littleAuxLinks, ROWS.advanced]},
   ],
 };
 

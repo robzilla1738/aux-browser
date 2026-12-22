@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/browser_live_tab_context.cc b/chrome/browser/ui/browser_live_tab_context.cc
-index cfca5cf1286a82bb4411006bb921009473833fd8..3236c646426b554c93ddad70cf7223237ad2d654 100644
+index cfca5cf1286a82bb4411006bb921009473833fd8..4e635b6d830a21d387e2e62e526d65edce62e404 100644
 --- a/chrome/browser/ui/browser_live_tab_context.cc
 +++ b/chrome/browser/ui/browser_live_tab_context.cc
 @@ -2,9 +2,22 @@
@@ -100,7 +100,18 @@ index cfca5cf1286a82bb4411006bb921009473833fd8..3236c646426b554c93ddad70cf722323
    return extra_data;
  }
  
-@@ -359,6 +426,11 @@ sessions::LiveTab* BrowserLiveTabContext::AddRestoredTab(
+@@ -221,6 +288,10 @@ BrowserLiveTabContext::GetExtraDataForWindow() const {
+         base::ToString(controller->IsCollapsed());
+     data[tabs::VerticalTabStripStateController::kUncollapsedWidthKey] =
+         base::NumberToString(controller->GetUncollapsedWidth());
++    data[tabs::VerticalTabStripStateController::kAuxLibraryOpenKey] =
++        base::ToString(controller->GetState().aux_library_open);
++    data[tabs::VerticalTabStripStateController::kAuxLibraryWidthKey] =
++        base::NumberToString(controller->GetState().aux_library_width);
+   }
+ 
+   if (base::FeatureList::IsEnabled(features::kTabGroupsFocusing)) {
+@@ -359,6 +430,11 @@ sessions::LiveTab* BrowserLiveTabContext::AddRestoredTab(
      bool select,
      bool is_restoring_group_or_window,
      sessions::tab_restore::Type original_session_type) {
@@ -112,7 +123,7 @@ index cfca5cf1286a82bb4411006bb921009473833fd8..3236c646426b554c93ddad70cf722323
    tab_groups::TabGroupSyncService* tab_group_service =
        tab_groups::TabGroupSyncServiceFactory::GetForProfile(&profile_.get());
    CHECK(tab_group_service);
-@@ -459,6 +531,13 @@ sessions::LiveTab* BrowserLiveTabContext::AddRestoredTab(
+@@ -459,6 +535,13 @@ sessions::LiveTab* BrowserLiveTabContext::AddRestoredTab(
          /*from_session_restore=*/false, /*is_active_browser=*/std::nullopt);
    }
  
@@ -126,7 +137,7 @@ index cfca5cf1286a82bb4411006bb921009473833fd8..3236c646426b554c93ddad70cf722323
    CHECK(web_contents);
  
    if (performance_manager::policies::CanScheduleLoadForRestoredTabs()) {
-@@ -510,6 +589,33 @@ void BrowserLiveTabContext::ReconstructSplit(
+@@ -510,6 +593,33 @@ void BrowserLiveTabContext::ReconstructSplit(
    }
  }
  
@@ -160,3 +171,24 @@ index cfca5cf1286a82bb4411006bb921009473833fd8..3236c646426b554c93ddad70cf722323
  void BrowserLiveTabContext::CloseTab() {
    chrome::CloseTab(&*browser_);
  }
+@@ -566,6 +676,20 @@ sessions::LiveTabContext* BrowserLiveTabContext::Create(
+     }
+   }
+ 
++  if (auto open = extra_data.find(
++          tabs::VerticalTabStripStateController::kAuxLibraryOpenKey);
++      open != extra_data.end()) {
++    create_params->aux_library_open = open->second == "true";
++  }
++  if (auto width = extra_data.find(
++          tabs::VerticalTabStripStateController::kAuxLibraryWidthKey);
++      width != extra_data.end()) {
++    int value = 0;
++    if (base::StringToInt(width->second, &value)) {
++      create_params->aux_library_width = value;
++    }
++  }
++
+   if (base::FeatureList::IsEnabled(features::kTabGroupsFocusing)) {
+     auto it = extra_data.find(
+         tabs::TabStripModelSelectionState::kFocusedTabGroupIdKey);

@@ -36,6 +36,8 @@
 #include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/aux_continuous_corners.h"
+#include "ui/gfx/animation/animation.h"
+#include "ui/gfx/animation/animation_test_api.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/color_utils.h"
@@ -261,7 +263,7 @@ class AuxThemePickerViewsTest : public ChromeViewsTestBase {
   std::unique_ptr<TestingProfile> profile_;
 };
 
-TEST_F(AuxThemePickerViewsTest, LockedHeightStaysCompactAt32SavedThemes) {
+TEST_F(AuxThemePickerViewsTest, HeightStaysCompactAt32SavedThemes) {
   for (size_t i = 0; i < aux_theme::kMaxSavedPresets; ++i) {
     base::DictValue tokens = HarbourTokens();
     tokens.Set("tintStrength", 0.2 + 0.02 * static_cast<double>(i));
@@ -277,10 +279,46 @@ TEST_F(AuxThemePickerViewsTest, LockedHeightStaysCompactAt32SavedThemes) {
       /*start_custom=*/false, /*window_keeps_own_theme=*/false,
       /*available_height=*/1080);
   auto widget = MakeWidget(std::move(picker), /*dark=*/true);
-  // Even with all 32 saved themes, the popover locks to Customize's ~516px
-  // scroll height rather than expanding to fill the 1080px display.
+  // Even with all 32 saved themes, the popover stops at Customize's height and
+  // scrolls rather than expanding to fill the 1080px display.
   EXPECT_LE(widget->GetContentsView()->height(), 660);
   EXPECT_GE(widget->GetContentsView()->height(), 560);
+}
+
+// Each tab is as tall as what it shows, with no empty space under it.
+TEST_F(AuxThemePickerViewsTest, HeightFollowsWhatShows) {
+  const auto height = [&](bool custom) {
+    auto picker = CreateAuxThemePickerViewForTesting(
+        profile_.get(), "space-work", u"Space: Work", HarbourTokens(), custom,
+        /*window_keeps_own_theme=*/false, /*available_height=*/1080);
+    return picker->GetHeightForWidth(292);
+  };
+  const int customize = height(/*custom=*/true);
+  // Not one of the built-in themes and none is saved, so it opens Customize.
+  EXPECT_EQ(height(/*custom=*/false), customize);
+
+  ASSERT_TRUE(
+      aux_theme::SaveNativePreset(profile_.get(), "Harbour", HarbourTokens())
+          .has_value());
+  const int themes = height(/*custom=*/false);
+  EXPECT_LT(themes, customize - 60);
+
+  // The window's rows open in place and add their own height, no more.
+  const auto animations = gfx::AnimationTestApi::SetRichAnimationRenderMode(
+      gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
+  auto picker = CreateAuxThemePickerViewForTesting(
+      profile_.get(), "space-work", u"Space: Work", HarbourTokens(),
+      /*start_custom=*/false, /*window_keeps_own_theme=*/false,
+      /*available_height=*/1080);
+  auto* view = picker.get();
+  auto widget = MakeWidget(std::move(picker), /*dark=*/true);
+  ClickButtonNamed(widget->GetContentsView(),
+                   l10n_util::GetStringUTF16(IDS_AUX_THEME_SECTION_WINDOW));
+  EXPECT_GT(view->GetHeightForWidth(292), themes);
+  EXPECT_LE(view->GetHeightForWidth(292), customize);
+  ClickButtonNamed(widget->GetContentsView(),
+                   l10n_util::GetStringUTF16(IDS_AUX_THEME_SECTION_WINDOW));
+  EXPECT_EQ(view->GetHeightForWidth(292), themes);
 }
 
 TEST_F(AuxThemePickerViewsTest, MonochromeTogglesRenderWithoutAccentBlue) {

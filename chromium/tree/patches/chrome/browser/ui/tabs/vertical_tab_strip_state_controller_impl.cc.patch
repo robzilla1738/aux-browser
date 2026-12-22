@@ -1,9 +1,12 @@
 diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
-index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bbf4132d0b 100644
+index 4eb92203f69338bab1a918655d530660cc3117f3..68b79c76909fb8c5899b76cd233244f97880327d 100644
 --- a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
 +++ b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.cc
-@@ -6,12 +6,14 @@
+@@ -4,14 +4,17 @@
  
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.h"
+ 
++#include <algorithm>
  #include <optional>
  
 +#include "base/check_op.h"
@@ -17,7 +20,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
  #include "chrome/app/vector_icons/vector_icons.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/sessions/session_service.h"
-@@ -22,6 +24,7 @@
+@@ -22,6 +25,7 @@
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
@@ -25,7 +28,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
  #include "chrome/browser/ui/toasts/api/toast_id.h"
  #include "chrome/browser/ui/toasts/toast_controller.h"
-@@ -39,6 +42,10 @@
+@@ -39,6 +43,10 @@
  #include "ui/base/ui_base_features.h"
  #include "ui/views/vector_icons.h"
  
@@ -36,7 +39,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
  namespace tabs {
  
  VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
-@@ -55,7 +62,48 @@ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
+@@ -55,7 +63,48 @@ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
        session_service_(session_service),
        session_id_(session_id),
        browser_window_(browser_window) {
@@ -85,7 +88,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
  
    is_vertical_tabs_enabled_ =
        pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
-@@ -73,23 +121,9 @@ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
+@@ -73,23 +122,9 @@ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
        base::BindRepeating(
            &VerticalTabStripStateControllerImpl::OnExpandOnHoverEnabledChanged,
            base::Unretained(this)));
@@ -111,7 +114,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
    if (session_service_) {
      session_service_->AddObserver(this);
  
-@@ -107,17 +141,78 @@ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
+@@ -107,17 +142,109 @@ VerticalTabStripStateControllerImpl::VerticalTabStripStateControllerImpl(
            GlobalBrowserCollection::GetInstance());
      }
    }
@@ -126,6 +129,37 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
 -            &VerticalTabStripStateControllerImpl::MaybeShowExpandOnHoverIPH,
 -            base::Unretained(this)));
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++void VerticalTabStripStateControllerImpl::RestoreAuxLibrary(
++    std::optional<bool> open,
++    std::optional<int> width) {
++  state_.aux_library_open = open.value_or(state_.aux_library_open);
++  state_.aux_library_width =
++      std::clamp(width.value_or(state_.aux_library_width), kAuxLibraryMinWidth,
++                 kVerticalTabStripUncollapsedMaxWidth);
++}
++
++void VerticalTabStripStateControllerImpl::SetAuxLibraryOpen(bool open) {
++  if (state_.aux_library_open == open) {
++    return;
++  }
++  state_.aux_library_open = open;
++  UpdateSessionService();
++  UpdatePrefService();
++  NotifyAuxLibraryChanged();
++}
++
++void VerticalTabStripStateControllerImpl::SetAuxLibraryWidth(int width) {
++  width = std::clamp(width, kAuxLibraryMinWidth,
++                     kVerticalTabStripUncollapsedMaxWidth);
++  if (state_.aux_library_width == width) {
++    return;
++  }
++  state_.aux_library_width = width;
++  UpdateSessionService();
++  UpdatePrefService();
++  NotifyAuxLibraryChanged();
++}
++
 +uint64_t VerticalTabStripStateControllerImpl::BeginAuxProfileSwitch() {
 +  CHECK_EQ(browser_window_->GetType(), BrowserWindowInterface::TYPE_NORMAL);
 +  CHECK(browser_window_->GetProfile()->IsRegularProfile());
@@ -171,7 +205,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
 +    uint64_t generation) {
 +  if (generation != aux_profile_switch_generation_) {
 +    return;
-   }
++  }
 +  CHECK(aux_profile_switch_paused_);
 +  CHECK_EQ(pref_service_, browser_window_->GetProfile()->GetPrefs());
 +  CHECK_EQ(browser_window_->GetTabStripModel()->profile(),
@@ -189,7 +223,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
 +  }
 +  if (is_expand_on_hover_enabled_ != aux_profile_switch_previous_hover_) {
 +    NotifyExpandOnHoverEnabledChanged(is_expand_on_hover_enabled_);
-+  }
+   }
 +  UpdateCollapseActionItem();
 +  UpdateSessionService();
 +  UpdatePrefService();
@@ -198,7 +232,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
  
  VerticalTabStripStateControllerImpl::~VerticalTabStripStateControllerImpl() {
    if (session_service_) {
-@@ -258,6 +353,9 @@ void VerticalTabStripStateControllerImpl::NotifyCollapseChanged() {
+@@ -258,6 +385,9 @@ void VerticalTabStripStateControllerImpl::NotifyCollapseChanged() {
  }
  
  void VerticalTabStripStateControllerImpl::OnModeChanged() {
@@ -208,7 +242,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
    const bool new_enabled =
        pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
    if (new_enabled &&
-@@ -280,6 +378,9 @@ void VerticalTabStripStateControllerImpl::OnModeChanged() {
+@@ -280,6 +410,9 @@ void VerticalTabStripStateControllerImpl::OnModeChanged() {
  }
  
  void VerticalTabStripStateControllerImpl::OnExpandOnHoverEnabledChanged() {
@@ -218,7 +252,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
    is_expand_on_hover_enabled_ =
        pref_service_->GetBoolean(prefs::kVerticalTabsExpandOnHoverEnabled);
    if (is_expand_on_hover_enabled_) {
-@@ -312,6 +413,9 @@ void VerticalTabStripStateControllerImpl::OnLockCreated() {
+@@ -312,6 +445,9 @@ void VerticalTabStripStateControllerImpl::OnLockCreated() {
  void VerticalTabStripStateControllerImpl::OnLockDestroyed() {
    CHECK_GT(enable_state_lock_count_, 0);
    enable_state_lock_count_--;
@@ -228,7 +262,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
  
    if (enable_state_lock_count_ == 0) {
      bool new_state = pref_service_->GetBoolean(prefs::kVerticalTabsEnabled);
-@@ -324,6 +428,9 @@ void VerticalTabStripStateControllerImpl::OnLockDestroyed() {
+@@ -324,21 +460,37 @@ void VerticalTabStripStateControllerImpl::OnLockDestroyed() {
  }
  
  void VerticalTabStripStateControllerImpl::UpdateSessionService() {
@@ -238,7 +272,16 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
    if (session_service_ && !browser_collection_observation_.IsObserving()) {
      session_service_->AddWindowExtraData(session_id_, kCollapsedKey,
                                           base::ToString(state_.collapsed));
-@@ -334,6 +441,9 @@ void VerticalTabStripStateControllerImpl::UpdateSessionService() {
+     session_service_->AddWindowExtraData(
+         session_id_, kUncollapsedWidthKey,
+         base::NumberToString(state_.uncollapsed_width));
++    session_service_->AddWindowExtraData(
++        session_id_, kAuxLibraryOpenKey,
++        base::ToString(state_.aux_library_open));
++    session_service_->AddWindowExtraData(
++        session_id_, kAuxLibraryWidthKey,
++        base::NumberToString(state_.aux_library_width));
+   }
  }
  
  void VerticalTabStripStateControllerImpl::UpdatePrefService() {
@@ -248,7 +291,16 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
    if (pref_service_) {
      pref_service_->SetBoolean(prefs::kVerticalTabsCollapsedState,
                                state_.collapsed);
-@@ -346,12 +456,6 @@ void VerticalTabStripStateControllerImpl::UpdateCollapseActionItem() {
+     pref_service_->SetInteger(prefs::kVerticalTabsUncollapsedWidth,
+                               state_.uncollapsed_width);
++    pref_service_->SetBoolean(prefs::kAuxLibraryOpen,
++                              state_.aux_library_open);
++    pref_service_->SetInteger(prefs::kAuxLibraryWidth,
++                              state_.aux_library_width);
+   }
+ }
+ 
+@@ -346,12 +498,6 @@ void VerticalTabStripStateControllerImpl::UpdateCollapseActionItem() {
    const bool is_collapsed =
        GetCollapseState() != VerticalTabStripCollapseState::kExpanded;
  
@@ -261,7 +313,7 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
    const auto& text =
        is_collapsed ? IDS_EXPAND_VERTICAL_TABS : IDS_COLLAPSE_VERTICAL_TABS;
  
-@@ -363,11 +467,18 @@ void VerticalTabStripStateControllerImpl::UpdateCollapseActionItem() {
+@@ -363,11 +509,18 @@ void VerticalTabStripStateControllerImpl::UpdateCollapseActionItem() {
                                                 root_action_item_);
    if (collapse_action) {
      collapse_action->SetImage(
@@ -281,7 +333,26 @@ index 4eb92203f69338bab1a918655d530660cc3117f3..72008af265241d237454c7aa48dee9bb
      const std::u16string shortcut_text = accelerator.GetShortcutText();
      const std::u16string tooltip_text =
          shortcut_text.empty()
-@@ -403,6 +514,9 @@ void VerticalTabStripStateControllerImpl::OnBrowserCreated(
+@@ -377,6 +530,18 @@ void VerticalTabStripStateControllerImpl::UpdateCollapseActionItem() {
+     collapse_action->SetTooltipText(tooltip_text);
+ 
+     collapse_action->SetEnabled(ShouldDisplayVerticalTabs());
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // With tabs across the top the same command opens the Library beside the
++    // page, in the windows that have one.
++    const Profile* profile = browser_window_->GetProfile();
++    if (!ShouldDisplayVerticalTabs() && profile && profile->IsRegularProfile() &&
++        browser_window_->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++      const auto library = l10n_util::GetStringUTF16(IDS_AUX_LIBRARY);
++      collapse_action->SetText(library);
++      collapse_action->SetTooltipText(library);
++      collapse_action->SetEnabled(true);
++    }
++#endif
+   }
+ }
+ 
+@@ -403,6 +568,9 @@ void VerticalTabStripStateControllerImpl::OnBrowserCreated(
  }
  
  void VerticalTabStripStateControllerImpl::MaybeShowExpandOnHoverIPH() {

@@ -5,6 +5,7 @@ import {runs} from '../omnibox/emphasis.ts';
 import {isBookmark} from '../omnibox/arrange.ts';
 import {rowWords, switchAction, type Match} from '../omnibox/match.ts';
 import {scopeRow, type ScopeId} from '../omnibox/scopes.ts';
+import {useFadeAway} from '../../kit/use-fade-away.ts';
 import {tabIconOf} from '../../platform/favicon.ts';
 import {t} from '../../strings/t.ts';
 
@@ -87,6 +88,7 @@ export function Results({box, typed, isFocused, onDrawn}: {box: Omnibox; typed: 
   const isBusy = useBox(box, state => state.isBusy);
   const isShown = isFocused && rows.length > 0;
   const list = useRef<HTMLDivElement>(null);
+  useFadeAway(list, isShown);
   useLayoutEffect(() => {
     const node = list.current;
     const view = node?.ownerDocument.defaultView;

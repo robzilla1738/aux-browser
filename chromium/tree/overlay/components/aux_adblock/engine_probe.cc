@@ -927,6 +927,27 @@ adsbygoogle*
   CHECK_EQ(engine->Evaluate(request("https://noop.test/a.js")).redirect,
            "noopjs");
   CHECK(engine->Evaluate(request("https://files.test/banner.js")).block);
+  // A regular expression ends at its closing slash, whatever its options hold.
+  // Read as one expression, this rule's to=com|de|in blocked every address with
+  // "de" in it (uBlock filters, 2026-12-22).
+  const auto expressions = aux_adblock::Engine::Compile(
+      {{"expressions", R"RULES(/^https:\/\/[0-9a-z]{6,12}\.(?:com|de|in)(?:\/[a-z]{2,10}){1,3}$/$script,xhr,3p,match-case,from=~edu|~gov,to=com|de|in,ipaddress=/^64\.120\.116\.15[34]$/
+/\/spot\.js$/$script,third-party
+/\/plain-\d+\.gif$/
+/path-to.js$script,to=com|de|in,ipaddress=/^64\.120\.116\.15[34]$/
+/path-header.js$script,domain=a.com|de|b.com,header=server:/^x/
+/path-domain.js$script,domain=/^foo|de/
+/query?$filter=ads$image
+/\/price\$usd=\d+/
+)RULES"}});
+  CHECK(!expressions->Evaluate(request("https://wiki.test/w/load.php?codex", "stylesheet", false)).block);
+  CHECK(!expressions->Evaluate(request("https://cdn.test/index.js")).block);
+  CHECK(expressions->Evaluate(request("https://cdn.test/spot.js")).block);
+  CHECK(!expressions->Evaluate(request("https://cdn.test/spot.js", "image")).block);
+  CHECK(expressions->Evaluate(request("https://cdn.test/plain-12.gif", "image")).block);
+  CHECK(expressions->Evaluate(request("https://cdn.test/query?$filter=ads", "image")).block);
+  CHECK(!expressions->Evaluate(request("https://cdn.test/query?$filter=ads")).block);
+  CHECK(expressions->Evaluate(request("https://cdn.test/price$usd=12", "image")).block);
   // D-14: a page the person opens is blocked only by a rule that names
   // `document` or is a whole site. The same rules still block what pages load.
   const auto page = [&](const char* url) { return request(url, "document", false); };

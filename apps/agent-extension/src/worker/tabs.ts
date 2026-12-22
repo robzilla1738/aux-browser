@@ -292,10 +292,10 @@ export function createTabs(deps: TabsDeps) {
     throw new Error(`No Chrome tab found for target ${targetId} after 5 attempts (${lastCount} debugger targets)`);
   }
 
-  function isContextCaptureOn(): Promise<boolean> {
+  function isContextCaptureOn(): boolean | Promise<boolean> {
     const now = deps.now();
     if (contextCache && now - contextCache.at < CONTEXT_SETTINGS_TTL_MS) {
-      return Promise.resolve(isCaptureActive(contextCache, now));
+      return isCaptureActive(contextCache, now);
     }
     if (!contextRead) {
       const gen = contextGen;
@@ -376,11 +376,11 @@ export function createTabs(deps: TabsDeps) {
       cancelDwell = undefined;
       const mine = ++latestActivation;
       const needsOwner = (askAgainAt.get(tabId)?.until ?? 0) <= deps.now();
-      const [captureOn, isGhost] = await Promise.all([
-        isContextCaptureOn(),
-        deps.isGhostTab ? deps.isGhostTab(tabId).catch(() => false) : Promise.resolve(false),
-      ]);
-      const allowCapture = captureOn && !isGhost;
+      // Skip the all-tabs pane lookup on a known off/paused setting. On a cold
+      // read, keep both requests in parallel so enabled capture never waits twice.
+      const capture = isContextCaptureOn();
+      const pane = capture === false ? false : deps.isGhostTab?.(tabId).catch(() => false);
+      const allowCapture = await capture && !(await pane);
       if (mine !== latestActivation || (!needsOwner && !allowCapture)) return;
       // One cached (or lazy single-read) target lookup serves the whole activation: both reports and the chat's active tab.
       const target = knownTarget(tabId);

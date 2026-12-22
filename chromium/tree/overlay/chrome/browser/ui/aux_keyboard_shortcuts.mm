@@ -118,6 +118,8 @@ constexpr Binding kBindings[] = {
     {IDC_WINDOW_MUTE_SITE, ""}, {IDC_STOP, "Command+Period"},
     {IDC_FIND, "Command+F"}, {IDC_FIND_NEXT, "Command+G"},
     {IDC_FIND_PREVIOUS, "Command+Shift+G"}, {IDC_PRINT, "Command+P"},
+    // ⌘S is the sidebar's, so Save Page As sits one key over.
+    {IDC_SAVE_PAGE, "Command+Shift+S"},
     {IDC_ZOOM_PLUS, "Command+Equal"}, {IDC_ZOOM_MINUS, "Command+-"},
     {IDC_ZOOM_NORMAL, "Command+0"}, {IDC_FULLSCREEN, "Ctrl+Command+F"},
     {IDC_BOOKMARK_THIS_TAB, "Command+D"},
@@ -236,6 +238,7 @@ constexpr NavigationCommand kShortcutOnlyCommands[] = {
     {IDC_SELECT_TAB_6, "tab-7", IDS_AUX_SHORTCUT_GO_TO_TAB, 7},
     {IDC_SELECT_TAB_7, "tab-8", IDS_AUX_SHORTCUT_GO_TO_TAB, 8},
     {IDC_SELECT_LAST_TAB, "last-tab", IDS_AUX_SHORTCUT_GO_TO_LAST_TAB},
+    {IDC_SAVE_PAGE, "save-page", IDS_SAVE_PAGE_MAC},
     {IDC_FIND_NEXT, "find-next", IDS_EDIT_FIND_NEXT_MAC},
     {IDC_FIND_PREVIOUS, "find-previous", IDS_EDIT_FIND_PREVIOUS_MAC},
     {IDC_SHOW_BOOKMARK_MANAGER, "bookmark-manager", IDS_AUX_SHORTCUT_BOOKMARK_MANAGER},
@@ -281,7 +284,7 @@ const char* CommandGroup(int command) {
     case IDC_RELOAD_BYPASSING_CACHE: case IDC_STOP: case IDC_SHOW_HISTORY: case IDC_SHOW_DOWNLOADS:
     case IDC_BOOKMARK_THIS_TAB: case IDC_SHOW_BOOKMARK_MANAGER: case IDC_IMPORT_SETTINGS:
       return "Browsing";
-    case IDC_FIND: case IDC_FIND_NEXT: case IDC_FIND_PREVIOUS: case IDC_PRINT: case IDC_ZOOM_PLUS:
+    case IDC_FIND: case IDC_FIND_NEXT: case IDC_FIND_PREVIOUS: case IDC_PRINT: case IDC_SAVE_PAGE: case IDC_ZOOM_PLUS:
     case IDC_ZOOM_MINUS: case IDC_ZOOM_NORMAL: case IDC_FULLSCREEN: case kAuxTakeScreenshot: case kAuxPopOutElement: case kAuxPictureInPicture:
     case IDC_AUX_SMART_COPY:
     case IDC_AUX_SMART_PASTE:

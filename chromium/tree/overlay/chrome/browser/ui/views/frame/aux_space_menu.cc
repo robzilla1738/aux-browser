@@ -25,6 +25,7 @@
 #include "base/types/expected.h"
 #include "base/uuid.h"
 #include "base/values.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/aux/organization/organization_model.h"
 #include "chrome/browser/aux/organization/organization_profile_service.h"
 #include "chrome/browser/aux/organization/organization_service.h"
@@ -43,6 +44,7 @@
 #include "chrome/browser/profiles/profile_window.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "chrome/browser/themes/aux_theme_editor.h"
+#include "chrome/browser/ui/aux_feature_commands.h"
 #include "chrome/browser/ui/aux_keyboard_shortcuts.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
@@ -108,10 +110,13 @@ namespace {
 enum Command {
   kTheme = 1, kIcon, kRename, kSyncAndExport, kNewSpace, kDelete, kMoveLeft, kMoveRight,
   kShare, kCopyShareLink, kStopSharing, kStopFollowing,
-  kUseSeparateSignIns,
+  kUseSeparateSignIns, kShareSignIns, kDuplicate,
   kShareSignInsFirst = 1000,
   kDuplicateFirst = 2000,
+  // All of them below the browser's own (IDC_* and kAux*), so they can share a menu.
+  kCommandEnd = 3000,
 };
+static_assert(kCommandEnd < IDC_MinimumLabelValue);
 static_assert(kStopFollowing - kShare ==
               static_cast<int>(AuxSharedCollections::Command::kStopFollowing));
 
@@ -1475,32 +1480,36 @@ AuxSpaceMenu::AuxSpaceMenu(BrowserWindowInterface& browser, views::View& anchor,
                            std::string id)
     : browser_(browser.GetWeakPtr()), id_(std::move(id)) {
   anchor_.SetView(&anchor);
-  model_.AddItem(kNewSpace, l10n_util::GetStringUTF16(IDS_AUX_NEW_SPACE_ELLIPSIS));
-  model_.AddSeparator(ui::NORMAL_SEPARATOR);
-  model_.AddItem(kTheme, l10n_util::GetStringUTF16(IDS_AUX_SPACE_EDIT_THEME));
-  model_.AddItem(kIcon, l10n_util::GetStringUTF16(IDS_AUX_SPACE_CHANGE_ICON));
-  model_.AddItem(kRename, l10n_util::GetStringUTF16(IDS_AUX_SPACE_RENAME));
+}
+
+void AuxSpaceMenu::AppendTo(ui::SimpleMenuModel& model) {
+  if (!browser_) return;
+  model.AddItem(kNewSpace, l10n_util::GetStringUTF16(IDS_AUX_NEW_SPACE_ELLIPSIS));
+  model.AddSeparator(ui::NORMAL_SEPARATOR);
+  model.AddItem(kTheme, l10n_util::GetStringUTF16(IDS_AUX_SPACE_EDIT_THEME));
+  model.AddItem(kIcon, l10n_util::GetStringUTF16(IDS_AUX_SPACE_CHANGE_ICON));
+  model.AddItem(kRename, l10n_util::GetStringUTF16(IDS_AUX_SPACE_RENAME));
   // Whether it syncs, and its export to a file, are in Settings › Spaces.
-  model_.AddItem(kSyncAndExport, l10n_util::GetStringUTF16(IDS_AUX_SPACE_SYNC_AND_EXPORT));
+  model.AddItem(kSyncAndExport, l10n_util::GetStringUTF16(IDS_AUX_SPACE_SYNC_AND_EXPORT));
   // The footer's order is the directory's, across every group.
   const auto directory = organization::ReadSpaceDirectory();
   const auto at = std::ranges::find(directory, id_, &organization::DirectorySpace::id);
   // Sharing as a link (Shared Collections): never from a private window.
-  if (const auto* shared = AuxSharedCollections::For(browser.GetProfile());
+  if (const auto* shared = AuxSharedCollections::For(browser_->GetProfile());
       shared && at != directory.end()) {
     using Kind = AuxSharedCollections::Kind;
-    model_.AddSeparator(ui::NORMAL_SEPARATOR);
+    model.AddSeparator(ui::NORMAL_SEPARATOR);
     for (const auto command : shared->CommandsFor(Kind::kSpace, id_))
-      model_.AddItem(kShare + static_cast<int>(command),
+      model.AddItem(kShare + static_cast<int>(command),
                      l10n_util::GetStringUTF16(AuxSharedCollections::LabelFor(command, Kind::kSpace)));
   }
   if (at != directory.end() && directory.size() > 1) {
     const bool rtl = base::i18n::IsRTL();
-    model_.AddSeparator(ui::NORMAL_SEPARATOR);
+    model.AddSeparator(ui::NORMAL_SEPARATOR);
     if (rtl ? at + 1 != directory.end() : at != directory.begin())
-      model_.AddItem(kMoveLeft, l10n_util::GetStringUTF16(IDS_AUX_SPACE_MOVE_LEFT));
+      model.AddItem(kMoveLeft, l10n_util::GetStringUTF16(IDS_AUX_SPACE_MOVE_LEFT));
     if (rtl ? at != directory.begin() : at + 1 != directory.end())
-      model_.AddItem(kMoveRight, l10n_util::GetStringUTF16(IDS_AUX_SPACE_MOVE_RIGHT));
+      model.AddItem(kMoveRight, l10n_util::GetStringUTF16(IDS_AUX_SPACE_MOVE_RIGHT));
   }
   // Sign-in isolation actions: separate sign-ins (when sharing) and/or share
   // with another existing data group.
@@ -1516,13 +1525,13 @@ AuxSpaceMenu::AuxSpaceMenu(BrowserWindowInterface& browser, views::View& anchor,
       share_sign_ins_groups_.push_back(space.group);
     }
     if (shares_sign_ins || !share_sign_ins_groups_.empty()) {
-      model_.AddSeparator(ui::NORMAL_SEPARATOR);
+      model.AddSeparator(ui::NORMAL_SEPARATOR);
       if (shares_sign_ins) {
-        model_.AddItem(kUseSeparateSignIns,
+        model.AddItem(kUseSeparateSignIns,
                        l10n_util::GetStringUTF16(IDS_AUX_SPACE_USE_SEPARATE_SIGN_INS));
       }
       if (!share_sign_ins_groups_.empty()) {
-        model_.AddSubMenu(0, l10n_util::GetStringUTF16(IDS_AUX_SPACE_SHARE_SIGN_INS_WITH),
+        model.AddSubMenu(kShareSignIns, l10n_util::GetStringUTF16(IDS_AUX_SPACE_SHARE_SIGN_INS_WITH),
                           &share_sign_ins_model_);
       }
     }
@@ -1536,12 +1545,12 @@ AuxSpaceMenu::AuxSpaceMenu(BrowserWindowInterface& browser, views::View& anchor,
     duplicate_groups_.push_back(space.group);
   }
   if (!duplicate_groups_.empty())
-    model_.AddSubMenu(0, l10n_util::GetStringUTF16(IDS_AUX_SPACE_DUPLICATE_INTO), &duplicate_model_);
+    model.AddSubMenu(kDuplicate, l10n_util::GetStringUTF16(IDS_AUX_SPACE_DUPLICATE_INTO), &duplicate_model_);
   // Any Space but the only one: its tabs move within its group, or close with
   // the group's last Space.
   if (at != directory.end() && directory.size() > 1) {
-    model_.AddSeparator(ui::NORMAL_SEPARATOR);
-    model_.AddItem(kDelete, l10n_util::GetStringUTF16(IDS_AUX_SPACE_DELETE));
+    model.AddSeparator(ui::NORMAL_SEPARATOR);
+    model.AddItem(kDelete, l10n_util::GetStringUTF16(IDS_AUX_SPACE_DELETE));
   }
 }
 AuxSpaceMenu::~AuxSpaceMenu() = default;
@@ -1549,8 +1558,24 @@ AuxSpaceMenu::~AuxSpaceMenu() = default;
 void AuxSpaceMenu::RunAt(const gfx::Point& point, ui::mojom::MenuSourceType source) {
   auto* anchor = anchor_.view();
   if (!anchor || !anchor->GetWidget()) return;
+  if (!model_.GetItemCount()) AppendTo(model_);
   runner_ = std::make_unique<ActionMenu>(&model_);
   runner_->Run(anchor->GetWidget(), gfx::Rect(point, gfx::Size()), source);
+}
+
+bool AuxSpaceMenu::Owns(int command) {
+  return command >= kTheme && command < kCommandEnd;
+}
+
+// The keys Settings › Shortcuts gives the same commands for the active Space.
+bool AuxSpaceMenu::GetAcceleratorForCommandId(int command, ui::Accelerator* accelerator) const {
+  const auto* window = browser_ ? AuxOrganizationWindowController::FromBrowser(browser_.get())
+                                : nullptr;
+  const auto* view = browser_ ? BrowserView::GetBrowserViewForBrowser(browser_.get()) : nullptr;
+  if (!view || !window) return false;
+  if (command == kNewSpace) return view->GetAcceleratorForCommandId(kAuxNewSpace, accelerator);
+  return command == kTheme && window->ActiveSpaceId() == id_ &&
+         view->GetAcceleratorForCommandId(kAuxEditSpaceTheme, accelerator);
 }
 
 void AuxSpaceMenu::ExecuteCommand(int command, int) {

@@ -305,6 +305,21 @@ void ProfilePreviewInput::HideLibrary() {
   if (pager_) pager_->Hide();
 }
 
+bool ProfilePreviewInput::library_shown() const {
+  return pager_ && pager_->library_target();
+}
+
+bool ProfilePreviewInput::ToggleLibrary() {
+  if (!pager_ || !ValidSource() || committing_) return false;
+  Release();
+  if (pager_->library_target()) {
+    pager_->Hide();
+  } else {
+    pager_->Show(/*focus_search=*/false);
+  }
+  return true;
+}
+
 bool ProfilePreviewInput::ShowLibrary() {
   if (!pager_ || !ValidSource() || committing_) return false;
   if (space_swipe_) Interrupt();

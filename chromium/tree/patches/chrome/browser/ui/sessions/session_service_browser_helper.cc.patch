@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/sessions/session_service_browser_helper.cc b/chrome/browser/ui/sessions/session_service_browser_helper.cc
-index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e43e7bd13 100644
+index 18329efc8ff9278a066b2f5f9614bae5a7104853..e950ea9bff895083ff2bd78171f492775bca0599 100644
 --- a/chrome/browser/ui/sessions/session_service_browser_helper.cc
 +++ b/chrome/browser/ui/sessions/session_service_browser_helper.cc
 @@ -4,8 +4,10 @@
@@ -66,7 +66,34 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
  void SessionServiceBrowserHelper::OnTabStripModelChanged(
      TabStripModel* tab_strip_model,
      const TabStripModelChange& change,
-@@ -194,15 +235,25 @@ void SessionServiceBrowserHelper::OnTabStripModelChanged(
+@@ -112,14 +153,24 @@ void SessionServiceBrowserHelper::OnTabStripModelChanged(
+   switch (change.type()) {
+     case TabStripModelChange::kInserted: {
+       for (const auto& contents : change.GetInsert()->contents) {
+-        sessions::SessionTabHelper::FromWebContents(contents.contents)
+-            ->SetWindowID(session_id_);
++        auto* const tab_helper =
++            sessions::SessionTabHelper::FromWebContents(contents.contents);
++        const SessionID source_window = tab_helper->window_id();
++        tab_helper->SetWindowID(session_id_);
+ 
+         SyncHistoryWithTabs(contents.index);
+ 
+         SessionServiceBase* service = GetSessionService();
+         if (service) {
+           service->TabInserted(contents.contents);
++          // Aux: a page from a window this service doesn't record, such as a
++          // link window, has no history on file, and restore drops a tab
++          // without any.
++          if (source_window.is_valid() &&
++              !service->ShouldTrackChangesToWindow(source_window)) {
++            service->TabRestored(contents.contents,
++                                 tab_strip_model->IsTabPinned(contents.index));
++          }
+           int new_active_index = tab_strip_model->active_index();
+           if (contents.index < new_active_index) {
+             service->SetSelectedTabInWindow(session_id_, new_active_index);
+@@ -194,15 +245,25 @@ void SessionServiceBrowserHelper::OnTabStripModelChanged(
    if (service && !tab_strip_model->closing_all()) {
      service->SetSelectedTabInWindow(session_id_,
                                      tab_strip_model->active_index());
@@ -96,7 +123,7 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
    // See comment in `OnTabGroupChanged`.
    CHECK(!IsRelevantToAppSessionService(browser_type_),
          base::NotFatalUntil::M162);
-@@ -229,6 +280,9 @@ void SessionServiceBrowserHelper::OnTabGroupPromoted(
+@@ -229,6 +290,9 @@ void SessionServiceBrowserHelper::OnTabGroupPromoted(
  
  void SessionServiceBrowserHelper::OnTabGroupChanged(
      const TabGroupChange& change) {
@@ -106,7 +133,7 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
    // If apps ever get tab grouping, this function needs to be updated to
    // retrieve AppSessionService from the correct factory. Additionally,
    // AppSessionService doesn't support SetTabGroupMetadata, so some
-@@ -267,10 +321,19 @@ void SessionServiceBrowserHelper::OnTabGroupChanged(
+@@ -267,10 +331,19 @@ void SessionServiceBrowserHelper::OnTabGroupChanged(
  void SessionServiceBrowserHelper::OnTabPinnedStateChanged(
      tabs::TabInterface* tab,
      int index) {
@@ -126,7 +153,7 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
    SessionService* session_service =
        SessionServiceFactory::GetForProfileIfExisting(&*profile_);
    if (session_service) {
-@@ -328,6 +391,9 @@ void SessionServiceBrowserHelper::OnSplitTabChanged(
+@@ -328,6 +401,9 @@ void SessionServiceBrowserHelper::OnSplitTabChanged(
  }
  
  void SessionServiceBrowserHelper::SyncHistoryWithTabs(int index) {
@@ -136,7 +163,7 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
    SessionServiceBase* service = GetSessionService();
  
    SessionService* session_service =
-@@ -346,7 +412,12 @@ void SessionServiceBrowserHelper::SyncHistoryWithTabs(int index) {
+@@ -346,7 +422,12 @@ void SessionServiceBrowserHelper::SyncHistoryWithTabs(int index) {
             tab_strip_model_->GetTabAtIndex(index));
         it != tab_strip_model_->end(); ++it) {
      content::WebContents* web_contents = it->GetContents();
@@ -150,7 +177,7 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
        SessionID tab_id = sessions::SessionTabHelper::IdForTab(web_contents);
        if (service) {
          service->SetPinnedState(session_id_, tab_id, it->IsPinned());
-@@ -368,9 +439,18 @@ void SessionServiceBrowserHelper::SyncHistoryWithTabs(int index) {
+@@ -368,9 +449,18 @@ void SessionServiceBrowserHelper::SyncHistoryWithTabs(int index) {
  void SessionServiceBrowserHelper::UpdateTabGroupSessionDataForTab(
      tabs::TabInterface* tab,
      std::optional<tab_groups::TabGroupId> group) {
@@ -169,7 +196,7 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
    if (group.has_value() && !tab_strip_model_->IsPersistableTabGroup(*group)) {
      group = std::nullopt;
    }
-@@ -388,8 +468,17 @@ void SessionServiceBrowserHelper::UpdateTabGroupSessionDataForTab(
+@@ -388,8 +478,17 @@ void SessionServiceBrowserHelper::UpdateTabGroupSessionDataForTab(
  void SessionServiceBrowserHelper::UpdateSplitTabSessionData(
      tabs::TabInterface* tab,
      std::optional<split_tabs::SplitTabId> split_id) {
@@ -187,7 +214,7 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
    SessionService* const session_service =
        SessionServiceFactory::GetForProfile(&*profile_);
    if (!session_service) {
-@@ -403,6 +492,9 @@ void SessionServiceBrowserHelper::UpdateSplitTabSessionData(
+@@ -403,6 +502,9 @@ void SessionServiceBrowserHelper::UpdateSplitTabSessionData(
  
  void SessionServiceBrowserHelper::UpdateSplitTabSessionVisualData(
      const split_tabs::SplitTabId& split_id) {
@@ -197,7 +224,7 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
    SessionService* const session_service =
        SessionServiceFactory::GetForProfile(&*profile_);
    if (!session_service) {
-@@ -415,6 +507,9 @@ void SessionServiceBrowserHelper::UpdateSplitTabSessionVisualData(
+@@ -415,6 +517,9 @@ void SessionServiceBrowserHelper::UpdateSplitTabSessionVisualData(
  }
  
  SessionServiceBase* SessionServiceBrowserHelper::GetSessionService() {
@@ -207,7 +234,7 @@ index 18329efc8ff9278a066b2f5f9614bae5a7104853..f255ca155a84d60b80a729fccb21c01e
    if (IsRelevantToAppSessionService(browser_type_)) {
      return AppSessionServiceFactory::GetForProfile(&*profile_);
    }
-@@ -422,6 +517,9 @@ SessionServiceBase* SessionServiceBrowserHelper::GetSessionService() {
+@@ -422,6 +527,9 @@ SessionServiceBase* SessionServiceBrowserHelper::GetSessionService() {
  }
  
  SessionServiceBase* SessionServiceBrowserHelper::GetSessionServiceIfExisting() {

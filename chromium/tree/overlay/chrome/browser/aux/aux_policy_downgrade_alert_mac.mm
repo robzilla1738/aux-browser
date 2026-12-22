@@ -184,7 +184,7 @@ void ShowStartupRefusalAlert(const char* stage, const char* detail) {
 
     const NSModalResponse response = [alert runModal];
     if (response == NSAlertFirstButtonReturn) {
-#if defined(OFFICIAL_BUILD)
+#if defined(OFFICIAL_BUILD) && !defined(AUX_DEVELOPMENT_IDENTITY)
       NSString* logs_path =
           [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/Aux"];
 #else

@@ -1,0 +1,62 @@
+diff --git a/third_party/blink/renderer/core/paint/text_painter.cc b/third_party/blink/renderer/core/paint/text_painter.cc
+index 975a246bda06cf447974740ccc1444b46a6580c6..211aa1111efc4c4789b936a5d313f1ac0b56fff6 100644
+--- a/third_party/blink/renderer/core/paint/text_painter.cc
++++ b/third_party/blink/renderer/core/paint/text_painter.cc
+@@ -232,7 +232,8 @@ struct SvgPaints {
+   std::optional<cc::PaintFlags> stroke;
+ };
+ 
+-void PrepareSvgPaints(const TextPainter::SvgTextPaintState& state,
++void PrepareSvgPaints(const GraphicsContext& context,
++                      const TextPainter::SvgTextPaintState& state,
+                       const SvgContextPaints* context_paints,
+                       SvgPaintMode paint_mode,
+                       SvgPaints& paints) {
+@@ -259,7 +260,7 @@ void PrepareSvgPaints(const TextPainter::SvgTextPaintState& state,
+ 
+     cc::PaintFlags unused_flags;
+     if (SVGObjectPainter::HasVisibleStroke(style, context_paints)) {
+-      if (!object_painter.PreparePaint(state.GetPaintFlags(), style,
++      if (!object_painter.PreparePaint(context, state.GetPaintFlags(), style,
+                                        kApplyToStrokeMode, unused_flags)) {
+         return;
+       }
+@@ -297,7 +298,7 @@ void PrepareSvgPaints(const TextPainter::SvgTextPaintState& state,
+           : style;
+ 
+   if (SVGObjectPainter::HasFill(fill_style, context_paints)) {
+-    if (object_painter.PreparePaint(state.GetPaintFlags(), fill_style,
++    if (object_painter.PreparePaint(context, state.GetPaintFlags(), fill_style,
+                                     kApplyToFillMode, paints.fill.emplace(),
+                                     shader_transform)) {
+       paints.fill->setAntiAlias(true);
+@@ -306,7 +307,7 @@ void PrepareSvgPaints(const TextPainter::SvgTextPaintState& state,
+     }
+   }
+   if (SVGObjectPainter::HasVisibleStroke(stroke_style, context_paints)) {
+-    if (object_painter.PreparePaint(state.GetPaintFlags(), stroke_style,
++    if (object_painter.PreparePaint(context, state.GetPaintFlags(), stroke_style,
+                                     kApplyToStrokeMode, paints.stroke.emplace(),
+                                     shader_transform)) {
+       paints.stroke->setAntiAlias(true);
+@@ -548,8 +549,8 @@ void TextPainter::PaintDecorationLine(const DecorationGeometry& geometry,
+   if (svg_text_paint_state_.has_value() && !has_decoration_override) {
+     SvgPaints paints;
+     const SvgTextPaintState& state = svg_text_paint_state_.value();
+-    PrepareSvgPaints(state, svg_context_paints_, SvgPaintMode::kTextDecoration,
+-                     paints);
++    PrepareSvgPaints(graphics_context_, state, svg_context_paints_,
++                     SvgPaintMode::kTextDecoration, paints);
+ 
+     const OrderedPaints ordered_paints =
+         OrderPaints(paints, state.Style().PaintOrder());
+@@ -623,7 +624,8 @@ void TextPainter::PaintSvgTextFragment(
+     const AutoDarkMode& auto_dark_mode) {
+   SvgPaints paints;
+   const SvgTextPaintState& state = svg_text_paint_state_.value();
+-  PrepareSvgPaints(state, svg_context_paints_, SvgPaintMode::kText, paints);
++  PrepareSvgPaints(graphics_context_, state, svg_context_paints_,
++                   SvgPaintMode::kText, paints);
+ 
+   const OrderedPaints ordered_paints =
+       OrderPaints(paints, state.Style().PaintOrder());

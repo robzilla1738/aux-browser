@@ -43,11 +43,12 @@ class Fly final : public DownloadStartedAnimationViews,
  public:
   Fly(content::WebContents* contents,
       const views::View& target,
-      base::OnceClosure landed)
+      base::OnceClosure landed,
+      std::optional<gfx::Point> landing)
       : DownloadStartedAnimationViews(contents, kDownloadFly, Chip(target)),
         views::AnimationDelegateViews(this),
         start_(Start(contents)),
-        end_(target.GetBoundsInScreen().CenterPoint()),
+        end_(landing.value_or(target.GetBoundsInScreen().CenterPoint())),
         landed_(std::move(landed)) {
     // The base class started the animation as it created the popup. Attach
     // its existing timeline to the compositor and settle on the final frame.
@@ -107,14 +108,15 @@ gfx::Point DownloadFlyPoint(const gfx::Point& start, const gfx::Point& end, doub
 
 bool ShowAuxDownloadFly(content::WebContents* contents,
                         const views::View& target,
-                        base::OnceClosure landed) {
+                        base::OnceClosure landed,
+                        std::optional<gfx::Point> landing) {
   // A too-small viewport causes the base constructor to return before a
   // widget can own the image. In that case just announce the download.
   if (!contents || !target.IsDrawn() || gfx::Animation::PrefersReducedMotion() ||
       contents->GetContainerBounds().height() < 2 * kChipRadius) {
     return false;
   }
-  new Fly(contents, target, std::move(landed));
+  new Fly(contents, target, std::move(landed), landing);
   return true;
 }
 

@@ -18,6 +18,7 @@
 #include "cc/paint/paint_flags.h"
 #include "chrome/browser/themes/aux_theme_editor.h"
 #include "chrome/browser/ui/views/aux_neural_filter_row.h"
+#include "chrome/browser/ui/views/aux_site_row.h"
 #include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
 #include "chrome/browser/ui/views/frame/aux_popup_surface.h"
 #include "chrome/test/base/testing_profile.h"
@@ -31,6 +32,8 @@
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/types/event_type.h"
+#include "ui/gfx/animation/animation.h"
+#include "ui/gfx/animation/animation_test_api.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/color_utils.h"
@@ -126,7 +129,7 @@ class ThemedPopoverWidget final : public views::Widget {
   std::unique_ptr<ui::ColorProvider> provider_;
 };
 
-// Popover container matching aux_site_panel.cc's 234px content width + 12px pad.
+// Popover container matching aux_site_panel.cc's 268px settings group + 12px pad.
 class PopoverCardView final : public views::View {
  public:
   explicit PopoverCardView(std::unique_ptr<views::View> content) {
@@ -248,7 +251,10 @@ TEST_F(AuxNeuralFilterViewsTest, StateCacheTracksLabelsAvailabilityAndErrors) {
 }
 
 TEST_F(AuxNeuralFilterViewsTest, RowGeometryFlexOrderSubmitPreserveAndVisuals) {
-  constexpr int kPanelContentWidth = 234;
+  constexpr int kPanelContentWidth = 268;
+  // The section is measured open, not on its way there.
+  const auto still = gfx::AnimationTestApi::SetRichAnimationRenderMode(
+      gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
   const PopupThemeSpec dark_std = {
       "Dark · Standard · 2 rules + disabled Add",
       SkColorSetRGB(0x1E, 0x20, 0x25),
@@ -328,9 +334,9 @@ TEST_F(AuxNeuralFilterViewsTest, RowGeometryFlexOrderSubmitPreserveAndVisuals) {
         std::make_unique<PopoverCardView>(std::move(row)));
     card->LayoutToPreferred(kPanelContentWidth);
 
-    // Collapsed header height must be 34px.
+    // Collapsed, it is one of the panel's rows.
     if (verify_geometry) {
-      EXPECT_EQ(card->content()->height(), 34);
+      EXPECT_EQ(card->content()->height(), kSiteRowHeight);
     }
 
     // Expand by clicking header button (first views::Button child).

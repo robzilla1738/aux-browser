@@ -32,6 +32,11 @@ int Tweak(std::string_view key, int value);
 inline constexpr int kGutter = 6;
 // Between split panes.
 inline constexpr int kPaneGap = 6;
+
+// How far down the row that tabs share with the toolbar sits. The window's edge
+// covers its first point, so the space above the tabs looks as tall as the
+// space below them.
+inline constexpr int kCompactRowDrop = 1;
 // The narrowest a collapsed sidebar's card is while held open for the profile
 // preview.
 inline constexpr int kRetainedSidebarMinWidth = 280;

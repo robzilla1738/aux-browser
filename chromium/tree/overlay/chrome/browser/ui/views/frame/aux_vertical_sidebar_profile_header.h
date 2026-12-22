@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
@@ -147,6 +148,7 @@ class VerticalTabSidebarProfileHeader : public views::View,
   float phase_ = 0;
   gfx::SlideAnimation open_{this};
   gfx::SlideAnimation glow_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(open_), raw_ref<gfx::Animation>(glow_)}};
   base::RepeatingTimer shimmer_;
   base::OneShotTimer peek_;
   base::RepeatingTimer pointer_watch_;

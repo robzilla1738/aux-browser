@@ -1,8 +1,9 @@
 import {initial, keyFor, type Hidden, type Style} from './model.ts';
 
 type Registration = {id: string; matches: string[]; js: string[]; runAt: 'document_start'; persistAcrossSessions: true; allFrames: boolean};
+type ContentScript = {id: string; matches: string[]; allFrames?: boolean; js?: string[]};
 export type Scripting = {
-  getRegisteredContentScripts(filter: {ids: string[]}): Promise<{matches: string[]; allFrames?: boolean; js?: string[]}[]>;
+  getRegisteredContentScripts(filter: {ids: string[]}): Promise<ContentScript[]>;
   registerContentScripts(items: Registration[]): Promise<void>;
   updateContentScripts(items: Registration[]): Promise<void>;
   unregisterContentScripts(filter: {ids: string[]}): Promise<void>;
@@ -10,26 +11,29 @@ export type Scripting = {
 
 export const hideScript = 'aux-content/studio-hide.js';
 export const injection = 'aux-content/studio.js';
+const hideId = (site: URL) => 'aux-studio-frame-' + encodeURIComponent(site.origin);
+const codeId = (site: URL) => 'aux-studio-code-' + encodeURIComponent(site.origin);
 const pattern = (site: URL) => site.protocol + '//' + site.hostname + '/*';
 export const siteId = (site: URL) => 'aux-studio-' + encodeURIComponent(pattern(site));
 
 // The editor and the worker serialize changes under siteId. Chromium's URL
 // patterns ignore ports. The injected sheet checks both origins and the path.
-export function registerSite(api: Scripting, site: URL) {
-  return register(api, siteId(site), [pattern(site)], false, injection);
+export function registerSite(api: Scripting, site: URL, scripts?: Map<string, ContentScript>) {
+  return register(api, siteId(site), [pattern(site)], false, injection, scripts);
 }
 
 type UserScript = {id: string; matches: string[]; js: {code: string}[]; world: 'USER_SCRIPT'; worldId: string; runAt: 'document_idle'};
+type RegisteredCode = {id: string; js?: {code?: string}[]};
 export type UserScripts = {
-  getScripts(filter: {ids: string[]}): Promise<{js?: {code?: string}[]}[]>;
+  getScripts(filter: {ids: string[]}): Promise<RegisteredCode[]>;
   register(scripts: UserScript[]): Promise<void>;
   update(scripts: UserScript[]): Promise<void>;
   unregister(filter: {ids: string[]}): Promise<void>;
 };
 
-export async function registerCode(api: UserScripts, site: URL, {enabled, javascript}: Pick<Style, 'enabled' | 'javascript'>) {
-  const id = 'aux-studio-code-' + encodeURIComponent(site.origin);
-  const [existing] = await api.getScripts({ids: [id]});
+export async function registerCode(api: UserScripts, site: URL, {enabled, javascript}: Pick<Style, 'enabled' | 'javascript'>, scripts?: Map<string, RegisteredCode>) {
+  const id = codeId(site);
+  const existing = scripts ? scripts.get(id) : (await api.getScripts({ids: [id]}))[0];
   if (!enabled || !javascript.trim()) {
     if (existing) await api.unregister({ids: [id]});
     return;
@@ -50,12 +54,11 @@ type Browser = {
 
 // Keep hiding independent of the appearance editor. A site with only a
 // direct zap never needs the design renderer or its preview port.
-export async function registerHides(browser: Browser, site: URL, rules: Hidden[]) {
+export async function registerHides(browser: Browser, site: URL, rules: Hidden[], scripts?: Map<string, ContentScript>) {
   const frames = rules.flatMap(rule => rule.frame ? [pattern(new URL(rule.frame))] : []);
   const matches = rules.length ? [...new Set([pattern(site), ...frames])].sort() : [];
   const allFrames = !!frames.length;
-  const id = 'aux-studio-frame-' + encodeURIComponent(site.origin);
-  if (!await register(browser.scripting, id, matches, allFrames, hideScript)) return;
+  if (!await register(browser.scripting, hideId(site), matches, allFrames, hideScript, scripts)) return;
   // The first registration only covers future documents. Bootstrap other
   // open copies, including the top document for an embedded target.
   await bootstrapTabs(browser, site, hideScript, allFrames);
@@ -74,8 +77,8 @@ export async function bootstrapTabs(browser: Browser, site: URL, file: string, a
   }
 }
 
-async function register(api: Scripting, id: string, matches: string[], allFrames: boolean, file: string) {
-  const [existing] = await api.getRegisteredContentScripts({ids: [id]});
+async function register(api: Scripting, id: string, matches: string[], allFrames: boolean, file: string, scripts?: Map<string, ContentScript>) {
+  const existing = scripts ? scripts.get(id) : (await api.getRegisteredContentScripts({ids: [id]}))[0];
   if (!matches.length) {
     if (existing) await api.unregisterContentScripts({ids: [id]});
     return;
@@ -88,26 +91,80 @@ async function register(api: Scripting, id: string, matches: string[], allFrames
   return true;
 }
 
-// An update of the extension clears everything it registered, while the saved
-// settings stay. Register each site again and reach the pages already open.
-export async function restoreSites(browser: Browser & {userScripts?: UserScripts; storage: {local: Storage}}, failed: (error: unknown) => void) {
+type SavedSite = {site: URL; key: string};
+type RestoreBrowser = Browser & {userScripts?: UserScripts; storage: {local: Storage}};
+type Storage = {get(keys: string | string[]): Promise<Record<string, unknown>>; getKeys(): Promise<string[]>};
+
+function byId<T extends {id: string}>(scripts: PromiseSettledResult<T[] | undefined>) {
+  return scripts.status === 'fulfilled' && scripts.value ? new Map(scripts.value.map(script => [script.id, script])) : undefined;
+}
+
+async function snapshot(browser: RestoreBrowser, sites: SavedSite[]) {
+  const ids = new Set(sites.flatMap(({site}) => [siteId(site), hideId(site)]));
+  // If one bulk read fails, repeat just that lookup per site. A disabled
+  // userScripts permission must not prevent restoring appearance or zaps.
+  const [records, content, code] = await Promise.allSettled([
+    Promise.resolve().then(() => browser.storage.local.get(sites.map(({key}) => key))),
+    Promise.resolve().then(() => browser.scripting.getRegisteredContentScripts({ids: [...ids]})),
+    Promise.resolve().then(() => browser.userScripts?.getScripts({ids: sites.map(({site}) => codeId(site))})),
+  ]);
+  return {records: records.status === 'fulfilled' ? records.value : undefined, content: byId(content), code: byId(code)};
+}
+
+// An update clears the extension's registrations. Restore each host under
+// the same lock as the editor and zaps, including all ports of that host.
+export async function restoreSites(browser: RestoreBrowser, failed: (error: unknown) => void) {
   const {local} = browser.storage;
   const prefix = keyFor('');
-  await Promise.all((await local.getKeys()).filter(key => key.startsWith(prefix)).map(async key => {
-    const site = new URL(key.slice(prefix.length));
-    await navigator.locks.request(siteId(site), async () => {
-      const record = (await local.get(key))[key] as Partial<Style> | undefined;
-      if (!record) return;
-      // A record of direct zaps alone has no appearance to apply.
-      if (Object.keys(record).some(name => name !== 'hidden') && await registerSite(browser.scripting, site)) {
-        await bootstrapTabs(browser, site, injection, false);
+  const saved: SavedSite[] = [];
+  for (const key of await local.getKeys()) {
+    if (!key.startsWith(prefix)) continue;
+    const site = URL.parse(key.slice(prefix.length));
+    if (site) saved.push({key, site});
+    else failed(new TypeError('Invalid Site Studio origin'));
+  }
+
+  if (!saved.length) return;
+
+  type Snapshot = Awaited<ReturnType<typeof snapshot>>;
+  async function restoreHost(sites: SavedSite[], current?: Snapshot) {
+    let changed: boolean | undefined;
+    for (const {site, key} of sites) {
+      try {
+        const record = (current?.records ?? await local.get(key))[key] as Partial<Style> | undefined;
+        if (!record) continue;
+        // One registration covers every port. Already-open pages still
+        // need their own listener, except on sites with only direct zaps.
+        if (Object.keys(record).some(name => name !== 'hidden')) {
+          changed ??= await registerSite(browser.scripting, site, current?.content);
+          if (changed) await bootstrapTabs(browser, site, injection, false);
+        }
+        await registerHides(browser, site, record.hidden ?? [], current?.content);
+        if (browser.userScripts) await registerCode(browser.userScripts, site, {...initial, ...record}, current?.code);
+      } catch (error) {
+        failed(error);
       }
-      await registerHides(browser, site, record.hidden ?? []);
-      if (browser.userScripts) await registerCode(browser.userScripts, site, {...initial, ...record});
-    });
-  }).map(site => site.catch(failed)));
+    }
+  }
+
+  // Snapshot only the locks we can take immediately. A site mid-edit waits
+  // independently and reads fresh state once its writer releases the lock.
+  const available: SavedSite[] = [];
+  const batch = Promise.withResolvers<Snapshot>();
+  const jobs = Array.from(Map.groupBy(saved, ({site}) => siteId(site)), ([id, sites]) => {
+    const ready = Promise.withResolvers<void>();
+    const done = navigator.locks.request(id, {ifAvailable: true}, async lock => {
+      ready.resolve();
+      if (!lock) return navigator.locks.request(id, () => restoreHost(sites));
+      available.push(...sites);
+      await restoreHost(sites, await batch.promise);
+    }).catch(failed).finally(ready.resolve);
+    return {ready: ready.promise, done};
+  });
+  await Promise.all(jobs.map(job => job.ready));
+  if (available.length) batch.resolve(snapshot(browser, available));
+  await Promise.all(jobs.map(job => job.done));
 }
-type Storage = {get(key: string): Promise<Record<string, unknown>>; getKeys(): Promise<string[]>};
 
 // Ports share Chromium's match pattern but have separate settings. Only
 // retire the listener after the last origin using that pattern is gone.

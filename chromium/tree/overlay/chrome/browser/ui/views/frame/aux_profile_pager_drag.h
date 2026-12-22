@@ -8,6 +8,7 @@
 #include <optional>
 #include <vector>
 
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ref.h"
@@ -62,6 +63,7 @@ class ProfilePagerDrag : public gfx::AnimationDelegate {
   bool update_pending_ = false;
   gfx::SlideAnimation sibling_animation_{this};
   gfx::SlideAnimation settlement_animation_{this};
+  aux::DisplayClock clock_{*pager_, {raw_ref<gfx::Animation>(sibling_animation_), raw_ref<gfx::Animation>(settlement_animation_)}};
 };
 }  // namespace aux
 #endif  // CHROME_BROWSER_UI_VIEWS_FRAME_AUX_PROFILE_PAGER_DRAG_H_

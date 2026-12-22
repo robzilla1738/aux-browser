@@ -1,0 +1,57 @@
+diff --git a/chrome/browser/ui/views/frame/system_menu_model_builder_browsertest.cc b/chrome/browser/ui/views/frame/system_menu_model_builder_browsertest.cc
+index 799201ad01379772182c2b5f2a87002140afc6c5..d67d33a6ab26403a45939548ad22bc0b62179d25 100644
+--- a/chrome/browser/ui/views/frame/system_menu_model_builder_browsertest.cc
++++ b/chrome/browser/ui/views/frame/system_menu_model_builder_browsertest.cc
+@@ -4,8 +4,10 @@
+ 
+ #include <utility>
+ 
++#include "base/test/run_until.h"
+ #include "base/test/scoped_feature_list.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/buildflags.h"
+ #include "chrome/browser/glic/glic_pref_names.h"
+ #include "chrome/browser/glic/test_support/glic_test_environment.h"
+ #include "chrome/browser/glic/test_support/glic_test_util.h"
+@@ -33,6 +35,10 @@
+ #include "ui/base/test/scoped_fake_nswindow_fullscreen.h"
+ #endif
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
++#endif
++
+ namespace {
+ // Returns true if there exists a visible command with specified id and
+ // (optionally) label in the given menu. False otherwise.
+@@ -258,6 +264,30 @@ IN_PROC_BROWSER_TEST_F(SystemMenuModelBuilderVerticalTabsTest,
+   EXPECT_FALSE(ContainsCommand(menu, IDC_TOGGLE_VERTICAL_TABS_EXPAND_ON_HOVER,
+                                std::nullopt));
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // With no sidebar, the window's menu has the active Space's items, each
++  // once, and Settings.
++  auto* window = aux::AuxOrganizationWindowController::FromBrowser(browser());
++  ASSERT_TRUE(window);
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return !window->ActiveSpaceId().empty(); }));
++  menu = BrowserView::GetBrowserViewForBrowser(browser())
++             ->browser_widget()
++             ->GetSystemMenuModel();
++  for (int label : {IDS_AUX_NEW_SPACE_ELLIPSIS, IDS_AUX_SPACE_EDIT_THEME,
++                    IDS_AUX_SPACE_CHANGE_ICON, IDS_AUX_SPACE_RENAME,
++                    IDS_AUX_SPACE_SYNC_AND_EXPORT, IDS_AUX_SETTINGS}) {
++    int found = 0;
++    for (size_t i = 0; i < menu->GetItemCount(); ++i) {
++      if (menu->GetLabelAt(i) == l10n_util::GetStringUTF16(label)) {
++        EXPECT_TRUE(menu->IsEnabledAt(i));
++        ++found;
++      }
++    }
++    EXPECT_EQ(1, found) << l10n_util::GetStringUTF8(label);
++  }
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC)
+   // Horizontal Tabs + Immersive Mode (only exists on Mac and ChromeOS).
+   ui_test_utils::ToggleFullscreenModeAndWait(browser());

@@ -2,6 +2,7 @@ import {adjustment, scales} from './adjustments.ts';
 import {fonts, initial, type Style} from './model.ts';
 import {browser, sameStyle, studio} from './storage.ts';
 import {cancelPick} from './pick.ts';
+import {moveRows} from '../kit/list-motion.ts';
 import {t} from '../strings/t.ts';
 import {writePage} from './text.ts';
 
@@ -16,12 +17,25 @@ const say = (text: string, error = false) => {
   el('status').dataset.error = String(error);
 };
 const warn = (e: unknown) => say(e instanceof Error ? e.message : String(e), true);
-function action(label: string, run: () => void) {
+function action(label: string, run: () => void, glyph?: string) {
   const item = document.createElement('button');
-  item.textContent = label;
+  if (glyph) {
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.append(document.createElementNS(icon.namespaceURI, 'path'));
+    icon.firstElementChild!.setAttribute('d', glyph);
+    item.append(icon);
+    item.title = label;
+  } else item.textContent = label;
   item.onclick = run;
   return item;
 }
+// Lucide's eye, eye-off and x.
+const glyphs = {
+  shown: 'M2.1 12.3a1 1 0 0 1 0-.7 10.8 10.8 0 0 1 19.8 0 1 1 0 0 1 0 .7 10.8 10.8 0 0 1-19.8 0M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
+  hidden: 'M10.7 5.1A10.7 10.7 0 0 1 21.9 11.7a1 1 0 0 1 0 .7 10.7 10.7 0 0 1-1.4 2.5M14.1 14.2a3 3 0 0 1-4.2-4.2M17.5 17.5a10.8 10.8 0 0 1-15.4-5.1 1 1 0 0 1 0-.7 10.8 10.8 0 0 1 4.4-5.2M2 2l20 20',
+  remove: 'M18 6 6 18M6 6l12 12',
+};
 
 async function scriptsAllowed() {
   try {
@@ -38,7 +52,11 @@ async function open() {
   if (expectedOrigin && url.origin !== decodeURIComponent(expectedOrigin)) throw new Error(t('This tab changed sites. Reopen Site Studio.'));
   const store = studio(url, target.tabId);
   el('site').title = el('site').textContent = url.host;
-  document.title = 'Site Studio · ' + url.host;
+  // The site's own icon, once it is there to draw.
+  const icon = new Image();
+  icon.alt = '';
+  icon.onload = () => el('mark').replaceChildren(icon);
+  icon.src = browser.runtime.getURL('_favicon/?size=32&pageUrl=' + encodeURIComponent(url.href));
   let state = await store.read();
   document.body.inert = false;
   let saved = state;
@@ -84,10 +102,10 @@ async function open() {
     el('intro').hidden = !!state.hidden.length;
     const rows = el('hiddenList');
     const focused = [...rows.querySelectorAll('button')].indexOf(document.activeElement as HTMLButtonElement);
-    rows.replaceChildren();
-    state.hidden.forEach((rule, i) => {
+    moveRows(rows, () => rows.replaceChildren(...state.hidden.map((rule, i) => {
       const item = document.createElement('div');
-      item.className = 'row';
+      item.className = 'rule';
+      item.dataset.key = JSON.stringify([rule.frame, rule.hosts, rule.selector, rule.path, rule.page]);
       const summary = document.createElement('div');
       const name = document.createElement('strong');
       name.textContent = rule.label;
@@ -96,17 +114,17 @@ async function open() {
       summary.append(name, detail);
       summary.title = [...(rule.hosts ?? []), rule.selector].join(' → ');
       const toggle = action(rule.paused ? t('Hide') : t('Show'), () =>
-        change({hidden: state.hidden.with(i, {...rule, paused: !rule.paused})}));
-      const remove = action(t('Remove'), () => change({hidden: state.hidden.filter((_, index) => index !== i)}));
+        change({hidden: state.hidden.with(i, {...rule, paused: !rule.paused})}), rule.paused ? glyphs.shown : glyphs.hidden);
+      const remove = action(t('Remove'), () => change({hidden: state.hidden.filter((_, index) => index !== i)}), glyphs.remove);
       item.dataset.paused = String(!!rule.paused);
       toggle.setAttribute('aria-label', rule.paused ? t('Hide {1}', rule.label) : t('Show {1}', rule.label));
       remove.setAttribute('aria-label', t('Remove rule for {1}', rule.label));
       item.append(summary, toggle, remove);
-      rows.append(item);
-    });
+      return item;
+    })));
     // Two buttons a row: the same one again, or the row that took its place.
     if (focused >= 0) {
-      const buttons = rows.querySelectorAll('button');
+      const buttons = rows.querySelectorAll<HTMLButtonElement>('.rule:not([inert]) button');
       (buttons[Math.min(focused, buttons.length - 2 + focused % 2)] ?? button('pick')).focus();
     }
     if (!dirty) {
@@ -230,13 +248,20 @@ async function open() {
   dialog.onclose = () => {
     if (dialog.returnValue === 'reset' && !button('reset').disabled) change(initial);
   };
-  for (const item of document.querySelectorAll<HTMLButtonElement>('nav button')) {
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('nav button')];
+  tabs.forEach((item, at) => {
     item.onclick = () => {
-      document.querySelector('main')!.scrollTop = 0;
-      document.querySelectorAll('main section').forEach(section => (section as HTMLElement).hidden = section.id !== item.dataset.page);
-      document.querySelectorAll('nav button').forEach(node => node.setAttribute('aria-pressed', String(node === item)));
+      const from = tabs.findIndex(node => node.ariaPressed === 'true');
+      if (from === at) return;
+      const main = document.querySelector('main')!;
+      const forward = document.documentElement.dir === 'rtl' ? -1 : 1;
+      main.dataset.from = tabs[from]!.dataset.page;
+      main.style.setProperty('--aux-from', String(Math.sign(at - from) * forward));
+      main.scrollTop = 0;
+      main.querySelectorAll('section').forEach(section => {section.hidden = section.id !== item.dataset.page;});
+      for (const node of tabs) node.ariaPressed = String(node === item);
     };
-  }
+  });
 
   function finishDrag(cancel: boolean) {
     if (!start) return;
@@ -279,7 +304,7 @@ async function open() {
   paint.push(() => {font.value = state.font;});
   for (const [key, name, fallback] of [['background', t('Paper'), '#ffffff'], ['text', t('Ink'), '#18191c'], ['accent', t('Links'), '#265dd9']] as const) {
     const row = document.createElement('div');
-    row.className = 'swatch';
+    row.className = 'swatch card';
     const label = document.createElement('label');
     label.htmlFor = key;
     label.textContent = name;

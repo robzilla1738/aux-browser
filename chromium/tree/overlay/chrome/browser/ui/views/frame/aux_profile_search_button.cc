@@ -12,6 +12,7 @@
 #include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
 #include "chrome/grit/generated_resources.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
@@ -53,6 +54,7 @@ constexpr float kWashRadius = 10.0f;
 // sidebar, near-white on a dark one, a little stronger while pressed.
 constexpr SkColor kLightInk = SkColorSetRGB(0x0A, 0x0A, 0x0A);
 constexpr SkColor kDarkInk = SkColorSetRGB(0xFA, 0xFA, 0xFA);
+constexpr SkAlpha kSelectedAlpha = 0x0F;
 constexpr SkAlpha kHoverAlpha = 0x14;
 constexpr SkAlpha kLightPressedAlpha = 0x1A;
 constexpr SkAlpha kDarkPressedAlpha = 0x26;
@@ -92,6 +94,18 @@ void ProfileSearchButton::SetIcon(const gfx::VectorIcon& icon) {
   UpdateImage();
 }
 
+void ProfileSearchButton::SetSelected(bool selected) {
+  GetViewAccessibility().SetRole(ax::mojom::Role::kToggleButton);
+  GetViewAccessibility().SetCheckedState(
+      selected ? ax::mojom::CheckedState::kTrue
+               : ax::mojom::CheckedState::kFalse);
+  if (selected_ == selected) {
+    return;
+  }
+  selected_ = selected;
+  SchedulePaint();
+}
+
 gfx::Size ProfileSearchButton::CalculatePreferredSize(
     const views::SizeBounds& available_size) const {
   return gfx::Size(kButtonSize, kButtonSize);
@@ -109,7 +123,8 @@ void ProfileSearchButton::AddedToWidget() {
 
 void ProfileSearchButton::PaintButtonContents(gfx::Canvas* canvas) {
   const ButtonState state = GetState();
-  if (state != STATE_HOVERED && state != STATE_PRESSED) {
+  const bool active = state == STATE_HOVERED || state == STATE_PRESSED;
+  if (!active && !selected_) {
     return;
   }
   const views::Widget* widget = GetWidget();
@@ -118,7 +133,7 @@ void ProfileSearchButton::PaintButtonContents(gfx::Canvas* canvas) {
   }
   const bool dark =
       widget->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark;
-  SkAlpha alpha = kHoverAlpha;
+  SkAlpha alpha = active ? kHoverAlpha : kSelectedAlpha;
   if (state == STATE_PRESSED) {
     alpha = dark ? kDarkPressedAlpha : kLightPressedAlpha;
   }

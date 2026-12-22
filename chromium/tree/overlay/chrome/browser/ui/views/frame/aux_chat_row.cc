@@ -1,5 +1,6 @@
 // Copyright 2026 Aux Authors. BSD-3-Clause; see //LICENSE.
 #include "chrome/browser/ui/views/frame/aux_chat_row.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 
 #include <algorithm>
 #include <memory>
@@ -490,6 +491,7 @@ class ChatPill : public views::View, public gfx::AnimationDelegate {
   int width_ = 0;
   base::OneShotTimer tick_;
   gfx::ThrobAnimation pulse_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(pulse_)}};
   Seen seen_;
 };
 BEGIN_METADATA(ChatPill)

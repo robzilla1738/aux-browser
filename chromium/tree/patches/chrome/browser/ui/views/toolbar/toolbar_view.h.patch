@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.h b/chrome/browser/ui/views/toolbar/toolbar_view.h
-index be2907861d483b48576a7c7e87f8c9cc59840afc..c5b979ffd0b6d10833d1c49c0d0eae0ebcc55687 100644
+index be2907861d483b48576a7c7e87f8c9cc59840afc..caee701e5dff190ce6ca02cf85241db6e36214ac 100644
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.h
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.h
 @@ -13,6 +13,8 @@
@@ -11,13 +11,15 @@ index be2907861d483b48576a7c7e87f8c9cc59840afc..c5b979ffd0b6d10833d1c49c0d0eae0e
  #include "chrome/browser/command_observer.h"
  #include "chrome/browser/glic/browser_ui/glic_split_button_delegate.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
-@@ -46,9 +48,14 @@
+@@ -46,9 +48,16 @@
  #include "chromeos/ash/experiences/arc/mojom/intent_helper.mojom-forward.h"  // nogncheck https://crbug.com/784179
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
 +namespace aux {
 +class AuxAgentIdentity;
++class AuxLibraryButton;
 +class AuxPinnedExtensionsView;
++class ToolbarDownloadsButton;
 +}  // namespace aux
  namespace glic {
  class GlicActivityListBubble;
@@ -26,7 +28,7 @@ index be2907861d483b48576a7c7e87f8c9cc59840afc..c5b979ffd0b6d10833d1c49c0d0eae0e
  class AvatarToolbarButton;
  class AvatarToolbarButtonInterface;
  class BatterySaverButton;
-@@ -63,6 +70,7 @@ class ReloadButton;
+@@ -63,6 +72,7 @@ class ReloadButton;
  class WebUIToolbarWebView;
  class PinnedToolbarActionsContainer;
  class ToolbarButton;
@@ -34,7 +36,7 @@ index be2907861d483b48576a7c7e87f8c9cc59840afc..c5b979ffd0b6d10833d1c49c0d0eae0e
  class AvatarToolbarButtonBrowserTest;
  class ToolbarController;
  class ToolbarDivider;
-@@ -123,6 +131,47 @@ class ToolbarView : public views::AccessiblePaneView,
+@@ -123,6 +133,53 @@ class ToolbarView : public views::AccessiblePaneView,
    // Create the contents of the Browser Toolbar.
    void Init();
  
@@ -74,6 +76,12 @@ index be2907861d483b48576a7c7e87f8c9cc59840afc..c5b979ffd0b6d10833d1c49c0d0eae0e
 +  // collapse toggle when it shares their row. The location row keeps full width.
 +  void SetAuxSidebarNavigationLeadingInset(int inset);
 +  views::View* aux_compact_menu() const { return aux_compact_menu_; }
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Downloads, beside More; null where the window has no such toolbar.
++  aux::ToolbarDownloadsButton* aux_downloads_button() const {
++    return aux_downloads_button_;
++  }
++#endif
 +  views::View* GetAuxExtensionAnchor();
 +  views::View* GetAuxExtensionAnchorFor(const std::string& action_id);
 +  void UpdateAuxPinnedExtensionsState();
@@ -82,7 +90,7 @@ index be2907861d483b48576a7c7e87f8c9cc59840afc..c5b979ffd0b6d10833d1c49c0d0eae0e
    // Forces the toolbar (and transitively the location bar) to update its
    // current state.  If |tab| is non-NULL, we're switching (back?) to this tab
    // and should restore any previous location bar state (such as user editing)
-@@ -179,6 +228,9 @@ class ToolbarView : public views::AccessiblePaneView,
+@@ -179,6 +236,9 @@ class ToolbarView : public views::AccessiblePaneView,
    // Accessors.
    BrowserWindowInterface* browser() const { return browser_; }
    views::Button* GetChromeLabsButton() const;
@@ -92,7 +100,7 @@ index be2907861d483b48576a7c7e87f8c9cc59840afc..c5b979ffd0b6d10833d1c49c0d0eae0e
    ExtensionsToolbarDesktop* extensions_container_for_testing() const {
      return extensions_container_;
    }
-@@ -285,6 +337,13 @@ class ToolbarView : public views::AccessiblePaneView,
+@@ -285,6 +345,13 @@ class ToolbarView : public views::AccessiblePaneView,
    void SetToolbarVisibility(bool visible);
  
   private:
@@ -106,7 +114,7 @@ index be2907861d483b48576a7c7e87f8c9cc59840afc..c5b979ffd0b6d10833d1c49c0d0eae0e
    // Forwards view overrides to this class.
    class ContainerView;
  
-@@ -388,6 +447,12 @@ class ToolbarView : public views::AccessiblePaneView,
+@@ -388,6 +455,17 @@ class ToolbarView : public views::AccessiblePaneView,
    // Controls. Most of these can be null, e.g. in popup windows. Only
    // |location_bar_| is guaranteed to exist. These pointers are owned by the
    // view hierarchy.
@@ -114,12 +122,17 @@ index be2907861d483b48576a7c7e87f8c9cc59840afc..c5b979ffd0b6d10833d1c49c0d0eae0e
 +  raw_ptr<views::View> aux_agent_button_ = nullptr;
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
 +  raw_ptr<aux::AuxPinnedExtensionsView> aux_pinned_extensions_ = nullptr;
++  raw_ptr<aux::ToolbarDownloadsButton> aux_downloads_button_ = nullptr;
++  // The Library's button while the toolbar has its own row, as in full
++  // screen. Beside the tabs it stands after the window buttons instead
++  // (BrowserViewLayout).
++  raw_ptr<aux::AuxLibraryButton> aux_library_button_ = nullptr;
 +  size_t aux_pinned_extensions_index_ = 0;
 +#endif
    raw_ptr<ToolbarButton> back_ = nullptr;
    raw_ptr<ToolbarButton> forward_ = nullptr;
    raw_ptr<ReloadButton> reload_ = nullptr;
-@@ -445,18 +510,52 @@ class ToolbarView : public views::AccessiblePaneView,
+@@ -445,18 +523,52 @@ class ToolbarView : public views::AccessiblePaneView,
    std::optional<ui::ScopedUnownedUserData<ToolbarButtonProvider>>
        scoped_unowned_user_data_;
  

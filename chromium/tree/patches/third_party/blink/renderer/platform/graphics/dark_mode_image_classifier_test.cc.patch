@@ -1,0 +1,53 @@
+diff --git a/third_party/blink/renderer/platform/graphics/dark_mode_image_classifier_test.cc b/third_party/blink/renderer/platform/graphics/dark_mode_image_classifier_test.cc
+index 4f0ec154ee4016e026fda4cf0d9f88caa2de41a0..0b803fab8b90df888e0b5588cbb41993f528a28d 100644
+--- a/third_party/blink/renderer/platform/graphics/dark_mode_image_classifier_test.cc
++++ b/third_party/blink/renderer/platform/graphics/dark_mode_image_classifier_test.cc
+@@ -330,7 +330,8 @@ TEST_F(DarkModeImageClassifierTest, FeaturesAndClassification) {
+   // Test Case 1:
+   // Grayscale
+   // Color Buckets Ratio: Low
+-  // Decision Tree: Apply
++  // Light marks on the image's own black ground.
++  // Decision Tree: Do Not Apply
+   // Neural Network: NA
+ 
+   // The data members of DarkModeImageClassifier have to be reset for every
+@@ -343,9 +344,9 @@ TEST_F(DarkModeImageClassifierTest, FeaturesAndClassification) {
+                                SkIRect::MakeWH(image->width(), image->height()))
+                  .value();
+   EXPECT_EQ(image_classifier()->ClassifyWithFeatures(features),
+-            DarkModeResult::kApplyFilter);
++            DarkModeResult::kDoNotApplyFilter);
+   EXPECT_EQ(image_classifier()->ClassifyUsingDecisionTree(features),
+-            DarkModeResult::kApplyFilter);
++            DarkModeResult::kDoNotApplyFilter);
+   EXPECT_FALSE(features.is_colorful);
+   EXPECT_NEAR(0.1875f, features.color_buckets_ratio, kEpsilon);
+   EXPECT_NEAR(0.0f, features.transparency_ratio, kEpsilon);
+@@ -492,6 +493,26 @@ TEST_F(DarkModeImageClassifierTest,
+             DarkModeResult::kDoNotApplyFilter);
+ }
+ 
++TEST_F(DarkModeImageClassifierTest, LogosWithAndWithoutTheirOwnGround) {
++  const auto classify = [this](SkColor ground, SkColor mark) {
++    SkBitmap bitmap = MakeStripedBitmap(ground, mark, 40, 20);
++    SkPixmap pixmap;
++    CHECK(bitmap.peekPixels(&pixmap));
++    return image_classifier()->Classify(pixmap, bitmap.bounds());
++  };
++  // A white on black logo is already right on a dark page.
++  EXPECT_EQ(classify(SK_ColorBLACK, SK_ColorWHITE),
++            DarkModeResult::kDoNotApplyFilter);
++  // Black on white and black on nothing are not.
++  EXPECT_EQ(classify(SK_ColorWHITE, SK_ColorBLACK),
++            DarkModeResult::kApplyFilter);
++  EXPECT_EQ(classify(SK_ColorTRANSPARENT, SK_ColorBLACK),
++            DarkModeResult::kApplyFilter);
++  // Nor is a solid black shape.
++  EXPECT_EQ(classify(SK_ColorBLACK, SK_ColorBLACK),
++            DarkModeResult::kApplyFilter);
++}
++
+ TEST_F(DarkModeImageClassifierTest, SyntheticImageWithMutedChromaticColors) {
+   // Colorful, limited-palette image with muted mid-tone colors (chroma in
+   // [20, 80), luma < 96).

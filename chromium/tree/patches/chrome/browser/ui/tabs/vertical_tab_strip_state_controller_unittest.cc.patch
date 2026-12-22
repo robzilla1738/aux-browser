@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_unittest.cc b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_unittest.cc
+index eb44d74ae5c6ba0bd8670b1cc73e43f3d29b40e7..2ddeb29479ff17b6ba50e8b4b43d82729ce2f673 100644
+--- a/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_unittest.cc
++++ b/chrome/browser/ui/tabs/vertical_tab_strip_state_controller_unittest.cc
+@@ -4,6 +4,7 @@
+ 
+ #include <optional>
+ 
++#include "base/test/bind.h"
+ #include "base/test/metrics/user_action_tester.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
+@@ -304,6 +305,33 @@ TEST_F(VerticalTabStripStateControllerTest, VerifyRecentlyUsedPrefs) {
+             pref_service()->GetInteger(prefs::kVerticalTabsUncollapsedWidth));
+ }
+ 
++// The Library beside the page is the window's own: it says when it changes,
++// keeps its width between its limits, and seeds the next window.
++TEST_F(VerticalTabStripStateControllerTest, AuxLibraryOpensAndRemembers) {
++  EXPECT_FALSE(controller()->GetState().aux_library_open);
++  int changes = 0;
++  auto subscription = controller()->RegisterOnAuxLibraryChanged(
++      base::BindLambdaForTesting([&]() { ++changes; }));
++
++  controller()->SetAuxLibraryOpen(true);
++  controller()->SetAuxLibraryOpen(true);
++  EXPECT_TRUE(controller()->GetState().aux_library_open);
++  EXPECT_EQ(1, changes);
++  // The sidebar's own state is another matter.
++  EXPECT_FALSE(controller()->IsCollapsed());
++
++  controller()->SetAuxLibraryWidth(1);
++  EXPECT_EQ(kAuxLibraryMinWidth, controller()->GetState().aux_library_width);
++  controller()->SetAuxLibraryWidth(10000);
++  EXPECT_EQ(kVerticalTabStripUncollapsedMaxWidth,
++            controller()->GetState().aux_library_width);
++  EXPECT_EQ(3, changes);
++
++  EXPECT_TRUE(pref_service()->GetBoolean(prefs::kAuxLibraryOpen));
++  EXPECT_EQ(kVerticalTabStripUncollapsedMaxWidth,
++            pref_service()->GetInteger(prefs::kAuxLibraryWidth));
++}
++
+ TEST_F(VerticalTabStripStateControllerTest,
+        ImmersiveModeLockShowsToastWhenEnabling) {
+   MockToastController mock_toast_controller(&mock_browser_window_interface_);

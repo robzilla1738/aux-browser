@@ -10,13 +10,13 @@
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/views/frame/aux_organization_tree_view.h"
 #include "chrome/browser/ui/views/frame/aux_sidebar_drag_math.h"
+#include "chrome/browser/ui/views/frame/aux_split_drop_preview.h"
 class BrowserWindowInterface;
 class ExpandOnHoverLock;
-class MultiContentsView;
 class PinnedTabContainerView;
 class VerticalPinnedTabEntriesView;
 class VerticalTabStripRegionView;
-namespace views { class ScrollView; class Widget; }
+namespace views { class ScrollView; }
 namespace aux {
 class AuxBookmarksSection;
 class CrossSectionDragPreview;
@@ -59,10 +59,6 @@ class TabRowDropRouter final : public AuxOrganizationTreeView::OutsideDropTarget
   // The address the row's open tab shows now, which is the one a bookmark
   // takes the tab by.
   GURL LiveUrl(const AuxOrganizationTreeView::OutsideDrag&) const;
-  // Previews the tab's pane on the `leading` or trailing half of the page;
-  // `both` shows the other side's zone too (a drag over the page).
-  void ShowSplit(const AuxOrganizationTreeView::OutsideDrag&, MultiContentsView& panes,
-                 bool leading, bool both);
   // Puts away every indicator except the one for `keep`.
   void Clear(Target keep);
   void PinLiveTab(const std::string& logical_id, const std::string& pin_id);
@@ -85,13 +81,11 @@ class TabRowDropRouter final : public AuxOrganizationTreeView::OutsideDropTarget
   bool leading_ = false;
   bool stacked_ = false;
   std::string split_target_;
-  // Where the pointer is over the page, in its panes' coordinates.
-  std::optional<gfx::Point> split_point_;
   std::string pinned_folder_;
   // The tab to go back to when a drag leaves the page without splitting.
   std::string carried_;
   std::unique_ptr<ExpandOnHoverLock> lock_;
-  std::unique_ptr<views::Widget> split_;
+  SplitDropPreview split_;
   base::WeakPtrFactory<TabRowDropRouter> weak_{this};
 };
 }  // namespace aux
