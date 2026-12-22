@@ -3,6 +3,7 @@
 #define CHROME_BROWSER_UI_VIEWS_FRAME_AUX_CROSS_SECTION_DRAG_PREVIEW_H_
 
 #include <string>
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/ui/views/frame/aux_sidebar_drag_math.h"
@@ -94,6 +95,7 @@ class CrossSectionDragPreview final : public views::View,
   gfx::SlideAnimation lift_{this};
   // A landing's way to its slot.
   gfx::LinearAnimation flight_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(shape_), raw_ref<gfx::Animation>(lift_), raw_ref<gfx::Animation>(flight_)}};
   bool spring_ = false;
   base::OnceClosure landed_;
   // Stopping an animation to retarget it reports to the delegate; nothing is

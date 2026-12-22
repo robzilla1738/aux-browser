@@ -21,6 +21,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/aux_haptics.h"
+#include "chrome/browser/ui/views/frame/aux_library_panel.h"
 #include "chrome/browser/ui/views/frame/aux_library_view.h"
 #include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
 #include "chrome/browser/ui/views/frame/aux_profile_preview_input.h"
@@ -95,7 +96,40 @@ VerticalTabStripRegionView* RegionOf(BrowserWindowInterface& browser) {
   auto* view = BrowserView::GetBrowserViewForBrowser(&browser);
   return view ? view->vertical_tab_strip_region_view() : nullptr;
 }
+
+ProfilePreviewInput* SidebarInput(BrowserWindowInterface& browser) {
+  auto* region = RegionOf(browser);
+  return region && region->GetVisible() ? region->GetAuxProfilePreviewInput() : nullptr;
+}
+
+// The Library beside the page, where tabs run across the top.
+AuxLibraryPanel* PanelOf(BrowserWindowInterface& browser) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(&browser);
+  auto* panel = view ? view->aux_library_panel() : nullptr;
+  return panel && panel->Available() ? panel : nullptr;
+}
 }  // namespace
+
+std::unique_ptr<AuxLibraryView> CreateLibraryView(
+    BrowserWindowInterface& window,
+    base::RepeatingCallback<AuxChatsController*()> chats,
+    base::RepeatingCallback<AuxSidebarToast*()> toast,
+    base::RepeatingClosure back) {
+  const auto browser = window.GetWeakPtr();
+  return std::make_unique<AuxLibraryView>(
+      std::move(chats), std::move(toast),
+      base::BindRepeating(
+          [](base::WeakPtr<BrowserWindowInterface> browser) {
+            if (browser) chrome::ExecuteCommand(browser.get(), IDC_AUX_OPEN_NEW_CHAT);
+          },
+          browser),
+      std::move(back), base::BindRepeating(&CreateNotesPage, browser),
+      base::BindRepeating([](base::WeakPtr<BrowserWindowInterface> browser) {
+        if (browser)
+          chrome::AddTabAt(browser.get(), DeskURL("note:" + base::Uuid::GenerateRandomV4().AsLowercaseString()),
+                           -1, true);
+      }, browser));
+}
 
 AuxLibraryPager::AuxLibraryPager(BrowserWindowInterface& browser, VerticalTabStripRegionView& region)
     : browser_(browser.GetWeakPtr()), region_(&region), swipe_(region.width()) {
@@ -253,7 +287,9 @@ AuxLibraryView* AuxLibraryPager::EnsureLibrary() {
   auto* region = region_.view();
   if (auto* library = static_cast<AuxLibraryView*>(library_.view()); library || !region)
     return library;
-  auto view = std::make_unique<AuxLibraryView>(
+  if (!browser_) return nullptr;
+  auto view = CreateLibraryView(
+      *browser_,
       base::BindRepeating(
           [](views::ViewTracker* region) -> AuxChatsController* {
             auto* view = static_cast<VerticalTabStripRegionView*>(region->view());
@@ -267,18 +303,7 @@ AuxLibraryView* AuxLibraryPager::EnsureLibrary() {
             return view ? view->aux_toast() : nullptr;
           },
           base::Unretained(&region_)),
-      base::BindRepeating(
-          [](base::WeakPtr<BrowserWindowInterface> browser) {
-            if (browser) chrome::ExecuteCommand(browser.get(), IDC_AUX_OPEN_NEW_CHAT);
-          },
-          browser_),
-      base::BindRepeating(&AuxLibraryPager::Hide, base::Unretained(this)),
-      base::BindRepeating(&CreateNotesPage, browser_),
-      base::BindRepeating([](base::WeakPtr<BrowserWindowInterface> browser) {
-        if (browser)
-          chrome::AddTabAt(browser.get(), DeskURL("note:" + base::Uuid::GenerateRandomV4().AsLowercaseString()),
-                           -1, true);
-      }, browser_));
+      base::BindRepeating(&AuxLibraryPager::Hide, base::Unretained(this)));
   view->SetProperty(views::kViewIgnoredByLayoutKey, true);
   view->SetPaintToLayer();
   view->layer()->SetFillsBoundsOpaquely(false);
@@ -518,13 +543,30 @@ void AuxLibraryPager::OnWidgetDestroying(views::Widget*) {
 }
 
 bool CanShowAuxLibrary(BrowserWindowInterface& browser) {
-  auto* region = RegionOf(browser);
-  return region && region->GetVisible() && region->GetAuxProfilePreviewInput();
+  return SidebarInput(browser) || PanelOf(browser);
 }
 
 bool ShowAuxLibrary(BrowserWindowInterface& browser) {
-  auto* region = RegionOf(browser);
-  auto* input = region && region->GetVisible() ? region->GetAuxProfilePreviewInput() : nullptr;
+  if (auto* panel = PanelOf(browser)) {
+    panel->ShowAndFocusSearch();
+    return true;
+  }
+  auto* input = SidebarInput(browser);
   return input && input->ShowLibrary();
+}
+
+bool ToggleAuxLibrary(BrowserWindowInterface& browser) {
+  if (auto* panel = PanelOf(browser)) {
+    panel->Toggle();
+    return true;
+  }
+  auto* input = SidebarInput(browser);
+  return input && input->ToggleLibrary();
+}
+
+bool IsAuxLibraryShown(BrowserWindowInterface& browser) {
+  if (auto* panel = PanelOf(browser)) return panel->open();
+  auto* input = SidebarInput(browser);
+  return input && input->library_shown();
 }
 }  // namespace aux

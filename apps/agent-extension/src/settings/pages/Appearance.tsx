@@ -326,7 +326,7 @@ export function Appearance({env}: {env: Env}) {
               <Select label={ROWS.zoom.title} value={zoom.value === undefined ? undefined : nearestZoom(zoom.value)} options={ZOOM_FACTORS.map(factor => ({value: factor, label: `${zoomPercent(factor)}%`}))} isDisabled={!zoom.isLoaded || zoom.isSaving} onChange={factor => (factor === zoom.value ? undefined : setZoom(factor))} />
             </Row>
           ) : null}
-          <FrameSwitches frame={frame} keys={['littleAuxLinks']} />
+          <FrameSwitches frame={frame} keys={['pullToRefresh', 'littleAuxLinks']} />
         </Group>
         <Group>
           <PressableRow title={ROWS.advanced.title} onPress={() => env.open('aux://settings/appearance')} trailing={<ArrowUpRight size={16} strokeWidth={1.75} aria-hidden />} />

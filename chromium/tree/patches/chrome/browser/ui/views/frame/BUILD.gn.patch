@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
-index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd2f9189ba 100644
+index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..70f0088e6a206a1c31f1ff06ee9c3c4a485f04d4 100644
 --- a/chrome/browser/ui/views/frame/BUILD.gn
 +++ b/chrome/browser/ui/views/frame/BUILD.gn
 @@ -6,6 +6,8 @@ import("//build/config/features.gni")
@@ -11,7 +11,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
  
  assert(!is_android)
  
-@@ -15,6 +17,390 @@ source_set("safe_invoke") {
+@@ -15,6 +17,400 @@ source_set("safe_invoke") {
    public_deps = [ "//base" ]
  }
  
@@ -330,6 +330,16 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
 +  }
 +}
 +
++source_set("aux_layer_picture") {
++  public = [ "aux_layer_picture.h" ]
++  sources = [ "aux_layer_picture.cc" ]
++  deps = [
++    "//components/viz/common",
++    "//ui/compositor",
++    "//ui/gfx/geometry",
++  ]
++}
++
 +source_set("aux_hidden_layer_opacity") {
 +  public = [ "aux_hidden_layer_opacity.h" ]
 +  sources = [ "aux_hidden_layer_opacity.cc" ]
@@ -402,7 +412,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
  source_set("shadow") {
    public = [ "shadow_frame_view.h" ]
  
-@@ -524,6 +910,26 @@ source_set("horizontal_tab_strip_region_view") {
+@@ -524,6 +920,26 @@ source_set("horizontal_tab_strip_region_view") {
    ]
  }
  
@@ -429,7 +439,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
  source_set("vertical_tab_strip_region_view") {
    public = [ "vertical_tab_strip_region_view.h" ]
    sources = [ "vertical_tab_strip_region_view.cc" ]
-@@ -546,6 +952,7 @@ source_set("vertical_tab_strip_region_view") {
+@@ -546,6 +962,7 @@ source_set("vertical_tab_strip_region_view") {
      "//ui/views",
    ]
    deps = [
@@ -437,12 +447,13 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
      ":browser_view_header",
      ":custom_corners_background",
      ":frame",
-@@ -1378,10 +1785,14 @@ source_set("browser_native_widget_factory") {
+@@ -1378,10 +1795,15 @@ source_set("browser_native_widget_factory") {
  source_set("contents_web_view") {
    public = [ "contents_web_view.h" ]
    sources = [ "contents_web_view.cc" ]
 +  if (enable_aux_browser) {
-+    public += [ "aux_ntp_transition_state.h" ]
++    public += [ "aux_ntp_transition_state.h", "aux_page_arrival.h" ]
++    sources += [ "aux_page_arrival.cc" ]
 +  }
    public_deps = [
      ":web_contents_close_handler_delegate",
@@ -452,17 +463,17 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
      "//chrome/common:buildflags",
      "//ui/base/interaction",
      "//ui/base/metadata",
-@@ -1389,6 +1800,9 @@ source_set("contents_web_view") {
+@@ -1389,6 +1811,9 @@ source_set("contents_web_view") {
      "//ui/views",
      "//ui/views/controls/webview",
    ]
 +  if (enable_aux_browser) {
-+    public_deps += [ ":aux_hidden_layer_opacity" ]
++    public_deps += [ ":aux_hidden_layer_opacity", ":aux_layer_picture" ]
 +  }
    deps = [
      ":safe_invoke",
      ":web_contents_close_handler",
-@@ -1404,6 +1818,9 @@ source_set("contents_web_view") {
+@@ -1404,6 +1829,9 @@ source_set("contents_web_view") {
      "//ui/compositor",
      "//ui/views",
    ]
@@ -472,7 +483,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
    if (use_aura) {
      deps += [
        "//ui/aura",
-@@ -1672,6 +2089,7 @@ source_set("multi_contents_view_mini_toolbar") {
+@@ -1672,6 +2100,7 @@ source_set("multi_contents_view_mini_toolbar") {
    public_deps = [
      "//base",
      "//chrome/browser/ui/color:color_headers",
@@ -480,7 +491,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
      "//ui/base/metadata",
      "//ui/views",
    ]
-@@ -1688,6 +2106,7 @@ source_set("multi_contents_view_mini_toolbar_impl") {
+@@ -1688,6 +2117,7 @@ source_set("multi_contents_view_mini_toolbar_impl") {
      "//chrome/app:generated_resources",
      "//chrome/app/vector_icons",
      "//chrome/browser/favicon",
@@ -488,7 +499,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
      "//chrome/browser/search",
      "//chrome/browser/ui:tab_ui_helper",
      "//chrome/browser/ui/color:color_headers",
-@@ -1696,6 +2115,7 @@ source_set("multi_contents_view_mini_toolbar_impl") {
+@@ -1696,6 +2126,7 @@ source_set("multi_contents_view_mini_toolbar_impl") {
      "//chrome/browser/ui/tabs/alert:tab_alert",
      "//chrome/browser/ui/views/frame:browser_view_header",
      "//chrome/common:constants",
@@ -496,7 +507,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
      "//components/tabs:enum",
      "//components/tabs:public",
      "//components/url_formatter",
-@@ -2261,6 +2681,7 @@ source_set("browser_tests") {
+@@ -2261,6 +2692,7 @@ source_set("browser_tests") {
      ":scrim_view",
      ":top_container_view",
      ":vertical_tab_strip_region_view",
@@ -504,7 +515,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
      "//chrome/browser/devtools",
      "//chrome/browser/devtools:test_support",
      "//chrome/browser/glic/test_support",
-@@ -2318,6 +2739,21 @@ source_set("browser_tests") {
+@@ -2318,6 +2750,21 @@ source_set("browser_tests") {
        "//ui/base:test_support",
        "//ui/events:test_support",
      ]
@@ -526,7 +537,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
    }
  
    if (is_win) {
-@@ -2390,6 +2826,87 @@ source_set("browser_tests") {
+@@ -2390,6 +2837,87 @@ source_set("browser_tests") {
    }
  }
  
@@ -614,7 +625,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
  source_set("interactive_ui_tests") {
    testonly = true
  
-@@ -2492,11 +3009,22 @@ source_set("interactive_ui_tests") {
+@@ -2492,11 +3020,22 @@ source_set("interactive_ui_tests") {
      deps += [
        ":browser_native_widget_mac",
        ":immersive_mode_controller_mac",
@@ -637,7 +648,7 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
    }
  
    if (is_win) {
-@@ -3007,10 +3535,17 @@ source_set("browser_view_popup_layout_impl") {
+@@ -3007,10 +3546,17 @@ source_set("browser_view_popup_layout_impl") {
    deps = [
      ":frame",
      ":multi_contents_view",
@@ -655,3 +666,11 @@ index 70eb3d5ac8ebd51ad55ac97076afc61a8798c748..f20adfc3a002baec8831630e5fbfedbd
  }
  
  source_set("browser_view_tabbed_layout_impl") {
+@@ -3212,6 +3758,7 @@ source_set("multi_contents_view_impl") {
+   sources = [ "multi_contents_view.cc" ]
+   public_deps = [ ":multi_contents_view" ]
+   deps = [
++    ":aux_layer_picture",
+     ":browser_view_header",
+     ":contents_container_view",
+     ":contents_separator",

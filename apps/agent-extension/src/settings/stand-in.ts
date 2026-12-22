@@ -218,7 +218,7 @@ export function standInEnv(options: StandInOptions = {}): Env & {calls: unknown[
     LanguageSettings: {preferredLanguages: ['en-US', 'pt-PT', 'de'], spellCheckEnabled: true, spellCheckSupported: true},
     DeveloperSettings: {success: true, developerMode: false, canChange: true, managed: false},
     BrowserColorScheme: 'system',
-    FramePresentation: {success: true, sidebarNavigation: true, minimal: false, peekLinks: false, peekShiftClick: true, peekOtherSites: true, littleAuxLinks: false, addressPosition: 'top'},
+    FramePresentation: {success: true, sidebarNavigation: true, minimal: false, peekLinks: false, peekShiftClick: true, peekOtherSites: true, pullToRefresh: true, littleAuxLinks: false, addressPosition: 'top'},
     ...Object.fromEntries(EXPERIMENTS.map(experiment => [EXPERIMENT_CALLS[experiment].get.slice(3), !options.experimentsOff?.includes(experiment)])),
   };
   let engines = {searchEngines: [{id: 'g', name: 'Google'}, {id: 'd', name: 'DuckDuckGo'}, {id: 'k', name: 'Kagi'}], defaultEngineId: 'd'};

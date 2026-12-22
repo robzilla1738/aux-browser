@@ -57,6 +57,12 @@ BASE_FEATURE(kProcessPerSiteForDSEForTest,
 BASE_FEATURE(kProcessPerSiteUpToMainFrameThresholdForTest,
              "ProcessPerSiteUpToMainFrameThreshold",
              base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kThrottleRepeatedNoDamageFramesForTest,
+             "ThrottleRepeatedNoDamageFrames",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kSingleVideoFrameRateThrottlingForTest,
+             "SingleVideoFrameRateThrottling",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kMainFrameProcessReuseAllowIPAndLocalhostForTest,
              "MainFrameProcessReuseAllowIPAndLocalhost",
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -194,8 +200,8 @@ TEST_F(AuxPerfFeaturesTest, RegistersWalModeAndCuratedFeatureParams) {
   EXPECT_TRUE(base::FeatureList::IsEnabled(kBoostClosingTabsForTest));
   EXPECT_TRUE(base::FeatureList::IsEnabled(kCADisplayLinkInGpuForTest));
 
-  // Renderer process scaling & memory reclamation (Step N6a).
-  EXPECT_FALSE(
+  // Renderers follow upstream, except that search pages don't share one.
+  EXPECT_TRUE(
       base::FeatureList::IsEnabled(kRemoveRendererProcessLimitForTest));
   EXPECT_FALSE(base::FeatureList::IsEnabled(kProcessPerSiteForDSEForTest));
   EXPECT_TRUE(base::FeatureList::IsEnabled(
@@ -203,7 +209,12 @@ TEST_F(AuxPerfFeaturesTest, RegistersWalModeAndCuratedFeatureParams) {
   EXPECT_EQ(base::GetFieldTrialParamValueByFeature(
                 kProcessPerSiteUpToMainFrameThresholdForTest,
                 "ProcessPerSiteMainFrameThreshold"),
-            "4");
+            "");
+  // Nothing slows a page's animation frames.
+  EXPECT_FALSE(base::FeatureList::IsEnabled(
+      kThrottleRepeatedNoDamageFramesForTest));
+  EXPECT_FALSE(base::FeatureList::IsEnabled(
+      kSingleVideoFrameRateThrottlingForTest));
   EXPECT_FALSE(base::FeatureList::IsEnabled(
       kMainFrameProcessReuseAllowIPAndLocalhostForTest));
 
@@ -275,25 +286,23 @@ TEST_F(AuxPerfFeaturesTest, EscapeHatchDisablesAllDefaults) {
 
 TEST_F(AuxPerfFeaturesTest, CommandLineOverridesTakePrecedence) {
   scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
-      switches::kEnableFeatures, "RemoveRendererProcessLimit");
+      switches::kEnableFeatures, "ProcessPerSiteForDSE");
   scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
       switches::kDisableFeatures, "BoostClosingTabs,CADisplayLinkInGpu");
 
   auto feature_list = std::make_unique<base::FeatureList>();
-  feature_list->InitFromCommandLine("RemoveRendererProcessLimit",
+  feature_list->InitFromCommandLine("ProcessPerSiteForDSE",
                                     "BoostClosingTabs,CADisplayLinkInGpu");
   RegisterAuxPerformanceFeatures(feature_list.get());
 
   base::test::ScopedFeatureList installed;
   installed.InitWithFeatureList(std::move(feature_list));
 
-  EXPECT_TRUE(
-      base::FeatureList::IsEnabled(kRemoveRendererProcessLimitForTest));
+  EXPECT_TRUE(base::FeatureList::IsEnabled(kProcessPerSiteForDSEForTest));
   EXPECT_FALSE(base::FeatureList::IsEnabled(kBoostClosingTabsForTest));
   EXPECT_FALSE(base::FeatureList::IsEnabled(kCADisplayLinkInGpuForTest));
   EXPECT_TRUE(
       base::FeatureList::IsEnabled(kPersistentCacheCollectionWalModeForTest));
-  EXPECT_FALSE(base::FeatureList::IsEnabled(kProcessPerSiteForDSEForTest));
 }
 
 }  // namespace

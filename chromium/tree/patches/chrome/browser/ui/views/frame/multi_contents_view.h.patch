@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/multi_contents_view.h b/chrome/browser/ui/views/frame/multi_contents_view.h
-index e39f000c2a9df3a6bc7b65f33a0d6f100840939a..d2251b3496c7af255c11df11ee601329183aea31 100644
+index e39f000c2a9df3a6bc7b65f33a0d6f100840939a..614db91f84021791b87fe7ac5dcf3590e2ef41fa 100644
 --- a/chrome/browser/ui/views/frame/multi_contents_view.h
 +++ b/chrome/browser/ui/views/frame/multi_contents_view.h
 @@ -12,6 +12,7 @@
@@ -51,7 +51,15 @@ index e39f000c2a9df3a6bc7b65f33a0d6f100840939a..d2251b3496c7af255c11df11ee601329
  
    // If non-null, specifies an increase in target size so that web contents
    // maintain their maximum extents during browser animations to prevent
-@@ -187,6 +197,39 @@ class MultiContentsView
+@@ -174,6 +184,7 @@ class MultiContentsView
+ 
+   // views::View:
+   void OnThemeChanged() override;
++  void Layout(PassKey) override;
+ 
+   const std::vector<raw_ptr<ContentsContainerView, DanglingUntriaged>>&
+   contents_container_views() const {
+@@ -187,6 +198,43 @@ class MultiContentsView
  
    void SetShouldShowTopSeparator(bool should_show);
    void SetSplitViewInsets(const gfx::Insets& insets);
@@ -67,9 +75,13 @@ index e39f000c2a9df3a6bc7b65f33a0d6f100840939a..d2251b3496c7af255c11df11ee601329
 +  void AuxPageGroundChanged();
 +  // Whether a page on show leaves its ground clear for the window's surface.
 +  bool AuxPageLeavesGroundClear() const;
-+  // The panes about to be laid out afresh after one closed: each remaining
-+  // page eases from where it is now to its new place (multi_contents_view.cc).
-+  void BeginAuxPaneSettle();
++  // Keeps what each pane shows, and where, until the end of this task. Called
++  // before pages are detached, so a motion begun once the tab model has settled
++  // still starts from what is on screen.
++  void HoldAuxPanes();
++  // The panes are about to be laid out afresh, with the same page or pages
++  // carried over: they move to their new places (multi_contents_view.cc).
++  void BeginAuxPaneMotion();
 +  size_t pane_count() const { return pane_count_; }
 +  bool aux_card_layout() const { return aux_card_layout_; }
 +  // A tab dropped on the page divides it along either axis. The page that
@@ -91,7 +103,7 @@ index e39f000c2a9df3a6bc7b65f33a0d6f100840939a..d2251b3496c7af255c11df11ee601329
    const gfx::Insets& split_view_insets_for_testing() const {
      return split_view_insets_;
    }
-@@ -261,6 +304,11 @@ class MultiContentsView
+@@ -261,6 +309,11 @@ class MultiContentsView
        views::ProposedLayout::ChildLayoutList& child_layouts) const;
  
    int GetInactiveIndex() const;
@@ -103,7 +115,7 @@ index e39f000c2a9df3a6bc7b65f33a0d6f100840939a..d2251b3496c7af255c11df11ee601329
  
    void OnWebContentsFocused(views::WebView*);
    void OnNtpFooterFocused(views::WebView*);
-@@ -283,6 +331,9 @@ class MultiContentsView
+@@ -283,6 +336,9 @@ class MultiContentsView
  
    double CalculateRatioWithSnapPoints(double start_size,
                                        double total_size) const;
@@ -113,7 +125,7 @@ index e39f000c2a9df3a6bc7b65f33a0d6f100840939a..d2251b3496c7af255c11df11ee601329
  
    // Helper function that gets the component of |size| along the resize axis.
    int GetResizeAxisComponent(const gfx::Size& size) const;
-@@ -308,6 +359,17 @@ class MultiContentsView
+@@ -308,6 +364,17 @@ class MultiContentsView
    // The handle responsible for resizing the two contents views as relative to
    // each other.
    raw_ptr<MultiContentsResizeArea> resize_area_ = nullptr;
@@ -131,7 +143,7 @@ index e39f000c2a9df3a6bc7b65f33a0d6f100840939a..d2251b3496c7af255c11df11ee601329
  
    // The views that are shown for entering split view. E.g., this is shown when
    // the user drags a link to the edge of the contents view.
-@@ -338,6 +400,7 @@ class MultiContentsView
+@@ -338,6 +405,7 @@ class MultiContentsView
  
    // Insets of the start and end contents view when in split view.
    gfx::Insets split_view_insets_;
@@ -139,21 +151,21 @@ index e39f000c2a9df3a6bc7b65f33a0d6f100840939a..d2251b3496c7af255c11df11ee601329
  
    bool active_contents_view_highlighted_ = false;
  
-@@ -346,6 +409,13 @@ class MultiContentsView
+@@ -346,6 +414,13 @@ class MultiContentsView
    // Width ratios that a split view will snap to when resize is within a
    // snap distance (kSnapDistance).
    std::vector<double> snap_points_ = {0.5};
 +  // Aux: the divider being dragged rests on a snap point.
 +  bool divider_snapped_ = false;
-+  // A pane a new split brings in springs into place (multi_contents_view.cc).
-+  class PaneSpring;
-+  std::unique_ptr<PaneSpring> pane_spring_;
-+  class PaneSettle;
-+  std::unique_ptr<PaneSettle> pane_settle_;
++  // One pane arrangement giving way to another (multi_contents_view.cc).
++  struct HeldPane;
++  std::vector<HeldPane> held_panes_;
++  class PaneMotion;
++  std::unique_ptr<PaneMotion> pane_motion_;
  
    // Tracks and handles drag and drop settings change.
    PrefChangeRegistrar pref_change_registrar_;
-@@ -357,6 +427,8 @@ class MultiContentsView
+@@ -357,6 +432,8 @@ class MultiContentsView
    // `BrowserView::MaybeUpdateStoredFocusForWebContents`
    base::flat_map<ContentsContainerView*, FocusableViewMap>
        container_focusable_map_;

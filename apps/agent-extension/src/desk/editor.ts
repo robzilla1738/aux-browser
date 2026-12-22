@@ -137,22 +137,33 @@ export function remoteChange(state: EditorState, next: Doc) {
   return change.setMeta('addToHistory', false);
 }
 
-type Control = {name: string; icon: Icon; action: Command; mark?: string; block?: string; cell?: boolean};
+// The toolbar's two ends, text on one and blocks on the other, leave the middle
+// for the pill a split pane is moved by. What works on a table's cells comes
+// under the toolbar while the caret is in one.
+type Part = 'text' | 'blocks' | 'cells';
+type Control = {name: string; icon: Icon; action: Command; part: Part; mark?: string; block?: string};
 const controls: Control[] = [
-  {name: 'Heading', block: 'heading', action: heading, icon: 'heading'},
-  {name: 'Bold (⌘B)', mark: 'strong', action: strong, icon: 'bold'},
-  {name: 'Italic (⌘I)', mark: 'em', action: italic, icon: 'italic'},
-  {name: 'Bulleted list', block: 'bullet_list', action: bullets, icon: 'bullets'},
-  {name: 'Numbered list', block: 'ordered_list', action: numbers, icon: 'numbers'},
-  {name: 'Insert table', action: insertTable, icon: 'table'},
-  {name: 'Add row', cell: true, action: addRowAfter, icon: 'addRow'},
-  {name: 'Add column', cell: true, action: addColumnAfter, icon: 'addColumn'},
-  {name: 'Remove row', cell: true, action: deleteRow, icon: 'removeRow'},
-  {name: 'Remove column', cell: true, action: deleteColumn, icon: 'removeColumn'},
-  {name: 'Remove table', cell: true, action: deleteTable, icon: 'removeTable'},
+  {name: 'Heading', part: 'text', block: 'heading', action: heading, icon: 'heading'},
+  {name: 'Bold (⌘B)', part: 'text', mark: 'strong', action: strong, icon: 'bold'},
+  {name: 'Italic (⌘I)', part: 'text', mark: 'em', action: italic, icon: 'italic'},
+  {name: 'Bulleted list', part: 'blocks', block: 'bullet_list', action: bullets, icon: 'bullets'},
+  {name: 'Numbered list', part: 'blocks', block: 'ordered_list', action: numbers, icon: 'numbers'},
+  {name: 'Insert table', part: 'blocks', action: insertTable, icon: 'table'},
+  {name: 'Add row', part: 'cells', action: addRowAfter, icon: 'addRow'},
+  {name: 'Add column', part: 'cells', action: addColumnAfter, icon: 'addColumn'},
+  {name: 'Remove row', part: 'cells', action: deleteRow, icon: 'removeRow'},
+  {name: 'Remove column', part: 'cells', action: deleteColumn, icon: 'removeColumn'},
+  {name: 'Remove table', part: 'cells', action: deleteTable, icon: 'removeTable'},
 ];
 
 function toolbar(group: HTMLElement, view: EditorView) {
+  const part = (name: Part) => {
+    const node = document.createElement('div');
+    node.className = 'desk-note-' + name;
+    group.append(node);
+    return node;
+  };
+  const parts = {text: part('text'), blocks: part('blocks'), cells: part('cells')};
   const buttons = controls.map(control => {
     const button = noteButton(control.name, control.icon);
     if (control.block || control.action === insertTable) button.className = 'desk-block-shortcut';
@@ -161,22 +172,24 @@ function toolbar(group: HTMLElement, view: EditorView) {
       control.action(view.state, view.dispatch);
       view.focus();
     };
-    group.append(button);
+    parts[control.part].append(button);
     return button;
   });
 
-  return () => {
+  const reflect = () => {
     const state = view.state, {from, to, empty, $from} = state.selection;
-    controls.forEach(({cell, block, mark, action}, index) => {
+    const inTable = isInTable(state);
+    parts.cells.hidden = !inTable;
+    controls.forEach(({part, block, mark, action}, index) => {
+      if (part === 'cells' && !inTable) return;
       const button = buttons[index]!;
-      button.hidden = Boolean(cell && !isInTable(state));
-      if (button.hidden) return;
       button.disabled = !action(state);
       const type = mark ? schema.marks[mark] : undefined;
       if (type) button.setAttribute('aria-pressed', String(empty ? !!type.isInSet(state.storedMarks ?? $from.marks()) : state.doc.rangeHasMark(from, to, type)));
       if (block) button.setAttribute('aria-pressed', String(within(state, block)));
     });
   };
+  return {reflect, blocks: parts.blocks};
 }
 
 export function noteEditor(host: HTMLElement, group: HTMLElement, body: Block[], onChange: () => void) {
@@ -209,9 +222,9 @@ export function noteEditor(host: HTMLElement, group: HTMLElement, body: Block[],
       return true;
     },
   });
-  const reflect = toolbar(group, view);
+  const {reflect, blocks} = toolbar(group, view);
   const images = imageImporter(view, host);
-  const menu = blockMenu(view, group, [
+  const menu = blockMenu(view, blocks, [
     {name: 'Task', icon: 'task', aliases: 'checklist todo to-do checkbox', action: toggleBlock('task')},
     {name: 'Image', icon: 'image', aliases: 'photo picture', action: (_, dispatch) => {
       if (dispatch) images.choose();

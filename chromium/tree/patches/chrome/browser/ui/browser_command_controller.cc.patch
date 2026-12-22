@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
-index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f6202c107dd 100644
+index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..c2c59811a91c03cb270cb07a226693600253c450 100644
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
 @@ -3,6 +3,16 @@
@@ -124,11 +124,11 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
 +      tab_restore_service->LoadTabsFromLastSession();
 +    }
 +  }
-+
+ 
 +  extension_state_observer_ =
 +      std::make_unique<ExtensionStateObserver>(this, profile());
 +}
- 
++
 +void BrowserCommandController::ScheduleBookmarkModelLoadUpdate() {
    // Bookmark editing commands depend on the bookmark model to be loaded.
    // Schedule a callback to update them once the model is loaded instead of just
@@ -216,7 +216,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
    return IsReservedCommand(command_id);
  }
  
-@@ -649,13 +729,39 @@ void BrowserCommandController::ShowCustomizeChromeSidePanel(
+@@ -649,13 +729,48 @@ void BrowserCommandController::ShowCustomizeChromeSidePanel(
  // BrowserCommandController, CommandUpdater implementation:
  
  bool BrowserCommandController::SupportsCommand(int id) const {
@@ -248,6 +248,15 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
 +    return false;
 +  if (id == IDC_AUX_SHOW_LIBRARY && !aux::CanShowAuxLibrary(*browser_))
 +    return false;
++  // It shows and hides the sidebar or, with tabs across the top, the Library,
++  // which not every window has.
++  if (id == IDC_TOGGLE_VERTICAL_TABS_COLLAPSE) {
++    const auto* state = tabs::VerticalTabStripStateController::From(browser_);
++    if (state && !state->ShouldDisplayVerticalTabs() &&
++        !aux::CanShowAuxLibrary(*browser_)) {
++      return false;
++    }
++  }
 +#endif
    return command_updater_->IsCommandEnabled(id);
  }
@@ -256,7 +265,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
  bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
      int id,
      ui::mojom::WindowOpenDisposition disposition,
-@@ -678,6 +784,16 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
+@@ -678,6 +793,16 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
  
    DCHECK(IsCommandEnabled(id)) << "Invalid/disabled command " << id;
  
@@ -273,7 +282,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
    return command_updater_->ExecuteCommandWithDisposition(
        id, disposition, std::move(context), time_stamp);
  }
-@@ -699,6 +815,9 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -699,6 +824,9 @@ void BrowserCommandController::HandleCommandWithDisposition(
    //    E(kActionFoo, IDC_FOO)
    // 2. Wire callback in BrowserActions::Initialize...() (browser_actions.cc).
    // ===========================================================================
@@ -283,7 +292,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
    // The order of commands in this switch statement must match the function
    // declaration order in browser.h!
    switch (id) {
-@@ -784,7 +903,65 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -784,7 +912,65 @@ void BrowserCommandController::HandleCommandWithDisposition(
        base::RecordAction(base::UserMetricsAction("CloseWindowByKey"));
        CloseWindow(browser_);
        break;
@@ -349,7 +358,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        NewTab(browser_, NewTabTypes::kNewTabCommand);
        break;
      }
-@@ -797,6 +974,11 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -797,6 +983,11 @@ void BrowserCommandController::HandleCommandWithDisposition(
        CloseTab(browser_);
        break;
      case IDC_SELECT_NEXT_TAB:
@@ -361,7 +370,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        base::RecordAction(base::UserMetricsAction("Accel_SelectNextTab"));
        SelectNextTab(
            browser_,
-@@ -804,6 +986,11 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -804,6 +995,11 @@ void BrowserCommandController::HandleCommandWithDisposition(
                TabStripUserGestureDetails::GestureType::kKeyboard, time_stamp));
        break;
      case IDC_SELECT_PREVIOUS_TAB:
@@ -373,7 +382,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        base::RecordAction(base::UserMetricsAction("Accel_SelectPreviousTab"));
        SelectPreviousTab(
            browser_,
-@@ -811,34 +998,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -811,34 +1007,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
                TabStripUserGestureDetails::GestureType::kKeyboard, time_stamp));
        break;
      case IDC_CYCLE_TO_NEXT_TAB:
@@ -410,7 +419,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        break;
      case IDC_MOVE_TAB_NEXT:
        MoveTabNext(browser_);
-@@ -871,6 +1034,8 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -871,6 +1043,8 @@ void BrowserCommandController::HandleCommandWithDisposition(
        DuplicateTab(browser_);
        break;
      case IDC_RESTORE_TAB:
@@ -419,7 +428,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        RestoreTab(browser_);
        break;
      case IDC_SHOW_AS_TAB:
-@@ -1150,6 +1315,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1150,6 +1324,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
        FocusToolbar(browser_);
        break;
      case IDC_FOCUS_LOCATION:
@@ -430,7 +439,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        if (!window()->IsLocationBarVisible()) {
          break;
        }
-@@ -1157,6 +1326,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1157,6 +1335,10 @@ void BrowserCommandController::HandleCommandWithDisposition(
        FocusLocationBar(browser_);
        break;
      case IDC_FOCUS_SEARCH:
@@ -441,7 +450,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        base::RecordAction(base::UserMetricsAction("Accel_Focus_Search"));
        FocusSearch(browser_);
        break;
-@@ -1194,9 +1367,14 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1194,9 +1376,14 @@ void BrowserCommandController::HandleCommandWithDisposition(
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
        break;
      case IDC_INSTALL_PWA:
@@ -456,7 +465,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        break;
      case IDC_DEV_TOOLS:
        ToggleDevToolsWindow(browser_, DevToolsToggleAction::Show(),
-@@ -1355,9 +1533,13 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1355,9 +1542,13 @@ void BrowserCommandController::HandleCommandWithDisposition(
        ShowSearchEngineSettings(webui::GetBrowserForOpeningWebUi(browser_));
        break;
      case IDC_VIEW_PASSWORDS:
@@ -470,7 +479,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        break;
      case IDC_CLEAR_BROWSING_DATA: {
        if (profile()->IsIncognitoProfile()) {
-@@ -1467,6 +1649,12 @@ void BrowserCommandController::HandleCommandWithDisposition(
+@@ -1467,6 +1658,12 @@ void BrowserCommandController::HandleCommandWithDisposition(
                                      TabGroupShortcut::kCloseTabGroup);
        break;
      case IDC_CREATE_NEW_TAB_GROUP:
@@ -483,7 +492,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
        CreateNewTabGroup(browser_);
        base::UmaHistogramEnumeration("TabGroups.Shortcuts",
                                      TabGroupShortcut::kCreateNewTabGroup);
-@@ -1840,6 +2028,20 @@ void BrowserCommandController::InitCommandState() {
+@@ -1840,6 +2037,20 @@ void BrowserCommandController::InitCommandState() {
    // Window management commands
    command_updater_->UpdateCommandEnabled(IDC_CLOSE_WINDOW, true);
    command_updater_->UpdateCommandEnabled(IDC_NEW_TAB, true);
@@ -504,7 +513,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
    command_updater_->UpdateCommandEnabled(IDC_CLOSE_TAB, true);
    command_updater_->UpdateCommandEnabled(
        IDC_DUPLICATE_TAB,
-@@ -2033,6 +2235,10 @@ void BrowserCommandController::InitCommandState() {
+@@ -2033,6 +2244,10 @@ void BrowserCommandController::InitCommandState() {
        is_web_app_or_custom_tab ||
        !sharing_hub::SharingIsDisabledByPolicy(browser_->GetProfile());
    command_updater_->UpdateCommandEnabled(IDC_COPY_URL, enable_copy_url);
@@ -515,7 +524,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
    command_updater_->UpdateCommandEnabled(IDC_WEB_APP_SETTINGS,
                                           is_web_app_or_custom_tab);
    command_updater_->UpdateCommandEnabled(IDC_WEB_APP_MENU_APP_INFO,
-@@ -2507,8 +2713,10 @@ void BrowserCommandController::UpdateCommandsForFullscreenMode() {
+@@ -2507,8 +2722,10 @@ void BrowserCommandController::UpdateCommandsForFullscreenMode() {
  
    // Focus various bits of UI
    command_updater_->UpdateCommandEnabled(IDC_FOCUS_TOOLBAR, show_main_ui);
@@ -528,7 +537,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
    command_updater_->UpdateCommandEnabled(IDC_FOCUS_MENU_BAR,
                                           main_not_fullscreen);
    command_updater_->UpdateCommandEnabled(IDC_FOCUS_NEXT_PANE,
-@@ -2928,6 +3136,12 @@ void BrowserCommandController::UpdateCommandsForTabStripStateChanged() {
+@@ -2928,6 +3145,12 @@ void BrowserCommandController::UpdateCommandsForTabStripStateChanged() {
    command_updater_->UpdateCommandEnabled(
        IDC_NEW_SPLIT_TAB,
        browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL);
@@ -541,7 +550,7 @@ index 9c46985bfe3665eca7790d4a3113e947ddeb2e66..e434402f03c0f06fd8160230d5240f62
    command_updater_->UpdateCommandEnabled(IDC_GROUP_UNGROUPED_TABS,
                                           CanGroupAllUngroupedTabs(browser_));
  
-@@ -3028,6 +3242,25 @@ void BrowserCommandController::UpdateActionsForSharingHubPolicy() {
+@@ -3028,6 +3251,25 @@ void BrowserCommandController::UpdateActionsForSharingHubPolicy() {
  #endif  // !BUILDFLAG(IS_CHROMEOS)
  }
  

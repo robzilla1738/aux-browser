@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/browser_window/internal/browser_window_features.cc b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
-index e17f060cb05d724e9d282f1839b19e31a53930e1..241102ae77b5844e5a65322ed0461a22ae145dd4 100644
+index e17f060cb05d724e9d282f1839b19e31a53930e1..955bcabb4423552889c25e506f6d1a7e1e4e8c84 100644
 --- a/chrome/browser/ui/browser_window/internal/browser_window_features.cc
 +++ b/chrome/browser/ui/browser_window/internal/browser_window_features.cc
 @@ -3,10 +3,21 @@
@@ -232,7 +232,27 @@ index e17f060cb05d724e9d282f1839b19e31a53930e1..241102ae77b5844e5a65322ed0461a22
    {
      auto* merged_bookmarks_service =
          BookmarkMergedSurfaceServiceFactory::GetForProfile(profile);
-@@ -826,10 +1024,11 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
+@@ -638,6 +836,19 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
+                 SessionServiceFactory::GetForProfile(browser_->GetProfile()),
+                 browser_->GetSessionID(), restored_state_collapsed,
+                 restored_state_uncollapsed_width);
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    // A new window starts from the last one used; one from a session saved
++    // before the Library could open here starts with it closed.
++    const auto* const init_state = BrowserInitState::From(browser);
++    std::optional<bool> library_open = init_state->initial_aux_library_open();
++    if (!library_open && !browser->CreatedBySessionRestore()) {
++      library_open = profile->GetPrefs()->GetBoolean(prefs::kAuxLibraryOpen);
++    }
++    vertical_tab_strip_state_controller_->RestoreAuxLibrary(
++        library_open,
++        init_state->initial_aux_library_width().value_or(
++            profile->GetPrefs()->GetInteger(prefs::kAuxLibraryWidth)));
++#endif
+ 
+     // This relies on the vertical tab strip state controller.
+     if (organizer_panel::IsOrganizerPanelFeatureEnabled()) {
+@@ -826,10 +1037,11 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
              focus_manager);
    }
  
@@ -246,7 +266,7 @@ index e17f060cb05d724e9d282f1839b19e31a53930e1..241102ae77b5844e5a65322ed0461a22
    }
  
    extension_window_controller_ =
-@@ -1160,6 +1359,10 @@ void BrowserWindowFeatures::InitPostBrowserViewConstruction(
+@@ -1160,6 +1372,10 @@ void BrowserWindowFeatures::InitPostBrowserViewConstruction(
  }
  
  void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {

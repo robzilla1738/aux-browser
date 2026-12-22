@@ -1,6 +1,7 @@
 import {X} from 'lucide-react';
 import {useEffect, useId, useRef, useState} from 'react';
 import {ArtTile, type ArtHue, type ArtMotif} from '../../kit/ArtTile.tsx';
+import {useFadeAway} from '../../kit/use-fade-away.ts';
 import {t} from '../../strings/t.ts';
 
 const STEPS: {motif: ArtMotif; hue: ArtHue; title: string; line: string}[] = [
@@ -17,6 +18,7 @@ export function Welcome({flag}: {flag: WelcomeFlag}) {
   const [isShown, setShown] = useState(false);
   const [step, setStep] = useState(0);
   const card = useRef<HTMLDivElement>(null);
+  useFadeAway(card, isShown);
   const title = useId();
   useEffect(() => void flag.isDue().then(setShown, () => {}), []);
   const close = () => (setShown(false), flag.clear());
@@ -39,8 +41,8 @@ export function Welcome({flag}: {flag: WelcomeFlag}) {
       <button type="button" className="kit-button kit-button--ghost kit-button--icon-xs kit-button--pill nt-welcome__close" aria-label={t('Close')} onClick={close}>
         <X size={14} strokeWidth={1.75} aria-hidden />
       </button>
-      <h2 id={title}>{heading}</h2>
-      <p>{line}</p>
+      <h2 key={heading} id={title}>{heading}</h2>
+      <p key={line}>{line}</p>
       <div className="nt-welcome__foot">
         <span className="nt-welcome__dots" role="img" aria-label={t('Step {1} of {2}', step + 1, STEPS.length)}>
           {STEPS.map((_, index) => <span key={index} data-current={index === step || undefined} />)}

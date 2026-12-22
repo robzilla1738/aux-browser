@@ -1,5 +1,5 @@
 diff --git a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
-index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65ce8237c6 100644
+index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e9c70a9e42b7ce646eedca0104640b350dd0ad5d 100644
 --- a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
 +++ b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
 @@ -6,16 +6,89 @@
@@ -92,8 +92,11 @@ index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65
  @end
  
  @interface NSThemeFrame (PrivateBrowserNativeWidgetAPI)
-@@ -26,18 +99,35 @@ const double kThinControllerHeight = 0.5;
+@@ -24,20 +97,38 @@ const double kThinControllerHeight = 0.5;
+ - (CGFloat)_getCachedWindowCornerRadius;
+ - (void)setStyleMask:(NSUInteger)styleMask;
  - (void)setButtonRevealAmount:(double)amount;
++- (void)_tileTitlebarAndRedisplay:(BOOL)redisplay;
  @end
  
 -// The base class of traffic light buttons.
@@ -131,7 +134,7 @@ index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65
  }
  
  // NSThemeFrame overrides.
-@@ -119,7 +209,92 @@ WEAK_IMPORT_ATTRIBUTE
+@@ -119,7 +210,97 @@ WEAK_IMPORT_ATTRIBUTE
    [self maybeShowTrafficLights];
  }
  
@@ -194,6 +197,11 @@ index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65
 +}
 +
 +- (void)relayoutTrafficLights {
++  // Layout alone keeps the title bar at its last height, and the buttons
++  // center on that.
++  if ([self respondsToSelector:@selector(_tileTitlebarAndRedisplay:)]) {
++    [self _tileTitlebarAndRedisplay:NO];
++  }
 +  [self setNeedsLayout:YES];
 +  [self layoutSubtreeIfNeeded];
 +  [self updateTrafficLightButtons];
@@ -224,7 +232,7 @@ index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65
    if (!_alwaysShowTrafficLights) {
      return;
    }
-@@ -131,23 +306,180 @@ WEAK_IMPORT_ATTRIBUTE
+@@ -131,23 +312,180 @@ WEAK_IMPORT_ATTRIBUTE
    };
    for (NSWindowButton type : kButtons) {
      NSButton* button = [window standardWindowButton:type];
@@ -236,10 +244,10 @@ index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65
      if ([button respondsToSelector:@selector(setRevealAmount:)]) {
 -      [(_NSThemeWidget*)button setRevealAmount:1.0];
 +      [button setRevealAmount:1.0];
-     }
-   }
- }
- 
++    }
++  }
++}
++
 +- (void)updateTrafficLightButtons {
 +  static const NSWindowButton kButtons[] = {
 +      NSWindowCloseButton,
@@ -265,16 +273,16 @@ index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65
 +          [control setRevealAmount:reveal];
 +        }
 +      }
-+    }
-+  }
-+}
-+
-+@end
-+
-+@interface BrowserNativeWidgetWindow ()
-+- (BrowserWindowFrame*)browserWindowFrame;
+     }
+   }
+ }
+ 
  @end
  
++@interface BrowserNativeWidgetWindow ()
++- (BrowserWindowFrame*)browserWindowFrame;
++@end
++
  @implementation BrowserNativeWidgetWindow
  
 +@synthesize auxFrameWindow = _auxFrameWindow;
@@ -410,7 +418,7 @@ index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65
  // NSWindow (PrivateAPI) overrides.
  
  + (Class)frameViewClassForStyleMask:(NSUInteger)windowStyle {
-@@ -199,6 +531,20 @@ WEAK_IMPORT_ATTRIBUTE
+@@ -199,6 +537,20 @@ WEAK_IMPORT_ATTRIBUTE
    }
  }
  
@@ -431,7 +439,7 @@ index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..e812c79f5702957569316b352a360f65
  // The base implementation returns YES if the window's frame view is a custom
  // class, which causes undesirable changes in behavior. AppKit NSWindow
  // subclasses are known to override it and return NO.
-@@ -215,9 +561,111 @@ WEAK_IMPORT_ATTRIBUTE
+@@ -215,9 +567,111 @@ WEAK_IMPORT_ATTRIBUTE
      bridge->host()->OnFocusWindowToolbar();
  }
  

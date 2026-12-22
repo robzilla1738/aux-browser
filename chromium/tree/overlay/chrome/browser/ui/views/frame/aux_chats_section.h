@@ -3,6 +3,7 @@
 #define CHROME_BROWSER_UI_VIEWS_FRAME_AUX_CHATS_SECTION_H_
 #include <optional>
 #include <vector>
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "base/functional/callback.h"
 #include "chrome/browser/ui/views/frame/aux_chat_row.h"
 #include "chrome/browser/ui/views/frame/aux_section_view.h"
@@ -61,6 +62,7 @@ class AuxChatsSection final : public AuxSectionView,
   std::optional<std::string> selected_id_;
   bool expanded_ = true;
   gfx::SlideAnimation animation_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(animation_)}};
 };
 }  // namespace aux
 #endif

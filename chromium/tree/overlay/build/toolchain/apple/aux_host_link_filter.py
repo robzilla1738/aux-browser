@@ -29,7 +29,7 @@ def _outputs(name):
 def filter_arguments(argv, cwd):
     """Apply the tool policy only to a single explicit, recognized output."""
     directory = Path(cwd).resolve()
-    if directory.parent != _OUTPUT or directory.name not in {"AuxFast", "AuxRelease", "AuxPgoInstr"}:
+    if directory.parent != _OUTPUT or directory.name not in {"AuxBench", "AuxFast", "AuxRelease", "AuxPgoInstr"}:
         raise ValueError("unexpected linker working directory")
     if argv.count("-o") != 1:
         raise ValueError("one explicit output required")

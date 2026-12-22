@@ -31,6 +31,8 @@ using Access = AuxMacCalendar::Access;
 // process, so its absence is answered as access that can't be given.
 NSString* const kUsageKey = @"NSCalendarsFullAccessUsageDescription";
 
+constexpr base::TimeDelta kAccessFresh = base::Seconds(1);
+
 Access AccessFrom(EKAuthorizationStatus status) {
   switch (status) {
     case EKAuthorizationStatusNotDetermined:
@@ -107,7 +109,18 @@ class AuxMacCalendar::Store {
       [NSNotificationCenter.defaultCenter removeObserver:observer_];
   }
 
+  Access CheckAccess() { return CurrentAccess(); }
+
   void RequestAccess(base::OnceCallback<void(Access)> done) {
+    if (const Access access = CurrentAccess(); access != Access::kNotDetermined) {
+      reply_->PostTask(FROM_HERE, base::BindOnce(std::move(done), access));
+      return;
+    }
+    if (![base::apple::OuterBundle() objectForInfoDictionaryKey:kUsageKey]) {
+      LOG(ERROR) << "Info.plist has no " << base::SysNSStringToUTF8(kUsageKey);
+      reply_->PostTask(FROM_HERE, base::BindOnce(std::move(done), Access::kRestricted));
+      return;
+    }
     // EventKit answers on a queue of its own: the answer goes back to the
     // asking sequence.
     auto answer = base::BindPostTask(
@@ -254,37 +267,39 @@ void AuxMacCalendar::OpenPrivacySettings() {
 AuxMacCalendar::AuxMacCalendar() = default;
 AuxMacCalendar::~AuxMacCalendar() = default;
 
-AuxMacCalendar::Access AuxMacCalendar::access() const {
-  return CurrentAccess();
+AuxMacCalendar::Access AuxMacCalendar::access() {
+  access_wanted_ = true;
+  if (!checking_access_ && !access_fresh_.IsRunning())
+    CheckWantedAccess();
+  return access_;
+}
+
+void AuxMacCalendar::CheckWantedAccess() {
+  if (!access_wanted_)
+    return;
+  access_wanted_ = false;
+  checking_access_ = true;
+  store().AsyncCall(&Store::CheckAccess).Then(base::BindOnce(
+      [](base::WeakPtr<AuxMacCalendar> calendar, Access access) {
+        if (!calendar)
+          return;
+        calendar->checking_access_ = false;
+        calendar->access_fresh_.Start(FROM_HERE, kAccessFresh, calendar.get(),
+                                      &AuxMacCalendar::CheckWantedAccess);
+        calendar->SetAccess(access);
+      },
+      weak_.GetWeakPtr()));
+}
+
+void AuxMacCalendar::CheckAccess(base::OnceCallback<void(Access)> done) {
+  store().AsyncCall(&Store::CheckAccess).Then(KeepAccess(std::move(done)));
 }
 
 void AuxMacCalendar::RequestAccess(base::OnceCallback<void(Access)> done) {
-  if (CurrentAccess() != Access::kNotDetermined) {
-    std::move(done).Run(CurrentAccess());
-    return;
-  }
-  if (![base::apple::OuterBundle() objectForInfoDictionaryKey:kUsageKey]) {
-    LOG(ERROR) << "Info.plist has no " << base::SysNSStringToUTF8(kUsageKey);
-    std::move(done).Run(Access::kRestricted);
-    return;
-  }
-  store()
-      .AsyncCall(&Store::RequestAccess)
-      .WithArgs(base::BindOnce(
-          [](base::WeakPtr<AuxMacCalendar> calendar, base::OnceCallback<void(Access)> done,
-             Access access) {
-            if (calendar)
-              calendar->Changed();
-            std::move(done).Run(access);
-          },
-          weak_.GetWeakPtr(), std::move(done)));
+  store().AsyncCall(&Store::RequestAccess).WithArgs(KeepAccess(std::move(done)));
 }
 
 void AuxMacCalendar::ListCalendars(base::OnceCallback<void(std::vector<Calendar>)> done) {
-  if (CurrentAccess() != Access::kGranted) {
-    std::move(done).Run({});
-    return;
-  }
   store().AsyncCall(&Store::ListCalendars).Then(std::move(done));
 }
 
@@ -292,10 +307,6 @@ void AuxMacCalendar::ReadEvents(base::Time from,
                                 base::Time to,
                                 std::set<std::string> off,
                                 base::OnceCallback<void(Events)> done) {
-  if (CurrentAccess() != Access::kGranted) {
-    std::move(done).Run({});
-    return;
-  }
   store()
       .AsyncCall(&Store::ReadEvents)
       .WithArgs(from, to, std::move(off))
@@ -321,6 +332,25 @@ base::SequenceBound<AuxMacCalendar::Store>& AuxMacCalendar::store() {
 
 void AuxMacCalendar::Changed() {
   changed_.Notify();
+}
+
+void AuxMacCalendar::SetAccess(Access access) {
+  if (access == access_)
+    return;
+  access_ = access;
+  Changed();
+}
+
+base::OnceCallback<void(AuxMacCalendar::Access)> AuxMacCalendar::KeepAccess(
+    base::OnceCallback<void(Access)> done) {
+  return base::BindOnce(
+      [](base::WeakPtr<AuxMacCalendar> calendar, base::OnceCallback<void(Access)> done,
+         Access access) {
+        if (calendar)
+          calendar->SetAccess(access);
+        std::move(done).Run(access);
+      },
+      weak_.GetWeakPtr(), std::move(done));
 }
 
 }  // namespace aux

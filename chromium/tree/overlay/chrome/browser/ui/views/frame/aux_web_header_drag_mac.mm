@@ -175,8 +175,11 @@ class HeaderDrag {
     NSWindow* window = window_;
     auto* page = CanMove(window) ? Page(window) : nullptr;
     if (!page) return;
-    const auto& url = page->GetLastCommittedURL();
-    if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsFile()) return;
+    const auto& url = page->GetPrimaryMainFrame()->GetLastCommittedURL();
+    if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsFile() &&
+        !IsAgentExtensionUrl(url)) {
+      return;
+    }
     NSView* root = window.contentView;
     NSPoint point = press_.locationInWindow;
     NSView* hit = [root hitTest:[root.superview convertPoint:point fromView:nil]];

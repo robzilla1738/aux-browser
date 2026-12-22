@@ -49,6 +49,10 @@ class AuxNtpTransitionState final : public content::WebContentsObserver {
   void Adopt(content::WebContents* active);
   void BoundsChanged(const gfx::Rect& old_bounds);
   bool LeavesGroundClear() const;
+  // Whether `contents` shows, or is about to show, one of the Agent's pages.
+  bool ShowsAgentPage(content::WebContents* contents) const {
+    return IsTarget(contents);
+  }
   bool UpdateAndShouldUseTransparentBackground();
 
   void CaptureProfileSwitchOverlay();

@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
-index 39f1b1c4311eabf5253579509d7f6810a2c0e652..9f970f0024ca93bf7302134b4dd06b6c172f910c 100644
+index 39f1b1c4311eabf5253579509d7f6810a2c0e652..a0721d13626bd3f0b8e67ec77f5fbf994cd0c46f 100644
 --- a/chrome/browser/ui/views/frame/browser_view.h
 +++ b/chrome/browser/ui/views/frame/browser_view.h
 @@ -9,6 +9,7 @@
@@ -46,15 +46,18 @@ index 39f1b1c4311eabf5253579509d7f6810a2c0e652..9f970f0024ca93bf7302134b4dd06b6c
  class BrowserWindowInterface;
  class BrowserViewLayout;
  class ContentsContainerView;
-@@ -99,6 +108,7 @@ class TabStrip;
+@@ -99,6 +108,10 @@ class TabStrip;
  class TabStripRegionView;
  class ToolbarButtonProvider;
  class ToolbarView;
-+namespace aux { class AuxNavigationPlacement; }
++namespace aux {
++class AuxLibraryPanel;
++class AuxNavigationPlacement;
++}  // namespace aux
  class TopContainerView;
  class TopControlsSlideController;
  class TopControlsSlideControllerTest;
-@@ -191,6 +201,19 @@ class BrowserView : public BrowserWindow,
+@@ -191,6 +204,19 @@ class BrowserView : public BrowserWindow,
  
    Profile* GetProfile() const;
  
@@ -74,7 +77,7 @@ index 39f1b1c4311eabf5253579509d7f6810a2c0e652..9f970f0024ca93bf7302134b4dd06b6c
    const TopControlsSlideController* top_controls_slide_controller() const {
      return top_controls_slide_controller_.get();
    }
-@@ -274,6 +297,12 @@ class BrowserView : public BrowserWindow,
+@@ -274,6 +300,18 @@ class BrowserView : public BrowserWindow,
    // Returns either the Horizontal or Vertical TabStrip.
    TabStripRegionView* tab_strip_view() const;
  
@@ -84,10 +87,16 @@ index 39f1b1c4311eabf5253579509d7f6810a2c0e652..9f970f0024ca93bf7302134b4dd06b6c
 +    return vertical_tab_strip_region_view_.get();
 +  }
 +
++  // The Library beside the page, with tabs across the top. Null in a window
++  // that isn't a browser's own.
++  aux::AuxLibraryPanel* aux_library_panel() const {
++    return aux_library_panel_.get();
++  }
++
    // Test only function. When the VerticalTabs feature is enabled,
    // `vertical_tab_strip_container_` will have a value for normal tabbed
    // browsers even if it is not the active TabStrip. Prefer to use
-@@ -470,6 +499,13 @@ class BrowserView : public BrowserWindow,
+@@ -470,6 +508,13 @@ class BrowserView : public BrowserWindow,
  
    // Returns whether any of the features enabling draggable regions is enabled.
    bool AreDraggableRegionsEnabled() const;
@@ -101,7 +110,7 @@ index 39f1b1c4311eabf5253579509d7f6810a2c0e652..9f970f0024ca93bf7302134b4dd06b6c
  
    // Returns true when the window controls overlay should be displayed instead
    // of a full titlebar. This is only supported for desktop web apps.
-@@ -719,6 +755,7 @@ class BrowserView : public BrowserWindow,
+@@ -719,6 +764,7 @@ class BrowserView : public BrowserWindow,
  
    // content::WebContentsObserver:
    void TitleWasSet(content::NavigationEntry* entry) override;
@@ -109,7 +118,18 @@ index 39f1b1c4311eabf5253579509d7f6810a2c0e652..9f970f0024ca93bf7302134b4dd06b6c
    void DidFinishNavigation(
        content::NavigationHandle* navigation_handle) override;
  
-@@ -1401,6 +1438,33 @@ class BrowserView : public BrowserWindow,
+@@ -1244,6 +1290,10 @@ class BrowserView : public BrowserWindow,
+   // The view responsible for housing the contents of the organizer panel.
+   raw_ptr<OrganizerTrayView> organizer_tray_ = nullptr;
+ 
++  // The Library beside the page and, after the window buttons, its button.
++  raw_ptr<aux::AuxLibraryPanel> aux_library_panel_ = nullptr;
++  raw_ptr<views::View> aux_library_button_ = nullptr;
++
+   // Side panel that extends to the height of the page content or toolbar,
+   // aligned to the left or the right side of the browser window depending on
+   // the kSidePanelHorizontalAlignment pref's value. Conceptually this member
+@@ -1401,6 +1451,35 @@ class BrowserView : public BrowserWindow,
    base::CallbackListSubscription paint_as_active_subscription_;
  
    PrefChangeRegistrar registrar_;
@@ -137,13 +157,15 @@ index 39f1b1c4311eabf5253579509d7f6810a2c0e652..9f970f0024ca93bf7302134b4dd06b6c
 +  bool aux_minimal_ui_enabled_ = false;
 +  bool aux_initial_navigation_settled_ = false;
 +  int aux_navigation_refused_width_ = -1;
++  // The shared tab row's height, or 0 while the tabs have no shared row.
++  int aux_compact_row_height_ = 0;
 +
 +#endif
 +
  
    base::CallbackListSubscription vertical_tab_subscription_;
  
-@@ -1420,6 +1484,15 @@ class BrowserView : public BrowserWindow,
+@@ -1420,6 +1499,15 @@ class BrowserView : public BrowserWindow,
    base::EnumSet<TabStripAndWebAppViewsReparentedState>
        tab_strip_web_apps_reparented_state_;
  

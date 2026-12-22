@@ -1,17 +1,24 @@
 diff --git a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc
-index b2808a39d166ceff2a65c8d73a7dca2b4ad1df7a..1015c12e197d77fa9cb39058dedfff702ab97a9f 100644
+index b2808a39d166ceff2a65c8d73a7dca2b4ad1df7a..a0a79ad6a681608f0d5075da1ceccda9a979078f 100644
 --- a/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc
 +++ b/third_party/blink/renderer/core/paint/paint_auto_dark_mode.cc
-@@ -4,6 +4,8 @@
+@@ -4,26 +4,87 @@
  
  #include "third_party/blink/renderer/core/paint/paint_auto_dark_mode.h"
  
 +#include <algorithm>
 +
  #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/layout/layout_object.h"
++#include "third_party/blink/renderer/core/style/filter_operation.h"
++#include "third_party/blink/renderer/core/style/filter_operations.h"
++#include "third_party/blink/renderer/core/style/style_image.h"
++#include "third_party/blink/renderer/platform/graphics/dark_mode_settings_builder.h"
++#include "third_party/blink/renderer/platform/graphics/gradient.h"
  #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#include "ui/gfx/color_utils.h"
  #include "ui/gfx/geometry/rect.h"
-@@ -11,19 +13,76 @@
+ #include "ui/gfx/geometry/rect_conversions.h"
  
  namespace blink {
  
@@ -41,23 +48,27 @@ index b2808a39d166ceff2a65c8d73a7dca2b4ad1df7a..1015c12e197d77fa9cb39058dedfff70
 +}
 +
  namespace {
- // Images with both width and height smaller than this value are considered
- // icons.
+-// Images with both width and height smaller than this value are considered
+-// icons.
++// Images with both width and height up to this value are icons. Wordmarks are
++// wider.
  constexpr int kMaxImageLength = 64;
  // Images with either dimension less than this value are considered separators.
  constexpr int kMaxImageSeparatorLength = 8;
-+// Horizontal header logos / wordmarks (e.g. 180x36 brand marks). Bitmap
++// Horizontal header logos / wordmarks (e.g. 200x60 brand marks). Bitmap
 +// candidates still run through DarkModeImageClassifier's pixel histogram so
 +// colorful banners and photos stay untouched while dark monochrome logos invert.
 +constexpr int kMaxWordmarkWidth = 320;
-+constexpr int kMaxWordmarkHeight = 48;
++constexpr int kMaxWordmarkHeight = 64;
 +constexpr float kMinWordmarkAspectRatio = 2.2f;
-+// Square/emblem hero brand marks (e.g. 96x96–144x144 monochrome SVG or PNG
++// Brand marks of any shape (e.g. 70x70, 100x50, 144x144 monochrome SVG or PNG
 +// logos). Bitmap candidates still pass through DarkModeImageClassifier so
 +// colorful thumbnails and photos stay untouched.
-+constexpr int kMinBitmapEmblemLogoLength = 80;
 +constexpr int kMaxEmblemLogoLength = 160;
-+constexpr float kMaxEmblemAspectRatio = 1.4f;
++// Empty boxes this thin, or this small, are strokes or dots: a menu icon's
++// bars, a page dot, the line under a selected tab.
++constexpr float kMaxStrokeThickness = 8.f;
++constexpr float kMaxDotLength = 12.f;
 +
 +bool IsHorizontalWordmarkLogo(float width, float height) {
 +  return height > 0.f && height <= kMaxWordmarkHeight &&
@@ -65,14 +76,10 @@ index b2808a39d166ceff2a65c8d73a7dca2b4ad1df7a..1015c12e197d77fa9cb39058dedfff70
 +         width >= height * kMinWordmarkAspectRatio;
 +}
 +
-+bool IsSquareEmblemLogo(float width, float height, float min_side) {
-+  if (width < min_side || height < min_side ||
-+      width > kMaxEmblemLogoLength || height > kMaxEmblemLogoLength) {
-+    return false;
-+  }
-+  const float larger = std::max(width, height);
-+  const float smaller = std::min(width, height);
-+  return smaller > 0.f && larger <= smaller * kMaxEmblemAspectRatio;
++// Covers icons too.
++bool IsLogoSize(float width, float height) {
++  return (width <= kMaxEmblemLogoLength && height <= kMaxEmblemLogoLength) ||
++         IsHorizontalWordmarkLogo(width, height);
 +}
  
  // We need to do image classification first before calling
@@ -83,22 +90,218 @@ index b2808a39d166ceff2a65c8d73a7dca2b4ad1df7a..1015c12e197d77fa9cb39058dedfff70
 -      dest_rect.height() <= kMaxImageLength) {
 +  const float width = static_cast<float>(dest_rect.width());
 +  const float height = static_cast<float>(dest_rect.height());
-+  if ((dest_rect.width() <= kMaxImageLength &&
-+       dest_rect.height() <= kMaxImageLength) ||
-+      IsHorizontalWordmarkLogo(width, height) ||
-+      IsSquareEmblemLogo(width, height, kMinBitmapEmblemLogoLength)) {
++  if (IsLogoSize(width, height)) {
      return DarkModeFilter::ImageType::kIcon;
    }
  
-@@ -86,7 +145,10 @@ DarkModeFilter::ImageType ImageClassifierHelper::GetSVGDocumentType(
-       layout_zoom > 0.f ? size.width() / layout_zoom : size.width();
-   const float unzoomed_height =
-       layout_zoom > 0.f ? size.height() / layout_zoom : size.height();
+@@ -52,8 +113,172 @@ DarkModeFilter::ImageType GetImageTypeWithZoom(float zoom,
+                       gfx::ToEnclosingRect(src_rect));
+ }
+ 
++gfx::SizeF UnzoomedSize(LocalFrame& local_frame, const gfx::SizeF& size) {
++  const float layout_zoom = local_frame.LayoutZoomFactor();
++  return layout_zoom > 0.f ? gfx::ScaleSize(size, 1.f / layout_zoom) : size;
++}
++
++// The first solid background behind |object|, before darkening. Transparent if
++// there is none, or an image comes first.
++Color ColorBehind(const LayoutObject& object) {
++  for (const LayoutObject* parent = object.Parent(); parent;
++       parent = parent->Parent()) {
++    const ComputedStyle& style = parent->Style();
++    const Color color =
++        style.VisitedDependentColorFast(GetCSSPropertyBackgroundColor());
++    if (color.Alpha() >= 0.5f) {
++      return ForcedDarkSurfaceColor(style, color);
++    }
++    if (style.HasBackgroundImage()) {
++      break;
++    }
++  }
++  return Color::kTransparent;
++}
++
++bool IsCutOut(const ComputedStyle& style) {
++  return style.HasMask() || style.HasClipPath();
++}
++
++// A mask that is a picture rather than a gradient fading the box out.
++bool HasPictureMask(const ComputedStyle& style) {
++  if (!style.HasMask()) {
++    return false;
++  }
++  const StyleImage* image = style.MaskLayers().GetImage();
++  return !image || !image->IsGeneratedImage();
++}
++
+ }  // namespace
+ 
++std::optional<AutoDarkMode> ForcedDarkInk(const LayoutObject& object,
++                                          const gfx::SizeF& size,
++                                          const gfx::SizeF& painted_size,
++                                          const Color* color,
++                                          const Gradient* gradient,
++                                          bool is_clipped_to_text) {
++  const ComputedStyle& style = object.Style();
++  if (!style.ForceDark() || !object.GetFrame() || object.IsLayoutReplaced()) {
++    return std::nullopt;
++  }
++  Color behind = ColorBehind(object);
++  const auto ink = [&behind](DarkModeFilter::ElementRole role) {
++    return AutoDarkMode(role, true, behind.Rgb());
++  };
++  if (is_clipped_to_text) {
++    return ink(DarkModeFilter::ElementRole::kForeground);
++  }
++
++  // Text in a cut out box (a ribbon, a chip) still needs a surface under it. A
++  // picture mask cuts the text out as well.
++  const bool is_empty = !object.SlowFirstChild();
++  if (ImageClassifierHelper::IsIconSize(*object.GetFrame(), size)) {
++    const LayoutObject* parent = object.Parent();
++    if (HasPictureMask(style) || (is_empty && IsCutOut(style)) ||
++        (is_empty && parent && IsCutOut(parent->Style()) &&
++         parent->SlowFirstChild() == &object && !object.NextSibling())) {
++      return ink(DarkModeFilter::ElementRole::kForeground);
++    }
++  }
++
++  if (!is_empty || (!color && !gradient)) {
++    return std::nullopt;
++  }
++  Vector<Color> colors;
++  if (gradient) {
++    for (const Gradient::ColorStop& stop : gradient->ColorStops()) {
++      colors.push_back(stop.color);
++    }
++    const Color own =
++        style.VisitedDependentColorFast(GetCSSPropertyBackgroundColor());
++    // Pixel snapping, and a border painted over its edge, leave a gradient that
++    // covers the box a little short of it.
++    const bool covers =
++        size.width() - painted_size.width() <
++            1 + style.BorderLeftWidth() + style.BorderRightWidth() &&
++        size.height() - painted_size.height() <
++            1 + style.BorderTopWidth() + style.BorderBottomWidth();
++    const bool shows_own =
++        !covers || !std::ranges::all_of(colors, &Color::IsOpaque);
++    if (shows_own && own.Alpha() >= 0.5f) {
++      behind = own;
++    }
++  } else {
++    colors.push_back(*color);
++  }
++  const gfx::SizeF unzoomed = UnzoomedSize(*object.GetFrame(), painted_size);
++  const float length = std::max(unzoomed.width(), unzoomed.height());
++  // The bars of a menu icon or an arrow, cut from one gradient.
++  const bool is_shape =
++      gradient && length <= kMaxImageLength &&
++      gradient->HasCutEdge(style.EffectiveZoom());
++  if (!is_shape && !HasPictureMask(style) && length > kMaxDotLength &&
++      std::min(unzoomed.width(), unzoomed.height()) > kMaxStrokeThickness) {
++    return std::nullopt;
++  }
++  // Quiet dividers and idle dots stay quiet.
++  const SkColor surface =
++      color_utils::GetResultingPaintColor(behind.Rgb(), SK_ColorWHITE);
++  const auto is_quiet = [surface](const Color& fill) {
++    return !fill.IsFullyTransparent() &&
++           color_utils::GetContrastRatio(
++               color_utils::GetResultingPaintColor(fill.Rgb(), surface),
++               surface) < color_utils::kMinimumVisibleContrastRatio;
++  };
++  if (std::ranges::all_of(colors, &Color::IsFullyTransparent) ||
++      std::ranges::any_of(colors, is_quiet)) {
++    return std::nullopt;
++  }
++  // A long line needs to be seen, not to glare.
++  return ink(length <= kMaxImageLength
++                 ? DarkModeFilter::ElementRole::kForeground
++                 : DarkModeFilter::ElementRole::kBorder);
++}
++
++bool ForcedDarkFilterHidesIcon(const LayoutObject& object,
++                               const gfx::SizeF& size,
++                               const FilterOperations& filter) {
++  if (!object.Style().ForceDark() || !object.GetFrame() ||
++      !ImageClassifierHelper::IsIconSize(*object.GetFrame(), size)) {
++    return false;
++  }
++  // Follow a white icon through the filter.
++  float lightness = 1.f;
++  for (const FilterOperation* operation : filter.Operations()) {
++    const auto amount = [operation] {
++      return static_cast<float>(
++          To<BasicComponentTransferFilterOperation>(*operation).Amount());
++    };
++    switch (operation->GetType()) {
++      case FilterOperation::OperationType::kBrightness:
++        lightness *= amount();
++        break;
++      case FilterOperation::OperationType::kInvert:
++        lightness += amount() * (1.f - 2.f * lightness);
++        break;
++      case FilterOperation::OperationType::kContrast:
++        lightness = (lightness - 0.5f) * amount() + 0.5f;
++        break;
++      case FilterOperation::OperationType::kReference:
++      case FilterOperation::OperationType::kColorMatrix:
++        return false;
++      default:
++        break;
++    }
++    lightness = std::clamp(lightness, 0.f, 1.f);
++  }
++  constexpr float kMinimumLightness = 0.4f;
++  if (lightness >= kMinimumLightness) {
++    return false;
++  }
++  // A dark icon is right on a surface that stays light, like a yellow button.
++  const SkColor4f behind =
++      DarkModeFilter(GetCurrentDarkModeSettings())
++          .InvertColorIfNeeded(ColorBehind(object).toSkColor4f(),
++                               DarkModeFilter::ElementRole::kBackground);
++  return behind.fA == 0.f || color_utils::IsDark(behind.toSkColor());
++}
++
+ // static
+ ImageAutoDarkMode ImageClassifierHelper::GetImageAutoDarkMode(
+     LocalFrame& local_frame,
+@@ -70,6 +295,14 @@ ImageAutoDarkMode ImageClassifierHelper::GetImageAutoDarkMode(
+       GetImageTypeWithZoom(layout_zoom, dest_rect, src_rect));
+ }
+ 
++// static
++bool ImageClassifierHelper::IsIconSize(LocalFrame& local_frame,
++                                       const gfx::SizeF& size) {
++  // Page zoom and DSF must not change what counts as an icon.
++  const gfx::SizeF unzoomed = UnzoomedSize(local_frame, size);
++  return IsLogoSize(unzoomed.width(), unzoomed.height());
++}
++
+ // static
+ DarkModeFilter::ImageType ImageClassifierHelper::GetSVGDocumentType(
+     LocalFrame& local_frame,
+@@ -78,19 +311,9 @@ DarkModeFilter::ImageType ImageClassifierHelper::GetSVGDocumentType(
+     return DarkModeFilter::ImageType::kIcon;
+   }
+ 
+-  // |size| includes the layout zoom factor (page zoom and DSF). Undo it so the
+-  // size threshold matches bitmap images, whose classification is unaffected by
+-  // page zoom and DSF.
+-  const float layout_zoom = local_frame.LayoutZoomFactor();
+-  const float unzoomed_width =
+-      layout_zoom > 0.f ? size.width() / layout_zoom : size.width();
+-  const float unzoomed_height =
+-      layout_zoom > 0.f ? size.height() / layout_zoom : size.height();
 -  if (unzoomed_width <= kMaxImageLength && unzoomed_height <= kMaxImageLength) {
-+  if ((unzoomed_width <= kMaxImageLength &&
-+       unzoomed_height <= kMaxImageLength) ||
-+      IsHorizontalWordmarkLogo(unzoomed_width, unzoomed_height) ||
-+      IsSquareEmblemLogo(unzoomed_width, unzoomed_height, kMaxImageLength)) {
-     return DarkModeFilter::ImageType::kIcon;
-   }
+-    return DarkModeFilter::ImageType::kIcon;
+-  }
+-
+-  return DarkModeFilter::ImageType::kPhoto;
++  return IsIconSize(local_frame, gfx::SizeF(size.size()))
++             ? DarkModeFilter::ImageType::kIcon
++             : DarkModeFilter::ImageType::kPhoto;
+ }
  
+ // static

@@ -1,0 +1,84 @@
+diff --git a/chrome/browser/renderer_host/BUILD.gn b/chrome/browser/renderer_host/BUILD.gn
+index 803864966398ad6f00e9fb4fae0e5e3ea73fbc47..2da5433b0921a1dedf1d31a9361de46f79887a0a 100644
+--- a/chrome/browser/renderer_host/BUILD.gn
++++ b/chrome/browser/renderer_host/BUILD.gn
+@@ -2,6 +2,7 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
++import("//chrome/browser/buildflags.gni")
+ import("//extensions/buildflags/buildflags.gni")
+ 
+ source_set("renderer_host") {
+@@ -63,6 +64,23 @@ if (is_mac) {
+     ]
+   }
+ 
++  # Whether a two-finger gesture pulls the page down to refresh it.
++  source_set("aux_pull_tracker") {
++    sources = [
++      "aux_pull_tracker.cc",
++      "aux_pull_tracker.h",
++    ]
++    public_deps = [
++      "//base",
++      "//ui/gfx/geometry",
++    ]
++    deps = [
++      "//cc",
++      "//third_party/blink/public/common:headers",
++      "//ui/events/blink",
++    ]
++  }
++
+   source_set("delegate") {
+     sources = [ "chrome_render_widget_host_view_mac_delegate.h" ]
+     public_deps = [ "//content/public/browser" ]
+@@ -70,9 +88,12 @@ if (is_mac) {
+ 
+   source_set("unit_tests") {
+     testonly = true
+-    sources =
+-        [ "chrome_render_widget_host_view_mac_history_swiper_unittest.mm" ]
++    sources = [
++      "aux_pull_tracker_unittest.cc",
++      "chrome_render_widget_host_view_mac_history_swiper_unittest.mm",
++    ]
+     deps = [
++      ":aux_pull_tracker",
+       ":history_swiper",
+       ":history_swiping_control",
+       "//base",
+@@ -91,6 +112,7 @@ if (is_mac) {
+   source_set("delegate_impl") {
+     sources = [ "chrome_render_widget_host_view_mac_delegate.mm" ]
+     deps = [
++      ":aux_pull_tracker",
+       ":delegate",
+       ":history_swiper",
+       ":history_swiping_control",
+@@ -101,6 +123,24 @@ if (is_mac) {
+       "//chrome/browser/ui:browser_commands",
+       "//components/spellcheck/browser",
+     ]
++    if (enable_aux_browser) {
++      sources += [
++        "aux_pull_to_refresh_mac.h",
++        "aux_pull_to_refresh_mac.mm",
++      ]
++      deps += [
++        "//components/prefs",
++        "//components/tabs:public",
++        "//content/public/browser",
++        "//skia",
++        "//ui/color",
++        "//ui/gfx/animation",
++      ]
++      frameworks = [
++        "AppKit.framework",
++        "QuartzCore.framework",
++      ]
++    }
+   }
+ }
+ 

@@ -55,6 +55,10 @@ const FILES = {
     ['kAuxSiteInfoIcon', 'info'], ['kAuxSiteLockIcon', 'lock'], ['kAuxSiteLockOpenIcon', 'lock-open']]},
   'aux_library_icons.inc': {about: 'The Library’s project folders', icons: [
     ['kLibraryProjectsIcon', 'folder']]},
+  'aux_site_row_icons.inc': {about: 'The site panel’s setting rows and what trails their values', icons: [
+    ['kSiteDarkPageIcon', 'moon'], ['kSiteSinceVisitIcon', 'history'], ['kSiteEngineIcon', 'globe'],
+    ['kSiteStudioIcon', 'brush'], ['kSiteRowMenuIcon', 'chevron-down'],
+    ['kSiteRowDisclosureIcon', 'chevron-right', {flipInRtl: true}], ['kSiteRowMoreIcon', 'ellipsis']]},
   'aux_tabs_header_icons.inc': {about: 'The Tabs header’s New Folder and Clear buttons', icons: [
     ['kTabsNewFolderIcon', 'folder-plus'], ['kTabsClearIcon', 'arrow-down']]},
   'aux_space_switcher_icons.inc': {about: 'The Space list’s mark for the current Space, its ⋯ menu, and reorder arrows', icons: [

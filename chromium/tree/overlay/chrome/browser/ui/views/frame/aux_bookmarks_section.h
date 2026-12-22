@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "base/functional/callback.h"
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
@@ -72,6 +73,7 @@ class AuxBookmarksSection final : public AuxSectionView,
   std::optional<int> frozen_natural_height_;
   std::optional<int> preferred_height_;
   gfx::SlideAnimation animation_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(animation_)}};
   base::WeakPtrFactory<AuxBookmarksSection> weak_{this};
 };
 }  // namespace aux

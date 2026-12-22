@@ -44,6 +44,10 @@ class ProfilePreviewInput : public ui::EventHandler {
 
   // The Show Library command: the swipe's own spring, then its search.
   bool ShowLibrary();
+  // Its button in the top row: in, or back out, from wherever it is. The
+  // search isn't focused, as the button only turns the sidebar over.
+  bool ToggleLibrary();
+  bool library_shown() const;
   // Springs the Library back over the Space, from wherever it is; nothing
   // when it isn't out.
   void HideLibrary();

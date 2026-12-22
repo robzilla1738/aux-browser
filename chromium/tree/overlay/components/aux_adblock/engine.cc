@@ -82,7 +82,7 @@ constexpr size_t kMaxCosmeticRules = 300000;
 constexpr size_t kMaxCompiledBytes = 128 * 1024 * 1024;
 // Advance this version whenever accepted syntax, precedence or the cached
 // representation changes. A cache is always bound to the exact source bytes.
-constexpr uint32_t kFilterCacheVersion = 2;
+constexpr uint32_t kFilterCacheVersion = 4;
 constexpr size_t kMaxFilterCacheBytes = 64 * 1024 * 1024;
 
 std::string_view StrView(const flatbuffers::String* value) {
@@ -260,6 +260,41 @@ bool ExtractGenericCosmeticTokenSpan(std::string_view orig_selector,
                                      bool* out_is_id,
                                      uint16_t* out_begin,
                                      uint16_t* out_size);
+
+// Whether `text`, from after a '$', starts with an option: a name, then its
+// value, the next option or the end.
+bool StartsWithOption(std::string_view text) {
+  if (text.starts_with('~')) {
+    text.remove_prefix(1);
+  }
+  const size_t end =
+      text.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_");
+  return end == text.npos ? !text.empty()
+                          : end > 0 && (text[end] == ',' || text[end] == '=');
+}
+
+// Where a network rule's '$' and options begin, or npos when it has none. They
+// follow the last '$', unless that one is inside a value: ipaddress=/^64\.120$/
+// and header=etag:/"$/ hold '$' and slashes of their own. A rule that starts
+// and ends with a slash reads as an expression, and options left in one bring
+// their '|' in as alternatives that match almost any address, so there they
+// follow the first '$' that an option comes after, whether the pattern before
+// it is an expression or a path.
+size_t OptionsStart(std::string_view rule) {
+  const size_t last = rule.rfind('$');
+  if (!rule.starts_with('/') || last == rule.npos ||
+      last > rule.rfind('/')) {
+    return last;
+  }
+  for (size_t dollar = rule.find('$'); dollar != rule.npos;
+       dollar = rule.find('$', dollar + 1)) {
+    if (rule[dollar - 1] != '\\' &&
+        StartsWithOption(rule.substr(dollar + 1))) {
+      return dollar;
+    }
+  }
+  return rule.npos;
+}
 
 bool IsRegex(std::string_view pattern) {
   return pattern.size() > 2 && pattern.front() == '/' && pattern.back() == '/';
@@ -914,11 +949,7 @@ std::shared_ptr<const Engine> Engine::CompileWithKey(
         flags |= kRuleException;
         raw.remove_prefix(2);
       }
-      auto dollar = raw.rfind('$');
-      if (raw.starts_with('/') && dollar != raw.npos &&
-          dollar < raw.rfind('/')) {
-        dollar = raw.npos;
-      }
+      const auto dollar = OptionsStart(raw);
       const auto pattern = raw.substr(0, dollar);
       bool match_case = false;
       bool valid = true;

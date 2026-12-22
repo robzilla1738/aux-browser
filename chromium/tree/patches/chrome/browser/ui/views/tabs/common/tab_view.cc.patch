@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/tabs/common/tab_view.cc b/chrome/browser/ui/views/tabs/common/tab_view.cc
-index a8339eda7c09bd8932d03fa99cab06900d144795..40718f18a39cc588d88e58b346df4f97fad2c1ab 100644
+index a8339eda7c09bd8932d03fa99cab06900d144795..eb2aeaeea0d785f2b1bb7a8a6c5997c78a0827ce 100644
 --- a/chrome/browser/ui/views/tabs/common/tab_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
 @@ -12,6 +12,7 @@
@@ -150,7 +150,17 @@ index a8339eda7c09bd8932d03fa99cab06900d144795..40718f18a39cc588d88e58b346df4f97
  }
  
  bool TabView::GetHitTestMask(SkPath* mask) const {
-@@ -1114,6 +1154,8 @@ void TabView::ResetCollectionNode() {
+@@ -1084,7 +1124,8 @@ bool TabView::IsValidHoverCardTarget() const {
+ 
+ views::BubbleBorder::Arrow TabView::GetAnchorPosition() const {
+   if (orientation_ == TabStripOrientation::kHorizontal) {
+-    return views::BubbleBorder::Arrow::TOP_LEFT;
++    // Aux: tabs can be much wider than the card, so it hangs from their middle.
++    return views::BubbleBorder::Arrow::TOP_CENTER;
+   }
+   if (pinned_ && !collapsed_) {
+     return views::BubbleBorder::Arrow::TOP_LEFT;
+@@ -1114,6 +1155,8 @@ void TabView::ResetCollectionNode() {
    tab_state_changed_subscription_ = base::CallbackListSubscription();
    collapsed_state_changed_subscription_ = base::CallbackListSubscription();
    node_destroyed_subscription_ = base::CallbackListSubscription();
@@ -159,7 +169,7 @@ index a8339eda7c09bd8932d03fa99cab06900d144795..40718f18a39cc588d88e58b346df4f97
  
    collection_node_ = nullptr;
  
-@@ -1139,7 +1181,8 @@ void TabView::UpdateAccessibleName() {
+@@ -1139,7 +1182,8 @@ void TabView::UpdateAccessibleName() {
    CHECK(collection_node_);
  
    std::u16string name = tabs::GetAccessibleTabLabel(
@@ -169,7 +179,7 @@ index a8339eda7c09bd8932d03fa99cab06900d144795..40718f18a39cc588d88e58b346df4f97
    if (!name.empty()) {
      GetViewAccessibility().SetName(name);
    } else {
-@@ -1181,7 +1224,9 @@ void TabView::OnTabStateChanged() {
+@@ -1181,7 +1225,9 @@ void TabView::OnTabStateChanged() {
    CHECK(index != TabStripModel::kNoTab);
  
    active_ = tab_strip_model->IsTabInForeground(index);
@@ -180,7 +190,7 @@ index a8339eda7c09bd8932d03fa99cab06900d144795..40718f18a39cc588d88e58b346df4f97
    pinned_ = tab->IsPinned();
  
    SetSelection(tab->IsSelected());
-@@ -1246,8 +1291,37 @@ void TabView::SetSelection(bool selected) {
+@@ -1246,8 +1292,37 @@ void TabView::SetSelection(bool selected) {
  }
  
  void TabView::UpdateTabData(const tabs::TabData& data) {
@@ -218,7 +228,7 @@ index a8339eda7c09bd8932d03fa99cab06900d144795..40718f18a39cc588d88e58b346df4f97
  
    tabs::TabInterface* tab = const_cast<tabs::TabInterface*>(GetTabInterface());
  
-@@ -1282,7 +1356,7 @@ void TabView::UpdateTitle(std::u16string title,
+@@ -1282,7 +1357,7 @@ void TabView::UpdateTitle(std::u16string title,
    } else {
      title = WindowMetadataController::FormatTitleForDisplay(title);
    }
@@ -227,7 +237,7 @@ index a8339eda7c09bd8932d03fa99cab06900d144795..40718f18a39cc588d88e58b346df4f97
  }
  
  void TabView::UpdateBorder() {
-@@ -1292,6 +1366,14 @@ void TabView::UpdateBorder() {
+@@ -1292,6 +1367,14 @@ void TabView::UpdateBorder() {
    }
  
    if (pinned_) {
@@ -242,7 +252,7 @@ index a8339eda7c09bd8932d03fa99cab06900d144795..40718f18a39cc588d88e58b346df4f97
      if (split_) {
        // Insets for border handled by the `SplitTabView`.
        SetBorder(views::CreateEmptyBorder(gfx::Insets(GetLayoutConstant(
-@@ -1303,6 +1385,7 @@ void TabView::UpdateBorder() {
+@@ -1303,6 +1386,7 @@ void TabView::UpdateBorder() {
            IsFrameActive() ? kColorVerticalTabPinnedOutline
                            : kColorTabDividerFrameInactive));
      }

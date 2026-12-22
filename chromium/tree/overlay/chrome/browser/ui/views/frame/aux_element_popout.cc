@@ -1,5 +1,6 @@
 // Copyright 2026 Aux Authors. BSD-style license: see //LICENSE.
 #include "chrome/browser/ui/views/frame/aux_element_popout.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 
 #include <algorithm>
 #include <cmath>
@@ -746,6 +747,7 @@ class PopOutView final : public views::View,
   gfx::Point origin_;
   bool dragged_ = false;
   gfx::SlideAnimation fade_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(fade_)}};
 };
 BEGIN_METADATA(PopOutView)
 END_METADATA
@@ -812,6 +814,7 @@ class PopOut final : public PopOutFeed::Client,
     lift_.SetTweenType(gfx::Tween::EASE_OUT_3);
     closing_.SetSlideDuration(kClose);
     closing_.SetTweenType(gfx::Tween::EASE_IN);
+    clock_.emplace(*widget_->GetRootView(), std::initializer_list<raw_ref<gfx::Animation>>{raw_ref<gfx::Animation>(lift_), raw_ref<gfx::Animation>(closing_)});
 
     // A tab dragged to another window takes the pop-out's colours there.
     if (tabs::TabInterface* tab =
@@ -1154,6 +1157,7 @@ class PopOut final : public PopOutFeed::Client,
   gfx::Rect to_;
   gfx::SlideAnimation lift_{this};
   gfx::SlideAnimation closing_{this};
+  std::optional<aux::DisplayClock> clock_;
   std::unique_ptr<PopOutWidget> widget_;
   raw_ptr<PopOutView> view_ = nullptr;
   base::CallbackListSubscription inserted_;

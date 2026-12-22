@@ -73,26 +73,29 @@ export function adjustment({key, name, min, max, unit}: Scale, edit: Edit) {
   // drags use a wider exit threshold so small hand movements stay at neutral.
   let dragging = false;
   let locked = false;
-  let bounds: DOMRect;
+  let middle = 0;
+  let travel = 0;
   let offset = 0;
   let grabbed = false;
   let grabX = 0;
   function move(event: PointerEvent) {
     if (!dragging || !input.hasPointerCapture(event.pointerId)) return;
-    const half = bounds.width / 2;
     if (grabbed && Math.abs(event.clientX - grabX) < 1) return;
     grabbed = false;
-    const x = event.clientX - offset - bounds.left - half;
+    const x = event.clientX - offset - middle;
     locked = !event.altKey && Math.abs(x) <= (locked ? 9 : 5);
-    const ratio = Math.min(1, Math.max(-1, x / half));
+    const ratio = Math.min(1, Math.max(-1, x / travel));
     preview(locked ? center : center + Math.round(ratio * (x < 0 ? center - min : max - center)));
   }
   input.onpointerdown = event => {
     if (event.button !== 0 || !event.isPrimary || dragging) return;
     event.preventDefault();
     input.focus({preventScroll: true});
-    bounds = rail.getBoundingClientRect();
+    const bounds = rail.getBoundingClientRect();
     const handle = thumb.getBoundingClientRect();
+    middle = bounds.left + bounds.width / 2;
+    // The thumb stays inside the rail, so its center stops half a thumb short of each end.
+    travel = (bounds.width - handle.width) / 2;
     const delta = event.clientX - handle.left - handle.width / 2;
     grabbed = Math.abs(delta) <= handle.width / 2;
     grabX = event.clientX;

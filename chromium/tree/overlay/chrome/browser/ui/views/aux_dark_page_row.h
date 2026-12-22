@@ -13,7 +13,7 @@ class View;
 
 namespace aux {
 
-// "Dark page for <site>" with On, Off and Use default, for the site panel. Null for pages
+// "Dark page" with On, Off and Use default for this site, for the site panel. Null for pages
 // Dark pages never applies to (Aux's own pages, chrome://, extensions).
 std::unique_ptr<views::View> CreateAuxDarkPageRow(content::WebContents& contents);
 

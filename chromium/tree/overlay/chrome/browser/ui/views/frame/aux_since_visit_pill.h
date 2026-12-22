@@ -2,6 +2,7 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_AUX_SINCE_VISIT_PILL_H_
 #define CHROME_BROWSER_UI_VIEWS_FRAME_AUX_SINCE_VISIT_PILL_H_
 
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "components/prefs/pref_change_registrar.h"
@@ -62,6 +63,7 @@ class AuxSinceVisitPill final : public views::View,
   raw_ptr<views::ImageButton> previous_ = nullptr;
   raw_ptr<views::ImageButton> next_ = nullptr;
   gfx::SlideAnimation hover_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(hover_)}};
   base::CallbackListSubscription state_;
   base::CallbackListSubscription hovered_;
   // Since last visit's switch (aux_experiments.h), for the tab's profile.

@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/sessions/session_restore.cc b/chrome/browser/sessions/session_restore.cc
-index 88f54cfd369176835ea10296e6dc25e1e02436d7..cf4e07b1fd936926f33bdab4d028aa5e51fd7305 100644
+index 88f54cfd369176835ea10296e6dc25e1e02436d7..ce6db79b1675a6d0112807d8d048e6c458ca5082 100644
 --- a/chrome/browser/sessions/session_restore.cc
 +++ b/chrome/browser/sessions/session_restore.cc
 @@ -3,10 +3,15 @@
@@ -396,7 +396,7 @@ index 88f54cfd369176835ea10296e6dc25e1e02436d7..cf4e07b1fd936926f33bdab4d028aa5e
        RestoreTab(tab, browser, is_active_browser, restored_tabs, new_group_ids,
                   &tabs_by_split_id, tab_index, is_selected_tab,
                   last_active_time_ticks, tab.last_active_time,
-@@ -1135,12 +1348,381 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1135,15 +1348,384 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
              browser->GetTabStripModel()->GetIndexOfTab(tab));
        }
  
@@ -416,10 +416,10 @@ index 88f54cfd369176835ea10296e6dc25e1e02436d7..cf4e07b1fd936926f33bdab4d028aa5e
 +      if (pane_count >= 2 && pane_count <= split_tabs::SplitPaneTree::kMaxPanes &&
 +          (mapped || (pane_count == 2 && !visual.pane_tree()))) {
 +        browser->GetTabStripModel()->RestoreSplit(split_id, tab_index_list, visual);
-+      }
-+    }
-+  }
-+
+       }
+     }
+   }
+ 
 +  // Windows with more than kChunkedRestoreThreshold tabs restore their active
 +  // tab (and any contiguous active split siblings) synchronously so the window
 +  // shows and paints immediately, then hydrate background tabs in batches.
@@ -471,7 +471,7 @@ index 88f54cfd369176835ea10296e6dc25e1e02436d7..cf4e07b1fd936926f33bdab4d028aa5e
 +      int idx = browser->GetTabStripModel()->GetIndexOfTab(tab);
 +      if (idx == TabStripModel::kNoTab) {
 +        return;
-       }
++      }
 +      tab_index_list.push_back(idx);
 +    }
 +    split_tabs::SplitTabVisualData visual;
@@ -780,9 +780,12 @@ index 88f54cfd369176835ea10296e6dc25e1e02436d7..cf4e07b1fd936926f33bdab4d028aa5e
 +      browser_collection_observation_.Reset();
 +      base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
 +                                                                    this);
-     }
-   }
- 
++    }
++  }
++
+   // |tab_index| is ignored for pinned tabs which will always be pushed behind
+   // the last existing pinned tab. If |is_selected_tab| is true the tab will be
+   // shown after loading, otherwise it's loaded hidden. |last_active_time| is
 @@ -1168,7 +1750,9 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
        return;
      }
@@ -854,7 +857,28 @@ index 88f54cfd369176835ea10296e6dc25e1e02436d7..cf4e07b1fd936926f33bdab4d028aa5e
        browser->GetTabStripModel()->ChangeTabGroupVisuals(
            new_tab_group_id, session_tab_group->visual_data);
  
-@@ -1425,6 +2019,16 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1410,6 +2004,20 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+       }
+     }
+ 
++    if (auto open = extra_data.find(
++            tabs::VerticalTabStripStateController::kAuxLibraryOpenKey);
++        open != extra_data.end()) {
++      params.aux_library_open = open->second == "true";
++    }
++    if (auto width = extra_data.find(
++            tabs::VerticalTabStripStateController::kAuxLibraryWidthKey);
++        width != extra_data.end()) {
++      int value = 0;
++      if (base::StringToInt(width->second, &value)) {
++        params.aux_library_width = value;
++      }
++    }
++
+     if (base::FeatureList::IsEnabled(features::kTabGroupsFocusing)) {
+       auto it = extra_data.find(
+           tabs::TabStripModelSelectionState::kFocusedTabGroupIdKey);
+@@ -1425,6 +2033,16 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
      BrowserWindowInterface* browser_window =
          waap::CreateBrowserWindowAndRecordCreationSource(
              std::move(params), waap::NewWindowCreationSource::kSessionRestore);
@@ -871,7 +895,7 @@ index 88f54cfd369176835ea10296e6dc25e1e02436d7..cf4e07b1fd936926f33bdab4d028aa5e
      g_is_any_session_restored = true;
      return browser_window;
    }
-@@ -1530,15 +2134,22 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1530,15 +2148,22 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
      // Assume that if the window is not-visible the browser is about to
      // be deleted. This is necessitated by browser destruction first hiding
      // the window, and then asynchronously deleting it.
@@ -896,7 +920,7 @@ index 88f54cfd369176835ea10296e6dc25e1e02436d7..cf4e07b1fd936926f33bdab4d028aa5e
    // The first browser to restore to, may be null.
    raw_ptr<BrowserWindowInterface, DanglingUntriaged> browser_;
  
-@@ -1615,11 +2226,68 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+@@ -1615,11 +2240,68 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
    // Set to true if reading the last commands encountered an error.
    bool read_error_ = false;
  

@@ -18,10 +18,10 @@
 #include "chrome/browser/extensions/side_panel_helper.h"
 #include "chrome/browser/search/search.h"
 #include "chrome/browser/themes/aux_theme_editor.h"
+#include "chrome/browser/ui/views/frame/aux_layer_picture.h"
 #include "chrome/browser/ui/views/frame/aux_page_tint.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
-#include "components/viz/common/surfaces/surface_id.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
@@ -32,7 +32,6 @@
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/models/image_model.h"
 #include "ui/compositor/layer.h"
-#include "ui/compositor/layer_surface.h"
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/gfx/image/image_skia.h"
@@ -122,29 +121,6 @@ bool CurrentEntryIsAgentNewTab(content::WebContents* contents) {
   return IsAgentOverride(url, contents);
 }
 
-// Clones `source` and its children, noting whether any embeds a live page
-// surface.
-std::unique_ptr<ui::Layer> CloneWithSurface(ui::Layer* source,
-                                            bool& has_surface) {
-  if (!source) {
-    return nullptr;
-  }
-  std::unique_ptr<ui::Layer> clone = source->Clone();
-  if (const auto* surface = source->AsSurface()) {
-    const viz::SurfaceId* primary = surface->GetSurfaceId();
-    const viz::SurfaceId* fallback = surface->GetOldestAcceptableFallback();
-    has_surface |=
-        (primary && primary->is_valid()) || (fallback && fallback->is_valid());
-  }
-  for (ui::Layer* child : source->children()) {
-    if (std::unique_ptr<ui::Layer> child_clone =
-            CloneWithSurface(child, has_surface)) {
-      clone->Add(child_clone.release());
-    }
-  }
-  return clone;
-}
-
 }  // namespace
 
 AuxNtpTransitionState::AuxNtpTransitionState(
@@ -182,12 +158,11 @@ void AuxNtpTransitionState::Prepare(content::WebContents* next) {
   if (!old_view || !old_view->IsSurfaceAvailableForCopy()) {
     return;
   }
-  bool has_surface = false;
-  std::unique_ptr<ui::Layer> root =
-      CloneWithSurface(holder_->layer(), has_surface);
-  if (!root || !has_surface) {
+  auto picture = aux::HoldLayerPicture(*holder_->layer());
+  if (!picture) {
     return;
   }
+  ui::Layer* const root = picture->root();
   gfx::PointF origin;
   ui::Layer::ConvertPointToLayer(holder_->layer(), owner_->layer(),
                                  /*use_target_transform=*/true, &origin);
@@ -196,9 +171,8 @@ void AuxNtpTransitionState::Prepare(content::WebContents* next) {
   if (!root->AsSolidColor()) {
     root->SetFillsBoundsOpaquely(true);
   }
-  root->SetOpacity(1.0f);
   root->SetName("AuxNtpTransition");
-  transition_ = std::make_unique<ui::LayerTreeOwner>(std::move(root));
+  transition_ = std::move(picture);
   owner_->layer()->Add(transition_->root());
   transition_target_ = next->GetWeakPtr();
   transition_timeout_.Start(

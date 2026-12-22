@@ -1,0 +1,48 @@
+diff --git a/chrome/browser/ui/views/download/bubble/download_bubble_row_view_unittest.cc b/chrome/browser/ui/views/download/bubble/download_bubble_row_view_unittest.cc
+index b1c85a930ba952c8d2cf9e73d1a3a63a93db116f..4cac3ae9c8a8efe272ec044e81abb8e478f8677c 100644
+--- a/chrome/browser/ui/views/download/bubble/download_bubble_row_view_unittest.cc
++++ b/chrome/browser/ui/views/download/bubble/download_bubble_row_view_unittest.cc
+@@ -32,6 +32,8 @@
+ #include "ui/events/types/event_type.h"
+ #include "ui/views/controls/button/image_button.h"
+ #include "ui/views/controls/button/md_text_button.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/view_utils.h"
+ #include "ui/views/test/mock_input_event_activation_protector.h"
+ 
+ namespace {
+@@ -342,6 +344,34 @@ TEST_F(DownloadBubbleRowViewTest, OnlyEnabledQuickActionsVisible) {
+ }
+ 
+ // Test that the input protector can deny button clicks.
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++// The actions that appear on hover have no background of their own on the
++// see-through pane, so the row's words always leave them room.
++TEST_F(DownloadBubbleRowViewTest, WordsStayClearOfQuickActions) {
++  ON_CALL(*download_item(), GetState())
++      .WillByDefault(Return(download::DownloadItem::COMPLETE));
++  ON_CALL(*download_item(), CanShowInFolder()).WillByDefault(Return(true));
++  info_->SetQuickActionsForTesting(
++      {{DownloadCommands::SHOW_IN_FOLDER, u"label",
++        &vector_icons::kFolderFilledIcon}});
++  download_item()->NotifyObserversDownloadUpdated();
++  const int action = row_view()
++                         ->GetQuickActionButtonForTesting(
++                             DownloadCommands::SHOW_IN_FOLDER)
++                         ->GetPreferredSize()
++                         .width();
++  ASSERT_GT(action, 0);
++  int labels = 0;
++  for (views::View* child : row_view()->children()) {
++    if (auto* label = views::AsViewClass<views::Label>(child)) {
++      ++labels;
++      EXPECT_GE(label->GetInsets().right(), action);
++    }
++  }
++  EXPECT_GE(labels, 2);
++}
++#endif
++
+ TEST_F(DownloadBubbleRowViewTest, InputProtectorDeniesClicks) {
+   EXPECT_CALL(*input_protector_, IsPossiblyUnintendedInteraction(_, _, _))
+       .WillRepeatedly(Return(true));

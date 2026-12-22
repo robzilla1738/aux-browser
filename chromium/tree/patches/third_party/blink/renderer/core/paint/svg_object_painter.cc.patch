@@ -1,0 +1,39 @@
+diff --git a/third_party/blink/renderer/core/paint/svg_object_painter.cc b/third_party/blink/renderer/core/paint/svg_object_painter.cc
+index 7187c24416e8376c8f466006b28216d88a2d1024..a3c1d8209c60ba43be806a4988ce120677d6c358 100644
+--- a/third_party/blink/renderer/core/paint/svg_object_painter.cc
++++ b/third_party/blink/renderer/core/paint/svg_object_painter.cc
+@@ -16,6 +16,7 @@ namespace blink {
+ namespace {
+ 
+ bool ApplyPaintResource(
++    const GraphicsContext& context,
+     const SvgContextPaints::ContextPaint& context_paint,
+     const AffineTransform* additional_paint_server_transform,
+     cc::PaintFlags& flags,
+@@ -38,6 +39,9 @@ bool ApplyPaintResource(
+ 
+   AutoDarkMode auto_dark_mode(PaintAutoDarkMode(
+       context_paint.object.Style(), DarkModeFilter::ElementRole::kSVG));
++  // Shaders are darkened as they are made, so masks and illustrations have to
++  // be left out here.
++  auto_dark_mode.enabled &= !context.IsAutoDarkModePaused();
+   if (!uri_resource->ApplyShader(
+           *client, SVGResources::ReferenceBoxForEffects(context_paint.object),
+           additional_paint_server_transform, auto_dark_mode, flags,
+@@ -139,6 +143,7 @@ std::optional<AffineTransform> SVGObjectPainter::ResolveContextTransform(
+ }
+ 
+ bool SVGObjectPainter::PreparePaint(
++    const GraphicsContext& context,
+     PaintFlags paint_flags,
+     const ComputedStyle& style,
+     LayoutSVGResourceMode resource_mode,
+@@ -157,7 +162,7 @@ bool SVGObjectPainter::PreparePaint(
+   if (paint.HasUrl()) {
+     std::optional<AffineTransform> resolved_transform = ResolveContextTransform(
+         initial_paint, additional_paint_server_transform);
+-    if (ApplyPaintResource(context_paint,
++    if (ApplyPaintResource(context, context_paint,
+                            base::OptionalToPtr(resolved_transform), flags,
+                            paint_flags)) {
+       flags.setColor(SkColors::kBlack);

@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h
-index 0ffc300767d53bf88b0a9d02ac756c8f8767f65e..8dcef4dab0dc3c2ab2ec61b41a10e759ea27d70e 100644
+index 0ffc300767d53bf88b0a9d02ac756c8f8767f65e..3ec764cbfd83f2208898c5adda60ce2985d5d88b 100644
 --- a/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h
 +++ b/chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h
 @@ -5,13 +5,17 @@
@@ -28,12 +28,13 @@ index 0ffc300767d53bf88b0a9d02ac756c8f8767f65e..8dcef4dab0dc3c2ab2ec61b41a10e759
  
  namespace offline_items_collection {
  struct ContentId;
-@@ -37,10 +42,16 @@ class Widget;
+@@ -37,10 +42,17 @@ class Widget;
  }  // namespace views
  
  class BrowserView;
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
 +namespace aux {
++class ToolbarDownloadsButton;
 +class VerticalTabSidebarProfileHeader;
 +}
 +#endif
@@ -45,7 +46,7 @@ index 0ffc300767d53bf88b0a9d02ac756c8f8767f65e..8dcef4dab0dc3c2ab2ec61b41a10e759
  enum class GetAnchorFailureReason;
  
  // DownloadToolbarUIController is a controller for the downloads button shown in
-@@ -69,6 +80,15 @@ class DownloadToolbarUIController
+@@ -69,6 +81,15 @@ class DownloadToolbarUIController
  
    void TearDownPreBrowserWindowDestruction();
  
@@ -61,7 +62,7 @@ index 0ffc300767d53bf88b0a9d02ac756c8f8767f65e..8dcef4dab0dc3c2ab2ec61b41a10e759
    // DownloadDisplay:
    void Show() override;
    void Hide() override;
-@@ -78,6 +98,10 @@ class DownloadToolbarUIController
+@@ -78,6 +99,10 @@ class DownloadToolbarUIController
    void UpdateDownloadIcon(const IconUpdateInfo& updates) override;
    void ShowDetails() override;
    void HideDetails() override;
@@ -72,13 +73,19 @@ index 0ffc300767d53bf88b0a9d02ac756c8f8767f65e..8dcef4dab0dc3c2ab2ec61b41a10e759
    bool IsShowingDetails() const override;
    void AnnounceAccessibleAlertNow(const std::u16string& alert_text) override;
    bool IsFullscreenWithParentViewHidden() const override;
-@@ -139,6 +163,15 @@ class DownloadToolbarUIController
+@@ -139,6 +164,21 @@ class DownloadToolbarUIController
    views::ImageView* GetImageBadgeForTesting();
  
   private:
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
 +  void LeaveAuxMutation();
 +  void RestoreAuxRebinding(bool previous);
++  // This window's own Downloads button beside More in the toolbar, if its
++  // toolbar has one, whether or not it shows.
++  aux::ToolbarDownloadsButton* AuxToolbarButton() const;
++  // The one downloads from this window are shown at while tabs are across the
++  // top: Peek and Little Aux use the main window's.
++  aux::ToolbarDownloadsButton* AuxToolbarHome() const;
 +#endif
 +
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
@@ -88,7 +95,7 @@ index 0ffc300767d53bf88b0a9d02ac756c8f8767f65e..8dcef4dab0dc3c2ab2ec61b41a10e759
    // Closes the bubble when it detects an event such as a mouse click, escape
    // key press, etc., which indicates the user's intent to close the bubble.
    //
-@@ -231,6 +264,17 @@ class DownloadToolbarUIController
+@@ -231,6 +271,20 @@ class DownloadToolbarUIController
    void OnAnyRowRemoved() override;
  
    raw_ptr<BrowserView> browser_view_;
@@ -102,11 +109,14 @@ index 0ffc300767d53bf88b0a9d02ac756c8f8767f65e..8dcef4dab0dc3c2ab2ec61b41a10e759
 +  aux::VerticalTabSidebarProfileHeader* AuxFooter() const;
 +  views::ViewTracker aux_anchor_override_;
 +  bool aux_bubble_from_sidebar_ = false;
++  // The list opens in the page's top corner: the sidebar, with every button
++  // downloads could hang from, is hidden.
++  bool aux_bubble_from_page_ = false;
 +#endif
    DownloadBubbleMode primary_view_mode_ = DownloadBubbleMode::kComplete;
    raw_ptr<actions::ActionItem> action_item_ = nullptr;
    // Controller for keeping track of items for both main view and partial view.
-@@ -309,7 +353,18 @@ class DownloadToolbarUIController
+@@ -309,7 +363,18 @@ class DownloadToolbarUIController
    ui::ScopedUnownedUserData<DownloadToolbarUIController>
        scoped_unowned_user_data_;
  

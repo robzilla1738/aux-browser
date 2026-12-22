@@ -271,7 +271,7 @@ std::optional<NativeUserStartupPaths> DeriveCurrentOsUserPaths() {
       return cache->paths;
     }
   }
-#if !defined(OFFICIAL_BUILD)
+#if !defined(OFFICIAL_BUILD) || defined(AUX_DEVELOPMENT_IDENTITY)
   // A development build keeps everything under its development home and
   // never falls back to the account's.
   const auto development_home = development::Home();
@@ -648,7 +648,7 @@ std::unique_ptr<OwnedNativePeerChild> PrepareCurrentSealedChild(SealedStartupPai
   options.environment["AUX_BROWSER_CDP_HOST"] =
       "127.0.0.1:" + base::NumberToString(development::kBrowserCdpPort);
   options.environment["DAEMON_BASE_URL"] = "http://127.0.0.1:" + daemon_port;
-#if !defined(OFFICIAL_BUILD)
+#if !defined(OFFICIAL_BUILD) || defined(AUX_DEVELOPMENT_IDENTITY)
   // The daemon, its helpers and the agent tools it runs take the development
   // home as theirs, as the official daemon takes the account's.
   if (const auto paths = DeriveCurrentOsUserPaths()) {
@@ -937,7 +937,7 @@ bool AwaitSealedNativeDaemonBeforeLocalState() {
 }
 namespace {
 void AppendStartupRefusalLine(const std::string& line) {
-#if defined(OFFICIAL_BUILD)
+#if defined(OFFICIAL_BUILD) && !defined(AUX_DEVELOPMENT_IDENTITY)
   const char* home = getenv("HOME");
   if (!home) return;
 #else

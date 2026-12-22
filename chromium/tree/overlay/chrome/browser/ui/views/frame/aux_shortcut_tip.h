@@ -11,6 +11,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -183,6 +184,7 @@ class ShortcutTip final : public views::ViewObserver,
   base::OneShotTimer show_timer_;
   base::WeakPtr<views::Widget> widget_;
   gfx::SlideAnimation fade_{this};
+  std::optional<DisplayClock> clock_;
   base::ScopedObservation<views::View, views::ViewObserver> view_observation_{
       this};
   base::ScopedObservation<views::Widget, views::WidgetObserver>

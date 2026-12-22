@@ -15,7 +15,7 @@ class View;
 
 namespace aux {
 
-// 34px Site Panel row for Transcribe & Record: shows waveform icon +
+// The Site Panel row for Transcribe & Record: shows waveform icon +
 // "Transcribe & Record" and current status ("Listening · 04:12" / "Paused" /
 // "Off") plus mic privacy indicator when local mic is active, with zero helper
 // text. Returns null on non-HTTP(S), Ghost, or Incognito tabs.

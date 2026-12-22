@@ -119,7 +119,19 @@ function ItemIcon({item}: {item: Item}) {
 
 export function TabSearch({bar}: {bar: Bar}) {
   const state = useSyncExternalStore(bar.subscribe, bar.getState);
-  const {sections, items, selectedItem, placeholder, scope, showsNoResults, showsTabHint, isAsking, showsGhost, ghost, opensInGhost, completion} = bar.present();
+  const presented = bar.present();
+  const {items, selectedItem, placeholder, scope, showsTabHint, isAsking, showsGhost, ghost, opensInGhost, completion} = presented;
+  // While a search has nothing to list yet, the panel keeps its size and the last answer fades in it, out of reach,
+  // rather than closing and opening again around the wait. Each opening of the bar starts without one.
+  const answered = useRef<{generation: string | undefined; scope: Scope | undefined; sections: typeof presented.sections; showsNoResults: boolean} | undefined>(undefined);
+  const generation = state.context?.generation;
+  const isBare = presented.sections.length === 0 && !presented.showsNoResults && !state.error;
+  const held = isBare && presented.isSearching && answered.current?.generation === generation ? answered.current : undefined;
+  const {sections, showsNoResults} = held ?? presented;
+  const listScope = held ? held.scope : scope;
+  useLayoutEffect(() => {
+    if (!held) answered.current = isBare ? undefined : {generation, scope, sections, showsNoResults};
+  });
   const fieldElement = useRef<HTMLInputElement>(null);
   const ghostToggle = useRef<HTMLButtonElement>(null);
   const selectedRow = useRef<HTMLLIElement>(null);
@@ -194,6 +206,16 @@ export function TabSearch({bar}: {bar: Bar}) {
     const nearest = {block: 'nearest', container: 'nearest'} as const;
     selectedRow.current?.scrollIntoView(nearest);
   }, [selectedItem?.id]);
+  // Going into a scope or out of it is another list: it settles in from just below, as one.
+  const results = useRef<HTMLDivElement>(null);
+  const shownScope = useRef(listScope);
+  useLayoutEffect(() => {
+    if (shownScope.current === listScope) return;
+    shownScope.current = listScope;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const settling = results.current!.animate({opacity: [0, 1], translate: ['0 4px', '0 0']}, {duration: 160, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)'});
+    return () => settling.cancel();
+  }, [listScope]);
   // One selection wash for the whole list, which glides from row to row within one list; it takes its first place,
   // and any place after the list is rebuilt under it (a keystroke, a new opening), without moving.
   const placed = useRef<{id: string | undefined; items: readonly Item[]} | undefined>(undefined);
@@ -295,7 +317,7 @@ export function TabSearch({bar}: {bar: Bar}) {
             empty field, or one holding only the address ⌘L put in it, says nothing; Tab still asks from it. */}
         {showsTabHint ? (
           <span className="bar__tab-hint" data-asking={isAsking || undefined}>
-            <Keys keys={chordKeys('Tab')} />
+            <Keys keys={chordKeys('Tab')} className="bar__cap" />
             {isAsking ? bar.text('actionSearch') : bar.text('askAux')}
           </span>
         ) : null}
@@ -324,7 +346,7 @@ export function TabSearch({bar}: {bar: Bar}) {
         ) : null}
       </header>
       <div className="bar__panel" ref={panel} hidden={!hasPanel}>
-        <div className="bar__results" id="bar-results" role="listbox" aria-label={bar.text('results')}>
+        <div className="bar__results" ref={results} inert={held !== undefined} id="bar-results" role="listbox" aria-label={bar.text('results')}>
           <div className="bar__highlight" ref={highlight} aria-hidden hidden />
           {sections.map(section => (
             <section key={section.id} className="bar__section" role="group" aria-labelledby={section.title ? `bar-section-${section.id}` : undefined} aria-busy={section.isLoading || undefined}>
@@ -382,7 +404,7 @@ export function TabSearch({bar}: {bar: Bar}) {
                         </>
                       )}
                       {item.timeLabel && !item.marks ? <span className="bar__time">{item.timeLabel}</span> : null}
-                      {item.hint ? <Keys keys={drawnKeys(item.hint)} className="bar__hints" /> : null}
+                      {item.hint ? <Keys keys={drawnKeys(item.hint)} className={item.kind === 'aux-scope' ? 'bar__hints bar__cap' : 'bar__hints'} /> : null}
                       {item.kind === 'aux-chat-action' && item.chord ? <Keys keys={chordKeys(item.chord)} className="bar__hints" /> : null}
                     </li>
                   );
@@ -405,13 +427,15 @@ export function TabSearch({bar}: {bar: Bar}) {
           {selectedItem?.kind === 'native-session' ? (
             <span className="bar__action bar__action--secondary">
               {bar.text('actionPreview')}
-              <Keys keys={chordKeys('Meta+Enter')} />
+              <Keys keys={chordKeys('Meta+Enter')} className="bar__cap" />
             </span>
           ) : null}
           {selectedItem?.actionLabel ? (
             <span className="bar__action">
               {opensInGhost ? bar.text('actionOpenInGhost') : selectedItem.actionLabel}
-              <CornerDownLeft size={14} strokeWidth={1.75} aria-hidden />
+              <span className="bar__cap" aria-hidden>
+                <CornerDownLeft size={12} strokeWidth={2} />
+              </span>
             </span>
           ) : null}
         </footer>

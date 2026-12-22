@@ -23,7 +23,11 @@ void AttachPageTint(content::WebContents& contents);
 // pages leave their ground clear only for Aura.
 enum class WindowBackdrop { kNone, kGrain, kAura };
 WindowBackdrop GetWindowBackdrop(BrowserView& view);
-// The same for one page outside any browser window (the setup window).
+// A pop-up window around one of Aux's own pages (Site Studio) wears the page's
+// background in its title bar, so the two read as one surface.
+void MatchPopupTitleBar(BrowserView& view);
+// RefreshAuxPageTints for one page outside any browser window (the setup
+// window).
 void RefreshAuxPageTints(content::WebContents& contents);
 }  // namespace aux
 #endif

@@ -13,7 +13,7 @@ class View;
 
 namespace aux {
 
-// "Show changes since last visit" with a switch, for the site panel: Aux keeps a reading of the
+// "Changes since last visit" with a switch, for the site panel: Aux keeps a reading of the
 // site's pages and shows the Updated pill when one changed. Null
 // for pages it never applies to (Aux's own pages, chrome://, off the record), and with Since last
 // visit switched off in Settings › Experiments.

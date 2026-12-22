@@ -18,13 +18,12 @@ function noteTitle(value: string) {
   if (!document.documentElement.hidden) document.title = value.trim() || 'Untitled note';
 }
 
-function noteHistory(header: HTMLElement, binding: DeskBinding) {
-  const button = noteButton('Note history and folders', 'history');
+function noteHistory(button: HTMLButtonElement, header: HTMLElement, binding: DeskBinding) {
   const panel = element('section', 'kit-menu desk-history');
   panel.popover = 'auto';
   panel.setAttribute('aria-label', button.title);
   button.popoverTargetElement = panel;
-  header.prepend(button);
+  button.disabled = false;
   header.after(panel);
   let stop: (() => void) | undefined;
   panel.onbeforetoggle = event => {
@@ -44,19 +43,35 @@ export async function mountNote(id: string) {
     return;
   }
   const page = element('main', 'desk-note');
+  // The Space is verified before the note is read. Until it is here, the page
+  // holds its shape and shows no words it would have to take back.
+  page.ariaBusy = 'true';
   const header = element('header', 'desk-note-header');
+  // What a save has to say floats over the foot of the page and moves nothing.
+  const notice = element('div', 'desk-note-notice');
   const status = element('span', 'desk-note-status');
   status.setAttribute('role', 'status');
   const retry = element('button', 'desk-note-retry');
   retry.type = 'button';
   retry.textContent = 'Try again';
-  retry.hidden = true;
+  notice.append(status, retry);
+  // An empty notice fades out with its last words still in it.
+  function say(text: string, {detail = '', again = false} = {}) {
+    notice.toggleAttribute('data-shown', !!text);
+    if (!text) return;
+    status.textContent = text;
+    status.title = detail;
+    retry.hidden = !again;
+  }
+  const files = element('div', 'desk-note-files');
+  const history = noteButton('Note history and folders', 'history');
   const format = element('div', 'desk-note-format');
   format.setAttribute('role', 'group');
   format.setAttribute('aria-label', 'Format note');
   const download = noteButton('Export note as HTML', 'download');
-  download.disabled = true;
-  header.append(download, status, retry, format);
+  history.disabled = download.disabled = true;
+  files.append(history, download);
+  header.append(files, format);
   const paper = element('article', 'desk-note-paper');
   const title = element('input', 'desk-note-title');
   title.type = 'text';
@@ -65,19 +80,20 @@ export async function mountNote(id: string) {
   title.autocomplete = 'off';
   const body = element('div', 'desk-note-content');
   paper.append(title, body);
-  page.append(header, paper);
+  page.append(header, paper, notice);
   root.replaceChildren(page);
 
   try {
     const binding = await deskBinding();
     const key = noteKey(binding.scope, id);
-    noteHistory(header, binding);
+    noteHistory(history, header, binding);
     let deleted = false;
     function showDeleted() {
       deleted = true;
+      page.ariaBusy = null;
       noteTitle('Deleted note');
-      status.textContent = 'This note has been deleted.';
-      retry.hidden = format.hidden = download.hidden = paper.hidden = true;
+      format.hidden = download.hidden = paper.hidden = true;
+      say('This note has been deleted.');
     }
     if (await isNoteDeleted(id, binding.scope)) return showDeleted();
     await recoverNotes(key);
@@ -85,7 +101,7 @@ export async function mountNote(id: string) {
     let saved = await loadNote(key);
     title.value = saved.title;
     noteTitle(saved.title);
-    let dirty = false, saving = false, conflict = false, announced = 0;
+    let dirty = false, saving = false, conflict = false, unsaved = false, announced = 0;
     let backup: string | undefined;
     let left = false;
     let writing: {receipt: string; submitted: Note} | undefined;
@@ -93,6 +109,7 @@ export async function mountNote(id: string) {
     let closePrevious: (() => void) | undefined;
     const editor = noteEditor(body, format, saved.body, changed);
     const snapshot = (): Note => ({revision: saved.revision, title: title.value, body: editor.content()});
+    page.ariaBusy = null;
     download.disabled = false;
     download.onclick = () => exportNote(snapshot());
     function changed() {
@@ -111,8 +128,6 @@ export async function mountNote(id: string) {
     async function reconcile() {
       if (deleted || saving) return;
       saving = true;
-      if (!retry.hidden) status.textContent = '';
-      retry.hidden = true;
       try {
         do {
           const before = saved;
@@ -142,22 +157,21 @@ export async function mountNote(id: string) {
           if (writing) releaseReceipt(writing.receipt);
           writing = undefined;
         } while (dirty || announced > saved.revision);
+        if (unsaved) say('');
+        unsaved = false;
         if (conflict) {
           clearTimeout(clearConflict);
-          status.textContent = 'Kept both edits';
-          status.title = 'Two windows changed the same passage. Both versions are in this note.';
-          clearConflict = setTimeout(() => { status.textContent = status.title = ''; }, 6000);
+          say('Kept both edits', {detail: 'Two windows changed the same passage. Both versions are in this note.'});
+          clearConflict = setTimeout(() => say(''), 6000);
           conflict = false;
         }
       } catch {
         if (deleted) return;
         if (await isNoteDeleted(id, binding.scope).catch(() => false)) return removed();
         clearTimeout(clearConflict);
-        status.title = '';
         writing = undefined;
-        dirty = true;
-        status.textContent = 'Changes not saved';
-        retry.hidden = false;
+        dirty = unsaved = true;
+        say('Changes not saved', {again: true});
       } finally {
         saving = false;
       }
@@ -180,7 +194,7 @@ export async function mountNote(id: string) {
     updates.onmessage = event => {
       if (event.data === 'deleted') return removed();
       if (event.data === 'recover') {
-        void recoverNotes(key).catch(() => { status.textContent = 'Reopen this note to recover unsaved edits.'; });
+        void recoverNotes(key).catch(() => say('Reopen this note to recover unsaved edits.', {again: unsaved}));
         return;
       }
       if (typeof event.data !== 'number' || event.data <= saved.revision) return;
@@ -226,9 +240,9 @@ export async function mountNote(id: string) {
       };
     }
   } catch {
-    status.textContent = 'Could not open this note.';
-    retry.hidden = false;
-    retry.onclick = () => location.reload();
+    page.ariaBusy = null;
     paper.hidden = true;
+    retry.onclick = () => location.reload();
+    say('Could not open this note.', {again: true});
   }
 }

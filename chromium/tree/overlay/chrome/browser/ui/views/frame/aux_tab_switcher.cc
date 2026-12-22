@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "chrome/browser/ui/views/frame/aux_tab_switcher.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 
 #include <algorithm>
 #include <limits>
@@ -640,6 +641,7 @@ class AuxSwitcherPanel : public views::View, public gfx::AnimationDelegate {
   gfx::RectF from_;
   gfx::RectF to_;
   gfx::LinearAnimation glide_{kGlideDuration, gfx::LinearAnimation::kDefaultFrameRate, this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(glide_)}};
 };
 
 BEGIN_METADATA(AuxSwitcherPanel)
@@ -1039,6 +1041,7 @@ class AuxSwitcherSession : public views::WidgetObserver,
     widget_->SetContentsView(std::move(panel));
     surface_ = aux::AuxCommandBarSurface::CreateForTabSwitcher(*widget_);
     widget_->AddObserver(this);
+    clock_.emplace(*widget_->GetRootView(), std::initializer_list<raw_ref<gfx::Animation>>{raw_ref<gfx::Animation>(opening_)});
     OnWidgetThemeChanged(widget_.get());
     OnWidgetBoundsChanged(widget_.get(), widget_->GetWindowBoundsInScreen());
     UpdateSelection();
@@ -1123,6 +1126,7 @@ class AuxSwitcherSession : public views::WidgetObserver,
   std::unique_ptr<aux::AuxCommandBarSurface> surface_;
   gfx::LinearAnimation opening_{kOpenDuration,
                                 gfx::LinearAnimation::kDefaultFrameRate, this};
+  std::optional<aux::DisplayClock> clock_;
   bool active_ = false;
   base::CallbackListSubscription close_subscription_;
   base::WeakPtrFactory<AuxSwitcherSession> weak_factory_{this};

@@ -9,6 +9,7 @@ type PreviewPort = {
 };
 type Tab = {id?: number; url?: string; windowId: number};
 type StudioBrowser = {
+  runtime: {getURL(path: string): string};
   storage: {
     onChanged: {addListener(callback: (changes: Record<string, {newValue?: Partial<Style>}>, area: string) => void): void};
     local: {

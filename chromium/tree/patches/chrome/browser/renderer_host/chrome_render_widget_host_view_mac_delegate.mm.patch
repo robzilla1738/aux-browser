@@ -1,12 +1,85 @@
 diff --git a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
-index efab23b3475d2c0472369893477858a63721e124..62efadaf6d6c53a94fbcde72acca78eec7b16013 100644
+index efab23b3475d2c0472369893477858a63721e124..194240f6a7d9b1604a1418307958be3edd144499 100644
 --- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
 +++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
-@@ -13,6 +13,7 @@
+@@ -5,7 +5,9 @@
+ #import "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.h"
+ 
+ #include <cmath>
++#include <memory>
+ 
++#include "base/functional/bind.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "chrome/browser/actor/ui/actor_overlay_ui.h"
+ #include "chrome/browser/glic/host/guest_util.h"
+@@ -13,6 +15,10 @@
  #include "chrome/browser/profiles/profile.h"
  #import "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.h"
  #include "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiping_control.h"
 +#include "chrome/browser/buildflags.h"
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#import "chrome/browser/renderer_host/aux_pull_to_refresh_mac.h"
++#endif
  #include "chrome/browser/ui/browser_commands.h"
  #include "chrome/browser/ui/tabs/inactive_window_mouse_event_controller.h"
  #include "chrome/common/url_constants.h"
+@@ -51,6 +57,10 @@
+ 
+   // Responsible for 2-finger swipes history navigation.
+   HistorySwiper* __strong _historySwiper;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Pulling the page down from its top to refresh it.
++  std::unique_ptr<aux::PullToRefresh> _pullToRefresh;
++#endif
+ }
+ 
+ - (instancetype)initWithRenderWidgetHost:
+@@ -63,6 +73,13 @@
+     // Clip bounds so history swiper navigation layer doesn't overflow the
+     // bounds when in Split View or with a Side Panel open.
+     [self viewThatWantsHistoryOverlay].clipsToBounds = YES;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    __weak ChromeRenderWidgetHostViewMacDelegate* weakSelf = self;
++    _pullToRefresh =
++        std::make_unique<aux::PullToRefresh>(base::BindRepeating(^{
++          return weakSelf.webContents;
++        }));
++#endif
+   }
+   return self;
+ }
+@@ -131,6 +148,17 @@
+ // delegate method if implemented. Return YES if the event is fully handled, or
+ // NO if normal processing should take place.
+ - (BOOL)handleEvent:(NSEvent*)event {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  if (event.type == NSEventTypeScrollWheel) {
++    const BOOL swiping = [_historySwiper handleEvent:event];
++    if (swiping) {
++      _pullToRefresh->Cancel();
++    } else {
++      _pullToRefresh->OnScrollWheel(event);
++    }
++    return swiping;
++  }
++#endif
+   return [_historySwiper handleEvent:event];
+ }
+ 
+@@ -258,10 +286,16 @@
+ - (void)rendererHandledGestureScrollEvent:(const blink::WebGestureEvent&)event
+                                  consumed:(BOOL)consumed {
+   [_historySwiper rendererHandledGestureScrollEvent:event consumed:consumed];
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  _pullToRefresh->OnGestureAck(event, consumed);
++#endif
+ }
+ 
+ - (void)rendererHandledOverscrollEvent:(const ui::DidOverscrollParams&)params {
+   [_historySwiper onOverscrolled:params];
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  _pullToRefresh->OnOverscroll(params);
++#endif
+ }
+ 
+ // Spellchecking methods

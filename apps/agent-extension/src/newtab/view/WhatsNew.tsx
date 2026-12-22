@@ -4,6 +4,7 @@
 import {X} from 'lucide-react';
 import {useEffect, useId, useRef, useState} from 'react';
 import {ArtTile} from '../../kit/ArtTile.tsx';
+import {useFadeAway} from '../../kit/use-fade-away.ts';
 import {t} from '../../strings/t.ts';
 import {buildOf, releaseNotesAddress, whatsNew} from '../page-rules.ts';
 import type {Around} from './Around.tsx';
@@ -15,6 +16,7 @@ export type WhatsNewSeen = {get(): Promise<unknown>; set(build: number): void};
 export function WhatsNew({around, seen, welcome}: {around: Around; seen: WhatsNewSeen; welcome: WelcomeFlag | undefined}) {
   const [build, setBuild] = useState<number>();
   const card = useRef<HTMLDivElement>(null);
+  useFadeAway(card, build !== undefined);
   const title = useId();
   useEffect(() => {
     let isCurrent = true;

@@ -11,6 +11,7 @@
 #include "ui/gfx/geometry/point.h"
 #include "ui/views/view_tracker.h"
 class BrowserWindowInterface;
+namespace ui { class Accelerator; }
 namespace views { class View; class Widget; }
 namespace aux {
 class ActionMenu;
@@ -45,12 +46,20 @@ void MoveAuxSpaceSignIns(BrowserWindowInterface&,
                          MoveSpaceSignInsCallback done = {});
 // The sidebar's Create a Space panel.
 void ShowAuxSpaceCreation(BrowserWindowInterface&);
-// The right-click menu of a Space icon.
+// A Space's menu: on a right-click of its icon, and with tabs across the top
+// inside the window's own menu, which has no Space icon to press.
 class AuxSpaceMenu final : public ui::SimpleMenuModel::Delegate {
  public:
+  // What the commands open is anchored to `anchor`.
   AuxSpaceMenu(BrowserWindowInterface&, views::View& anchor, std::string id);
   ~AuxSpaceMenu() override;
   void RunAt(const gfx::Point& point, ui::mojom::MenuSourceType source);
+  // Adds the menu's items to `model`, once. Its delegate passes the commands
+  // Owns() names back here; this has to outlive it.
+  void AppendTo(ui::SimpleMenuModel& model);
+  static bool Owns(int command);
+  // ui::SimpleMenuModel::Delegate:
+  bool GetAcceleratorForCommandId(int command, ui::Accelerator* accelerator) const override;
   void ExecuteCommand(int command, int event_flags) override;
  private:
   base::WeakPtr<BrowserWindowInterface> browser_;

@@ -1,5 +1,6 @@
 // Copyright 2026 Aux Authors. BSD-style license: see //LICENSE.
 #include "chrome/browser/ui/views/frame/aux_capture.h"
+#include "chrome/browser/ui/views/frame/aux_display_clock.h"
 
 #include <algorithm>
 #include <map>
@@ -979,6 +980,7 @@ class Overlay final : public views::View, public gfx::AnimationDelegate {
   bool painted_hole_present_ = false;
   gfx::RectF from_;
   gfx::SlideAnimation glide_{this};
+  aux::DisplayClock clock_{*this, {raw_ref<gfx::Animation>(glide_)}};
 };
 BEGIN_METADATA(Overlay)
 END_METADATA
@@ -1119,6 +1121,7 @@ class CaptureSession final : public Capturer,
     fades_ = gfx::Animation::ShouldRenderRichAnimation();
     fade_.SetSlideDuration(kFade);
     bar_fade_.SetSlideDuration(kFade);
+    clock_.emplace(*overlay_view_, std::initializer_list<raw_ref<gfx::Animation>>{raw_ref<gfx::Animation>(fade_), raw_ref<gfx::Animation>(bar_fade_)});
     bar_fade_.Reset(1);
     if (fades_) {
       overlay_->SetOpacity(0);
@@ -1878,6 +1881,7 @@ class CaptureSession final : public Capturer,
   bool fades_ = false;
   gfx::SlideAnimation fade_{this};
   gfx::SlideAnimation bar_fade_{this};
+  std::optional<aux::DisplayClock> clock_;
   base::OneShotTimer settle_;
   base::OneShotTimer render_timeout_;
   base::ScopedObservation<views::Widget, views::WidgetObserver>

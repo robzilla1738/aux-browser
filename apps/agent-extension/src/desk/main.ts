@@ -1,6 +1,7 @@
 import type {AuxChrome} from '../platform/chrome.ts';
 import type {DeskBinding} from './chat.ts';
-import {pauseHover} from '../kit/track-menu.ts';
+import {arrive} from '../kit/arrive.ts';
+import {pauseHover} from '../kit/pause-hover.ts';
 import {isSection, newMenu, sectionName, type Creation, type NativeItem, type Section} from './new-menu.ts';
 import {icon, type Icon} from './icons.ts';
 import {chatGroups, minimize, parseGroup, project, type Group, type Snapshot, type Tab, type Workspace} from './workspace.ts';
@@ -288,6 +289,7 @@ function menu(desk: Workspace, items: NativeItem[]) {
     section = to;
     search.value = '';
     draw();
+    for (const part of [back, list]) arrive(part, to ? 1 : -1);
     const previous = last && list.querySelector<HTMLButtonElement>('[data-section="' + last + '"]');
     (previous || search).focus();
   }

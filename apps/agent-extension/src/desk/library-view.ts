@@ -1,5 +1,8 @@
 import type {AuxChrome} from '../platform/chrome.ts';
-import {pauseHover, trackMenu} from '../kit/track-menu.ts';
+import {arrive} from '../kit/arrive.ts';
+import {moveRows} from '../kit/list-motion.ts';
+import {pauseHover} from '../kit/pause-hover.ts';
+import {trackMenu} from '../kit/track-menu.ts';
 import {deskBinding, type DeskBinding} from './chat.ts';
 import {icon, type Icon} from './icons.ts';
 import {groupNotes, openNote, matchingExcerpts, type Folder, type FolderChange, type Library, type Summary} from './library.ts';
@@ -107,7 +110,7 @@ export function mountLibrary(root: HTMLElement, host: LibraryHost) {
     error.replaceChildren();
     try {
       await work();
-      form.hidden = true;
+      setForm(false);
       await refresh(revealNote);
       if (!root.contains(document.activeElement) || form.contains(document.activeElement)) filter.focus();
     } catch (reason) {
@@ -124,10 +127,13 @@ export function mountLibrary(root: HTMLElement, host: LibraryHost) {
     }, 'note' in change ? change.note : undefined);
   }
 
+  /** The form opens and closes above the list, whose rows glide out of its way. */
+  const setForm = (isOpen: boolean) => moveRows(list, () => { form.hidden = !isOpen; });
+
   function showForm(trigger: HTMLButtonElement, field: HTMLElement, label: string, submit: () => Promise<void>) {
     error.replaceChildren();
     const cancel = () => {
-      form.hidden = true;
+      setForm(false);
       error.replaceChildren();
       (trigger.isConnected ? trigger : newFolder).focus();
     };
@@ -136,7 +142,7 @@ export function mountLibrary(root: HTMLElement, host: LibraryHost) {
     accept.type = 'submit';
     const dismiss = button('Cancel', 'close', cancel, true);
     form.replaceChildren(field, accept, dismiss);
-    form.hidden = false;
+    setForm(true);
     form.onsubmit = event => { event.preventDefault(); void submit().catch(fail); };
     form.onkeydown = event => {
       event.stopPropagation();
@@ -213,12 +219,14 @@ export function mountLibrary(root: HTMLElement, host: LibraryHost) {
       actions.replaceChildren();
       if (parent) actions.append(button('Back', 'back', () => {
         populate(parent);
+        arrive(actions, -1);
         actions.querySelector('button')?.focus();
       }));
       for (const entry of items) {
         const control = button(entry.label, entry.icon, () => {
           if ('children' in entry) {
             populate(entry.children, items);
+            arrive(actions, 1);
             actions.querySelector('button')?.focus();
           } else {
             menu.hidePopover();
@@ -240,6 +248,7 @@ export function mountLibrary(root: HTMLElement, host: LibraryHost) {
   function noteRow(note: Summary, folder?: Folder) {
     const row = element('div', 'entry');
     row.role = 'listitem';
+    row.dataset.key = note.id;
     const title = note.title || note.excerpt || 'Untitled note';
     const action = button(title, 'note', () => open(note));
     action.title = note.title && note.excerpt ? title + '\n' + note.excerpt : title;
@@ -295,6 +304,14 @@ export function mountLibrary(root: HTMLElement, host: LibraryHost) {
     if (deferred) return;
     const focused = list.contains(document.activeElement) ? document.activeElement?.closest('button') : undefined;
     const active = focused?.dataset.id ?? focused?.previousElementSibling?.getAttribute('data-id');
+    moveRows(list, draw);
+    if (active) {
+      const selector = '[data-id="' + active + '"]' + (focused?.classList.contains('icon') ? ' + .icon' : '');
+      list.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true});
+    }
+  }
+
+  function draw() {
     list.replaceChildren();
     if (previous) {
       root.hidden = !library.notes.length;
@@ -305,12 +322,15 @@ export function mountLibrary(root: HTMLElement, host: LibraryHost) {
       for (const {folder, notes} of groups) {
         const row = element('div', 'entry folder');
         row.role = 'listitem';
+        row.dataset.key = folder.id;
         const openFolders = filter.value.trim() ? searchOpen : unfolded;
         const visible = openFolders.has(folder.id);
         const toggle = button(folder.name, 'folder', () => {
           if (visible) openFolders.delete(folder.id);
           else openFolders.add(folder.id);
           render();
+          list.querySelector('[data-id="' + folder.id + '"] > svg:last-child')?.animate({rotate: [visible ? '90deg' : '-90deg', '0deg']},
+            {duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160, easing: 'ease-out'});
         });
         toggle.dataset.id = folder.id;
         toggle.title = folder.name;
@@ -328,16 +348,16 @@ export function mountLibrary(root: HTMLElement, host: LibraryHost) {
           list.append(contents);
         }
       }
-      if (groups.length && loose.length) list.append(element('div', 'caption', 'Unfiled'));
+      if (groups.length && loose.length) {
+        const caption = element('div', 'caption', 'Unfiled');
+        caption.dataset.key = 'unfiled';
+        list.append(caption);
+      }
       list.append(...loose.map(note => noteRow(note)));
       if (!list.childElementCount) {
         const message = filter.value.trim() ? 'No matching notes' : 'No notes yet';
         list.append(element('div', 'empty', searching ? 'Searching…' : message));
       }
-    }
-    if (active) {
-      const selector = '[data-id="' + active + '"]' + (focused?.classList.contains('icon') ? ' + .icon' : '');
-      list.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true});
     }
   }
 
@@ -424,12 +444,12 @@ export function mountLibrary(root: HTMLElement, host: LibraryHost) {
       return;
     }
     if (event.key === 'Enter' && event.target === filter && filter.value.trim()) {
-      list.querySelector<HTMLButtonElement>('.entry:not(.folder) .action')?.click();
+      list.querySelector<HTMLButtonElement>('[data-key]:not(.folder) .action')?.click();
       return;
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     const rows = menu.matches(':popover-open') ? [...actions.querySelectorAll('button')] :
-      [filter, ...list.querySelectorAll<HTMLButtonElement>('button.action')];
+      [filter, ...list.querySelectorAll<HTMLButtonElement>('[data-key] button.action')];
     const index = rows.findIndex(item => item === document.activeElement);
     event.preventDefault();
     rows[(index + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length]?.focus();

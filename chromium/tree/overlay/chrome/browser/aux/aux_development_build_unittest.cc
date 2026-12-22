@@ -19,7 +19,7 @@ std::string Canonical(const base::FilePath& path) {
 }
 
 TEST(AuxDevelopmentBuild, PortsAndRequirementFollowTheBuild) {
-#if defined(OFFICIAL_BUILD)
+#if defined(OFFICIAL_BUILD) && !defined(AUX_DEVELOPMENT_IDENTITY)
   EXPECT_FALSE(kBuild);
   EXPECT_EQ(kDaemonPort, 21520);
   EXPECT_EQ(kBrowserCdpPort, 45203);
@@ -59,7 +59,7 @@ TEST(AuxDevelopmentBuild, AHomeIsACanonicalPrivateFolderOtherThanTheAccounts) {
 
 TEST(AuxDevelopmentBuild, StateHomeNeverFallsBackToTheAccountInADevelopmentBuild) {
   unsetenv(kHomeVariable);
-#if defined(OFFICIAL_BUILD)
+#if defined(OFFICIAL_BUILD) && !defined(AUX_DEVELOPMENT_IDENTITY)
   EXPECT_EQ(StateHome(), AccountHome());
 #else
   EXPECT_EQ(StateHome(), std::nullopt);

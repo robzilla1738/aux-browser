@@ -104,8 +104,10 @@ enum AuxSignedFreshBootstrapPolicyLoader {
         }
         func revalidate()throws {
             let held=try metadata(descriptor,directory:false,maximumSize:Int64.max)
+            guard matches(held) else{throw AuxFreshBootstrapPolicyError.identity}
             var named=stat()
-            guard matches(held),try canonical(path)==path,lstat(path,&named)==0,
+            if auxStatExactName(path,held:descriptor,&named),matches(named){return}
+            guard try canonical(path)==path,lstat(path,&named)==0,
                   matches(named) else{throw AuxFreshBootstrapPolicyError.identity}
         }
         deinit{close(descriptor)}

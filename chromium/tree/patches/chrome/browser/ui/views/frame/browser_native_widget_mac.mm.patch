@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
-index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad33310a3d5dd5 100644
+index 261d99025282d4150b4a158a76e4f343ffa8df45..2808d45044acac1caccfda821a6dcb8ee6179d18 100644
 --- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
 +++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
 @@ -20,6 +20,7 @@
@@ -10,11 +10,12 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
  #include "chrome/browser/global_keyboard_shortcuts_mac.h"
  #include "chrome/browser/media/router/media_router_feature.h"
  #include "chrome/browser/ui/actions/chrome_action_id.h"
-@@ -79,6 +80,22 @@
+@@ -79,6 +80,25 @@
  #import "ui/views/cocoa/native_widget_mac_ns_window_host.h"
  #include "ui/views/interaction/element_tracker_views.h"
  
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
++#include "chrome/browser/aux/agent_extension_pages.h"
 +#include "chrome/browser/aux/aux_experiments.h"
 +#include "chrome/browser/ui/aux_feature_commands.h"
 +#include "chrome/browser/ui/aux_keyboard_shortcuts.h"
@@ -22,6 +23,8 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
 +#include "chrome/browser/ui/views/frame/aux_app_install.h"
 +#include "chrome/browser/ui/views/frame/aux_compact_tabs.h"
 +#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_library_pager.h"
++#include "chrome/browser/ui/views/frame/aux_page_tint.h"
 +#include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 +#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 +#import "components/remote_cocoa/app_shim/browser_native_widget_window_mac.h"
@@ -33,7 +36,7 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
  namespace {
  
  AppShimHost* GetHostForBrowser(BrowserView* browser_view) {
-@@ -150,6 +167,72 @@ int GetGlassCornerPadding() {
+@@ -150,6 +170,72 @@ int GetGlassCornerPadding() {
    return GetLayoutConstant(LayoutConstant::kToolbarCornerRadius) * 2;
  }
  
@@ -106,7 +109,7 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
  }  // namespace
  
  // NSGlassEffectView intercepts hit testing even when added below the
-@@ -276,11 +359,41 @@ int32_t BrowserNativeWidgetMac::SheetOffsetY() {
+@@ -276,11 +362,42 @@ int32_t BrowserNativeWidgetMac::SheetOffsetY() {
  void BrowserNativeWidgetMac::GetWindowFrameTitlebarHeight(
      bool* override_titlebar_height,
      float* titlebar_height) {
@@ -141,14 +144,15 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
 +    if (aux::UsesCompactTabs(browser_view_) &&
 +        top_element_info.toolbar_preferred_height > 0) {
 +      // AppKit centers the traffic lights on the row containing navigation.
-+      *titlebar_height = top_element_info.toolbar_preferred_height;
++      *titlebar_height = top_element_info.toolbar_preferred_height +
++                         2 * aux::frame_metrics::kCompactRowDrop;
 +      return;
 +    }
 +#endif
      *titlebar_height =
          std::max(top_element_info.tabstrip_preferred_height,
                   top_element_info.toolbar_minimum_height) +
-@@ -288,6 +401,16 @@ void BrowserNativeWidgetMac::GetWindowFrameTitlebarHeight(
+@@ -288,6 +405,16 @@ void BrowserNativeWidgetMac::GetWindowFrameTitlebarHeight(
      if (!browser_view_->ShouldDrawTabStrip()) {
        *titlebar_height += kWebAppMenuMargin * 2;
      }
@@ -165,7 +169,7 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
    } else {
      *override_titlebar_height = false;
      *titlebar_height = 0;
-@@ -448,6 +571,21 @@ void BrowserNativeWidgetMac::ValidateUserInterfaceItem(
+@@ -448,6 +575,21 @@ void BrowserNativeWidgetMac::ValidateUserInterfaceItem(
            !media_router::MediaRouterEnabled(browser->GetProfile());
        break;
      }
@@ -187,7 +191,32 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
      case IDC_BACK:
      case IDC_BOOKMARK_ALL_TABS:
      case IDC_BOOKMARK_THIS_TAB:
-@@ -730,6 +868,36 @@ bool BrowserNativeWidgetMac::ExecuteCommand(
+@@ -582,6 +724,13 @@ void BrowserNativeWidgetMac::ValidateUserInterfaceItem(
+         result->new_toggle_state =
+             vertical_tab_strip_state_controller->GetCollapseState() !=
+             tabs::VerticalTabStripCollapseState::kExpanded;
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++        // With tabs across the top it opens and closes the Library.
++        if (!vertical_tab_strip_state_controller->ShouldDisplayVerticalTabs()) {
++          result->new_hidden_state = !aux::CanShowAuxLibrary(*browser);
++          result->new_toggle_state = aux::IsAuxLibraryShown(*browser);
++        }
++#endif
+       }
+       break;
+     }
+@@ -682,8 +831,8 @@ bool BrowserNativeWidgetMac::ExecuteCommand(
+           is_vertical, tabs::VerticalTabStripEntryPoint::kMacViewMenu);
+     }
+   } else if (command == IDC_TOGGLE_VERTICAL_TABS_COLLAPSE) {
+-    if (auto* controller =
+-            tabs::VerticalTabStripStateController::From(browser)) {
++    if (auto* controller = tabs::VerticalTabStripStateController::From(browser);
++        controller && controller->ShouldDisplayVerticalTabs()) {
+       const bool is_view_menu = IsCommandTriggeredFromMacMenu(
+           IDC_VIEW_MENU, IDC_TOGGLE_VERTICAL_TABS_COLLAPSE);
+ 
+@@ -730,6 +879,36 @@ bool BrowserNativeWidgetMac::ExecuteCommand(
    return true;
  }
  
@@ -224,7 +253,7 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
  void BrowserNativeWidgetMac::PopulateCreateWindowParams(
      const views::Widget::InitParams& widget_params,
      remote_cocoa::mojom::CreateWindowParams* params) {
-@@ -762,8 +930,92 @@ void BrowserNativeWidgetMac::PopulateCreateWindowParams(
+@@ -762,8 +941,119 @@ void BrowserNativeWidgetMac::PopulateCreateWindowParams(
      params->window_class = remote_cocoa::mojom::WindowClass::kDefault;
    }
    params->animation_enabled = true;
@@ -312,12 +341,39 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
 +}
 +
 +}  // namespace
++
++namespace aux {
++
++void MatchPopupTitleBar(BrowserView& view) {
++  content::WebContents* const page = view.GetActiveWebContents();
++  if (!view.GetWidget() || !page ||
++      view.browser()->GetType() != BrowserWindowInterface::TYPE_APP_POPUP ||
++      GetAuxPopupKind(&view) != AuxPopupKind::kNone ||
++      !IsAgentExtensionUrl(page->GetLastCommittedURL())) {
++    return;
++  }
++  const std::optional<SkColor> color = page->GetBackgroundColor();
++  if (!color || SkColorGetA(*color) != SK_AlphaOPAQUE) {
++    return;
++  }
++  NSWindow* const window =
++      view.GetWidget()->GetNativeWindow().GetNativeNSWindow();
++  window.titlebarAppearsTransparent = YES;
++  window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
++  window.backgroundColor =
++      [NSColor colorWithSRGBRed:SkColorGetR(*color) / 255.0
++                          green:SkColorGetG(*color) / 255.0
++                           blue:SkColorGetB(*color) / 255.0
++                          alpha:1.0];
++}
++
++}  // namespace aux
 +#endif
 +
  NativeWidgetMacNSWindow* BrowserNativeWidgetMac::CreateNSWindow(
      const remote_cocoa::mojom::CreateWindowParams* params) {
    CHECK(browser_view_);
-@@ -772,6 +1024,11 @@ NativeWidgetMacNSWindow* BrowserNativeWidgetMac::CreateNSWindow(
+@@ -772,6 +1062,11 @@ NativeWidgetMacNSWindow* BrowserNativeWidgetMac::CreateNSWindow(
        initWithBrowser:browser_view_->browser()
                 window:ns_window];
    [ns_window setWindowTouchBarDelegate:touch_bar_delegate_];
@@ -329,7 +385,7 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
  
    return ns_window;
  }
-@@ -805,6 +1062,10 @@ void BrowserNativeWidgetMac::OnWidgetInitDone() {
+@@ -805,6 +1100,10 @@ void BrowserNativeWidgetMac::OnWidgetInitDone() {
        GetWidget()->RegisterPaintAsActiveChangedCallback(
            base::BindRepeating(&BrowserNativeWidgetMac::UpdateBackgroundColor,
                                base::Unretained(this)));
@@ -340,7 +396,7 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
    // GlassFrameService is only available if glass frame is enabled.
    if (auto* const glass_frame_service = GlassFrameService::GetInstance()) {
      glass_eligibility_subscription_ =
-@@ -821,6 +1082,7 @@ void BrowserNativeWidgetMac::OnWidgetInitDone() {
+@@ -821,6 +1120,7 @@ void BrowserNativeWidgetMac::OnWidgetInitDone() {
        UpdateGlassEligibility(true);
      }
    }
@@ -348,7 +404,7 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
  
    // The location bar takes focus inside Widget::Show(), and with an input
    // method such as Japanese, AppKit then activates that input method for the
-@@ -885,6 +1147,13 @@ void BrowserNativeWidgetMac::OnWidgetActivationChanged(views::Widget* widget,
+@@ -885,6 +1185,13 @@ void BrowserNativeWidgetMac::OnWidgetActivationChanged(views::Widget* widget,
                                                         bool active) {
    last_theme_color_.reset();
    UpdateBackgroundColor();
@@ -362,7 +418,7 @@ index 261d99025282d4150b4a158a76e4f343ffa8df45..472ed66f75d26a010eb44412d3ad3331
  }
  
  void BrowserNativeWidgetMac::EnabledStateChangedForCommand(int id,
-@@ -938,11 +1207,36 @@ BrowserNativeWidgetMac::PreHandleKeyboardEvent(
+@@ -938,11 +1245,36 @@ BrowserNativeWidgetMac::PreHandleKeyboardEvent(
    // NOT_HANDLED or NOT_HANDLED_IS_SHORTCUT.
    NSEvent* ns_event = event.os_event.Get();
    if (EventUsesPerformKeyEquivalent(ns_event)) {

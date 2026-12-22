@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/multi_contents_view.cc b/chrome/browser/ui/views/frame/multi_contents_view.cc
-index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9c23a790c 100644
+index a756f076ffce50efa86bb84421b4ff8a77e8c581..db200ff5b457cb24f1d5a0ff34e447760ea67be6 100644
 --- a/chrome/browser/ui/views/frame/multi_contents_view.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
 @@ -4,10 +4,19 @@
@@ -22,15 +22,17 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
  #include "base/notreached.h"
  #include "chrome/browser/actor/ui/actor_overlay_web_view.h"
  #include "chrome/browser/browser_process.h"
-@@ -19,6 +28,7 @@
+@@ -18,7 +27,9 @@
+ #include "chrome/browser/ui/sad_tab_helper.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/view_ids.h"
++#include "chrome/browser/ui/views/frame/aux_layer_picture.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
 +#include "chrome/browser/ui/views/frame/contents_container_outline.h"
  #include "chrome/browser/ui/views/frame/contents_container_view.h"
  #include "chrome/browser/ui/views/frame/contents_separator.h"
  #include "chrome/browser/ui/views/frame/contents_web_view.h"
-@@ -34,6 +44,12 @@
+@@ -34,6 +45,12 @@
  #include "chrome/browser/ui/views/frame/themed_background.h"
  #include "chrome/browser/ui/views/new_tab_footer/footer_web_view.h"
  #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
@@ -43,7 +45,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
  #include "chrome/common/pref_names.h"
  #include "chrome/common/webui_url_constants.h"
  #include "components/prefs/pref_service.h"
-@@ -41,9 +57,13 @@
+@@ -41,9 +58,18 @@
  #include "components/tabs/public/tab_interface.h"
  #include "content/public/browser/web_contents.h"
  #include "content/public/common/url_constants.h"
@@ -51,113 +53,310 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
  #include "ui/base/metadata/metadata_impl_macros.h"
  #include "ui/base/ozone_buildflags.h"
  #include "ui/compositor/layer.h"
++#include "ui/compositor/layer_tree_owner.h"
 +#include "ui/gfx/geometry/transform.h"
 +#include "ui/gfx/animation/animation.h"
 +#include "ui/gfx/animation/linear_animation.h"
++#include "ui/gfx/animation/tween.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/geometry/size_conversions.h"
++#include "ui/views/animation/animation_delegate_views.h"
  #include "ui/gfx/geometry/outsets.h"
  #include "ui/gfx/geometry/rect.h"
  #include "ui/gfx/geometry/rounded_corners_f.h"
-@@ -51,9 +71,202 @@
- #include "ui/views/layout/layout_types.h"
- #include "ui/views/layout/proposed_layout.h"
- #include "ui/views/view_class_properties.h"
-+#include "ui/views/view_tracker.h"
+@@ -54,6 +80,394 @@
  
  namespace {
  constexpr int kSnapDistance = 15;
-+constexpr base::TimeDelta kPaneSpring = base::Milliseconds(225);
-+constexpr base::TimeDelta kPaneClose = base::Milliseconds(190);
++// A pane arrangement's whole change.
++constexpr base::TimeDelta kPaneMotion = base::Milliseconds(240);
++// The most of it one frame may take. Opening a page can hold up the next few
++// frames, and the motion waits for them rather than skip to its end.
++constexpr base::TimeDelta kPaneStep = base::Milliseconds(34);
++// Shares of that time: the picture of a page being reflowed holds for the
++// renderer's first frames, then fades.
++constexpr double kPictureHold = 0.2;
++constexpr double kPictureFade = 0.35;
 +}
 +
-+// A new split pane grows into its bounds while fading in.
-+class MultiContentsView::PaneSpring final : public gfx::AnimationDelegate {
-+ public:
-+  explicit PaneSpring(views::View& pane) : pane_(&pane) {
-+    animation_.SetDuration(kPaneSpring);
-+    animation_.Start();
-+    Apply(0);
-+  }
-+  ~PaneSpring() override { Apply(1); }
-+
-+  void AnimationProgressed(const gfx::Animation* animation) override {
-+    Apply(animation->GetCurrentValue());
-+  }
-+  void AnimationEnded(const gfx::Animation*) override { Apply(1); }
-+
-+ private:
-+  void Apply(double t) {
-+    ui::Layer* layer = pane_.view() ? pane_.view()->layer() : nullptr;
-+    if (!layer) return;
-+    const double progress = 1 - (1 - t) * (1 - t) * (1 - t);
-+    layer->SetOpacity(static_cast<float>(std::clamp(t * 2.5, 0.0, 1.0)));
-+    if (gfx::Animation::PrefersReducedMotion()) {
-+      layer->SetTransform(gfx::Transform());
-+      return;
-+    }
-+    const float scale = static_cast<float>(0.977 + 0.023 * progress);
-+    const gfx::PointF center = gfx::RectF(gfx::SizeF(layer->bounds().size())).CenterPoint();
-+    gfx::Transform transform;
-+    transform.Translate(center.x(), center.y());
-+    transform.Scale(scale, scale);
-+    transform.Translate(-center.x(), -center.y());
-+    layer->SetTransform(t >= 1 ? gfx::Transform() : transform);
-+  }
-+
-+  views::ViewTracker pane_;
-+  gfx::LinearAnimation animation_{this};
++struct MultiContentsView::HeldPane {
++  // Null once the page is gone: its pane has closed.
++  base::WeakPtr<content::WebContents> contents;
++  // Where it was on screen, in the window.
++  gfx::RectF bounds;
++  std::unique_ptr<ui::LayerTreeOwner> picture;
 +};
 +
-+// The pages left when a pane closes ease from their old places to their new
-+// ones without overshoot, so the space the closed
-+// pane leaves closes up instead of jumping. Each page is laid out once, at its
-+// final size; only its layer moves. Pages are followed by their WebContents,
-+// since the panes are matched to the split's tabs again as it closes.
-+class MultiContentsView::PaneSettle final : public gfx::AnimationDelegate {
++// Carries the panes from the arrangement on screen to the one just laid out:
++// a split opening, a pane joining or closing, two trading places, a split
++// turning. Each page is laid out once, at its final size, and only layers move
++// after that, on the compositor's own clock. A page that stays travels from
++// its old bounds to its new ones, cropped at the moving edge and never
++// stretched, under a picture of what it showed that fades as it arrives, so
++// its reflow is never seen. A page that joins follows the edge of the one that
++// makes room for it, and one that closed goes the same way, so no page is ever
++// seen through another.
++class MultiContentsView::PaneMotion final
++    : public views::AnimationDelegateViews {
 + public:
-+  PaneSettle(MultiContentsView& owner,
-+             std::vector<std::pair<base::WeakPtr<content::WebContents>, gfx::RectF>> from)
-+      : owner_(owner), from_(std::move(from)) {
-+    animation_.SetDuration(kPaneClose);
-+    animation_.Start();
++  PaneMotion(MultiContentsView& owner, std::vector<HeldPane> from)
++      : views::AnimationDelegateViews(&owner),
++        owner_(owner),
++        from_(std::move(from)) {
++    // Only ticks, and gives up on a window that has stopped drawing.
++    animation_.SetDuration(4 * kPaneMotion);
 +  }
-+  ~PaneSettle() override { Apply(1); }
++  ~PaneMotion() override { Finish(); }
 +
-+  void AnimationProgressed(const gfx::Animation* animation) override {
-+    Apply(animation->GetCurrentValue());
++  bool done() const { return done_; }
++
++  // Follows the panes' layout, which starts the motion the first time.
++  void LaidOut() {
++    if (done_) {
++      return;
++    }
++    if (!animation_.is_animating()) {
++      if (!Begin()) {
++        Finish();
++        return;
++      }
++      last_frame_ = base::TimeTicks::Now();
++      animation_.Start();
++    }
++    Apply(Time());
 +  }
-+  void AnimationEnded(const gfx::Animation*) override { Apply(1); }
++
++  // Where `page` is on its way, so a new motion carries on from there.
++  std::optional<gfx::RectF> BoundsNow(content::WebContents* page) const {
++    const HeldPane* const held = done_ ? nullptr : Find(page);
++    const ContentsContainerView* const container =
++        held ? owner_->GetContentsContainerViewFor(page) : nullptr;
++    if (!container) {
++      return std::nullopt;
++    }
++    return gfx::Tween::RectFValueBetween(
++        Progress(Time()), held->bounds,
++        WindowBounds(*container));
++  }
++
++  static gfx::RectF WindowBounds(const ContentsContainerView& container) {
++    // From the container, since the page's own layer is what moves.
++    const views::View* const page =
++        const_cast<ContentsContainerView&>(container).contents_view();
++    return gfx::RectF(container.ConvertRectToWidget(page->GetMirroredBounds()));
++  }
++
++  // views::AnimationDelegateViews:
++  void AnimationProgressed(const gfx::Animation*) override {
++    const base::TimeTicks now = base::TimeTicks::Now();
++    elapsed_ += std::min(now - std::exchange(last_frame_, now), kPaneStep);
++    if (elapsed_ >= kPaneMotion) {
++      Finish();
++    } else {
++      Apply(Time());
++    }
++  }
++  void AnimationEnded(const gfx::Animation*) override { Finish(); }
 +
 + private:
-+  void Apply(double t) {
-+    const double progress = 1 - (1 - t) * (1 - t) * (1 - t);
++  double Time() const { return elapsed_ / kPaneMotion; }
++  static double Progress(double t) {
++    return gfx::Tween::CalculateValue(gfx::Tween::EASE_OUT_3, t);
++  }
++
++  const HeldPane* Find(content::WebContents* page) const {
++    const auto found = std::ranges::find_if(from_, [page](const auto& held) {
++      return page && held.contents.get() == page;
++    });
++    return found == from_.end() ? nullptr : &*found;
++  }
++
++  // Puts the pictures among the pages. False when no page is carried over (the
++  // window turned to another tab), which needs no motion.
++  bool Begin() {
++    ui::Layer* stage = nullptr;
++    ui::Layer* lowest = nullptr;
++    gfx::Vector2dF origin;
++    bool carried = false;
 +    for (const auto& container : owner_->contents_container_views()) {
-+      ContentsWebView* page = container->contents_view();
-+      ui::Layer* layer = page->layer();
-+      if (!layer) continue;
-+      const auto found = std::ranges::find_if(from_, [&](const auto& entry) {
-+        return entry.first && entry.first.get() == page->web_contents();
-+      });
-+      const gfx::RectF to(views::View::ConvertRectToTarget(page, &*owner_, page->GetLocalBounds()));
-+      if (t >= 1 || found == from_.end() || to.IsEmpty() || !container->GetVisible()) {
-+        layer->SetTransform(gfx::Transform());
++      ContentsWebView* const page = container->contents_view();
++      if (!container->GetVisible() || !page->layer() ||
++          !page->layer()->parent()) {
 +        continue;
 +      }
-+      const gfx::RectF& from = found->second;
-+      const auto mix = [progress](float a, float b) { return static_cast<float>(a + (b - a) * progress); };
-+      const gfx::RectF now(mix(from.x(), to.x()), mix(from.y(), to.y()),
-+                           mix(from.width(), to.width()), mix(from.height(), to.height()));
-+      gfx::Transform transform;
-+      transform.Translate(now.x() - to.x(), now.y() - to.y());
-+      transform.Scale(now.width() / to.width(), now.height() / to.height());
-+      layer->SetTransform(transform);
++      if (!stage) {
++        stage = page->layer()->parent();
++        origin = gfx::PointF(page->layer()->bounds().origin()) -
++                 WindowBounds(*container).origin();
++      }
++      if (page->layer()->parent() != stage) {
++        return false;
++      }
++      if (!lowest || std::ranges::find(stage->children(), page->layer()) <
++                         std::ranges::find(stage->children(), lowest)) {
++        lowest = page->layer();
++      }
++      carried |= Find(page->web_contents()) != nullptr;
++    }
++    if (!carried) {
++      return false;
++    }
++    // A page that joins between two others is uncovered as they part.
++    for (const auto& container : owner_->contents_container_views()) {
++      ui::Layer* const layer = container->contents_view()->layer();
++      if (container->GetVisible() && layer && layer != lowest &&
++          !Find(container->contents_view()->web_contents())) {
++        stage->StackBelow(layer, lowest);
++      }
++    }
++    for (HeldPane& held : from_) {
++      if (!held.picture) {
++        continue;
++      }
++      ui::Layer* const picture = held.picture->root();
++      gfx::RectF bounds = held.bounds;
++      bounds.Offset(origin);
++      picture->SetBounds(gfx::ToEnclosedRect(bounds));
++      stage->Add(picture);
++      const auto* const container =
++          owner_->GetContentsContainerViewFor(held.contents.get());
++      if (held.contents && container) {
++        stage->StackAbove(picture, const_cast<ContentsContainerView*>(container)
++                                       ->contents_view()
++                                       ->layer());
++      } else {
++        stage->StackBelow(picture, lowest);
++      }
++    }
++    return true;
++  }
++
++  // The page that gives a joining one its room, or takes a closed one's.
++  struct Neighbor {
++    // From where the other page rests to just outside `room`.
++    gfx::Vector2dF travel;
++    gfx::RectF room;
++  };
++  Neighbor NeighborOf(const gfx::RectF& pane, bool joining) const {
++    for (const HeldPane& held : from_) {
++      const auto* const container =
++          held.contents ? owner_->GetContentsContainerViewFor(held.contents.get())
++                        : nullptr;
++      if (!container) {
++        continue;
++      }
++      const gfx::RectF small = joining ? WindowBounds(*container) : held.bounds;
++      const gfx::RectF large = joining ? held.bounds : WindowBounds(*container);
++      if (!large.Contains(pane.CenterPoint())) {
++        continue;
++      }
++      const auto along = [](float start, float end, float small_start,
++                            float small_end, float large_start,
++                            float large_end) {
++        return start >= small_end   ? large_end - small_end
++               : end <= small_start ? large_start - small_start
++                                    : 0.f;
++      };
++      return {{along(pane.x(), pane.right(), small.x(), small.right(),
++                     large.x(), large.right()),
++               along(pane.y(), pane.bottom(), small.y(), small.bottom(),
++                     large.y(), large.bottom())},
++              large};
++    }
++    // Between two pages: they part over it, or close on it.
++    return {{}, pane};
++  }
++
++  // Shows `layer`, laid out at `at`, as `now`: moved there, and cropped to it
++  // and to `room`.
++  static void Show(ui::Layer& layer,
++                   const gfx::RectF& at,
++                   const gfx::RectF& now,
++                   const gfx::RectF& room) {
++    gfx::Transform moved;
++    moved.Translate(now.origin() - at.origin());
++    layer.SetTransform(moved);
++    gfx::RectF shown(now.origin(), at.size());
++    shown.Intersect(now);
++    shown.Intersect(room);
++    shown.Offset(-now.OffsetFromOrigin());
++    // An empty clip is no clip.
++    layer.SetClipRect(shown == gfx::RectF(at.size()) ? gfx::Rect()
++                      : shown.IsEmpty() ? gfx::Rect(-1, -1, 1, 1)
++                                        : gfx::ToEnclosingRect(shown));
++  }
++
++  void Apply(double t) {
++    const double progress = Progress(t);
++    for (const auto& container : owner_->contents_container_views()) {
++      ContentsWebView* const page = container->contents_view();
++      if (!container->GetVisible() || !page->layer()) {
++        continue;
++      }
++      container->contents_outline_view()->layer()->SetOpacity(
++          static_cast<float>(progress * progress));
++      const gfx::RectF to = WindowBounds(*container);
++      if (const HeldPane* const held = Find(page->web_contents())) {
++        const gfx::RectF now =
++            gfx::Tween::RectFValueBetween(progress, held->bounds, to);
++        Show(*page->layer(), to, now, now);
++        continue;
++      }
++      const Neighbor neighbor = NeighborOf(to, /*joining=*/true);
++      gfx::RectF now = to;
++      now.Offset(gfx::ScaleVector2d(neighbor.travel, 1 - progress));
++      Show(*page->layer(), to, now, neighbor.room);
++    }
++    for (const HeldPane& held : from_) {
++      if (!held.picture) {
++        continue;
++      }
++      ui::Layer& picture = *held.picture->root();
++      const ContentsContainerView* const container =
++          held.contents ? owner_->GetContentsContainerViewFor(held.contents.get())
++                        : nullptr;
++      if (!container) {
++        const Neighbor neighbor = NeighborOf(held.bounds, /*joining=*/false);
++        gfx::RectF now = held.bounds;
++        now.Offset(gfx::ScaleVector2d(neighbor.travel, progress));
++        Show(picture, held.bounds, now, neighbor.room);
++        continue;
++      }
++      const gfx::RectF now = gfx::Tween::RectFValueBetween(
++          progress, held.bounds, WindowBounds(*container));
++      Show(picture, held.bounds, now, now);
++      picture.SetOpacity(static_cast<float>(
++          1 - std::clamp((t - kPictureHold) / kPictureFade, 0.0, 1.0)));
++    }
++  }
++
++  // Leaves every page exactly as it is laid out.
++  void Finish() {
++    if (std::exchange(done_, true)) {
++      return;
++    }
++    animation_.Stop();
++    from_.clear();
++    for (const auto& container : owner_->contents_container_views()) {
++      if (ui::Layer* const outline =
++              container->contents_outline_view()->layer()) {
++        outline->SetOpacity(1.f);
++      }
++      if (ui::Layer* const layer = container->contents_view()->layer()) {
++        layer->SetTransform(gfx::Transform());
++        layer->SetClipRect(gfx::Rect());
++        layer->SetOpacity(1.f);
++      }
 +    }
 +  }
 +
 +  const raw_ref<MultiContentsView> owner_;
-+  const std::vector<std::pair<base::WeakPtr<content::WebContents>, gfx::RectF>> from_;
++  std::vector<HeldPane> from_;
++  base::TimeTicks last_frame_;
++  base::TimeDelta elapsed_;
 +  gfx::LinearAnimation animation_{this};
++  bool done_ = false;
 +};
-+
 +
 +namespace {
 +
@@ -260,7 +459,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
  }
  
  void MultiContentsView::ContentsSeparators::Reset() {
-@@ -90,6 +303,8 @@ MultiContentsView::MultiContentsView(
+@@ -90,6 +504,8 @@ MultiContentsView::MultiContentsView(
    contents_container_views_.push_back(
        AddChildView(std::make_unique<ContentsContainerView>(browser_view_)));
    contents_container_views_[1]->SetVisible(false);
@@ -269,7 +468,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
  
    drop_target_view_ =
        AddChildView(std::make_unique<MultiContentsDropTargetView>());
-@@ -135,17 +350,35 @@ MultiContentsView::MultiContentsView(
+@@ -135,17 +551,35 @@ MultiContentsView::MultiContentsView(
    lens_overlay_view->SetLayoutManager(std::make_unique<views::FillLayout>());
    lens_overlay_view_ = AddChildView(std::move(lens_overlay_view));
  
@@ -309,7 +508,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
        view_map[footer->GetClassName()] = footer;
        contents_focused_subscriptions_.push_back(
            footer->AddWebContentsFocusedCallback(base::BindRepeating(
-@@ -153,7 +386,7 @@ MultiContentsView::MultiContentsView(
+@@ -153,7 +587,7 @@ MultiContentsView::MultiContentsView(
      }
  
      if (auto* actor_overlay =
@@ -318,7 +517,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
        view_map[actor_overlay->GetClassName()] = actor_overlay;
        contents_focused_subscriptions_.push_back(
            actor_overlay->AddWebContentsFocusedCallback(
-@@ -162,24 +395,13 @@ MultiContentsView::MultiContentsView(
+@@ -162,27 +596,17 @@ MultiContentsView::MultiContentsView(
      }
  
      if (auto* read_anything_overlay =
@@ -345,7 +544,11 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
  }
  
  MultiContentsView::~MultiContentsView() {
-@@ -192,6 +414,7 @@ MultiContentsView::~MultiContentsView() {
++  pane_motion_.reset();
+   // Clear the map and vectors before `RemoveAllChildViews()` to avoid having
+   // dangling pointers.
+   container_focusable_map_.clear();
+@@ -192,6 +616,7 @@ MultiContentsView::~MultiContentsView() {
    }
    drop_target_view_ = nullptr;
    lens_overlay_view_ = nullptr;
@@ -353,7 +556,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    resize_area_ = nullptr;
    contents_separators_.Reset();
    background_view_ = nullptr;
-@@ -227,7 +450,8 @@ void MultiContentsView::SetBackgroundRadii(const gfx::RoundedCornersF& radii) {
+@@ -227,7 +652,8 @@ void MultiContentsView::SetBackgroundRadii(const gfx::RoundedCornersF& radii) {
  
    background_view_->SetRoundedCorners(radii);
  
@@ -363,7 +566,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
      GetActiveContentsContainerView()->SetRoundedCorners(radii);
      GetInactiveContentsContainerView()->SetRoundedCorners(
          gfx::RoundedCornersF());
-@@ -256,19 +480,24 @@ MultiContentsView::GetFocusableViewsMapFor(
+@@ -256,19 +682,20 @@ MultiContentsView::GetFocusableViewsMapFor(
  }
  
  bool MultiContentsView::IsInSplitView() const {
@@ -382,16 +585,12 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    if (index == 1 && !contents_container_views_[1]->GetVisible()) {
      contents_container_views_[1]->SetVisible(true);
 -    resize_area_->SetVisible(true);
-+    // The split's second pane springs in.
-+    if (pane_count_ < 2 && gfx::Animation::ShouldRenderRichAnimation()) {
-+      pane_spring_ = std::make_unique<PaneSpring>(*contents_container_views_[1]->contents_view());
-+    }
 +    pane_count_ = std::max(pane_count_, size_t{2});
 +    resize_area_->SetVisible(!visual_data_.pane_tree());
      UpdateContentsBorderAndOverlay();
    }
  
-@@ -281,30 +510,116 @@ void MultiContentsView::SetWebContentsAtIndex(
+@@ -281,30 +708,108 @@ void MultiContentsView::SetWebContentsAtIndex(
  
  void MultiContentsView::ShowSplitView(
      split_tabs::SplitTabVisualData visual_data) {
@@ -423,21 +622,14 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
 +    contents_container_views_.push_back(container);
 +    ObserveContainerFocus(container);
 +  }
-+  const size_t previous_count = pane_count_;
 +  visual_data_ = visual_data;
 +  pane_count_ = pane_count;
 +  for (size_t i = 0; i < contents_container_views_.size(); ++i) {
 +    auto* container = contents_container_views_[i].get();
 +    if (i >= pane_count_) container->contents_view()->SetWebContents(nullptr);
 +    container->SetVisible(i < pane_count_);
-+  }
+   }
 +  if (static_cast<size_t>(active_index_) >= pane_count_) active_index_ = 0;
-+  // A third or fourth pane joining a split springs in, as the second does.
-+  if (pane_count_ > previous_count && previous_count >= 2 &&
-+      gfx::Animation::ShouldRenderRichAnimation()) {
-+    pane_spring_ = std::make_unique<PaneSpring>(
-+        *contents_container_views_[pane_count_ - 1]->contents_view());
-+  }
 +  resize_area_->SetVisible(!visual_data_.pane_tree());
 +  resize_area_->SetLayout(visual_data_.split_layout());
 +  ConfigureBranchHandles();
@@ -478,9 +670,9 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
 +        ? split_tabs::SplitTabLayout::kSideBySide
 +        : split_tabs::SplitTabLayout::kStacked);
 +    branch_resize_areas_.push_back(handle);
-   }
- }
- 
++  }
++}
++
 +void MultiContentsView::ClearAllWebContents() {
 +  for (const auto& container : contents_container_views_)
 +    container->contents_view()->SetWebContents(nullptr);
@@ -489,15 +681,14 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
 +bool MultiContentsView::IsInactiveWebContents(content::WebContents* contents) const {
 +  return contents && contents != GetActiveContentsView()->web_contents() &&
 +         GetContentsContainerViewFor(contents);
-+}
-+
+ }
+ 
  void MultiContentsView::CloseSplitView() {
    if (!IsInSplitView()) {
      return;
    }
-+  pane_spring_.reset();
 +  // The page that stays grows into the whole card.
-+  BeginAuxPaneSettle();
++  BeginAuxPaneMotion();
  
    if (active_index_ != 0) {
 -    SwapContentsInSplitView();
@@ -522,7 +713,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    resize_area_->SetVisible(false);
    UpdateContentsBorderAndOverlay();
  
-@@ -333,15 +648,46 @@ void MultiContentsView::SwapContentsInSplitView() {
+@@ -333,15 +838,46 @@ void MultiContentsView::SwapContentsInSplitView() {
  void MultiContentsView::SetActiveIndex(int index) {
    // Index should never be less than 0 or equal to or greater than the total
    // number of contents views.
@@ -572,7 +763,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
  void MultiContentsView::UpdateSplitVisualData(
      const split_tabs::SplitTabVisualData& visual_data) {
    if (visual_data_ == visual_data) {
-@@ -350,6 +696,7 @@ void MultiContentsView::UpdateSplitVisualData(
+@@ -350,6 +886,7 @@ void MultiContentsView::UpdateSplitVisualData(
  
    visual_data_ = visual_data;
    resize_area_->SetLayout(visual_data.split_layout());
@@ -580,7 +771,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    InvalidateLayout();
  }
  
-@@ -374,6 +721,12 @@ void MultiContentsView::OnSwap() {
+@@ -374,6 +911,12 @@ void MultiContentsView::OnSwap() {
    delegate_->ReverseWebContents();
  }
  
@@ -593,7 +784,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
  void MultiContentsView::SetTargetContentBounds(
      std::optional<TargetContentBounds> target_content_bounds) {
    if (target_content_bounds_ == target_content_bounds) {
-@@ -394,7 +747,13 @@ void MultiContentsView::SetIsAnimatingContent(bool is_animating,
+@@ -394,7 +937,13 @@ void MultiContentsView::SetIsAnimatingContent(bool is_animating,
  
  std::vector<views::View*> MultiContentsView::GetAccessiblePanes() {
    std::vector<views::View*> accessible_panes;
@@ -607,7 +798,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
      auto contents_accessible_panes =
          contents_container_view->GetAccessiblePanes();
      accessible_panes.insert(accessible_panes.end(),
-@@ -405,7 +764,8 @@ std::vector<views::View*> MultiContentsView::GetAccessiblePanes() {
+@@ -405,7 +954,8 @@ std::vector<views::View*> MultiContentsView::GetAccessiblePanes() {
  }
  
  void MultiContentsView::OnResize(int resize_amount, bool done_resizing) {
@@ -617,7 +808,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
      initial_start_size_on_resize_ = std::make_optional(
          GetResizeAxisComponent(contents_container_views_[0]->size()));
    }
-@@ -416,14 +776,72 @@ void MultiContentsView::OnResize(int resize_amount, bool done_resizing) {
+@@ -416,14 +966,72 @@ void MultiContentsView::OnResize(int resize_amount, bool done_resizing) {
  
    // If new_start_size is within the snap point sizes, update to the snap
    // point.
@@ -692,7 +883,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
  double MultiContentsView::CalculateRatioWithSnapPoints(
      double start_size,
      double total_size) const {
-@@ -449,7 +867,7 @@ void MultiContentsView::OnWebContentsFocused(views::WebView* web_view) {
+@@ -449,7 +1057,7 @@ void MultiContentsView::OnWebContentsFocused(views::WebView* web_view) {
    if (IsInSplitView()) {
      // Check whether the widget is visible as otherwise during browser hide,
      // inactive web contents gets focus. See crbug.com/419335827
@@ -701,7 +892,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
          GetWidget()->IsVisible()) {
        delegate_->WebContentsFocused(web_view->web_contents());
      }
-@@ -461,10 +879,10 @@ void MultiContentsView::OnActorOverlayFocused(views::WebView* web_view) {
+@@ -461,10 +1069,10 @@ void MultiContentsView::OnActorOverlayFocused(views::WebView* web_view) {
      for (auto& contents_container_view : contents_container_views_) {
        if (contents_container_view->actor_overlay_web_view() &&
            contents_container_view->actor_overlay_web_view() == web_view &&
@@ -714,7 +905,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
        }
      }
    }
-@@ -475,10 +893,10 @@ void MultiContentsView::OnNtpFooterFocused(views::WebView* web_view) {
+@@ -475,10 +1083,10 @@ void MultiContentsView::OnNtpFooterFocused(views::WebView* web_view) {
      for (auto& contents_container_view : contents_container_views_) {
        if (contents_container_view->new_tab_footer_view() &&
            contents_container_view->new_tab_footer_view() == web_view &&
@@ -727,7 +918,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
        }
      }
    }
-@@ -488,7 +906,7 @@ void MultiContentsView::OnReadAnythingOverlayFocused(
+@@ -488,7 +1096,7 @@ void MultiContentsView::OnReadAnythingOverlayFocused(
      ContentsContainerView* container,
      views::WebView* web_view) {
    if (IsInSplitView() && GetWidget()->IsVisible()) {
@@ -736,7 +927,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
        delegate_->WebContentsFocused(container->contents_view()->web_contents());
      }
    }
-@@ -507,8 +925,13 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+@@ -507,8 +1115,13 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
  
    gfx::Rect available_space = gfx::Rect(width, height);
  
@@ -751,7 +942,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    layouts.child_layouts.emplace_back(background_view_.get(), show_background,
                                       available_space);
  
-@@ -520,9 +943,72 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+@@ -520,9 +1133,72 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
    available_space =
        CalculateSeparatorLayouts(available_space, layouts.child_layouts);
  
@@ -825,7 +1016,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    ViewSizes sizes = GetViewSizes(available_space);
  
    gfx::Rect start_rect, resize_rect, end_rect;
-@@ -545,6 +1031,10 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+@@ -545,6 +1221,10 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
    layouts.child_layouts.emplace_back(contents_container_views_[0].get(),
                                       contents_container_views_[0]->GetVisible(),
                                       start_rect);
@@ -836,16 +1027,26 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    layouts.child_layouts.emplace_back(resize_area_.get(),
                                       resize_area_->GetVisible(), resize_rect);
    layouts.child_layouts.emplace_back(contents_container_views_[1].get(),
-@@ -559,6 +1049,23 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
+@@ -559,6 +1239,33 @@ views::ProposedLayout MultiContentsView::CalculateProposedLayout(
  }
  
  void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
-+  // The gutter is painted around the pages (multi_contents_background_view.cc
-+  // cuts each page out of it under a see-through window), so it is drawn again
-+  // whenever they are laid out. Left as painted, a page that moved by a point
-+  // sat over a strip of the gutter, a darker line along its top edge.
-+  if (background_view_)
++  // With tabs across the top of a see-through window the gutter is painted
++  // around the pages (multi_contents_background_view.cc cuts each one out of
++  // it), so it is drawn again whenever they are laid out. Left as painted, a
++  // page that moved by a point sat over a strip of the gutter, a darker line
++  // along its top edge. Elsewhere it is drawn again as they move.
++  if (background_view_ &&
++      ((!browser_view_->ShouldDrawVerticalTabStrip() &&
++        aux_theme::GlassWindow(GetWidget())) ||
++       std::ranges::any_of(layout.child_layouts,
++                           [](const views::ChildLayout& child) {
++                             return child.visible !=
++                                        child.child_view->GetVisible() ||
++                                    child.bounds != child.child_view->bounds();
++                           }))) {
 +    background_view_->SchedulePaint();
++  }
 +  const auto* controls = layout.GetLayoutFor(narrow_pane_controls_);
 +  narrow_split_available_ = controls && !controls->bounds.IsEmpty();
 +  if (sidebar_pane_controls_) {
@@ -860,7 +1061,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    if (!target_content_bounds_) {
      for (auto& contents : contents_container_views_) {
        contents->SetTargetContentBounds(std::nullopt);
-@@ -580,14 +1087,29 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
+@@ -580,14 +1287,29 @@ void MultiContentsView::BeforeApplyLayout(const views::ProposedLayout& layout) {
    views::ProposedLayout target_layout;
    {
      // Need to temporarily override the split view insets.
@@ -892,7 +1093,7 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    const auto& default_clip = target_content_bounds_->clipped_area;
  
    // Due to the way web contents resize, and the fact that both split views will
-@@ -799,12 +1321,20 @@ void MultiContentsView::UpdateContentsBorderAndOverlay() {
+@@ -799,12 +1521,20 @@ void MultiContentsView::UpdateContentsBorderAndOverlay() {
    for (auto& contents_container_view : contents_container_views_) {
      const bool is_active =
          contents_container_view->contents_view() == GetActiveContentsView();
@@ -916,27 +1117,54 @@ index a756f076ffce50efa86bb84421b4ff8a77e8c581..626512faef2bf99fd5c5e20754bf0be9
    }
  }
  
-@@ -852,6 +1382,125 @@ void MultiContentsView::SetShouldShowTopSeparator(bool should_show) {
+@@ -852,6 +1582,152 @@ void MultiContentsView::SetShouldShowTopSeparator(bool should_show) {
    InvalidateLayout(/*avoid_propagate_during_layout=*/true);
  }
  
-+void MultiContentsView::BeginAuxPaneSettle() {
-+  pane_spring_.reset();
-+  pane_settle_.reset();
-+  if (!gfx::Animation::ShouldRenderRichAnimation() ||
-+      gfx::Animation::PrefersReducedMotion()) {
++void MultiContentsView::HoldAuxPanes() {
++  if (!held_panes_.empty() || !gfx::Animation::ShouldRenderRichAnimation() ||
++      gfx::Animation::PrefersReducedMotion() || !GetWidget() ||
++      !GetWidget()->IsVisible()) {
 +    return;
 +  }
-+  std::vector<std::pair<base::WeakPtr<content::WebContents>, gfx::RectF>> from;
 +  for (const auto& container : contents_container_views_) {
-+    ContentsWebView* page = container->contents_view();
-+    if (!container->GetVisible() || !page->web_contents()) continue;
-+    from.emplace_back(page->web_contents()->GetWeakPtr(),
-+                      gfx::RectF(views::View::ConvertRectToTarget(page, this,
-+                                                                  page->GetLocalBounds())));
++    ContentsWebView* const page = container->contents_view();
++    if (!container->GetVisible() || !page->web_contents() || !page->layer()) {
++      continue;
++    }
++    std::optional<gfx::RectF> moving;
++    if (pane_motion_) {
++      moving = pane_motion_->BoundsNow(page->web_contents());
++    }
++    held_panes_.emplace_back(
++        page->web_contents()->GetWeakPtr(),
++        moving.value_or(PaneMotion::WindowBounds(*container)),
++        aux::HoldLayerPicture(*page->layer()));
 +  }
-+  if (from.size() > 1 || IsInSplitView()) {
-+    pane_settle_ = std::make_unique<PaneSettle>(*this, std::move(from));
++  // What is held is what is on screen until this task's changes are drawn.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](base::WeakPtr<MultiContentsView> view) {
++                       if (view) view->held_panes_.clear();
++                     },
++                     weak_factory_.GetWeakPtr()));
++}
++
++void MultiContentsView::BeginAuxPaneMotion() {
++  HoldAuxPanes();
++  pane_motion_.reset();
++  if (held_panes_.empty()) {
++    return;
++  }
++  pane_motion_ =
++      std::make_unique<PaneMotion>(*this, std::exchange(held_panes_, {}));
++  InvalidateLayout(/*avoid_propagate_during_layout=*/true);
++}
++
++void MultiContentsView::Layout(PassKey) {
++  LayoutSuperclass<views::View>(this);
++  if (pane_motion_) {
++    pane_motion_->LaidOut();
 +  }
 +}
 +

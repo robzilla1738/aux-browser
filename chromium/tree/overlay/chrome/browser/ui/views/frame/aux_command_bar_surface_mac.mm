@@ -295,13 +295,13 @@ class AuxCommandBarSurfaceMac : public AuxCommandBarSurface {
     SkColor bar_shade = shade;
     SkColor bar_edge = color_utils::BlendForMinContrast(
         color_utils::GetResultingPaintColor(edge, shade), shade, std::nullopt,
-        high_contrast ? 3.f : 1.75f).color;
+        high_contrast ? 3.f : 2.f).color;
     if (dark) {
       bar_shade = color_utils::BlendForMinContrast(
           shade, SK_ColorBLACK, SkColorSetRGB(0xde, 0xe7, 0xfa), 1.57f).color;
       bar_edge = color_utils::BlendForMinContrast(
           bar_shade, bar_shade, SK_ColorWHITE,
-          high_contrast ? 3.f : 2.15f).color;
+          high_contrast ? 4.f : 2.9f).color;
     }
     const SkColor bar_fill =
         SkColorSetA(bar_shade, translucent ? veil_alpha_ : SK_AlphaOPAQUE);

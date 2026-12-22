@@ -1,8 +1,40 @@
 diff --git a/third_party/blink/renderer/core/paint/paint_auto_dark_mode_test.cc b/third_party/blink/renderer/core/paint/paint_auto_dark_mode_test.cc
-index 7ad9a5030c9273a72c1c2ee8bad8cae22ba057d0..27ded145ffe0c214e83fe829b4075aa788bdc378 100644
+index 7ad9a5030c9273a72c1c2ee8bad8cae22ba057d0..ac7956129222ebe3d567952e5ede85b1a1f12536 100644
 --- a/third_party/blink/renderer/core/paint/paint_auto_dark_mode_test.cc
 +++ b/third_party/blink/renderer/core/paint/paint_auto_dark_mode_test.cc
-@@ -214,4 +214,81 @@ TEST_F(PaintAutoDarkModeTest, SVGDocumentImage) {
+@@ -148,11 +148,15 @@ TEST_F(PaintAutoDarkModeTest, ShouldApplyFilterToImageOnMobile) {
+       ImageClassifierHelper::GetImageTypeForTesting(
+           gfx::RectF(132, 132), gfx::RectF(132, 132), layout_zoom)));
+ 
+-  // 70x70 CSS image (210x210 device pixels) is above the threshold and not
+-  // filtered.
+-  EXPECT_FALSE(filter.ShouldApplyFilterToImage(
++  // 70x70 CSS image (210x210 device pixels) is logo sized: its pixels decide.
++  EXPECT_TRUE(filter.ShouldApplyFilterToImage(
+       ImageClassifierHelper::GetImageTypeForTesting(
+           gfx::RectF(210, 210), gfx::RectF(210, 210), layout_zoom)));
++
++  // 200x200 CSS image (600x600 device pixels) is not.
++  EXPECT_FALSE(filter.ShouldApplyFilterToImage(
++      ImageClassifierHelper::GetImageTypeForTesting(
++          gfx::RectF(600, 600), gfx::RectF(600, 600), layout_zoom)));
+ }
+ 
+ TEST_F(PaintAutoDarkModeTest, ShouldApplyFilterToImageIrrespectiveOfPageZoom) {
+@@ -186,10 +190,10 @@ TEST_F(PaintAutoDarkModeTest, SVGDocumentImage) {
+               GetSVGDocumentType(1.0f, gfx::Rect(200, 200)));
+     // Only the width exceeds the threshold.
+     EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
+-              GetSVGDocumentType(1.0f, gfx::Rect(100, 50)));
++              GetSVGDocumentType(1.0f, gfx::Rect(200, 100)));
+     // Only the height exceeds the threshold.
+     EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
+-              GetSVGDocumentType(1.0f, gfx::Rect(50, 100)));
++              GetSVGDocumentType(1.0f, gfx::Rect(100, 200)));
+ 
+     // A 40x40 CSS-sized SVG scaled up by a 5x layout zoom is still an icon
+     // after the zoom is undone.
+@@ -214,4 +218,78 @@ TEST_F(PaintAutoDarkModeTest, SVGDocumentImage) {
    }
  }
  
@@ -10,7 +42,7 @@ index 7ad9a5030c9273a72c1c2ee8bad8cae22ba057d0..27ded145ffe0c214e83fe829b4075aa7
 +  DarkModeSettings settings;
 +  DarkModeFilter filter(settings);
 +
-+  // Horizontal header wordmarks (height <= 48, 64 < width <= 320, aspect >= 2.2)
++  // Horizontal header wordmarks (height <= 64, 64 < width <= 320, aspect >= 2.2)
 +  // are classified as icons so monochrome brand logos can invert cleanly.
 +  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
 +            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(180, 36),
@@ -34,12 +66,6 @@ index 7ad9a5030c9273a72c1c2ee8bad8cae22ba057d0..27ded145ffe0c214e83fe829b4075aa7
 +            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(20, 200),
 +                                                          gfx::RectF(20, 200)));
 +  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
-+            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(100, 50),
-+                                                          gfx::RectF(100, 50)));
-+  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
-+            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(50, 100),
-+                                                          gfx::RectF(50, 100)));
-+  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
 +            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(200, 200),
 +                                                          gfx::RectF(200, 200)));
 +
@@ -54,15 +80,11 @@ index 7ad9a5030c9273a72c1c2ee8bad8cae22ba057d0..27ded145ffe0c214e83fe829b4075aa7
 +  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
 +            GetSVGDocumentType(1.0f, gfx::Rect(400, 40)));
 +  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
-+            GetSVGDocumentType(1.0f, gfx::Rect(100, 50)));
-+  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
-+            GetSVGDocumentType(1.0f, gfx::Rect(50, 100)));
-+  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
 +            GetSVGDocumentType(1.0f, gfx::Rect(200, 200)));
 +}
 +
-+TEST_F(PaintAutoDarkModeTest, SquareEmblemLogo) {
-+  // Near-square hero brand emblems (80..160 CSS px) classify as icons so
++TEST_F(PaintAutoDarkModeTest, EmblemLogo) {
++  // Brand marks up to 160 CSS px, whatever their shape, classify as icons so
 +  // DarkModeImageClassifier can invert dark monochrome logos without touching
 +  // colorful photos.
 +  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
@@ -71,6 +93,11 @@ index 7ad9a5030c9273a72c1c2ee8bad8cae22ba057d0..27ded145ffe0c214e83fe829b4075aa7
 +  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
 +            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(144, 120),
 +                                                          gfx::RectF(144, 120)));
++  for (const gfx::RectF& logo : {gfx::RectF(70, 70), gfx::RectF(100, 50),
++                                 gfx::RectF(50, 100), gfx::RectF(150, 60)}) {
++    EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++              ImageClassifierHelper::GetImageTypeForTesting(logo, logo));
++  }
 +  // Larger square images still classify as photos.
 +  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
 +            ImageClassifierHelper::GetImageTypeForTesting(gfx::RectF(200, 200),
@@ -79,6 +106,8 @@ index 7ad9a5030c9273a72c1c2ee8bad8cae22ba057d0..27ded145ffe0c214e83fe829b4075aa7
 +  ScopedAutoDarkModeSVGSizeThresholdForTest size_threshold(true);
 +  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
 +            GetSVGDocumentType(1.0f, gfx::Rect(120, 120)));
++  EXPECT_EQ(DarkModeFilter::ImageType::kIcon,
++            GetSVGDocumentType(1.0f, gfx::Rect(100, 50)));
 +  EXPECT_EQ(DarkModeFilter::ImageType::kPhoto,
 +            GetSVGDocumentType(1.0f, gfx::Rect(200, 200)));
 +}

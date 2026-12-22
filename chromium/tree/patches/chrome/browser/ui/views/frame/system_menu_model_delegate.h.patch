@@ -1,0 +1,48 @@
+diff --git a/chrome/browser/ui/views/frame/system_menu_model_delegate.h b/chrome/browser/ui/views/frame/system_menu_model_delegate.h
+index d29a81cd58784738f476be099ec36c6aa5693acd..f97b0c3c265c4909f40b4e1b4d7ed9a2340711ad 100644
+--- a/chrome/browser/ui/views/frame/system_menu_model_delegate.h
++++ b/chrome/browser/ui/views/frame/system_menu_model_delegate.h
+@@ -5,10 +5,19 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_SYSTEM_MENU_MODEL_DELEGATE_H_
+ #define CHROME_BROWSER_UI_VIEWS_FRAME_SYSTEM_MENU_MODEL_DELEGATE_H_
+ 
++#include <memory>
++
+ #include "base/memory/raw_ptr.h"
++#include "build/build_config.h"
++#include "chrome/browser/buildflags.h"
+ #include "ui/base/accelerators/accelerator.h"
+ #include "ui/menus/simple_menu_model.h"
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++namespace aux {
++class AuxSpaceMenu;
++}
++#endif
+ class BrowserWindowInterface;
+ class ExpandOnHoverLock;
+ 
+@@ -26,6 +35,13 @@ class SystemMenuModelDelegate : public ui::SimpleMenuModel::Delegate {
+ 
+   BrowserWindowInterface* browser() { return browser_; }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Adds the active Space's own menu to `model` (aux_space_menu.h), replacing
++  // the last one, whose model must be gone. False without a Space, as in a
++  // private window.
++  bool AppendSpaceMenu(ui::SimpleMenuModel& model);
++#endif
++
+   // Overridden from ui::SimpleMenuModel::Delegate:
+   bool IsCommandIdChecked(int command_id) const override;
+   bool IsCommandIdEnabled(int command_id) const override;
+@@ -39,6 +55,9 @@ class SystemMenuModelDelegate : public ui::SimpleMenuModel::Delegate {
+   void MenuClosed(ui::SimpleMenuModel* source) override;
+ 
+  private:
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  std::unique_ptr<aux::AuxSpaceMenu> space_menu_;
++#endif
+   std::unique_ptr<ExpandOnHoverLock> expand_on_hover_lock_;
+ 
+   const raw_ptr<ui::AcceleratorProvider> provider_;  // weak

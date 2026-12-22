@@ -47,6 +47,7 @@ export interface NeuralFilterDeps {
   mutate(path: string, input: object): Promise<unknown>;
   sendToTab(tabId: number, message: object): Promise<unknown>;
   tabs(): Promise<Array<{id?: number; url?: string; incognito?: boolean}>>;
+  tabUrl(tabId: number): Promise<string | undefined>;
   spaceIdForTab(tabId?: number): Promise<string | undefined>;
   isGhostTab(tabId: number): Promise<boolean>;
   pausedSites(): Promise<string[]>;
@@ -69,6 +70,7 @@ const hostOf = (url: string): string => {
 
 export function createNeuralFilterWorker(deps: NeuralFilterDeps) {
   let cachedState: NeuralFilterDaemonState | null = null;
+  let pendingState: Promise<NeuralFilterDaemonState | null> | undefined;
   let version = 1;
   const activeTabs = new Set<number>();
   const tabCounts = new Map<number, number>();
@@ -113,8 +115,9 @@ export function createNeuralFilterWorker(deps: NeuralFilterDeps) {
     }).catch(() => undefined);
   }
 
-  async function fetchState(): Promise<NeuralFilterDaemonState | null> {
+  async function fetchState(generation: number): Promise<NeuralFilterDaemonState | null> {
     const raw = await deps.query('neuralFilter.getState', {accountId: await deps.accountId()}) as Partial<NeuralFilterDaemonState> | null;
+    if (generation !== version) return pendingState ?? cachedState;
     if (!raw || typeof raw !== 'object') return cachedState;
     cachedState = {
       enabled: raw.enabled !== false,
@@ -126,7 +129,17 @@ export function createNeuralFilterWorker(deps: NeuralFilterDeps) {
     return cachedState;
   }
 
-  const refreshState = () => fetchState().catch(() => cachedState);
+  // Startup and restored tabs can request the same rules before any response
+  // arrives. An edit always starts a new read, even if its predecessor is slow.
+  function readState() {
+    const generation = version;
+    return pendingState ??= fetchState(generation).finally(() => {
+      if (generation === version) pendingState = undefined;
+    });
+  }
+
+  const refreshState = () => readState().catch(() => cachedState);
+  const hasRules = (state: NeuralFilterDaemonState | null) => state?.enabled && state.rules.some(rule => rule.enabled);
 
   async function pushToTab(
     tabId: number,
@@ -160,6 +173,7 @@ export function createNeuralFilterWorker(deps: NeuralFilterDeps) {
     new Set((await deps.pausedSites().catch(() => [])).map(h => h.toLowerCase().replace(/^www\./, '')));
 
   async function syncOpenTabs(state: NeuralFilterDaemonState | null, force: boolean) {
+    if (!hasRules(state) && !activeTabs.size) return;
     const [paused, open] = await Promise.all([pausedSet(), deps.tabs().catch(() => [])]);
     await Promise.all(
       open.flatMap(tab => (
@@ -171,8 +185,10 @@ export function createNeuralFilterWorker(deps: NeuralFilterDeps) {
   }
 
   async function broadcastAll() {
-    version++;
-    await syncOpenTabs(await refreshState(), true);
+    const generation = ++version;
+    pendingState = undefined;
+    const state = await refreshState();
+    if (generation === version) await syncOpenTabs(state, true);
   }
 
   return {
@@ -180,7 +196,7 @@ export function createNeuralFilterWorker(deps: NeuralFilterDeps) {
     async consider(tabId: number, url: string | undefined, {force = false}: {force?: boolean} = {}) {
       if (!isHttpUrl(url)) return;
       const state = cachedState ?? await refreshState();
-      if (!state?.enabled || !state.rules.some(rule => rule.enabled)) {
+      if (!hasRules(state)) {
         if (activeTabs.has(tabId)) {
           await pushToTab(tabId, url, state, new Set(), {preferLiveSpace: true});
         }
@@ -190,11 +206,12 @@ export function createNeuralFilterWorker(deps: NeuralFilterDeps) {
     },
 
     /** Called when a tab becomes active (including switching Spaces): reconciles Space-scoped rules with zero idle IPC. */
-    async onTabActivated(tabId: number, url: string | undefined) {
+    async onTabActivated(tabId: number) {
+      if (!hasRules(cachedState)) return;
+      const url = await deps.tabUrl(tabId);
       if (!isHttpUrl(url)) return;
-      const state = cachedState;
-      if (!state?.enabled || !state.rules.some(rule => rule.enabled)) return;
-      await pushToTab(tabId, url, state, await pausedSet(), {preferLiveSpace: true});
+      const paused = await pausedSet();
+      await pushToTab(tabId, url, cachedState, paused, {preferLiveSpace: true});
     },
 
     /** Called by the content script to score a visible batch strictly locally via daemon → memory-helper. */
@@ -276,8 +293,8 @@ export function createNeuralFilterWorker(deps: NeuralFilterDeps) {
     /** Called once per browser session on worker startup to warm Site Panel's cached rules and sync open tabs only if enabled rules exist. */
     async warm(): Promise<boolean> {
       try {
-        const state = await fetchState();
-        if (state?.enabled && state.rules.some(rule => rule.enabled)) await syncOpenTabs(state, false);
+        const state = await readState();
+        if (hasRules(state)) await syncOpenTabs(state, false);
         return true;
       } catch {
         return false;

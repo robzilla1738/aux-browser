@@ -1,8 +1,108 @@
 diff --git a/third_party/blink/renderer/core/paint/svg_shape_painter.cc b/third_party/blink/renderer/core/paint/svg_shape_painter.cc
-index 3ab7c2f37af5b4460c9c1fb593981c4ce16d4690..06feb2831ae94ee07e4b8e7ee6bdc5576edb62d2 100644
+index 3ab7c2f37af5b4460c9c1fb593981c4ce16d4690..a59c7f5cdaf3b26401ce0e1edb76e9bd18b16a57 100644
 --- a/third_party/blink/renderer/core/paint/svg_shape_painter.cc
 +++ b/third_party/blink/renderer/core/paint/svg_shape_painter.cc
-@@ -193,8 +193,13 @@ void SVGShapePainter::FillShape(GraphicsContext& context,
+@@ -6,6 +6,7 @@
+ 
+ #include "base/types/optional_util.h"
+ #include "third_party/blink/renderer/core/layout/svg/layout_svg_resource_marker.h"
++#include "third_party/blink/renderer/core/layout/svg/layout_svg_root.h"
+ #include "third_party/blink/renderer/core/layout/svg/layout_svg_shape.h"
+ #include "third_party/blink/renderer/core/layout/svg/svg_layout_support.h"
+ #include "third_party/blink/renderer/core/layout/svg/svg_marker_data.h"
+@@ -24,6 +25,8 @@
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_record.h"
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
+ #include "third_party/skia/include/core/SkPath.h"
++#include "ui/gfx/color_utils.h"
++#include "ui/gfx/geometry/quad_f.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
+ 
+ namespace blink {
+@@ -118,7 +121,8 @@ void SVGShapePainter::PaintShape(const PaintInfo& paint_info) {
+           cc::PaintFlags fill_flags;
+           if (!SVGObjectPainter(layout_svg_shape_,
+                                 paint_info.GetSvgContextPaints())
+-                   .PreparePaint(paint_info.GetPaintFlags(), style,
++                   .PreparePaint(paint_info.context, paint_info.GetPaintFlags(),
++                                 style,
+                                  kApplyToFillMode, fill_flags)) {
+             break;
+           }
+@@ -146,7 +150,8 @@ void SVGShapePainter::PaintShape(const PaintInfo& paint_info) {
+           cc::PaintFlags stroke_flags;
+           if (!SVGObjectPainter(layout_svg_shape_,
+                                 paint_info.GetSvgContextPaints())
+-                   .PreparePaint(paint_info.GetPaintFlags(), style,
++                   .PreparePaint(paint_info.context, paint_info.GetPaintFlags(),
++                                 style,
+                                  kApplyToStrokeMode, stroke_flags,
+                                  base::OptionalToPtr(non_scaling_transform))) {
+             break;
+@@ -171,6 +176,62 @@ void SVGShapePainter::PaintShape(const PaintInfo& paint_info) {
+   }
+ }
+ 
++std::optional<SkColor> SolidFill(const LayoutObject& object) {
++  const ComputedStyle& style = object.Style();
++  if (!object.IsSVGShape() || !style.FillPaint().HasColor()) {
++    return std::nullopt;
++  }
++  const Color color = style.VisitedDependentColor(GetCSSPropertyFill());
++  if (color.Alpha() * style.FillOpacity() < 0.5f) {
++    return std::nullopt;
++  }
++  return color.Rgb();
++}
++
++// A logo that brings its own ground: a shape filling the SVG with a mark in a
++// contrasting color on top. Darkening both the same way would turn white on
++// black, or black on white, into a blank square.
++bool IsLogoGround(const LayoutSVGShape& shape) {
++  const std::optional<SkColor> ground = SolidFill(shape);
++  if (!ground) {
++    return false;
++  }
++  const LayoutObject* root = shape.Parent();
++  while (root && !root->IsSVGRoot()) {
++    if (root->IsSVGHiddenContainer()) {
++      return false;
++    }
++    root = root->Parent();
++  }
++  // Most icons are a single shape.
++  if (!root || !shape.NextInPreOrderAfterChildren(root)) {
++    return false;
++  }
++  const auto& svg_root = To<LayoutSVGRoot>(*root);
++  const gfx::SizeF covered =
++      shape.LocalToAncestorQuad(gfx::QuadF(shape.ObjectBoundingBox()), &svg_root)
++          .BoundingBox()
++          .size();
++  const gfx::SizeF whole(svg_root.PhysicalContentBoxRect().size);
++  constexpr float kMinimumCover = 0.8f;
++  if (covered.width() < whole.width() * kMinimumCover ||
++      covered.height() < whole.height() * kMinimumCover) {
++    return false;
++  }
++  constexpr int kMaxShapesToCheck = 32;
++  int checked = 0;
++  for (const LayoutObject* next = shape.NextInPreOrderAfterChildren(root);
++       next && checked < kMaxShapesToCheck;
++       next = next->NextInPreOrder(root), ++checked) {
++    const std::optional<SkColor> mark = SolidFill(*next);
++    if (mark && color_utils::GetContrastRatio(*mark, *ground) >=
++                    color_utils::kMinimumVisibleContrastRatio) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ class PathWithTemporaryWindingRule {
+   STACK_ALLOCATED();
+ 
+@@ -193,8 +254,17 @@ void SVGShapePainter::FillShape(GraphicsContext& context,
                                  const cc::PaintFlags& flags,
                                  WindRule wind_rule) {
    const SkPathFillType sk_fill_type = WebCoreWindRuleToSkFillType(wind_rule);
@@ -11,14 +111,18 @@ index 3ab7c2f37af5b4460c9c1fb593981c4ce16d4690..06feb2831ae94ee07e4b8e7ee6bdc557
 +  // currentColor is text ink shared by a control's label and glyph.
 +  // Explicit SVG paint retains its own palette and image treatment.
 +  const ComputedStyle& style = layout_svg_shape_.Style();
-+  const AutoDarkMode auto_dark_mode = PaintAutoDarkMode(
-+      style, style.IsFillColorCurrentColor()
-+                 ? DarkModeFilter::ElementRole::kForeground
-+                 : DarkModeFilter::ElementRole::kSVG);
++  DarkModeFilter::ElementRole role = DarkModeFilter::ElementRole::kSVG;
++  if (style.ForceDark() && !context.IsAutoDarkModePaused() &&
++      IsLogoGround(layout_svg_shape_)) {
++    role = DarkModeFilter::ElementRole::kBackground;
++  } else if (style.IsFillColorCurrentColor()) {
++    role = DarkModeFilter::ElementRole::kForeground;
++  }
++  const AutoDarkMode auto_dark_mode = PaintAutoDarkMode(style, role);
    switch (layout_svg_shape_.GetGeometryType()) {
      case LayoutSVGShape::GeometryType::kRectangle:
        context.DrawRect(
-@@ -220,8 +225,11 @@ void SVGShapePainter::FillShape(GraphicsContext& context,
+@@ -220,8 +290,11 @@ void SVGShapePainter::FillShape(GraphicsContext& context,
  
  void SVGShapePainter::StrokeShape(GraphicsContext& context,
                                    const cc::PaintFlags& flags) {

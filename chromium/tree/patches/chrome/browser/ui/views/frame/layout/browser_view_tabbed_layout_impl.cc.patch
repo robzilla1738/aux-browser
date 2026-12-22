@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c87877a5f859e 100644
+index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f92464f1b5da2 100644
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 @@ -15,6 +15,8 @@
@@ -11,12 +11,13 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
  #include "chrome/browser/ui/animation/browser_animation_controller.h"
  #include "chrome/browser/ui/animation/browser_animation_types.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-@@ -31,6 +33,13 @@
+@@ -31,6 +33,14 @@
  #include "chrome/browser/ui/views/animations/side_panel_animations.h"
  #include "chrome/browser/ui/views/animations/tab_strip_animations.h"
  #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
 +#include "chrome/browser/ui/views/frame/aux_compact_tabs.h"
 +#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
++#include "chrome/browser/ui/views/frame/aux_library_panel.h"
 +#include "chrome/browser/ui/views/frame/aux_profile_preview_admission.h"
 +#include "chrome/browser/ui/views/frame/aux_sidebar_ink.h"
 +#include "chrome/browser/ui/views/frame/browser_frame_view.h"
@@ -25,7 +26,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
  #include "chrome/browser/ui/views/frame/custom_corners.h"
  #include "chrome/browser/ui/views/frame/custom_corners_background.h"
  #include "chrome/browser/ui/views/frame/custom_floating_corner.h"
-@@ -48,18 +57,26 @@
+@@ -48,18 +58,26 @@
  #include "chrome/browser/ui/views/tabs/organizer/layout_constants.h"
  #include "chrome/browser/ui/views/tabs/organizer/organizer_panel_host.h"
  #include "chrome/browser/ui/views/tabs/organizer/organizer_tray_view.h"
@@ -52,7 +53,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
  
  #if BUILDFLAG(IS_MAC)
  #include "chrome/browser/ui/fullscreen_util_mac.h"
-@@ -70,6 +87,31 @@ namespace {
+@@ -70,6 +88,31 @@ namespace {
  // Minimum area next to caption buttons to use as a grab handle.
  constexpr int kVerticalTabsGrabHandleSize = 40;
  
@@ -84,7 +85,42 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
  // Maximum portion of the window a "size-restricted" contents-height side panel
  // can take up. This is not the only limit on side panel size.
  constexpr float kMaxContentsHeightSidePanelFraction = 2.f / 3.f;
-@@ -289,8 +331,24 @@ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
+@@ -117,6 +160,24 @@ int GetExclusionWidth(const BrowserLayoutParams& params) {
+   return base::ClampCeil(width + padding);
+ }
+ 
++// The Library's button takes a place after the window buttons, so what shares
++// their row starts after it too.
++void ReserveAuxLibraryButton(const BrowserViewLayoutViews& views,
++                             BrowserLayoutParams& params) {
++  if (!views.aux_library_button || !views.aux_library_panel->Available() ||
++      !aux::UsesCompactTabs(
++          views::AsViewClass<BrowserView>(views.browser_view.get()))) {
++    return;
++  }
++  auto& exclusion = params.leading_exclusion;
++  // In full screen the window buttons are away and the row starts at the edge.
++  exclusion.content.set_width(
++      std::max(exclusion.ContentWithPadding().width(),
++               static_cast<float>(aux::frame_metrics::Gutter())) +
++      views.aux_library_button->GetPreferredSize().width());
++  exclusion.horizontal_padding = 0;
++}
++
+ void InsetHorizontal(gfx::Rect& rect, int amount, bool leading) {
+   rect.Inset(
+       gfx::Insets::TLBR(0, leading ? amount : 0, 0, !leading ? amount : 0));
+@@ -131,6 +192,9 @@ struct BrowserViewTabbedLayoutImpl::HorizontalLayout {
+   VerticalTabStripCollapsedState vertical_tab_strip_collapsed_state =
+       VerticalTabStripCollapsedState::kExpanded;
+   int vertical_tab_strip_width = 0;
++  // The Library beside the page: its full width, and how much of it shows.
++  int library_width = 0;
++  int library_visible_width = 0;
+   int side_panel_width = 0;
+   int min_content_width = 0;
+ 
+@@ -289,8 +353,24 @@ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
        layout_data_->horizontal_layout.force_top_container_to_top;
    const bool has_infobar = delegate().IsInfobarVisible();
    const bool is_split_view = layout_data_->horizontal_layout.is_split_view;
@@ -111,7 +147,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    switch (layout_data_->window_state) {
      case WindowState::kNormal:
      case WindowState::kMaximized: {
-@@ -298,7 +356,8 @@ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
+@@ -298,7 +378,8 @@ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
        info.shadow_box =
            has_side_panel && (has_infobar || !is_split_view || !is_force_to_top);
        const bool suppress_separator = info.shadow_box && is_force_to_top;
@@ -121,7 +157,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
        info.top_container_separator = !suppress_separator && has_infobar;
        info.side_panel_top_padding = !is_force_to_top;
        info.adjust_for_missing_separator =
-@@ -312,18 +371,31 @@ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
+@@ -312,18 +393,41 @@ BrowserViewTabbedLayoutImpl::CalculateSeparatorInfo() const {
        // However, if top container elements are not visible (for example,
        // because they are offscreen), the separator is not shown.
        info.top_container_separator =
@@ -142,6 +178,16 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
        break;
    }
  
++  // Under the row that tabs share with the toolbar, every page is a card in the
++  // window's gutter, and a separator would only add to the space below the tabs.
++  if (!is_fullscreen(layout_data_->window_state) &&
++      aux::UsesCompactTabs(
++          views::AsViewClass<BrowserView>(views().browser_view.get()))) {
++    info.top_container_separator = false;
++    info.multi_contents_separator = false;
++    info.adjust_for_missing_separator = false;
++  }
++
 +  // A card panel already has its gutter and the window's corners, so the
 +  // stock shadow box would paint a second set of corners and edges over it.
 +  if (has_side_panel && !is_fullscreen(layout_data_->window_state) &&
@@ -155,7 +201,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    return info;
  }
  
-@@ -446,7 +518,15 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+@@ -446,7 +550,15 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
    HorizontalLayout layout;
    // Start with some preliminary values.
    layout.force_top_container_to_top =
@@ -172,7 +218,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
  
    layout.is_split_view = delegate().IsActiveTabSplit();
  
-@@ -458,7 +538,11 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+@@ -458,7 +570,11 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
    layout.min_content_width = kContentsContainerMinimumWidth;
  
    // Get information about the vertical tabstrip, if present.
@@ -185,7 +231,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    int min_vertical_tab_strip_width = 0;
    int preferred_vertical_tab_strip_width = 0;
    if (layout_data_->tab_strip_type == TabStripType::kVertical) {
-@@ -544,6 +628,10 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+@@ -544,6 +660,10 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
      // Add additional padding.
      layout.side_panel_padding =
          GetLayoutConstant(LayoutConstant::kSidePanelInset);
@@ -196,7 +242,37 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
  
      // See if the toolbar-height side panel can fit next to the toolbar. If not,
      // it is forced into content height.
-@@ -647,8 +735,8 @@ BrowserViewTabbedLayoutImpl::CalculateVerticalTabStripAnimation() {
+@@ -574,10 +694,28 @@ BrowserViewTabbedLayoutImpl::CalculateHorizontalLayout(
+   layout.vertical_tab_strip_width = min_vertical_tab_strip_width;
+   layout.side_panel_width = min_side_panel_width;
+ 
++  // With tabs across the top, the Library takes the sidebar's place. A narrow
++  // window gives it less than the user did, but always its minimum.
++  if (const auto* const library = views().aux_library_panel.get();
++      library && layout_data_->tab_strip_type == TabStripType::kHorizontal &&
++      library->shown() > 0) {
++    const int beside = std::max(toolbar_minimum_width,
++                                layout.min_content_width +
++                                    layout.side_panel_padding +
++                                    min_side_panel_width);
++    layout.library_width =
++        std::clamp(params.visual_client_area.width() - beside,
++                   tabs::kAuxLibraryMinWidth,
++                   std::max(tabs::kAuxLibraryMinWidth,
++                            library->PreferredPanelWidth()));
++    layout.library_visible_width =
++        base::ClampRound(layout.library_width * library->shown());
++  }
++
+   // Determine how much space is left to allocate.
+   int remaining = params.visual_client_area.width() - layout.min_content_width -
+                   layout.side_panel_padding - min_vertical_tab_strip_width -
+-                  min_side_panel_width;
++                  layout.library_visible_width - min_side_panel_width;
+ 
+   // Keep the width of the tabstrip stable when possible; allocate as much space
+   // as possible to it (up to its maximum).
+@@ -647,8 +785,8 @@ BrowserViewTabbedLayoutImpl::CalculateVerticalTabStripAnimation() {
  
    auto* const controller = delegate().GetAnimationController();
  
@@ -206,7 +282,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      const bool would_have_separator = has_infobar || !is_split_view;
      switch (layout_data_->window_state) {
        case WindowState::kFullscreen:
-@@ -706,6 +794,81 @@ BrowserViewTabbedLayoutImpl::CalculateVerticalTabStripAnimation() {
+@@ -706,6 +844,81 @@ BrowserViewTabbedLayoutImpl::CalculateVerticalTabStripAnimation() {
    animation.bottom_corner = *controller->GetCurrentValue(
        TabStripAnimations::kVerticalTabStrip, TabStripAnimations::kBottomCorner);
  
@@ -288,7 +364,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    return animation;
  }
  
-@@ -716,9 +879,12 @@ int BrowserViewTabbedLayoutImpl::GetMinimumGrabHandlePadding() const {
+@@ -716,9 +929,12 @@ int BrowserViewTabbedLayoutImpl::GetMinimumGrabHandlePadding() const {
  
  gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumMainAreaSize(
      const BrowserLayoutParams& params) const {
@@ -304,7 +380,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      toolbar_size.Enlarge(GetExclusionWidth(params), 0);
    }
    const gfx::Size bookmark_bar_size =
-@@ -731,7 +897,7 @@ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumMainAreaSize(
+@@ -731,7 +947,7 @@ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumMainAreaSize(
  
    int width = std::max({toolbar_size.width(), bookmark_bar_size.width(),
                          infobar_container_size.width(),
@@ -313,7 +389,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    const int height = toolbar_size.height() + bookmark_bar_size.height() +
                       infobar_container_size.height() + contents_size.height();
  
-@@ -740,9 +906,21 @@ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumMainAreaSize(
+@@ -740,9 +956,21 @@ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumMainAreaSize(
  
  BrowserViewTabbedLayoutImpl::VerticalTabStripCollapsedState
  BrowserViewTabbedLayoutImpl::GetVerticalTabStripCollapsedState() const {
@@ -336,7 +412,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    const auto motion = delegate().GetAnimationController()->GetCurrentMotion(
        TabStripAnimations::kVerticalTabStrip);
    if (motion == TabStripAnimations::kCollapse) {
-@@ -751,10 +929,24 @@ BrowserViewTabbedLayoutImpl::GetVerticalTabStripCollapsedState() const {
+@@ -751,10 +979,24 @@ BrowserViewTabbedLayoutImpl::GetVerticalTabStripCollapsedState() const {
    if (motion == TabStripAnimations::kExpand) {
      return VerticalTabStripCollapsedState::kExpanding;
    }
@@ -364,7 +440,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
  }
  
  int BrowserViewTabbedLayoutImpl::GetCollapsedVerticalTabStripRelativeTop()
-@@ -775,8 +967,10 @@ int BrowserViewTabbedLayoutImpl::GetCollapsedVerticalTabStripRelativeTop()
+@@ -775,8 +1017,10 @@ int BrowserViewTabbedLayoutImpl::GetCollapsedVerticalTabStripRelativeTop()
    const int exclusion_height =
        base::ClampCeil(params.leading_exclusion.ContentWithPadding().height());
  
@@ -377,7 +453,25 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      return exclusion_height;
    }
  
-@@ -874,9 +1068,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -792,6 +1036,7 @@ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumSize(
+ 
+   // This is a simplified version of the same method in
+   // `BrowserViewLayoutImplOld` that assumes a standard browser.
++  ReserveAuxLibraryButton(views(), params);
+   const auto [vertical_tabstrip_size, horizontal_tabstrip_size] =
+       GetMinimumTabStripSize(params);
+   if (!vertical_tabstrip_size.IsEmpty()) {
+@@ -814,6 +1059,9 @@ gfx::Size BrowserViewTabbedLayoutImpl::GetMinimumSize(
+                   std::max({horizontal_tabstrip_size.width(),
+                             side_panel_size.width() + main_area_size.width(),
+                             kMainBrowserContentsMinimumWidth});
++  if (views().aux_library_panel && views().aux_library_panel->open()) {
++    min_width += tabs::kAuxLibraryMinWidth;
++  }
+ 
+   // Maybe adjust for additional padding when the side panel is visible.
+   if (side_panel_size.width() > 0 && !delegate().IsActiveTabSplit()) {
+@@ -874,9 +1122,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
                      show_organizer_tray);
    }
  
@@ -391,7 +485,36 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      gfx::Rect tabstrip_bounds;
      if (layout_data_->tab_strip_type == TabStripType::kHorizontal) {
        const int leading_margin = GetHorizontalTabStripLeadingMargin(params);
-@@ -909,15 +1105,42 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -896,6 +1146,28 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+   bool clip_content_for_animation = false;
+   gfx::Rect unclipped_contents_region = params.visual_client_area;
+ 
++  // Lay out the Library and its button, with tabs across the top. The tab row
++  // and the page move over for it, as they do for the sidebar.
++  const bool library_sliding =
++      views().aux_library_panel && views().aux_library_panel->sliding();
++  if (IsParentedTo(views().aux_library_panel, views().browser_view)) {
++    const int visible_width = horizontal_layout.library_visible_width;
++    layout.AddChild(views().aux_library_panel,
++                    gfx::Rect(params.visual_client_area.origin(),
++                              gfx::Size(visible_width,
++                                        params.visual_client_area.height())),
++                    visible_width > 0);
++    params.InsetHorizontal(visible_width, /*leading=*/true);
++    if (visible_width > 0) {
++      if (library_sliding) {
++        clip_content_for_animation = true;
++      } else {
++        InsetHorizontal(unclipped_contents_region, visible_width,
++                        /*leading=*/true);
++      }
++    }
++  }
++
+   // Lay out vertical tab strip if visible.
+   int collapsed_vertical_tab_strip_adjustment = 0;
+   const VerticalTabStripAnimation& vertical_tab_strip_animation =
+@@ -909,15 +1181,42 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
              horizontal_layout.vertical_tab_strip_width;
        }
  
@@ -436,7 +559,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
        // The overall width during an expand must change monotonically.
        if (vertical_tab_strip_animation.current_motion ==
            TabStripAnimations::kExpand) {
-@@ -944,12 +1167,23 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -944,12 +1243,23 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
                      params.visual_client_area.height() -
                          vertical_tab_strip_animation.top_offset);
  
@@ -461,7 +584,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
        views().vertical_tab_strip_region_view->SetOrganizerPanelShowPercent(
            layout_data_->organizer_panel_animation.location ==
                        OrganizerPanelLocation::kVerticalTabStrip ||
-@@ -957,7 +1191,6 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -957,7 +1267,6 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
                        .blend_with_vertical_tabs
                ? layout_data_->organizer_panel_animation.reveal_amount
                : 0.0);
@@ -469,7 +592,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
        if (layout_data_->organizer_panel_animation.blend_with_vertical_tabs) {
          const double extra_percent =
              layout_data_->organizer_panel_animation.tab_strip_extra_size;
-@@ -969,6 +1202,21 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -969,6 +1278,21 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
              gfx::Outsets::TLBR(0, 0, 0, extra_amount));
        }
  
@@ -491,7 +614,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
        const int inset_amount = horizontal_layout.vertical_tab_strip_width -
                                 GetVerticalTabStripContentOverlap();
        params.InsetHorizontal(inset_amount, /*leading=*/true);
-@@ -977,24 +1225,35 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -977,24 +1301,35 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
        if (vertical_tab_strip_animation.current_motion) {
          clip_content_for_animation =
              vertical_tab_strip_animation.is_expanding_or_collapsing();
@@ -531,7 +654,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
              layout_data_->vertical_tab_strip_animation.expand_on_hover_width >
                  0.0f);
    }
-@@ -1006,6 +1265,7 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1006,6 +1341,7 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
      const double top_corner = layout_data_->vertical_tabs_top_corner();
      const bool top_corner_visible =
          layout_data_->tab_strip_type == TabStripType::kVertical &&
@@ -539,7 +662,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
          top_corner > 0.0;
  
      // The top corner is drawn when the tabstrip goes all the way to the top.
-@@ -1029,6 +1289,7 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1029,6 +1365,7 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
      const double bottom_corner = layout_data_->vertical_tabs_bottom_corner();
      const bool bottom_corner_visible =
          layout_data_->tab_strip_type == TabStripType::kVertical &&
@@ -547,7 +670,43 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
          bottom_corner > 0.0;
      if (bottom_corner_visible) {
        auto preferred =
-@@ -1092,7 +1353,9 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1077,6 +1414,35 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+     }
+   }
+ 
++  if (IsParentedTo(views().aux_library_button, views().browser_view)) {
++    const bool compact =
++        aux::UsesCompactTabs(
++            views::AsViewClass<BrowserView>(views().browser_view.get()));
++    const auto toolbar_bounds =
++        layout.GetBoundsFor(views().toolbar, views().browser_view);
++    const gfx::Rect row = compact && toolbar_bounds ? *toolbar_bounds
++                                                    : gfx::Rect();
++    const gfx::Size size = views().aux_library_button->GetPreferredSize();
++    layout.AddChild(
++        views().aux_library_button,
++        gfx::Rect(gfx::Point(browser_params.visual_client_area.x() +
++                                 base::ClampRound(
++                                     layout_data_->revised_params
++                                         .leading_exclusion.content.width()) -
++                                 size.width(),
++                             row.y() + (row.height() - size.height()) / 2),
++                  size),
++        compact && views().aux_library_panel->Available());
++    // The Library's content starts under the row it shares with the tabs, and
++    // paints the window's surface where the frame stops, below the toolbar.
++    const int panel_top =
++        browser_params.visual_client_area.y();
++    views().aux_library_panel->SetPlacement(
++        horizontal_layout.library_width,
++        compact ? row.bottom() - panel_top : 0,
++        compact ? params.visual_client_area.y() - panel_top : 0);
++  }
++
+   // Lay out the main area background.
+   ProposedLayout* main_background_layout = nullptr;
+   if (IsParentedTo(views().main_background_region, views().browser_view)) {
+@@ -1092,7 +1458,9 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
      } else {
        main_background_bounds = params.visual_client_area;
      }
@@ -558,7 +717,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      main_background_layout =
          &layout.AddChild(views().main_background_region, main_background_bounds,
                           main_background_visibility);
-@@ -1253,6 +1516,36 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1253,15 +1621,51 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
      views().multi_contents_view->SetSplitViewInsets(contents_insets);
    }
  
@@ -585,9 +744,14 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
 +              ? gfx::Insets(leading_gutter)
 +              : gfx::Insets::TLBR(gutter, leading_gutter, gutter, gutter));
 +    } else {
++      // The Library's own gutter separates it from the page, as the docked
++      // sidebar's does.
++      const int gutter = aux::frame_metrics::Gutter();
++      const double library = horizontal_layout.library_width > 0
++                                 ? views().aux_library_panel->shown()
++                                 : 0.0;
 +      views().multi_contents_view->SetSplitViewInsets(gfx::Insets::TLBR(
-+          0, aux::frame_metrics::Gutter(), aux::frame_metrics::Gutter(),
-+          aux::frame_metrics::Gutter()));
++          0, base::ClampRound(gutter * (1.0 - library)), gutter, gutter));
 +    }
 +    views().multi_contents_view->SetAuxCardLayout(true);
 +  }
@@ -595,7 +759,19 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    // Update the multi-contents view about if we will be animating content
    // bounds. This is to make optimizations during animations e.g. avoid
    // repositioning status bubble.
-@@ -1294,44 +1587,44 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+   const bool is_origin_changing =
+       (side_panel_is_animating && !views().side_panel->IsRightAligned()) ||
+-      (vertical_tab_strip_animation.is_expanding_or_collapsing() &&
++      ((vertical_tab_strip_animation.is_expanding_or_collapsing() ||
++        library_sliding) &&
+        !base::i18n::IsRTL());
+   views().multi_contents_view->SetIsAnimatingContent(
+-      side_panel_is_animating ||
++      side_panel_is_animating || library_sliding ||
+           vertical_tab_strip_animation.is_expanding_or_collapsing(),
+       is_origin_changing);
+ 
+@@ -1294,44 +1698,44 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
  
    // Maybe expand and clip the web contents to avoid issues during animation.
    if (browser_animations::GetPanelAnimationType() ==
@@ -675,7 +851,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    }
  
    // Make final visual adjustments required for child views to paint.
-@@ -1346,8 +1639,21 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1346,8 +1750,21 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
  
      int toolbar_height = 0;
      int caption_button_width = 0;
@@ -699,7 +875,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      if (toolbar_bounds) {
        // Calculate the toolbar height adjacent to the tabstrip. This will be
        // zero if the toolbar is in e.g. an immersive mode overlay, or is not
-@@ -1357,7 +1663,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+@@ -1357,7 +1774,11 @@ BrowserViewTabbedLayoutImpl::CalculateProposedLayout(
  
        caption_button_width =
            base::ClampCeil(browser_params.leading_exclusion.content.width()) -
@@ -712,7 +888,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      }
  
      views().vertical_tab_strip_region_view->SetToolbarHeightForLayout(
-@@ -1437,6 +1747,23 @@ gfx::Rect BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
+@@ -1437,6 +1858,23 @@ gfx::Rect BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
      bool needs_exclusion) const {
    const int original_top = params.visual_client_area.y();
  
@@ -736,7 +912,21 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    if (IsParentedTo(views().horizontal_tab_strip_region_view,
                     views().top_container)) {
      gfx::Rect tabstrip_bounds;
-@@ -1497,6 +1824,17 @@ gfx::Rect BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
+@@ -1455,6 +1893,13 @@ gfx::Rect BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
+   // Lay out toolbar. If tabstrip is completely absent (or vertical), this can
+   // go in the top exclusion area.
+   const bool toolbar_visible = delegate().IsToolbarVisible();
++  // The window's edge covers the first point of the row that tabs share with
++  // the toolbar. The row starts under it, so the tabs sit in its middle.
++  if (toolbar_visible && !is_fullscreen(layout_data_->window_state) &&
++      aux::UsesCompactTabs(
++          views::AsViewClass<BrowserView>(views().browser_view.get()))) {
++    params.SetTop(original_top + aux::frame_metrics::kCompactRowDrop);
++  }
+   if (IsParentedTo(views().toolbar, views().top_container)) {
+     gfx::Rect toolbar_bounds;
+     if (toolbar_visible) {
+@@ -1497,6 +1942,17 @@ gfx::Rect BrowserViewTabbedLayoutImpl::CalculateTopContainerLayout(
                      layout_data_->separator_info.top_container_separator);
    }
  
@@ -754,18 +944,35 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    return gfx::Rect(params.visual_client_area.x(), original_top,
                     params.visual_client_area.width(),
                     params.visual_client_area.y() - original_top);
-@@ -1525,6 +1863,29 @@ void BrowserViewTabbedLayoutImpl::ConfigureTopContainerBackground(
-   // By default, this is just a flat background.
-   CustomCornersBackground::Corners corners;
+@@ -1510,6 +1966,14 @@ void BrowserViewTabbedLayoutImpl::ConfigureTopContainerBackground(
+   // to avoid cracking between visual elements.
+   background->SetVisible(true);
  
 +  // Beside Aux's sidebar the toolbar sits on the frame's one surface, which
 +  // rounds the window's top corners wherever the sidebar leaves them open.
-+  const bool aux_sidebar =
++  const bool aux_surface =
 +      layout_data_->tab_strip_type == TabStripType::kVertical &&
 +      views().vertical_tab_strip_region_view &&
-+      views().vertical_tab_strip_region_view->GetAuxProfilePreviewAdmission();
-+  if (aux_sidebar && !is_fullscreen(layout_data_->window_state)) {
++      views().vertical_tab_strip_region_view->GetAuxProfilePreviewAdmission() &&
++      !is_fullscreen(layout_data_->window_state);
++
+   // In immersive mode and ChromeOS touch UI mode, the top Chrome UI is
+   // parented to the `top_container()` and the frame header is not visible.
+   // In these cases, the top container's background color should match the
+@@ -1518,6 +1982,8 @@ void BrowserViewTabbedLayoutImpl::ConfigureTopContainerBackground(
+       IsParentedTo(views().horizontal_tab_strip_region_view,
+                    views().top_container)) {
+     background->SetPrimaryColor(ui::kColorFrameActive);
++  } else if (aux_surface) {
 +    background->SetPrimaryColor(CustomCorners::FrameTheme());
+   } else {
+     background->SetPrimaryColor(CustomCornersBackground::ToolbarTheme());
+   }
+@@ -1525,6 +1991,22 @@ void BrowserViewTabbedLayoutImpl::ConfigureTopContainerBackground(
+   // By default, this is just a flat background.
+   CustomCornersBackground::Corners corners;
+ 
++  if (aux_surface) {
 +    corners[CornerOrientation::kTopTrailing] =
 +        background->GetWindowCorner(/*upper=*/true);
 +    // The leading corner is open unless the sidebar stands beside the top
@@ -784,7 +991,17 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    // Round top corners when `top_container` reaches the top edge of a
    // non-maximized, non-fullscreen window.
    if (layout_data_->window_state == WindowState::kNormal) {
-@@ -1586,8 +1947,18 @@ void BrowserViewTabbedLayoutImpl::DoPreLayoutComputations(
+@@ -1575,6 +2057,9 @@ void BrowserViewTabbedLayoutImpl::DoPreLayoutComputations(
+   layout_data_->window_state = delegate().GetBrowserWindowState();
+   layout_data_->tab_strip_type = delegate().GetTabStripType();
+   layout_data_->organizer_panel_animation = CalculateOrganizerPanelAnimation();
++  if (layout_data_->tab_strip_type == TabStripType::kHorizontal) {
++    ReserveAuxLibraryButton(views(), layout_data_->revised_params);
++  }
+   layout_data_->horizontal_layout =
+       CalculateHorizontalLayout(layout_data_->revised_params);
+   layout_data_->vertical_tab_strip_animation =
+@@ -1586,8 +2071,18 @@ void BrowserViewTabbedLayoutImpl::DoPreLayoutComputations(
  
  void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      const BrowserLayoutParams& params) {
@@ -804,7 +1021,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      gfx::RoundedCornersF content_corners;
      if (layout_data_->tab_strip_type == TabStripType::kVertical &&
          !is_fullscreen(layout_data_->window_state)) {
-@@ -1602,6 +1973,52 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1602,6 +2097,52 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
          content_corners.set_lower_left(radius);
        }
      }
@@ -857,7 +1074,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      views().multi_contents_view->SetBackgroundRadii(content_corners);
    }
  
-@@ -1633,27 +2050,71 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1633,27 +2174,71 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      CHECK(vertical_tabs_background)
          << "Expected vertical tab strip to have a CustomCornersBackground.";
  
@@ -942,7 +1159,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
        if (animation.top_offset == 0) {
          vertical_tabs_corners[CornerOrientation::kTopLeading] =
              vertical_tabs_background->GetWindowCorner(/*upper=*/true);
-@@ -1691,6 +2152,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1691,6 +2276,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
            vertical_tabs_bottom_corner_size;
      }
  
@@ -963,7 +1180,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      vertical_tabs_background->SetCorners(vertical_tabs_corners);
  
      // Apply shadow for expand-on-hover.
-@@ -1726,6 +2201,32 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1726,6 +2325,32 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      if (animation.expand_on_hover_width > 0.0) {
        vertical_tabs_outline.bottom = true;
      }
@@ -996,7 +1213,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
      vertical_tabs_background->SetOutline(vertical_tabs_outline);
  
      // Cut the vertical tab strip out of the top container.
-@@ -1782,7 +2283,6 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1782,7 +2407,6 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
              views()
                  .organizer_tray->background()
                  ->AsA<CustomCornersBackground>()) {
@@ -1004,7 +1221,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
        const CustomCorners::ColorChoice base_color =
            anim.blend_with_vertical_tabs
                ? CustomCorners::ColorChoice(CustomCorners::FrameTheme())
-@@ -1857,6 +2357,18 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1857,6 +2481,18 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
    CHECK(toolbar_background)
        << "Expected toolbar to have a CustomCornersBackground.";
  
@@ -1023,7 +1240,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
    // Set toolbar corners.
    CustomCornersBackground::Corners toolbar_corners;
    switch (layout_data_->tab_strip_type) {
-@@ -1897,7 +2409,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1897,7 +2533,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
        // happen.
        break;
    }
@@ -1035,7 +1252,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
  
    auto* const top_container_background =
        views().top_container->background()->AsA<CustomCornersBackground>();
-@@ -1908,9 +2424,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1908,9 +2548,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
    // is active for the current window.
    if (features::IsGlassFrameEnabled()) {
      if (!is_fullscreen(layout_data_->window_state)) {
@@ -1049,7 +1266,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..fd2a0a96eb9f3f17385de30b504c8787
          top_container_cutout_views.push_back(
              CustomCornersBackground::InverseOf(*toolbar_background));
        }
-@@ -2016,9 +2534,12 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -2016,9 +2658,12 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      }
  
      // Need to ensure the bottom of the window is properly rounded for normal

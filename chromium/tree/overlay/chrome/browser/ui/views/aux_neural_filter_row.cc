@@ -24,6 +24,7 @@
 #include "chrome/browser/aux/organization/space_directory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/views/aux_site_row.h"
 #include "chrome/browser/ui/views/frame/aux_capsule.h"
 #include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
 #include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
@@ -79,19 +80,16 @@
 namespace aux {
 namespace {
 
-// Two-column grid across the Site Panel's 234px content width:
-//   x = 10: header icon, 16px checkbox glyph, input text, scope text, footer text
-//   x = 34: header label, rule label (10 + 16 + 8)
-//   trailing: × button (24px wide, 5px right inset -> center at 217 = header chevron center);
-//             Add button flush to 234.
-constexpr int kHeaderHeight = 34;
+// On the grid of the panel's rows (aux_site_row.h), within their group:
+//   leading: checkbox glyph, input text, scope text and footer text stand under the rows' icons;
+//            a rule's name stands under their names.
+//   trailing: × button centered under the header's chevron; Add button flush to the edge.
 constexpr int kBodyRowHeight = 28;
-constexpr int kLeadingInset = 10;
-constexpr int kIconSize = 16;
-constexpr int kIconLabelGap = 8;
+constexpr int kLeadingInset = kSiteRowInset;
+constexpr int kIconLabelGap = kSiteRowGap;
 constexpr int kChevronSize = 14;
 constexpr int kRemoveButtonSize = 24;
-constexpr int kRemoveTrailingInset = 5;
+constexpr int kRemoveTrailingInset = kSiteRowTrailing + kChevronSize / 2 - kRemoveButtonSize / 2;
 constexpr int kRemoveIconSize = 12;
 constexpr int kGap = 6;
 constexpr SkAlpha kQuietHot = 0x24;
@@ -101,12 +99,8 @@ constexpr base::TimeDelta kSubmitTimeout = base::Seconds(8);
 constexpr int kScopeCommandThisSpace = 1;
 constexpr int kScopeCommandAllSpaces = 2;
 
-int HeaderCorner() {
-  return std::min(frame_metrics::ControlRadius(), kHeaderHeight / 2);
-}
-
 int BodyCorner() {
-  return std::min(frame_metrics::ControlRadius(), kBodyRowHeight / 2);
+  return SiteRowRadius();
 }
 
 int RemoveCorner() {
@@ -135,17 +129,6 @@ SkColor Ink(const views::View& view) {
       view, view.GetColorProvider()->GetColor(ui::kColorLabelForeground));
 }
 
-void PaintRowWell(const views::Button& row, gfx::Canvas* canvas) {
-  cc::PaintFlags flags;
-  flags.setAntiAlias(true);
-  const PopupSurface surface = GetPopupSurface(row);
-  flags.setColor(row.GetState() == views::Button::STATE_NORMAL
-                     ? SkColorSetA(surface.row, 0x14)
-                     : surface.row_pressed);
-  canvas->DrawRoundRect(gfx::RectF(row.GetLocalBounds()), HeaderCorner(),
-                        flags);
-}
-
 std::u16string LookupSpaceName(const std::string& space_id) {
   if (!space_id.empty()) {
     for (const auto& space : organization::ReadSpaceDirectory()) {
@@ -159,7 +142,7 @@ std::u16string LookupSpaceName(const std::string& space_id) {
 
 // Glass-adapted text input matching aux_bookmark_bubble.cc's NameField:
 // no stock outline, translucent kPopupFieldFill / kPopupFieldFocused well,
-// Space-accent inner focus ring, text aligned on x = 10.
+// Space-accent inner focus ring, text under the row icons.
 class FilterInputField final : public views::Textfield {
   METADATA_HEADER(FilterInputField, views::Textfield)
 
@@ -195,7 +178,7 @@ BEGIN_METADATA(FilterInputField)
 END_METADATA
 
 // Scope dropdown button styled after aux_bookmark_bubble.cc's FolderSelect:
-// translucent well, text on x = 10, trailing chevron, native menu for
+// translucent well, text under the row icons, trailing chevron, native menu for
 // choosing between the active Space and All Spaces.
 class ScopeSelectButton final : public views::Button,
                                 public ui::SimpleMenuModel::Delegate {
@@ -396,7 +379,7 @@ BEGIN_METADATA(AddRuleButton)
 END_METADATA
 
 // Quiet footer row ("Manage in Settings" / "Turn on in Settings" /
-// "Filtering unavailable"): no hairline, no chevron, text aligned on x = 10,
+// "Filtering unavailable"): no hairline, no chevron, text under the row icons,
 // ink 0x99 rising to 0xe6 on hover + subtle row well.
 class SettingsLinkButton final : public views::LabelButton {
   METADATA_HEADER(SettingsLinkButton, views::LabelButton)
@@ -454,99 +437,9 @@ class SettingsLinkButton final : public views::LabelButton {
 BEGIN_METADATA(SettingsLinkButton)
 END_METADATA
 
-// Header button matching FooterRow / LiveFolderRow in aux_site_panel.cc:
-// 34px tall, faint well at rest, icon at x = 10, label at x = 34, chevron on
-// trailing edge (center x = 217), sibling FocusRing::Install.
-class FilterHeaderButton final : public views::Button {
-  METADATA_HEADER(FilterHeaderButton, views::Button)
-
- public:
-  explicit FilterHeaderButton(PressedCallback pressed)
-      : views::Button(std::move(pressed)) {
-    SetFocusBehavior(FocusBehavior::ALWAYS);
-    auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
-        views::BoxLayout::Orientation::kHorizontal,
-        gfx::Insets::VH(0, kLeadingInset), kIconLabelGap));
-    layout->set_cross_axis_alignment(
-        views::BoxLayout::CrossAxisAlignment::kCenter);
-    icon_ = AddChildView(std::make_unique<views::ImageView>());
-    label_ = AddChildView(std::make_unique<views::Label>());
-    label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-    label_->SetAutoColorReadabilityEnabled(false);
-    label_->SetSubpixelRenderingEnabled(false);
-    layout->SetFlexForView(label_, 1);
-    chevron_ = AddChildView(std::make_unique<views::ImageView>());
-    for (views::View* child : children()) {
-      child->SetCanProcessEventsWithinSubtree(false);
-    }
-    SetPreferredSize(gfx::Size(0, kHeaderHeight));
-    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
-                                                  HeaderCorner());
-    views::FocusRing::Install(this);
-  }
-
-  void UpdateSummary(bool enabled, int muted_count, bool expanded) {
-    expanded_ = expanded;
-    enabled_ = enabled;
-    const std::u16string title =
-        !enabled
-            ? l10n_util::GetStringUTF16(IDS_AUX_SITE_NEURAL_FILTER_OFF)
-            : muted_count > 0
-                  ? l10n_util::GetStringFUTF16(
-                        IDS_AUX_SITE_NEURAL_FILTER_MUTED,
-                        base::FormatNumber(muted_count))
-                  : l10n_util::GetStringUTF16(IDS_AUX_SITE_NEURAL_FILTER);
-    label_->SetText(title);
-    GetViewAccessibility().SetName(title);
-    if (expanded_) {
-      GetViewAccessibility().SetIsExpanded();
-    } else {
-      GetViewAccessibility().SetIsCollapsed();
-    }
-    UpdateIcons();
-  }
-
- private:
-  void UpdateIcons() {
-    if (!GetColorProvider()) {
-      return;
-    }
-    const SkColor ink = Ink(*this);
-    label_->SetEnabledColor(SkColorSetA(ink, enabled_ ? 0xff : 0xb8));
-    icon_->SetImage(ui::ImageModel::FromVectorIcon(
-        kAuxListFilterIcon, SkColorSetA(ink, enabled_ ? 0xb8 : 0x73),
-        kIconSize));
-    chevron_->SetImage(ui::ImageModel::FromVectorIcon(
-        expanded_ ? vector_icons::kKeyboardArrowDownIcon
-                  : vector_icons::kKeyboardArrowRightFlippableIcon,
-        SkColorSetA(ink, 0x99), kChevronSize));
-  }
-
-  void OnThemeChanged() override {
-    views::Button::OnThemeChanged();
-    UpdateIcons();
-  }
-
-  void StateChanged(ButtonState) override { SchedulePaint(); }
-  void OnPaintBackground(gfx::Canvas* canvas) override {
-    if (!GetColorProvider()) {
-      return;
-    }
-    PaintRowWell(*this, canvas);
-  }
-
-  raw_ptr<views::ImageView> icon_ = nullptr;
-  raw_ptr<views::Label> label_ = nullptr;
-  raw_ptr<views::ImageView> chevron_ = nullptr;
-  bool expanded_ = false;
-  bool enabled_ = true;
-};
-BEGIN_METADATA(FilterHeaderButton)
-END_METADATA
-
 // Restyled views::Checkbox preserving full Checkbox role, Space-key toggle,
 // and whole-label click target:
-// - 16px monochrome ink glyph at x = 10; label at x = 34 (10 + 16 + 8)
+// - 16px monochrome ink glyph and label on the grid of the panel's rows
 // - Checked: solid ink box + max-contrast checkmark; unchecked: ink 0x66 outline
 // - Owns its own hover well (separate from trailing × button so only one well lights)
 class RuleCheckbox final : public views::Checkbox {
@@ -731,7 +624,7 @@ class MutedLabel final : public views::Label {
 BEGIN_METADATA(MutedLabel)
 END_METADATA
 
-// Full-width (0..234) rule row owning the single hover/pressed well whenever
+// Full-width rule row owning the single hover/pressed well whenever
 // the checkbox or "All Spaces" tag is hovered, while leaving × with its own
 // separate 24×24 well. Clicking the tag toggles the rule just like the checkbox.
 class RuleRow final : public views::View {
@@ -868,32 +761,38 @@ class NeuralFilterSectionView final : public views::View,
         views::BoxLayout::Orientation::kVertical));
     layout->set_between_child_spacing(0);
 
-    header_ = AddChildView(std::make_unique<FilterHeaderButton>(
+    header_ = AddChildView(std::make_unique<SiteRow>(
         base::BindRepeating(&NeuralFilterSectionView::ToggleExpanded,
-                            base::Unretained(this))));
+                            base::Unretained(this)),
+        &kAuxListFilterIcon,
+        l10n_util::GetStringUTF16(IDS_AUX_SITE_NEURAL_FILTER),
+        SiteRow::Trailing::kDisclosure));
 
-    body_ = AddChildView(std::make_unique<views::View>());
-    auto* body_layout = body_->SetLayoutManager(
+    reveal_ = AddChildView(std::make_unique<SiteReveal>(
+        std::make_unique<views::View>(), /*shown=*/false,
+        base::BindRepeating(&NeuralFilterSectionView::Resized,
+                            base::Unretained(this))));
+    views::View* const body = reveal_->content();
+    auto* body_layout = body->SetLayoutManager(
         std::make_unique<views::BoxLayout>(
             views::BoxLayout::Orientation::kVertical,
-            gfx::Insets::TLBR(kGap, 0, 2, 0), kGap));
+            gfx::Insets::TLBR(kGap, 0, 3, 0), kGap));
     body_layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kStretch);
-    body_->SetVisible(false);
 
-    rules_list_ = body_->AddChildView(std::make_unique<views::View>());
+    rules_list_ = body->AddChildView(std::make_unique<views::View>());
     rules_list_->SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kVertical, gfx::Insets(), 2));
 
-    // Quick-add input: full 234px width, text aligned on x = 10.
-    input_ = body_->AddChildView(std::make_unique<FilterInputField>());
+    // Quick-add input across the group.
+    input_ = body->AddChildView(std::make_unique<FilterInputField>());
     input_->set_controller(this);
     const std::u16string placeholder =
         l10n_util::GetStringUTF16(IDS_AUX_SITE_NEURAL_FILTER_PLACEHOLDER);
     input_->SetPlaceholderText(placeholder);
     input_->GetViewAccessibility().SetName(placeholder);
 
-    add_error_label_ = body_->AddChildView(std::make_unique<MutedLabel>(
+    add_error_label_ = body->AddChildView(std::make_unique<MutedLabel>(
         l10n_util::GetStringUTF16(IDS_AUX_SITE_NEURAL_FILTER_ADD_ERROR), 0xa6));
     add_error_label_->SetBorder(
         views::CreateEmptyBorder(gfx::Insets::VH(0, kLeadingInset)));
@@ -901,7 +800,7 @@ class NeuralFilterSectionView final : public views::View,
 
     // Action row (28px): scope chevron select on leading edge (hidden if no
     // active Space), primary Add flush on trailing edge.
-    auto* actions = body_->AddChildView(std::make_unique<views::View>());
+    auto* actions = body->AddChildView(std::make_unique<views::View>());
     auto* actions_layout = actions->SetLayoutManager(
         std::make_unique<views::BoxLayout>(
             views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), kGap));
@@ -922,7 +821,7 @@ class NeuralFilterSectionView final : public views::View,
         l10n_util::GetStringUTF16(IDS_AUX_SITE_NEURAL_FILTER_ADD)));
     add_button_->SetEnabled(false);
 
-    settings_button_ = body_->AddChildView(std::make_unique<SettingsLinkButton>(
+    settings_button_ = body->AddChildView(std::make_unique<SettingsLinkButton>(
         base::BindRepeating(&NeuralFilterSectionView::OpenSettings,
                             base::Unretained(this)),
         l10n_util::GetStringUTF16(IDS_AUX_SITE_NEURAL_FILTER_SETTINGS)));
@@ -944,9 +843,8 @@ class NeuralFilterSectionView final : public views::View,
  private:
   void ToggleExpanded() {
     expanded_ = !expanded_;
-    body_->SetVisible(expanded_);
     UpdateHeader();
-    NotifyResize();
+    reveal_->SetShown(expanded_);
     if (expanded_ && input_) {
       input_->RequestFocus();
     }
@@ -1050,7 +948,13 @@ class NeuralFilterSectionView final : public views::View,
     const bool enabled = neural_filter::IsEnabled(profile_);
     const int muted =
         tab_id_ ? neural_filter::GetMutedCount(profile_, *tab_id_) : 0;
-    header_->UpdateSummary(enabled, muted, expanded_);
+    header_->SetValue(
+        !enabled ? l10n_util::GetStringUTF16(IDS_AUX_SITE_NEURAL_FILTER_OFF)
+        : muted > 0 ? l10n_util::GetStringFUTF16(IDS_AUX_SITE_NEURAL_FILTER_MUTED,
+                                                 base::FormatNumber(muted))
+                    : std::u16string());
+    header_->SetDimmed(!enabled);
+    header_->SetExpanded(expanded_);
   }
 
   void UpdateFooter() {
@@ -1157,7 +1061,8 @@ class NeuralFilterSectionView final : public views::View,
     }
   }
 
-  void NotifyResize() {
+  void NotifyResize() { reveal_->Refresh(); }
+  void Resized() {
     PreferredSizeChanged();
     if (on_resize_) {
       on_resize_.Run();
@@ -1219,8 +1124,8 @@ class NeuralFilterSectionView final : public views::View,
   size_t pending_add_baseline_count_ = 0;
   uint64_t pending_add_error_seq_ = 0;
   base::OneShotTimer submit_timer_;
-  raw_ptr<FilterHeaderButton> header_ = nullptr;
-  raw_ptr<views::View> body_ = nullptr;
+  raw_ptr<SiteRow> header_ = nullptr;
+  raw_ptr<SiteReveal> reveal_ = nullptr;
   raw_ptr<views::View> rules_list_ = nullptr;
   raw_ptr<FilterInputField> input_ = nullptr;
   raw_ptr<MutedLabel> add_error_label_ = nullptr;

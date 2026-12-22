@@ -13,6 +13,7 @@
 #include "base/no_destructor.h"
 #include "base/threading/sequence_bound.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/ui/views/frame/aux_app_preview_model.h"
 
 namespace aux {
@@ -47,9 +48,17 @@ class AuxMacCalendar final {
   AuxMacCalendar(const AuxMacCalendar&) = delete;
   AuxMacCalendar& operator=(const AuxMacCalendar&) = delete;
 
-  // Asked of EventKit each time: the person can change it in System
-  // Settings at any moment. Write-only access reads nothing, so it is denied.
-  Access access() const;
+  // The last answer, kNotDetermined before the first. macOS takes tens of
+  // milliseconds to give one, so it is never asked on this thread. The person
+  // can change it in System Settings at any moment, so a call has it asked
+  // again on the worker, and a different answer arrives as a change. The
+  // address row calls this each time it is laid out, and each question has
+  // macOS check Aux's signature: one answer serves a second's calls, and calls
+  // made in that second are asked for once at its end. Write-only access reads
+  // nothing, so it is denied.
+  Access access();
+  // Answers with the access macOS gives now.
+  void CheckAccess(base::OnceCallback<void(Access)> done);
   // Shows macOS's own prompt for full (read) access when it hasn't been
   // asked, and answers with the access after it.
   void RequestAccess(base::OnceCallback<void(Access)> done);
@@ -69,11 +78,22 @@ class AuxMacCalendar final {
 
   AuxMacCalendar();
   ~AuxMacCalendar();
-  // The store, made the first time it is needed with access.
+  // The store, made the first time it is needed.
   base::SequenceBound<Store>& store();
   void Changed();
+  // Asks macOS if access() was called since it was last asked.
+  void CheckWantedAccess();
+  // Keeps macOS's answer and tells of a different one.
+  void SetAccess(Access access);
+  // `done`, after the answer it is given is kept.
+  base::OnceCallback<void(Access)> KeepAccess(base::OnceCallback<void(Access)> done);
 
   base::SequenceBound<Store> store_;
+  Access access_ = Access::kNotDetermined;
+  bool access_wanted_ = false;
+  bool checking_access_ = false;
+  // Runs for the second an answer serves.
+  base::OneShotTimer access_fresh_;
   base::RepeatingClosureList changed_;
   base::WeakPtrFactory<AuxMacCalendar> weak_{this};
 };

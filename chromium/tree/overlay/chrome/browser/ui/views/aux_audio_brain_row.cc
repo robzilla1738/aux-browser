@@ -11,7 +11,7 @@
 #include "cc/paint/paint_flags.h"
 #include "chrome/browser/aux/aux_audio_brain.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
+#include "chrome/browser/ui/views/aux_site_row.h"
 #include "chrome/browser/ui/views/frame/aux_popup_surface.h"
 #include "chrome/browser/ui/views/frame/aux_shortcut_tip.h"
 #include "chrome/browser/ui/views/frame/aux_sidebar_ink.h"
@@ -47,17 +47,10 @@ namespace {
 
 #include "chrome/browser/ui/views/frame/aux_audio_brain_icons.inc"
 
-constexpr int kRowHeight = 34;
-constexpr int kVerticalInset = 3;
-constexpr int kIconSize = 16;
 constexpr int kMicIconSize = 12;
 constexpr int kDotBox = 8;
 constexpr int kDotRadius = 3;
 constexpr int kStatusGap = 4;
-
-int RowCorner() {
-  return std::min(frame_metrics::ControlRadius(), kRowHeight / 2);
-}
 
 SkColor RowInk(const views::View& view) {
   return SidebarInk(
@@ -73,7 +66,7 @@ SkColor RowRecordingColor(const views::View& view,
     *translucent_out = translucent;
   }
   return audio_brain::PickRecordingDotColor(
-      SkColorSetA(surface.row, 0x14), surface.fill,
+      SkColorSetA(surface.row, kPopupFieldFill), surface.fill,
       translucent ? SK_ColorTRANSPARENT : surface.fill, ink);
 }
 
@@ -143,14 +136,12 @@ class AudioBrainRowButton final : public views::Button,
         profile_(Profile::FromBrowserContext(contents.GetBrowserContext())),
         on_close_(std::move(on_close)) {
     SetFocusBehavior(FocusBehavior::ALWAYS);
-    // Align icon at x=10 and title at x=34 with sibling Site Panel rows
-    // (aux_neural_filter_row.cc) across the 234px Site Panel content width.
+    // On the grid of the panel's other rows (aux_site_row.h): one line, whose
+    // title gives way to the recording clock.
+    SetPreferredSize(gfx::Size(0, kSiteRowHeight));
     auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
         views::BoxLayout::Orientation::kHorizontal,
-        gfx::Insets::VH(kVerticalInset, 10), 8));
-    // Match the other action rows at rest. Give a translated title or a
-    // recording timer room to wrap without shrinking the text or the clock.
-    layout->set_minimum_cross_axis_size(kRowHeight - 2 * kVerticalInset);
+        gfx::Insets::TLBR(0, kSiteRowInset, 0, kSiteRowTrailing), kSiteRowGap));
     layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kCenter);
 
@@ -158,8 +149,7 @@ class AudioBrainRowButton final : public views::Button,
     title_ = AddChildView(std::make_unique<views::Label>(
         l10n_util::GetStringUTF16(IDS_AUX_AUDIO_BRAIN_TITLE)));
     title_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-    title_->SetMultiLine(true);
-    title_->SetAllowCharacterBreak(true);
+    title_->SetElideBehavior(gfx::ELIDE_TAIL);
     title_->SetAutoColorReadabilityEnabled(false);
     title_->SetSubpixelRenderingEnabled(false);
     layout->SetFlexForView(title_, 1);
@@ -188,7 +178,7 @@ class AudioBrainRowButton final : public views::Button,
     }
     RecomputeListeningWidth();
     views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
-                                                  RowCorner());
+                                                  SiteRowRadius());
     views::FocusRing::Install(this);
     ShortcutTip::Install(
         *this, l10n_util::GetStringUTF16(IDS_AUX_AUDIO_BRAIN_PILL_NUDGE_TIP));
@@ -300,7 +290,7 @@ class AudioBrainRowButton final : public views::Button,
     const SkColor ink = RowInk(*this);
     icon_->SetImage(ui::ImageModel::FromVectorIcon(
         kAuxAudioBrainWaveformIcon, SkColorSetA(ink, live_ ? 0xe6 : 0xb8),
-        kIconSize));
+        kSiteRowIcon));
     mic_icon_->SetImage(ui::ImageModel::FromVectorIcon(
         kAuxAudioBrainMicIcon, SkColorSetA(ink, 0xe6), kMicIconSize));
     title_->SetEnabledColor(ink);
@@ -327,13 +317,7 @@ class AudioBrainRowButton final : public views::Button,
   void StateChanged(ButtonState) override { SchedulePaint(); }
 
   void OnPaintBackground(gfx::Canvas* canvas) override {
-    cc::PaintFlags flags;
-    flags.setAntiAlias(true);
-    const PopupSurface surface = GetPopupSurface(*this);
-    flags.setColor(GetState() == views::Button::STATE_NORMAL
-                       ? SkColorSetA(surface.row, 0x14)
-                       : surface.row_pressed);
-    canvas->DrawRoundRect(GetLocalBounds(), RowCorner(), flags);
+    PaintSiteRow(*this, canvas);
   }
 
   void WebContentsDestroyed() override {
