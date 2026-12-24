@@ -41,7 +41,7 @@ struct ExtensionsSheet: View {
                     }
                 }
         }
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
     }
 }
@@ -423,7 +423,7 @@ struct ExtensionInstallSheet: View {
         .background { SpaceBackdrop(palette: palette) }
         .presentationBackground(palette.card)
         .presentationDetents([.fraction(0.75), .large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
         .onDisappear {
             if !adding, model.extensions.pending?.id == pending.id { model.extensions.cancelInstall() }
@@ -451,7 +451,7 @@ struct ExtensionPageSheet: View {
         }
         .browserSheetSurface(palette)
         .presentationDetents(page.action == nil ? [.large] : [.medium, .large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
         .onDisappear {
             if page.webView.uiDelegate === page.delegate { page.webView.uiDelegate = nil }

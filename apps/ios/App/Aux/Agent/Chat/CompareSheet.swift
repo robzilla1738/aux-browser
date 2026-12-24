@@ -71,7 +71,7 @@ struct CompareSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .onAppear {
             text = model.agent.draft

@@ -150,6 +150,7 @@ private struct McpAppResultSheet: View {
         .onDisappear { frame?.close(); frame = nil }
         .presentationDetents([.large])
         .presentationSizing(.page)
+        .usesFullWidth()
     }
 
     private var textResult: some View {

@@ -691,6 +691,7 @@ struct RemoteLiveFullScreen: View {
             feed.driving = false
         }
         .preferredColorScheme(.dark)
+        .usesFullWidth()
     }
 
     private var bar: some View {

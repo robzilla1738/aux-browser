@@ -156,7 +156,7 @@ struct MacHome: View {
             .environment(model)
             .environment(\.palette, palette)
             .presentationDetents([.large])
-            .presentationCornerRadius(34)
+            .sheetChrome()
         }
         .onChange(of: remote.isSignedIn) { _, signedIn in if signedIn { remote.signInShown = false } }
         .sheet(isPresented: $remote.pairingShown) {
@@ -1518,7 +1518,7 @@ struct MacTabsSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
     }
 

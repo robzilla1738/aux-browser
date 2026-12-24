@@ -58,6 +58,13 @@ struct Workspace: View {
             let wide = Device.isPad && detailWidth >= 720 && !typeSize.isAccessibilitySize
             let regularBarWidth = Device.isPad ? Layout.bar : 520
             let safe = geometry.safeAreaInsets
+            let statusRow = StatusRow(geometry, isPad: Device.isPad)
+            // How far above the safe area a 44 pt button starts when it's lined up with the clock in a status row.
+            let headerLift = statusRow.map { $0.height - $0.midline + 22 } ?? 0
+            // Under a row with no room, the header makes way for the clock iOS moves to its side while a sheet is up.
+            let clockRoom = OpenSheets.shared.roomBehind
+            // The drawer's list starts level with that header, unless the camera is in its corner.
+            let drawerLift = statusRow?.leading == StatusRow.margin ? headerLift : 0
             // A wide iPad keeps the open chat beside Code's list rather than over it.
             let macInbox = isInbox(screen, chatPlace: chatPlace)
             let split = Self.showsChatColumn(detailWidth: detailWidth, isPad: Device.isPad, largeType: typeSize.isAccessibilitySize)
@@ -72,15 +79,20 @@ struct Workspace: View {
                         content(for: screen, chatPlace: chatPlace, topInset: macInbox ? 8 : 10, inboxGutter: inboxGutter)
                             .environment(\.hasWideWorkspace, wide && !split)
                             .safeAreaBar(edge: .top, spacing: 0) {
-                                header(placement, screen: screen, chatPlace: chatPlace)
-                                    .padding(.horizontal, 16)
-                                    .padding(.leading, max(0, windowControls.width - sidebarInset))
-                                    // The inbox's two-line title needs up to 52 pt. Share the original
-                                    // 16 pt below a 44 pt button between the header and the list.
-                                    .frame(minHeight: macInbox ? 52 : nil, alignment: .top)
-                                    .padding(.top, 2)
-                                    .padding(.bottom, macInbox ? 0 : 6)
-                                    .opacity(1 - drawerFraction)
+                                if statusRow == nil {
+                                    header(placement, screen: screen, chatPlace: chatPlace,
+                                           titleShift: (clockRoom.trailing - clockRoom.leading) / 2)
+                                        .padding(.horizontal, 16)
+                                        .padding(clockRoom)
+                                        .animation(Motion.respectingReduceMotion(Motion.snappy, reduceMotion), value: clockRoom)
+                                        .padding(.leading, max(0, windowControls.width - sidebarInset))
+                                        // The inbox's two-line title needs up to 52 pt. Share the original
+                                        // 16 pt below a 44 pt button between the header and the list.
+                                        .frame(minHeight: macInbox ? 52 : nil, alignment: .top)
+                                        .padding(.top, 2)
+                                        .padding(.bottom, macInbox ? 0 : 6)
+                                        .opacity(1 - drawerFraction)
+                                }
                             }
                             .safeAreaBar(edge: .bottom, spacing: 0) {
                                 bottom(for: screen, chatPlace: chatPlace, reservesDock: showsDock, sidebarSearches: placement == .column(shown: true))
@@ -104,6 +116,23 @@ struct Workspace: View {
                         Rectangle().fill(palette.hairline).frame(width: 0.5).ignoresSafeArea()
                         chatColumn
                     }
+                }
+                // In a status row the header is over the stack: one drawn above the stack's safe area gets no touches.
+                .overlay(alignment: .top) {
+                    ZStack {
+                        if let statusRow, model.chatRoute == nil {
+                            header(placement, screen: screen, chatPlace: chatPlace, titleShift: statusRow.titleShift)
+                                .padding(.leading, statusRow.leading)
+                                .padding(.trailing, statusRow.trailing)
+                                .frame(height: 44)
+                                .offset(y: -headerLift)
+                                .opacity(1 - drawerFraction)
+                                .transition(.opacity)
+                        }
+                    }
+                    .animation(Motion.respectingReduceMotion(Motion.snappy, reduceMotion), value: model.chatRoute == nil)
+                    // An opening chat's own buttons are in the same place while this fades out.
+                    .allowsHitTesting(model.chatRoute == nil)
                 }
                 // One dock under every screen, chats included: it stays where it is while a chat slides in or out over
                 // the list, a size smaller under a chat, and steps aside while the keyboard is up.
@@ -131,9 +160,10 @@ struct Workspace: View {
                                 .transition(.opacity)
                         }
                     }
-                    // Beside a chat it stays under the list, clear of the chat's own composer.
+                    // Beside a chat it stays under the list, clear of the chat's own composer. Alone it's centered, like
+                    // the composer over it, on a window wider than the dock's own limit.
                     .frame(width: split ? listWidth : nil)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: split ? .leading : .center)
                     .animation(Motion.respectingReduceMotion(Motion.snappy, reduceMotion), value: showsDock)
                     .animation(Motion.respectingReduceMotion(Motion.snappy, reduceMotion), value: model.chatRoute == nil)
                     .animation(Motion.respectingReduceMotion(Motion.snappy, reduceMotion), value: keyboardUp)
@@ -200,7 +230,7 @@ struct Workspace: View {
 
                     // The list keeps the drawer's width; the footer reaches the screen's edge like the header's buttons.
                     let rtlSign: CGFloat = layoutDirection == .rightToLeft ? -1 : 1
-                    Sidebar(listWidth: sidebarWidth, topInset: safe.top + windowControls.height, bottomInset: safe.bottom, search: chatSearch, isVisible: drawerOpen) {
+                    Sidebar(listWidth: sidebarWidth, topInset: safe.top + windowControls.height - drawerLift, bottomInset: safe.bottom, search: chatSearch, isVisible: drawerOpen) {
                         settleDrawer(false)
                     }
                         .frame(width: width)
@@ -212,8 +242,13 @@ struct Workspace: View {
                         .accessibilityAction(.escape) { settleDrawer(false) }
                 }
             }
-            .contentShape(.rect)
+            // A tall status row holds the header, or an open chat's own bar: both are above the safe area, and get no
+            // touches unless this reaches them.
+            .contentShape(Rectangle().inset(by: !Device.isPad && safe.top >= StatusRow.minimumHeight ? -safe.top : 0))
             .preference(key: ScreenInset.self, value: sidebarInset)
+            .onGeometryChange(for: EdgeInsets.self) { [isPad = Device.isPad] geometry in
+                StatusRow.sideClockRoom(geometry, isPad: isPad)
+            } action: { OpenSheets.shared.clockRoom = $0 }
             .gesture(DrawerPan(
                 open: drawerOpen,
                 enabled: (model.chatRoute == nil || drawerOpen) && placement == .drawer,
@@ -317,19 +352,19 @@ struct Workspace: View {
     // MARK: Header
 
     @ViewBuilder
-    private func header(_ placement: SidebarPlacement, screen: Screen, chatPlace: AgentTarget) -> some View {
+    private func header(_ placement: SidebarPlacement, screen: Screen, chatPlace: AgentTarget, titleShift: CGFloat = 0) -> some View {
         if inbox.selecting, isInbox(screen, chatPlace: chatPlace) {
-            InboxSelectHeader()
+            InboxSelectHeader(titleShift: titleShift)
         } else {
             HStack(spacing: 10) {
                 SidebarButton(attention: !model.remote.needsYouAcrossMacs.isEmpty, placement: placement) { toggleSidebar(placement) }
-                headerItems(screen: screen, chatPlace: chatPlace)
+                headerItems(screen: screen, chatPlace: chatPlace, titleShift: titleShift)
             }
         }
     }
 
     @ViewBuilder
-    private func headerItems(screen: Screen, chatPlace: AgentTarget) -> some View {
+    private func headerItems(screen: Screen, chatPlace: AgentTarget, titleShift: CGFloat) -> some View {
         switch screen {
         case .browse:
             BrowseHeader()
@@ -337,10 +372,10 @@ struct Workspace: View {
             // Which chats show in the middle, as a menu that also holds the Mac and account; the filter on the right.
             let projectID: String? = if case .project(let id) = screen { id } else { nil }
             let showsCockpit = Device.isPad && model.remote.reachesMacs && !(projectID == nil && chatPlace == .phone)
-            Spacer(minLength: 0)
-            InboxTitleMenu(projectID: projectID)
-                .simultaneousGesture(TapGesture().onEnded { editing = false })
-            Spacer(minLength: 0)
+            ShiftedCenter(shift: titleShift) {
+                InboxTitleMenu(projectID: projectID)
+                    .simultaneousGesture(TapGesture().onEnded { editing = false })
+            }
             if projectID == nil, chatPlace == .phone {
                 HeaderButton(symbol: "slider.horizontal.3", label: "Chat settings") { model.sheet = .settings }
             } else if model.remote.reachesMacs {
@@ -494,7 +529,7 @@ struct Workspace: View {
         .animation(Motion.respectingReduceMotion(Motion.snappy, reduceMotion), value: keyboardUp)
         .animation(Motion.respectingReduceMotion(Motion.snappy, reduceMotion), value: inbox.searching)
         .animation(Motion.respectingReduceMotion(Motion.snappy, reduceMotion), value: inbox.selecting)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { keyboardUp = $0.showsKeyboard }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             model.trimLiveSessions(to: max(6, AppModel.liveTabLimit / 2))

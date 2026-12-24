@@ -20,7 +20,7 @@ struct MenuCaptureSheet<Items: View>: View {
                 .sheetHeader(title)
         }
         .presentationDetents([.medium, .large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
     }
 

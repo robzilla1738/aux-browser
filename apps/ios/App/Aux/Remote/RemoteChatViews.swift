@@ -1385,6 +1385,7 @@ private struct RemoteImagePreviewSheet: View {
         }
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 }
 

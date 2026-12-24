@@ -82,6 +82,17 @@ struct TabSwipeAndMacTabsTests {
             translation: CGSize(width: -40, height: -30),
             predicted: CGSize(width: -180, height: -190)
         ))
+
+        // A bar at the top of the screen opens it with a downward flick, and only that.
+        #expect(TabSwipePhysics.opensTabOverview(
+            translation: CGSize(width: 6, height: 30), predicted: CGSize(width: 8, height: 190), downward: true
+        ))
+        #expect(!TabSwipePhysics.opensTabOverview(
+            translation: CGSize(width: 6, height: -30), predicted: CGSize(width: 8, height: -190), downward: true
+        ))
+        #expect(!TabSwipePhysics.opensTabOverview(
+            translation: CGSize(width: 6, height: 30), predicted: CGSize(width: 8, height: 190)
+        ))
     }
 
     // MARK: - DrawerPan edge & horizontal scroll yielding

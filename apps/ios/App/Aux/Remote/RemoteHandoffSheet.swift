@@ -78,7 +78,7 @@ struct RemoteHandoffSheet: View {
         .tint(palette.ink)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .task {
             await model.remote.refreshHandoffTargets()

@@ -41,7 +41,13 @@ Use the name of an installed simulator. The **Aux** scheme runs app unit tests. 
 tools/simulator-tests.sh
 ```
 
-It creates a new iPhone 17 and iPad Pro simulator, runs both schemes on each, including the `AgentBenchTests` timing benchmarks, and deletes the simulators. Name other devices as arguments. Compare the benchmarks' `[bench]` lines across changes. For layout changes, check narrow and wide screens, large text and both appearances.
+It creates a new iPhone 17 and iPad Pro simulator, and an iPhone Duo when Xcode has its runtime, runs both schemes on each, including the `AgentBenchTests` timing benchmarks, and deletes the simulators. Name other devices as arguments. Compare the benchmarks' `[bench]` lines across changes. For layout changes, check narrow and wide screens, large text and both appearances.
+
+On iPhone Duo the script runs the app tests and `DuoLayoutUITests`, which checks that the buttons beside its clock and camera are clear and answer a tap. The other interface tests expect an ordinary iPhone's screen. XCTest can neither fold nor turn this phone, so the class checks the position the simulator is in. After a layout change, open an iPhone Duo simulator and run it unfolded and folded, upright and on its side:
+
+```sh
+xcodebuild test -scheme AuxUITests -destination 'platform=iOS Simulator,name=iPhone Duo' -only-testing:AuxUITests/DuoLayoutUITests -parallel-testing-enabled NO CODE_SIGN_IDENTITY=-
+```
 
 The [local pairing test](tools/aux-link-dev-server/README.md) starts an isolated Swift client, fixture server and web page. The Remote Control integration suites for a paired Mac and the hosted Worker require their own test services. They skip when those services are absent. The default checks still exercise the local protocol, shared test vectors and service trust metadata.
 

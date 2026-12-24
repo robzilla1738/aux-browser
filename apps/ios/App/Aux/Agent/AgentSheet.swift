@@ -13,7 +13,7 @@ struct AgentSheet: View {
         }
         .presentationDetents([.large])
         .presentationSizing(.page)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .presentationBackground(.clear)
     }
 }
@@ -922,6 +922,7 @@ private struct MessageView: View {
                 }
                 .environment(\.palette, palette)
                 .presentationDetents([.medium, .large])
+                .usesFullWidth()
             }
         }
     }

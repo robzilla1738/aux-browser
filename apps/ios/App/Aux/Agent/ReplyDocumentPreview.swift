@@ -58,6 +58,7 @@ struct ReplyVisualCard: View {
             }
             .padding(.top)
             .presentationDragIndicator(.visible)
+            .usesFullWidth()
         }
     }
 

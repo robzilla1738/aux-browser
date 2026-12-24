@@ -91,7 +91,7 @@ struct PrivatePairingView: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .task {
             if !isRequired { existing = try? await client.pairedPrivateHost(host.id) }
             startPendingLink()
@@ -207,7 +207,7 @@ struct PairingScanSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .onChange(of: link) { _, _ in error = nil }
     }
 

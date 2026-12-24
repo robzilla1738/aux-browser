@@ -18,6 +18,7 @@ struct RootView: View {
         let palette = model.showsPrivateLook ? .privateBrowsing : AuxPalette(theme: theme, systemIsDark: systemDark)
 
         let screen = stage(palette)
+            .usesFullWidth(inSheet: false)
             .onChange(of: model.outsideLink?.id) { model.showNextConfirmation() }
             .alert(
                 "Run This Link?",
@@ -72,6 +73,7 @@ struct RootView: View {
             .animation(Motion.glide, value: model.hasCompletedOnboarding)
             .fullScreenCover(isPresented: browsingBinding, onDismiss: { model.browserDidDismiss() }) {
                 BrowserScreen()
+                    .usesFullWidth(inSheet: false)
                     .environment(model)
                     .environment(\.palette, palette)
                     .navigationTransition(.zoom(sourceID: model.lastPresentedTabID ?? UUID(), in: zoom))
@@ -245,7 +247,7 @@ struct SheetHost: ViewModifier {
                                 }
                             }
                     }
-                    .presentationCornerRadius(34)
+                    .sheetChrome()
                 case .siteSettings(let host):
                     SiteSettingsSheet(host: host)
                 case .pairing:
@@ -268,7 +270,7 @@ struct SheetHost: ViewModifier {
                             }
                     }
                     .presentationSizing(.page)
-                    .presentationCornerRadius(34)
+                    .sheetChrome()
                 case .routines(let focus):
                     RoutinesSheet(focus: focus)
                 case .extensions:
@@ -288,6 +290,7 @@ struct SheetHost: ViewModifier {
             .tint(palette.ink)
             .modifier(SheetToggleTint(route: route, tint: palette.controlTintColor))
             .preferredColorScheme(ifForced: route.ownsColorScheme ? nil : palette.colorScheme)
+            .usesFullWidth()
         }
     }
 
@@ -303,7 +306,8 @@ struct SheetHost: ViewModifier {
 /// thick enough to read over whatever scrolls behind it. One with Undo sits just above the screen's bottom bar instead,
 /// in reach of the thumb and clear of the list's headings, wherever a bar has said where it begins (`ToastFloor`).
 struct ToastHost: View {
-    /// How far down it sits: under the header on the workspace and in chats, near the top over a page.
+    /// How far down it sits: under the header on the workspace and in chats, near the top over a page. A header in the
+    /// status row is above the safe area, so there it's near the top too.
     var top: CGFloat = 62
     /// Where the screen's bottom bar begins, in global space.
     var floor: CGFloat?
@@ -315,6 +319,7 @@ struct ToastHost: View {
             let toast = model.toast
             let low = toast?.undo != nil && floor != nil
             let bottom = floor.map { max(0, geometry.frame(in: .global).maxY - $0) + 10 } ?? 0
+            let top = StatusRow(geometry, isPad: Device.isPad) == nil ? top : min(top, 8)
             VStack {
                 if let toast, !low { card(toast).padding(.top, top) }
                 Spacer().allowsHitTesting(false)

@@ -8,6 +8,7 @@ struct BrowserScreen: View {
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss
     @State private var bottomChromeHeight: CGFloat?
+    @State private var statusRow: StatusRow?
 
     var body: some View {
         let currentID = model.presentedTabID ?? model.lastPresentedTabID
@@ -24,11 +25,15 @@ struct BrowserScreen: View {
             let statusBarFill = pageTopColor.map { Color($0) } ?? session.themeColor ?? palette.background
             let statusIsDark = pageTopColor.map { $0.contrastingInk == .white } ?? page.isDark
             let isPad = UIDevice.current.userInterfaceIdiom == .pad
+            // The agent's controls replace the bar and stay at the bottom, near its glow.
+            let barRow = model.agent.drivingTabID == tab.id ? nil : statusRow
+            let startsBelowStatusBar = isPad || statusRow != nil
             let contentSafeEdges: Edge.Set = if currentURL == nil {
                 []
-            } else if isPad {
+            } else if startsBelowStatusBar {
                 // On iPad, desktop sites place `position: fixed; top: 0` navbars (often with `viewport-fit=cover`)
                 // at the viewport's top edge; keep the web view below the iPadOS status bar while tinting that band.
+                // The same goes for a status row that holds the browser bar.
                 [.bottom, .horizontal]
             } else {
                 .all
@@ -39,7 +44,7 @@ struct BrowserScreen: View {
                 } else {
                     (session.themeColor ?? palette.background)
                         .ignoresSafeArea()
-                    if isPad, session.loadError == nil {
+                    if startsBelowStatusBar, session.loadError == nil {
                         GeometryReader { proxy in
                             statusBarFill
                                 .frame(height: proxy.safeAreaInsets.top)
@@ -50,12 +55,12 @@ struct BrowserScreen: View {
                     }
                 }
 
-                content(tab: tab, session: session, isPad: isPad)
+                content(tab: tab, session: session, startsBelowStatusBar: startsBelowStatusBar, barAtTop: barRow != nil)
                     .id(tab.id)
                     .accessibilityHidden(model.search != nil || model.sheet != nil)
                     .transition(.asymmetric(insertion: .opacity, removal: .opacity))
                     .overlay(alignment: .top) {
-                        if !isPad, currentURL != nil, session.loadError == nil, session.statusBarHeight > 0 {
+                        if !startsBelowStatusBar, currentURL != nil, session.loadError == nil, session.statusBarHeight > 0 {
                             statusBarFill
                                 .frame(height: session.statusBarHeight)
                                 .allowsHitTesting(false)
@@ -99,22 +104,31 @@ struct BrowserScreen: View {
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { bottomChromeHeight = $0 }
                 } else {
                     VStack(spacing: 10) {
-                        if let url = session.url, ExtensionStore.isStorePage(url), !session.isChromeCollapsed {
+                        if barRow == nil, let url = session.url, ExtensionStore.isStorePage(url), !session.isChromeCollapsed {
                             StoreInstallButton(url: url)
                                 .motionTransition(.scale(scale: 0.8, anchor: .bottom).combined(with: .opacity))
                         }
-                        BrowserBar(tab: tab, session: session)
+                        BrowserBar(tab: tab, session: session, atTop: barRow != nil)
                             .id(tab.id)
+                            .padding(.top, barRow.map { 2 * $0.midline - $0.height } ?? 0)
+                            .frame(height: barRow?.height)
+                        if barRow != nil, let url = session.url, ExtensionStore.isStorePage(url) {
+                            StoreInstallButton(url: url)
+                                .motionTransition(.scale(scale: 0.8, anchor: .top).combined(with: .opacity))
+                        }
                     }
                     .accessibilityHidden(model.search != nil || model.sheet != nil)
                     .animation(Motion.snappy, value: session.url.map(ExtensionStore.isStorePage) ?? false)
-                        .frame(maxWidth: Layout.bar)
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 4)
+                        .frame(maxWidth: barRow == nil ? Layout.bar : .infinity)
+                        .padding(.leading, barRow?.leading ?? 14)
+                        .padding(.trailing, barRow?.trailing ?? 14)
+                        .padding(.bottom, barRow == nil ? 4 : 0)
                         .environment(\.palette, chrome)
                         .environment(\.colorScheme, chrome.colorScheme)
-                        .motionTransition(.move(edge: .bottom).combined(with: .opacity))
+                        .motionTransition(.move(edge: barRow == nil ? .bottom : .top).combined(with: .opacity))
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { bottomChromeHeight = $0 }
+                        .frame(maxHeight: barRow == nil ? nil : .infinity, alignment: .top)
+                        .ignoresSafeArea(.container, edges: barRow == nil ? [] : .top)
                 }
 
                 if let request = model.search {
@@ -131,6 +145,7 @@ struct BrowserScreen: View {
                     .environment(\.colorScheme, chrome.colorScheme)
                     .zIndex(3)
             }
+            .onStatusRowChange { statusRow = $0 }
             .animation(Motion.snappy, value: currentID)
             .animation(Motion.glide, value: model.agent.drivingTabID == tab.id)
             .animation(.easeInOut(duration: 0.5), value: model.agent.isRunning)
@@ -163,9 +178,9 @@ struct BrowserScreen: View {
     }
 
     @ViewBuilder
-    private func content(tab: SavedTab, session: TabSession, isPad: Bool) -> some View {
-        let chromeHeight = bottomChromeHeight ?? (session.isChromeCollapsed ? 30 : 54)
-        let webSafeEdges: Edge.Set = isPad ? [.bottom, .horizontal] : .all
+    private func content(tab: SavedTab, session: TabSession, startsBelowStatusBar: Bool, barAtTop: Bool) -> some View {
+        let chromeHeight = barAtTop ? 0 : bottomChromeHeight ?? (session.isChromeCollapsed ? 30 : 54)
+        let webSafeEdges: Edge.Set = startsBelowStatusBar ? [.bottom, .horizontal] : .all
         switch tab.kind {
         case .web:
             if let url = session.url ?? tab.url, url.scheme?.lowercased() == ExtensionStore.pageScheme {

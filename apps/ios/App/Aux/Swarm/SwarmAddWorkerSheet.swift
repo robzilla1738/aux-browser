@@ -135,7 +135,7 @@ struct SwarmAddWorkerSheet: View {
         .interactiveDismissDisabled(submitting)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .onAppear { nameFocused = true }
     }

@@ -50,7 +50,7 @@ struct PairingView: View {
                 }
             }
         }
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .task {
             if let pending = PairingInbox.pending {
                 PairingInbox.pending = nil

@@ -225,6 +225,7 @@ struct RemoteChangesSheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 
     // MARK: Header
@@ -1024,6 +1025,7 @@ private struct RemoteStackSheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 }
 
@@ -1129,6 +1131,7 @@ private struct RemoteGitActionSheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 }
 

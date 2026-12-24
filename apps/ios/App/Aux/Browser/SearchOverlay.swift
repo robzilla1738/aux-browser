@@ -123,6 +123,7 @@ struct SearchOverlay: View {
     @State private var appeared = false
     @FocusState private var focused: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var statusRow: StatusRow?
 
     private var floatsAtTop: Bool { sizeClass == .regular }
 
@@ -167,11 +168,13 @@ struct SearchOverlay: View {
                 .frame(maxWidth: Layout.panel)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
-                .padding(.top, floatsAtTop ? 72 : 0)
+                // Under the header, which a status row holds above the safe area.
+                .padding(.top, !floatsAtTop ? 0 : statusRow == nil ? 72 : 8)
                 .offset(y: appeared ? 0 : (floatsAtTop ? -24 : 60))
                 .scaleEffect(appeared || !floatsAtTop ? 1 : 0.97)
                 .opacity(appeared ? 1 : 0)
         }
+        .onStatusRowChange { statusRow = $0 }
         .onAppear {
             text = request.text
             askMode = request.askMode
@@ -355,7 +358,7 @@ struct SearchOverlay: View {
     // A plain VStack, and rows that only fade: a lazy stack sized to fit lets rows that are
     // sliding in or out draw over each other while the engine's results arrive.
     private var suggestions: some View {
-        ScrollView {
+        list {
             VStack(spacing: 0) {
                 if !request.isPrivate, text.isEmpty, !model.history.isEmpty {
                     SectionLabel(text: "Recent")
@@ -379,9 +382,14 @@ struct SearchOverlay: View {
             }
             .padding(.bottom, 8)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: floatsAtTop ? 460 : 340)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// As tall as its rows, until that would reach past the limit or behind the keyboard; then it scrolls.
+    private func list(@ViewBuilder _ rows: () -> some View) -> some View {
+        HuggingHeight(limit: floatsAtTop ? 460 : 340) {
+            ScrollView { rows() }
+                .scrollBounceBehavior(.basedOnSize)
+        }
     }
 
     /// What "Browse for me" would research: anything typed that isn't an address (never offered in Private Browsing).
@@ -397,6 +405,10 @@ struct SearchOverlay: View {
     }
 
     private var askHints: some View {
+        list { askPrompts }
+    }
+
+    private var askPrompts: some View {
         VStack(alignment: .leading, spacing: 8) {
             let prompts = model.presentedTabID != nil
                 ? ["Summarize this page", "What should I know here?", "Explain this simply"]

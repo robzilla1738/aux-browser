@@ -361,6 +361,7 @@ private struct CodeInboxProjectsSheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 }
 

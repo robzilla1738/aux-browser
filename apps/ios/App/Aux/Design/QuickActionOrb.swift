@@ -9,11 +9,13 @@ struct QuickAction: Identifiable {
     var perform: () -> Void
 }
 
-/// The agent's orb in the bottom bar. Tap to talk. Hold, and a fan of shortcuts opens around it:
+/// The agent's orb in the browser bar. Tap to talk. Hold, and a fan of shortcuts opens around it:
 /// slide onto one and let go to run it, or let go anywhere else to close.
 struct QuickActionOrb: View {
     var size: CGFloat = 50
     var orbSize: CGFloat = 28
+    /// For a bar at the top of the screen, where the fan has no room above.
+    var opensDown = false
     var status: ChatStatus = .idle
     var label: String
     var actions: () -> [QuickAction]
@@ -52,7 +54,7 @@ struct QuickActionOrb: View {
                 ZStack { if isOpen { dimmer } }
                     .allowsHitTesting(isOpen)
             }
-            .overlay(alignment: .bottomTrailing) { if isOpen { fan } }
+            .overlay(alignment: opensDown ? .topTrailing : .bottomTrailing) { if isOpen { fan } }
             .onChange(of: model.tabIsInFront) { close() }
             .onChange(of: scenePhase) { if scenePhase != .active { close() } }
             .onDisappear { close() }
@@ -83,23 +85,26 @@ struct QuickActionOrb: View {
     /// Row centers in the orb's own coordinates; the first action sits closest to the orb.
     private func rowCenterY(_ index: Int) -> CGFloat {
         let height = max(rowHeight, measuredRowHeight)
-        return -lift - height / 2 - CGFloat(index) * (height + rowSpacing)
+        let distance = lift + height / 2 + CGFloat(index) * (height + rowSpacing)
+        return opensDown ? size + distance : -distance
     }
 
     private var fan: some View {
-        VStack(alignment: .trailing, spacing: rowSpacing) {
-            ForEach(Array(items.enumerated().reversed()), id: \.element.id) { index, item in
+        let rows = Array(items.enumerated())
+        return VStack(alignment: .trailing, spacing: rowSpacing) {
+            ForEach(opensDown ? rows : rows.reversed(), id: \.element.id) { index, item in
                 row(item)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                         rowWidth = max(rowWidth, size.width)
                         measuredRowHeight = max(measuredRowHeight, size.height)
                     }
-                    .motionTransition(.scale(scale: 0.6, anchor: .bottomTrailing).combined(with: .opacity).combined(with: .offset(y: CGFloat(index + 1) * 18)))
+                    .motionTransition(.scale(scale: 0.6, anchor: opensDown ? .topTrailing : .bottomTrailing).combined(with: .opacity)
+                        .combined(with: .offset(y: CGFloat(index + 1) * (opensDown ? -18 : 18))))
                     .animation(reduceMotion ? Motion.fade : Motion.bouncy.delay(Double(index) * 0.03), value: isOpen)
             }
         }
         .fixedSize()
-        .offset(y: -(size + lift))
+        .offset(y: opensDown ? size + lift : -(size + lift))
         .allowsHitTesting(false)
     }
 

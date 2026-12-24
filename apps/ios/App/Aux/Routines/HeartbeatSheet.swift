@@ -99,7 +99,7 @@ struct HeartbeatSheet: View {
         .interactiveDismissDisabled(saving)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .task(id: selectedProjectID) { await load() }
     }

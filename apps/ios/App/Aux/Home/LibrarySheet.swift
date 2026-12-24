@@ -138,7 +138,7 @@ struct LibrarySheet: View {
             }
         }
         .presentationDetents([.large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
     }
 

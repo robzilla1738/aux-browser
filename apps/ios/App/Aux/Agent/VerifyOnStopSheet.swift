@@ -82,7 +82,7 @@ struct VerifyOnStopSheet: View {
         .interactiveDismissDisabled(agent.changingVerifyOnStop)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .alert("Couldn’t Save Verify on Stop", isPresented: $saveFailed) {
             Button("OK") {}

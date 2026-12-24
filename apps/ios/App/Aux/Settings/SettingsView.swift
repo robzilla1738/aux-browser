@@ -359,7 +359,7 @@ struct SettingsView: View {
                 Text("Open tabs, bookmarks and website sign-ins stay.")
             }
         }
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
         .toggleStyle(AuxSwitchToggleStyle(tint: palette.controlTintColor))
     }

@@ -1223,6 +1223,7 @@ struct RemoteTerminalSheet: View {
             )
         }
         .onDisappear { terminal?.stop() }
+        .usesFullWidth()
     }
 
     private func composerDrawer(_ terminal: RemoteTerminalSession) -> some View {
