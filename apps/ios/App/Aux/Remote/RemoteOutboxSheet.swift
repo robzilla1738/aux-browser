@@ -57,6 +57,7 @@ struct RemoteOutboxSheet: View {
         .alert("Couldn’t Update the Outbox", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(problem ?? "") }
+        .usesFullWidth()
     }
 
     private func row(_ prompt: OutboxPrompt) -> some View {

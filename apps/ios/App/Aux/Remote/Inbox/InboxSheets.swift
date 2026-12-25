@@ -72,7 +72,7 @@ struct InboxGroupSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .onAppear { focused = shared.isEmpty }
     }
@@ -205,7 +205,7 @@ struct InboxQuickAnswerSheet: View {
         .interactiveDismissDisabled(busy)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
     }

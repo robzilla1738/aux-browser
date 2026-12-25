@@ -126,7 +126,7 @@ struct RemoteGitHubIssuesSheet: View {
             GitHubIssueEditor(scope: scope, request: request) { reload = UUID() }
                 .environment(\.palette, palette)
         }
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
         #if DEBUG
@@ -480,7 +480,7 @@ private struct GitHubIssueEditor: View {
             }
         }
         .interactiveDismissDisabled(publishing)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
         #if DEBUG

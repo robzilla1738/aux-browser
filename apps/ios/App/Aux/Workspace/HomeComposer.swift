@@ -633,7 +633,7 @@ private struct WorktreeSheet: View {
         }
         .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .onAppear { focused = true }
     }

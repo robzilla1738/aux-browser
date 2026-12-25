@@ -380,6 +380,7 @@ struct InboxFilterMenu: View {
 
 /// The header while choosing chats: Done, how many are chosen, and Select All.
 struct InboxSelectHeader: View {
+    var titleShift: CGFloat = 0
     @Environment(InboxState.self) private var inbox
     @Environment(\.palette) private var palette
 
@@ -388,14 +389,14 @@ struct InboxSelectHeader: View {
         let allChosen = !all.isEmpty && Set(all).isSubset(of: inbox.selection)
         HStack(spacing: 10) {
             capsule("Done") { withAnimation(Motion.snappy) { inbox.endSelecting() } }
-            Spacer(minLength: 0)
-            Text(inbox.selection.isEmpty ? "Select Chats" : inbox.selection.count == 1 ? "1 Selected" : "\(inbox.selection.count) Selected")
-                .font(AuxFont.headline)
-                .foregroundStyle(palette.ink)
-                .lineLimit(1)
-                .contentTransition(.numericText())
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
+            ShiftedCenter(shift: titleShift) {
+                Text(inbox.selection.isEmpty ? "Select Chats" : inbox.selection.count == 1 ? "1 Selected" : "\(inbox.selection.count) Selected")
+                    .font(AuxFont.headline)
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
+                    .accessibilityAddTraits(.isHeader)
+            }
             capsule(allChosen ? "Deselect All" : "Select All") {
                 Haptics.tick()
                 inbox.selection = allChosen ? [] : Set(all)

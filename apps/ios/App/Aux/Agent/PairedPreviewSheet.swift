@@ -204,6 +204,7 @@ struct PairedPreviewSheet: View {
         }
         .presentationDetents([.large])
         .presentationSizing(.page)
+        .usesFullWidth()
     }
 
     private func connect(_ selected: PairedPreviewPresentation) async {
@@ -295,6 +296,7 @@ private struct PreviewHandoffSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
+        .usesFullWidth()
     }
 }
 

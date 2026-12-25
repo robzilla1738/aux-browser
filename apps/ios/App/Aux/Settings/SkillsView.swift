@@ -174,5 +174,6 @@ private struct SkillEditor: View {
         }
         .tint(palette.ink)
         .interactiveDismissDisabled(skill != model.settings.skills.first { $0.id == skill.id } && (!skill.name.isEmpty || !skill.instructions.isEmpty))
+        .usesFullWidth()
     }
 }

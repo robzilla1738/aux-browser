@@ -364,7 +364,7 @@ struct OnboardingView: View {
         .tint(palette.accentColor)
         .preferredColorScheme(.dark)
         .presentationDetents([.large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
     }
 
     private func addKey() {

@@ -82,6 +82,7 @@ struct SavedPromptsSheet: View {
         } message: { item in
             Text(item.title)
         }
+        .usesFullWidth()
     }
 
     private func row(_ prompt: SavedPrompt) -> some View {
@@ -190,5 +191,6 @@ private struct NewSavedPrompt: View {
         }
         .onAppear { focused = true }
         .interactiveDismissDisabled(saving)
+        .usesFullWidth()
     }
 }

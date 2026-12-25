@@ -82,7 +82,7 @@ struct CodePRChecksSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
     }

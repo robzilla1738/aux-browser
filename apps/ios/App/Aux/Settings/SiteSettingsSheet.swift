@@ -81,7 +81,7 @@ struct SiteSettingsSheet: View {
         .presentationBackground(palette.background)
         .environment(\.colorScheme, palette.colorScheme)
         .presentationDetents([.medium, .large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
         .toggleStyle(AuxSwitchToggleStyle(tint: palette.controlTintColor))
         .onAppear { settings = model.siteSettings(for: host) }

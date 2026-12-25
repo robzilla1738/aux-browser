@@ -115,6 +115,7 @@ struct CodeReviewSheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 
     // MARK: Parts
@@ -475,6 +476,7 @@ private struct CodeReviewFinishSheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 }
 
@@ -551,6 +553,7 @@ private struct CodeReviewThreadsSheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 
     private func run(_ operation: RemoteReviewOperation) async {

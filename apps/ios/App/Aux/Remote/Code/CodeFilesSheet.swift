@@ -71,6 +71,7 @@ struct CodeFilesSheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 
     private func load() async {

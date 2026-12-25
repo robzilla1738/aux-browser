@@ -85,7 +85,7 @@ struct NewProjectSheet: View {
         }
         .tint(palette.ink)
         .presentationDetents([.large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .interactiveDismissDisabled(busy != nil)
         .onChange(of: source) { _, source in
             problem = nil

@@ -125,7 +125,7 @@ struct ChatTextSheet: View {
         // One line gets a sheet that fits it, and nothing to pull it taller into.
         .presentationDetents(multiline ? [.medium, .large] : [.height(132 + fieldRoom)])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .onAppear {
             text = initial

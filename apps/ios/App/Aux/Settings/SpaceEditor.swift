@@ -85,7 +85,7 @@ struct SpaceEditor: View {
                 }
             }
         }
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .onAppear {
             model.refreshSystemAppearance()
             if let spaceID, let existing = model.spaces.first(where: { $0.id == spaceID }) {

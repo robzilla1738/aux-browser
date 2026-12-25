@@ -115,7 +115,7 @@ struct SwarmsSheet: View {
         .presentationDetents([.large])
         .presentationSizing(.page)
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
     }
@@ -528,7 +528,7 @@ struct StartSwarmSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
     }

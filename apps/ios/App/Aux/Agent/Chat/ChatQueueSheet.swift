@@ -57,7 +57,7 @@ struct ChatQueueSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .onChange(of: held.isEmpty) { _, empty in if empty { dismiss() } }
     }

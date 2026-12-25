@@ -123,7 +123,7 @@ struct RemoteProjectRepositoriesSheet: View {
             .refreshable { await load() }
             .task(id: isCurrent) { if isCurrent { await load() } }
         }
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
     }
 

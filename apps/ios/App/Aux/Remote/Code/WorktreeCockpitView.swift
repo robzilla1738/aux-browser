@@ -559,7 +559,7 @@ private struct NewWorktreeTaskSheet: View {
         .tint(palette.ink)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .onAppear {
             if projectID == nil { projectID = model.remote.newChat.projectID.flatMap { model.remote.project($0)?.id } ?? projects.first?.id }

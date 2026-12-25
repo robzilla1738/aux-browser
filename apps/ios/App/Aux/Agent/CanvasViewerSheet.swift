@@ -99,7 +99,7 @@ struct CanvasViewerSheet: View {
         .tint(palette.ink)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .preferredColorScheme(palette.colorScheme)
         .onAppear {
             if selectedArtifactID == nil { selectedArtifactID = initialArtifactID ?? newestArtifactID }

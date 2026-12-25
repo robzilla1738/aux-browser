@@ -46,7 +46,7 @@ struct MacPanel: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .refreshable { model.link.connect() }
     }
 

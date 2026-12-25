@@ -80,7 +80,7 @@ struct SummarySheet: View {
         .presentationDetents([.medium, .large])
         .presentationSizing(.form)
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .task {
             guard let tab = model.tab(tabID) else { return }
             run.start(session: model.session(for: tab), app: model)

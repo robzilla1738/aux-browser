@@ -166,7 +166,7 @@ struct ModelPicker: View {
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .presentationDetents(detents)
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
+        .sheetChrome()
     }
 
     /// Tall from the start: the search, favorites and every provider's models in one reach.

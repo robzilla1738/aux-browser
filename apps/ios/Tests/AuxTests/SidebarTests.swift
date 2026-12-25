@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import Aux
 
 struct SidebarTests {
@@ -15,6 +16,71 @@ struct SidebarTests {
     func sidebarUsesAvailableIPadSpace(width: Double, isPad: Bool, isColumn: Bool) {
         #expect(SidebarPlacement(window: width, isPad: isPad, shown: true).isColumn == isColumn)
         #expect(SidebarPlacement(window: width, isPad: isPad, shown: false).isColumn == isColumn)
+    }
+
+    @Test(arguments: [
+        (82.0, 951.0, 0.0, 144.0, false, true),   // iPhone Duo, unfolded
+        (82.0, 669.0, 0.0, 144.0, false, true),   // unfolded, held upright
+        (82.0, 678.0, 84.0, 0.0, false, true),    // folded on its side, the camera at the leading end
+        (82.0, 466.0, 0.0, 200.0, false, false),  // folded and upright: too little beside the clock and camera
+        (0.0, 678.0, 8.0, 8.0, false, false),     // folded on its other side, the camera at the bottom
+        (62.0, 402.0, 0.0, 0.0, false, false),    // iPhone portrait
+        (82.0, 440.0, 0.0, 0.0, false, false),    // an island in the middle of a tall status bar
+        (0.0, 956.0, 0.0, 0.0, false, false),     // large iPhone landscape
+        (32.0, 1376.0, 0.0, 0.0, true, false),    // iPad
+        (82.0, 1376.0, 80.0, 0.0, true, false),   // an iPad never moves its bars there, however tall its status bar
+    ])
+    func onlyARowWithRoomBesideTheClockHoldsABar(
+        safeTop: Double, width: Double, leading: Double, trailing: Double, isPad: Bool, holdsBar: Bool
+    ) {
+        let row = StatusRow(safeTop: safeTop, width: width, leading: leading, trailing: trailing, isPad: isPad)
+        #expect((row != nil) == holdsBar)
+    }
+
+    @Test func statusRowKeepsBarsClearOfTheClockAndTheScreensSides() throws {
+        let row = try #require(StatusRow(safeTop: 82, width: 951, leading: 0, trailing: 144, isPad: false))
+        #expect(row.leading == StatusRow.margin)
+        #expect(row.trailing == 144)
+        // A 50 pt bar on the clock's line fits inside the row.
+        #expect(row.midline - 25 >= 0 && row.midline + 25 <= row.height)
+    }
+
+    @Test func aTitleSitsInTheMiddleOfTheScreenWhereItFits() throws {
+        let row = try #require(StatusRow(safeTop: 82, width: 951, leading: 0, trailing: 144, isPad: false))
+        // Between the two 44 pt buttons and the 10 pt beside each.
+        let start = row.leading + 54, middle = 951 - row.leading - row.trailing - 108
+        #expect(start + ShiftedCenter.offset(of: 150, in: middle, shift: row.titleShift) + 75 == 475.5)
+        // A long one stops at its neighbor, and one with no room at all starts at the leading edge.
+        #expect(ShiftedCenter.offset(of: 180, in: 200, shift: 64) == 20)
+        #expect(ShiftedCenter.offset(of: 180, in: 200, shift: -64) == 0)
+        #expect(ShiftedCenter.offset(of: 240, in: 200, shift: 64) == 0)
+    }
+
+    /// Behind a sheet on the folded, upright iPhone Duo, the header keeps off the clock at the side. Nowhere else.
+    @Test(arguments: [
+        (82.0, 466.0, 0.0, 200.0, false, 0.0, 84.0),   // folded and upright
+        (82.0, 466.0, 200.0, 0.0, false, 84.0, 0.0),   // right to left, where the clock's corner leads
+        (82.0, 669.0, 0.0, 144.0, false, 0.0, 0.0),    // unfolded: the clock stays in the row
+        (82.0, 678.0, 84.0, 0.0, false, 0.0, 0.0),     // folded on its side
+        (62.0, 402.0, 0.0, 0.0, false, 0.0, 0.0),      // iPhone portrait
+        (82.0, 440.0, 0.0, 0.0, false, 0.0, 0.0),      // an island in the middle
+        (82.0, 466.0, 80.0, 0.0, true, 0.0, 0.0),      // a narrow iPad window
+    ])
+    func aHeaderBehindASheetKeepsOffTheClockAtTheSide(
+        safeTop: Double, width: Double, leading: Double, trailing: Double, isPad: Bool, clearLeading: Double, clearTrailing: Double
+    ) {
+        let room = StatusRow.sideClockRoom(safeTop: safeTop, width: width, leading: leading, trailing: trailing, isPad: isPad)
+        #expect(room.leading == clearLeading && room.trailing == clearTrailing)
+    }
+
+    @MainActor @Test func aTurnWithNoKeyboardUpLeavesTheDockInPlace() {
+        func shows(_ height: CGFloat) -> Bool {
+            Notification(name: UIResponder.keyboardWillShowNotification, userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: CGRect(x: 0, y: 669 - height, width: 951, height: height),
+            ]).showsKeyboard
+        }
+        #expect(!shows(0))
+        #expect(shows(226))
     }
 
     @Test func sidebarColumnLeavesAUsableChatBesideIt() {

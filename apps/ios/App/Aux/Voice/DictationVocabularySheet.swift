@@ -122,6 +122,7 @@ struct DictationVocabularySheet: View {
             loaded = true
         }
         .onChange(of: words) { failure = nil }
+        .usesFullWidth()
     }
 
     private var explainer: some View {

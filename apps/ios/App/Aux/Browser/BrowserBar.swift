@@ -2,10 +2,12 @@ import AuxCore
 import SwiftUI
 
 /// The floating glass bar under a page: tabs, the address, and the agent.
-/// Swipe the address sideways for the next tab, up for the tab deck.
+/// Swipe the address sideways for the next tab, up for the tab deck. On an unfolded iPhone Duo it sits in the status row
+/// at the top instead, so what opens or swipes up from it goes down, and it has no reason to collapse.
 struct BrowserBar: View {
     let tab: SavedTab
     @Bindable var session: TabSession
+    var atTop = false
 
     @Environment(AppModel.self) private var model
     @Environment(\.palette) private var palette
@@ -18,7 +20,7 @@ struct BrowserBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            if session.isChromeCollapsed {
+            if session.isChromeCollapsed, !atTop {
                 collapsed
                     .motionTransition(.move(edge: .bottom).combined(with: .opacity))
             } else {
@@ -93,10 +95,14 @@ struct BrowserBar: View {
                 }
 
                 address
+                    .overlay(alignment: atTop ? .bottom : .top) {
+                        progressLine.padding(.horizontal, 10).offset(y: atTop ? 6 : -6)
+                    }
 
                 QuickActionOrb(
                     size: 50,
                     orbSize: 28,
+                    opensDown: atTop,
                     status: model.macChatStatus,
                     label: "Ask Aux about this page",
                     actions: quickActions,
@@ -105,7 +111,6 @@ struct BrowserBar: View {
                 .id(currentURL)
             }
         }
-        .overlay(alignment: .top) { progressLine.padding(.horizontal, 70).offset(y: -6) }
     }
 
     private var address: some View {
@@ -167,7 +172,7 @@ struct BrowserBar: View {
         .padding(.trailing, 4)
         .frame(height: 50)
         .contentShape(.capsule)
-        .offset(x: drag.width * 0.35, y: min(0, drag.height) * 0.35)
+        .offset(x: drag.width * 0.35, y: atTop ? max(0, drag.height) * 0.35 : min(0, drag.height) * 0.35)
         .readableGlass(palette, interactive: true, in: .capsule)
         .privateEdge(tab.isPrivate, palette)
         .onTapGesture {
@@ -227,11 +232,15 @@ struct BrowserBar: View {
         }
     }
 
+    private func opensTabOverview(_ value: DragGesture.Value) -> Bool {
+        TabSwipePhysics.opensTabOverview(translation: value.translation, predicted: value.predictedEndTranslation, downward: atTop)
+    }
+
     // The tab count and collapsed button take a tap or an upward drag. Only the address switches tabs.
     private var overviewSwipe: some Gesture {
         DragGesture(minimumDistance: 12)
             .onEnded { value in
-                guard TabSwipePhysics.opensTabOverview(translation: value.translation, predicted: value.predictedEndTranslation) else { return }
+                guard opensTabOverview(value) else { return }
                 Haptics.threshold(0.45)
                 model.go(to: .browse)
             }
@@ -255,7 +264,7 @@ struct BrowserBar: View {
                 }
             }
             .onEnded { value in
-                if TabSwipePhysics.opensTabOverview(translation: value.translation, predicted: value.predictedEndTranslation) {
+                if opensTabOverview(value) {
                     Haptics.threshold(0.45)
                     model.go(to: .browse)
                 } else {
@@ -330,7 +339,8 @@ struct BrowserBar: View {
     }
 }
 
-/// Shared velocity-aware, RTL-safe gesture thresholds for horizontal tab/Space switching and upward overview flicks.
+/// Shared velocity-aware, RTL-safe gesture thresholds for horizontal tab/Space switching and overview flicks, which go
+/// up from a bar at the bottom and down from one at the top.
 enum TabSwipePhysics {
     static func horizontalStep(
         translation: CGSize,
@@ -349,9 +359,11 @@ enum TabSwipePhysics {
         return isRTL ? -rawStep : rawStep
     }
 
-    static func opensTabOverview(translation: CGSize, predicted: CGSize) -> Bool {
+    static func opensTabOverview(translation: CGSize, predicted: CGSize, downward: Bool = false) -> Bool {
         guard abs(translation.height) > abs(translation.width) * 1.25 else { return false }
-        return translation.height < -56 || (translation.height < -24 && predicted.height < -150)
+        let distance = downward ? translation.height : -translation.height
+        let projected = downward ? predicted.height : -predicted.height
+        return distance > 56 || (distance > 24 && projected > 150)
     }
 }
 

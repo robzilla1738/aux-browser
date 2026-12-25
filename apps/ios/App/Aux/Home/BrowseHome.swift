@@ -357,6 +357,10 @@ private struct TabDeck: View {
                     position.scrollTo(id: id, anchor: .center)
                 }
             }
+            // Turning or folding the phone resizes the cards but keeps the old offset, which leaves the card off centre.
+            .onChange(of: geometry.size.width) {
+                if let id = settledTabID { position.scrollTo(id: id, anchor: .center) }
+            }
             .onChange(of: tabs.count) { old, new in
                 if new > old, let id = tabs.last?.id {
                     settledTabID = id

@@ -298,7 +298,7 @@ struct RoutineEditor: View {
             .onAppear { if draft.name.isEmpty { focused = .name } }
         }
         .presentationDetents([.large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
     }
 

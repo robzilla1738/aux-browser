@@ -90,7 +90,7 @@ struct LocalProjectSheet: View {
         }
         .tint(palette.ink)
         .presentationDetents([.large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .onAppear { if isNew { focused = .name } }
     }
 }

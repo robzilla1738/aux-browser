@@ -17,6 +17,7 @@ struct ChatComposer: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var promptWidth: CGFloat = 160
+    @State private var rowWidth: CGFloat = 0
     @ScaledMetric(relativeTo: .callout) private var skillLineHeight: CGFloat = 20
     @State private var dictation: DictatedChatDraft?
     @State private var pickingPhotos = false
@@ -318,8 +319,9 @@ struct ChatComposer: View {
                 HStack(spacing: 2) {
                     if resting { addMenu }
                     field
-                        // Give the prompt first claim on the row, but let it shrink beside the fixed hit targets.
-                        .frame(maxWidth: resting ? promptWidth : nil)
+                        // Give the prompt first claim on the row, but let it shrink beside the fixed hit targets. A row
+                        // wider than an upright phone's has room for a longer one.
+                        .frame(maxWidth: resting ? min(promptWidth * 1.5, max(promptWidth, rowWidth - 230)) : nil)
                         .layoutPriority(resting ? 3 : 0)
                     if resting {
                         Spacer(minLength: 0)
@@ -332,6 +334,7 @@ struct ChatComposer: View {
                 }
                 .padding(.horizontal, resting ? 8 : 0)
                 .frame(minHeight: resting ? 52 : nil)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { rowWidth = $0 }
                 if !resting { controls }
             }
             .readableGlass(palette, interactive: true, in: .rect(cornerRadius: 26, style: .continuous))

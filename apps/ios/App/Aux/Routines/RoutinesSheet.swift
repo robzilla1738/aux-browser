@@ -172,7 +172,7 @@ struct RoutinesSheet: View {
                 .environment(\.palette, palette)
         }
         .presentationDetents([.large])
-        .presentationCornerRadius(34)
+        .sheetChrome()
         .tint(palette.ink)
         .task {
             if let focus, model.routine(focus) != nil { path = [.phone(focus)] }

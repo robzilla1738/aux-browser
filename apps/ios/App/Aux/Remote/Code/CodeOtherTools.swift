@@ -216,6 +216,7 @@ struct CodeOtherToolsSheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(palette.colorScheme)
         .tint(palette.ink)
+        .usesFullWidth()
     }
 
     static func modeName(_ mode: RemoteContinueMode) -> String {
