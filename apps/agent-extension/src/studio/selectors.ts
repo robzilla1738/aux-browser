@@ -56,6 +56,9 @@ export function selectors(host?: Element, root: Document | ShadowRoot = document
       if (!(parent instanceof Element || parent instanceof ShadowRoot)) break;
       const candidates = identities(at);
       for (const prefix of candidates) {
+        // A lone class can be unique only until another card arrives. Anchor
+        // the target to its parent unless it has a stable identifier.
+        if (at === node && !prefix.startsWith('#') && !prefix.includes('[')) continue;
         const found = matches(prefix + path);
         if (found.length === 1 && found[0] === node) return prefix + path;
       }

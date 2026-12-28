@@ -145,7 +145,7 @@ export function create(core: Core, daemon: Daemon, bindings: Bindings): Procedur
     requireProjectProvider(projectModelPolicyOf(bindings, accountId, chat.projectId), model);
     const [{oneShot, inputTokens}, {modelManagers}, {REVIEW_GUIDE}] = await Promise.all([import('../models/one-shot.ts'), import('./models.ts'), import('../prompts/background.ts')]);
     const manager = (await modelManagers(daemon, bindings))(accountId);
-    const reply = await oneShot(manager as never, model, {system: REVIEW_GUIDE, text: resolved => data(inputTokens(resolved, REVIEW_GUIDE) * 3), maxTokens: null,
+    const reply = await oneShot(manager as never, model, {system: REVIEW_GUIDE, text: resolved => data(inputTokens(resolved, REVIEW_GUIDE) * 3), maxTokens: 'fit',
       reasoning: model.thinkingLevel ?? 'medium', signal: AbortSignal.timeout(10 * 60_000), cacheScope: `review-guide:${accountId}:${chatId}`});
     if (['error', 'aborted', 'length'].includes(reply.stopReason)) throw Error('The model could not finish the review guide.');
     return reply.text;

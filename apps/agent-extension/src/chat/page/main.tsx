@@ -359,13 +359,17 @@ function leave() {
   chat = undefined;
   if (!outgoing) return;
   drafts.flushAll();
-  if (!tab || outgoing.composer.get().sender.phase !== 'sending') return outgoing.close();
+  if (!tab || !outgoing.hasPendingWork()) return outgoing.close();
+  if (submitting.get(tab) === outgoing) return;
   submitting.set(tab, outgoing);
   const stop = outgoing.composer.subscribe(() => {
-    if (outgoing.composer.get().sender.phase === 'sending') return;
+    if (outgoing.hasPendingWork()) return;
     stop();
     if (submitting.get(tab) === outgoing) submitting.delete(tab);
-    if (chat !== outgoing) outgoing.close();
+    if (chat !== outgoing) {
+      drafts.flushAll();
+      outgoing.close();
+    }
   });
 }
 

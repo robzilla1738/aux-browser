@@ -7,28 +7,56 @@ const changesOf = file => file.hunks.flatMap(({lines}) => lines.flatMap(line => 
   return side ? [{side, line: side === 'RIGHT' ? line.right : line.left, text: line.text.slice(0, 240)}] : [];
 }));
 
-/** The changed files as the guide reads them, within `maxBytes` of JSON: every file with as many of its changed lines as
- * fit, the same number from each (all of them when the whole diff fits); when even the paths alone do not fit, the files
- * that do. */
-export function reviewGuideInput(files, maxBytes) {
-  const changes = files.map(changesOf);
+// Give each file an equal share of changed lines. If even one per file won't fit,
+// select a subset with real changes before spending any space on metadata alone.
+function fitChanges(files, changes, maxBytes) {
   const rows = cap => files.map((file, index) => ({path: file.path, status: file.status, changes: changes[index].slice(0, cap)}));
-  const fits = cap => Buffer.byteLength(JSON.stringify(rows(cap))) <= maxBytes;
   let low = 0, high = Math.max(0, ...changes.map(each => each.length));
   while (low < high) {
     const cap = Math.ceil((low + high) / 2);
-    if (fits(cap)) low = cap;
+    if (Buffer.byteLength(JSON.stringify(rows(cap))) <= maxBytes) low = cap;
     else high = cap - 1;
   }
-  if (fits(low)) return rows(low);
+  if (low) return rows(low);
   const listed = [];
   let bytes = 2;
-  for (const row of rows(0)) {
-    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
-    if (bytes > maxBytes) break;
+  const order = files.map((_, index) => index).sort((a, b) => Number(!changes[a].length) - Number(!changes[b].length));
+  for (const index of order) {
+    const {path, status} = files[index], row = {path, status, changes: []};
+    let added = Buffer.byteLength(JSON.stringify(row)) + (listed.length ? 1 : 0);
+    if (bytes + added > maxBytes) continue;
+    if (changes[index].length) {
+      // The first line can be much longer than the useful changes below it.
+      const line = changes[index].find(change => bytes + added + Buffer.byteLength(JSON.stringify(change)) <= maxBytes);
+      if (!line) continue;
+      row.changes.push(line);
+      added += Buffer.byteLength(JSON.stringify(line));
+    }
     listed.push(row);
+    bytes += added;
   }
   return listed;
+}
+
+export function reviewGuideInput(files, maxBytes) {
+  return fitChanges(files, files.map(changesOf), maxBytes);
+}
+
+/** Count the complete JSON request, including the title, and record what the model actually saw. */
+export function reviewGuideRequest(files, title, maxBytes, totals = {}) {
+  const overhead = Buffer.byteLength(JSON.stringify({title, files: []})) - 2;
+  const changes = files.map(changesOf);
+  const selected = fitChanges(files, changes, maxBytes - overhead);
+  const lines = selected.reduce((n, row) => n + row.changes.length, 0);
+  if (!selected.length || (!lines && changes.some(each => each.length))) return undefined;
+  // GitHub may supply file metadata without a patch, or fewer files than the
+  // whole PR. Count those omissions too, even if all available lines fit.
+  const totalFiles = Math.max(files.length, totals.files ?? 0);
+  const reportedLines = changes.reduce((n, each, i) => n + Math.max(each.length, files[i].changedLines ?? 0), 0);
+  const totalLines = Math.max(reportedLines, totals.lines ?? 0);
+  const partial = lines < totalLines || selected.length < totalFiles;
+  const coverage = partial ? {files: selected.length, totalFiles, lines, totalLines} : undefined;
+  return {json: JSON.stringify({title, files: selected}), coverage};
 }
 
 function anchorOf(file, raw) {

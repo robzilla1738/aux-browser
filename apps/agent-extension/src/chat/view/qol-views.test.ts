@@ -332,7 +332,8 @@ test('RunRow reveals live and finished telemetry only on request', () => {
   const timestamp = Date.UTC(2026, 10, 13, 15, 40);
   const telemetry = store<Record<string, unknown> | undefined>({ttftMs: 1_200});
   const transcript = store({stream: {messages: [
-    {role: 'assistant', content: [{type: 'text', text: 'Done.'}], timestamp, stopReason: 'stop', usage: {input: 900, output: 420, totalTokens: 1_320, cost: {total: 0.0042}}, auxTelemetry: {ttftMs: 400, tokensPerSec: 68.2}},
+    {role: 'assistant', content: [{type: 'text', text: 'Done.'}], timestamp, stopReason: 'stop', usage: {input: 900, output: 420, totalTokens: 1_320, cost: {total: 0.0042}}, auxTelemetry: {ttftMs: 400, tokensPerSec: 68.2},
+      provider: 'example', model: 'backup', auxFallback: {from: 'example/primary', reason: 'rate_limit'}},
   ]}});
   const chat = {telemetry, transcript, commandOutputs: store({}), toolUpdates: store({})};
   const host = browser.document.createElement('div');
@@ -357,6 +358,7 @@ test('RunRow reveals live and finished telemetry only on request', () => {
     assert.equal(done?.textContent, 'TTFT 400ms · 68 tok/s · 420 tok · $0.0042');
     assert.match(done?.getAttribute('title') ?? '', /Input tokens: 900\nOutput tokens: 420\nTotal tokens: 1,320/);
     assert.equal(done?.previousElementSibling?.tagName, 'TIME');
+    assert.equal(done?.nextElementSibling?.textContent, 'example/backup answered because example/primary reached its rate limit.');
 
     draw(true, null);
     assert.equal(host.querySelector('.chat-run__telemetry'), null, 'no chat, no telemetry, no crash');

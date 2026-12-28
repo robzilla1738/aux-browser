@@ -46,7 +46,7 @@ function Thumbnail({chip, file}: {chip: Chip; file: string | undefined}) {
   // A picture that fails to load falls back to the kind's icon.
   const [failed, setFailed] = useState<string>();
   const picture = chip.kind === 'tab' ? tabIconOf(chip) : file;
-  if (chip.kind === 'uploading') return <span className="chip__thumbnail"><span className="kit-spinner" /></span>;
+  if (chip.kind === 'reading' || chip.kind === 'uploading') return <span className="chip__thumbnail"><span className="kit-spinner" /></span>;
   if (chip.kind === 'model' && hasLogo(chip.provider)) return <ProviderLogo provider={chip.provider} size={32} />;
   if (picture && picture !== failed)
     return (
@@ -78,19 +78,36 @@ function Face({chip, picture, onMarkUp}: {chip: Chip; picture: string | undefine
       )}
       <span className="chip__text">
         <span className="chip__name">{chipName(chip)}</span>
-        <span className="chip__detail">{chipDetail(chip)}</span>
+        <span className="chip__detail" role={chip.kind === 'reading' || chip.kind === 'uploading' ? 'status' : undefined}>{chipDetail(chip)}</span>
       </span>
     </>
   );
 }
 
+export function ReadingFileChip({name}: {name: string}) {
+  return <span className="chip" title={name}><Face chip={{kind: 'reading', name}} picture={undefined} /></span>;
+}
+
 /* See THIRD_PARTY.md for applicable source credits. */
-export function AttachmentChip({attachment, isUploading = false, onRemove, onReplace, opens = false}: {attachment: Attachment; isUploading?: boolean; onRemove?: (() => void) | undefined; onReplace?: ((attachment: Attachment) => void) | undefined; opens?: boolean}) {
+export function AttachmentChip({attachment, isUploading = false, failure, onRetry, retryWillSend, onRemove, onReplace, opens = false}: {
+  attachment: Attachment;
+  isUploading?: boolean;
+  failure?: string | undefined;
+  onRetry?: () => void;
+  retryWillSend?: boolean;
+  onRemove?: (() => void) | undefined;
+  onReplace?: ((attachment: Attachment) => void) | undefined;
+  opens?: boolean;
+}) {
   const chip = chipOf(attachment, isUploading);
   const picture = usePicture(chip, attachment.path);
   const [isMarkingUp, setMarkingUp] = useState(false);
   const canMarkUp = onReplace !== undefined && picture !== undefined && chip.kind === 'file' && !chip.pasted;
   const name = chipName(chip);
+  const failed = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (failure !== undefined) failed.current?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  }, [failure]);
   const files = useContext(FileActionsContext);
   const link = useLinkOpen(opens && chip.kind === 'tab' ? chip.url : undefined);
   const path = opens && chip.kind === 'file' && typeof attachment.path === 'string' ? attachment.path : undefined;
@@ -110,8 +127,20 @@ export function AttachmentChip({attachment, isUploading = false, onRemove, onRep
       </button>
     );
   return (
-    <span className="chip" title={name}>
-      <Face chip={chip} picture={picture} onMarkUp={canMarkUp ? () => setMarkingUp(true) : undefined} />
+    <span ref={failed} className={failure === undefined ? 'chip' : 'chip chip--failed'} title={failure === undefined ? name : `${name}\n${failure}`}>
+      {failure === undefined ? (
+        <Face chip={chip} picture={picture} onMarkUp={canMarkUp ? () => setMarkingUp(true) : undefined} />
+      ) : (
+        <>
+          <span className="chip__text">
+            <span className="chip__name">{name}</span>
+            <span className="chip__detail" role="alert" aria-label={failure}>{t('Upload failed')}</span>
+          </span>
+          <button type="button" className="kit-button kit-button--secondary kit-button--xs" onClick={onRetry}>
+            {retryWillSend ? t('Retry and send') : t('Retry')}
+          </button>
+        </>
+      )}
       {canMarkUp && isMarkingUp ? (
         <Suspense fallback={null}>
           <MarkupEditor

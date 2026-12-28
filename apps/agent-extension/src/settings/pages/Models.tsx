@@ -171,7 +171,7 @@ type Fallbacks = {enabled: boolean; minSwitchResetMs?: number; defaultChain: Fal
 const isMissingProcedure = (error: unknown) => error instanceof DaemonError && error.code === 'NOT_FOUND' && /No procedure found/i.test(error.message);
 
 /** Model fallbacks: the switch, and the default chain of backup models in the order they are tried. */
-function ModelFallbacks({env, available}: {env: Env; available: readonly Available[]}) {
+function ModelFallbacks({env, available, cliRows}: {env: Env; available: readonly Available[]; cliRows: Record<string, rules.CliRow>}) {
   const [config, setConfig] = useState<Fallbacks | 'missing' | 'failed'>();
   const [asked, setAsked] = useState(0);
   const [isSaving, setSaving] = useState(false);
@@ -211,11 +211,11 @@ function ModelFallbacks({env, available}: {env: Env; available: readonly Availab
     next.splice(to, 0, ...next.splice(from, 1));
     return next;
   };
-  const addable = options.filter(option => !chain.some(model => rules.keyOf(model) === option.value));
+  const addable = options.filter(option => (!option.model || !cliRows[option.model.provider]) && !chain.some(model => rules.keyOf(model) === option.value));
   return (
     <Section title={t('Model fallbacks')}>
       <Group>
-        <Row title={t('Automatic model fallback')} description={t('Switch to a backup model automatically when a provider hits rate limits or outages.')}>
+        <Row title={t('Automatic model fallback')} description={t('Switch between API models during rate limits or outages. CLI chats stay on their CLI, and Aux skips CLI backups.')}>
           <Switch label={t('Automatic model fallback')} isOn={config.enabled} isDisabled={isSaving} onChange={enabled => void save({enabled})} />
         </Row>
         {config.enabled ? (
@@ -223,7 +223,7 @@ function ModelFallbacks({env, available}: {env: Env; available: readonly Availab
             {chain.map((model, index) => {
               const name = nameOf(model);
               return (
-                <Row key={rules.keyOf(model)} title={name ?? rules.keyOf(model)} description={name ? t('Backup {1}', index + 1) : t('Model unavailable — connect its provider to use it')}>
+                <Row key={rules.keyOf(model)} title={name ?? rules.keyOf(model)} description={cliRows[model.provider] ? t('Skipped because this model uses a CLI.') : name ? t('Backup {1}', index + 1) : t('Model unavailable — connect its provider to use it')}>
                   <span className="settings-buttons">
                     <button type="button" className="kit-button kit-button--ghost kit-button--icon-sm" aria-label={t('Move {1} up', name ?? model.modelId)} disabled={isSaving || index === 0} onClick={() => void save({defaultChain: moved(index, index - 1)})}>
                       <ArrowUp size={16} strokeWidth={1.75} aria-hidden />
@@ -413,7 +413,7 @@ export function Models({env}: {env: Env}) {
           </Row>
         </Group>
       </Section>
-      <ModelFallbacks env={env} available={available} />
+      <ModelFallbacks env={env} available={available} cliRows={cliRows} />
       <Section title={t('Advanced')}>
         <Group>
           {/* It can cost a request per compaction on the person's own key, so its switch is always shown. */}

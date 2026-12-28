@@ -8,6 +8,7 @@ import {CodeEmpty, CodeSpinner, useCodeHost} from './parts.tsx';
 
 export type GuideFile = {path: string; anchor?: {side: 'LEFT' | 'RIGHT'; startLine: number; line: number; excerpt: string}};
 type Guide = {version: 1; revision: {head: string; base: string}; model: {provider: string; modelId: string};
+  coverage?: {files: number; totalFiles: number; lines: number; totalLines: number};
   stops: {title?: string; reason?: string; question?: string; files: GuideFile[]}[]};
 type GuideReply = {guide: Guide | null; stale: boolean};
 
@@ -39,6 +40,8 @@ export function PullRequestGuide({number, head, base, locked, onOpen, onQuestion
       {error || failure ? <CodeEmpty>{codeError(failure || error)}</CodeEmpty> : null}
       {data?.stale || data?.guide && !guide ? <p role="status">{t('This guide is from an earlier revision. Generate a new guide to see its excerpts.')}</p> : null}
       {guide ? <p className="code-muted">{t('Made with {1} · {2}', guide.model.modelId, guide.revision.head.slice(0, 7))}</p> : null}
+      {guide?.coverage && <p role="status">{t('The model saw {1} of {2} files and {3} of {4} changed lines.',
+        guide.coverage.files, guide.coverage.totalFiles, guide.coverage.lines, guide.coverage.totalLines)}</p>}
       {data && !guide ? <p>{modelId ? t('Generate a reading order from this diff with {1}.', modelId) : t('Generate a reading order from this diff with the chat’s selected model.')}</p> : null}
       {guide?.stops.map((stop, index) => <section key={index} className="code-review-guide__stop">
         <strong>{stop.title ?? t('Other changed files')}</strong>

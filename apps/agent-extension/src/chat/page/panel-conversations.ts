@@ -18,7 +18,8 @@ type Session = AuxChrome['storage']['session'];
  * Existing conversations retain their shared chat draft on every surface. */
 export function panelConversations(session: Session, isPrivate: boolean) {
   // An acknowledgment may still touch the old draft after its tab closed.
-  const closed = {getItem: () => null, setItem() {}, removeItem() {}};
+  // A fresh sink prevents a late write from retaining that tab's file bytes.
+  const closed = () => ({getItem: () => null, setItem() {}, removeItem() {}});
   const tabs = new Map<number, Conversation>();
   const failedDrafts = new Set<Conversation>();
   const stores = new Map<string, DraftStorage['session']>();
@@ -30,7 +31,7 @@ export function panelConversations(session: Session, isPrivate: boolean) {
     tabs.delete(tabId);
   };
   return {
-    sessionFor: (scope: string) => scope.startsWith('panel-tab:') ? (stores.get(scope) ?? closed) : undefined,
+    sessionFor: (scope: string) => scope.startsWith('panel-tab:') ? (stores.get(scope) ?? closed()) : undefined,
     forget,
     hasUnsavedDraft: () => failedDrafts.size > 0,
     replace(added: number, removed: number) {

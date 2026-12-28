@@ -4,7 +4,7 @@ import {mkdtempSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {after, test} from 'node:test';
-import {createVerifyOnStopStore, DEFAULT_VERIFY_TIMEOUT_MS, detectVerificationCommands, formatVerifyOnStopReply, normalizeVerifyOnStopInput, runVerifyOnStop, summarizeCheckOutput, turnDidCodingWork} from '../src/engine/verify-on-stop.ts';
+import {commandsFromMarkers, createVerifyOnStopStore, DEFAULT_VERIFY_TIMEOUT_MS, detectVerificationCommands, formatVerifyOnStopReply, normalizeVerifyOnStopInput, runVerifyCommand, runVerifyOnStop, summarizeCheckOutput, turnDidCodingWork} from '../src/engine/verify-on-stop.ts';
 import {parseMoaArgs, runMoa} from '../src/engine/moa.ts';
 import {BOOKKEEPING_ROLES, chatContext} from '../src/data/chat-store.ts';
 import {projectTurnActivity} from '../src/data/turn-activity.ts';
@@ -33,6 +33,68 @@ test('Verify-on-Stop store: default disabled, project default, chat override pre
   // Clearing chat override falls back to project config cleanly.
   store.setConfig(0, {sessionId: 'chat-1'}, null);
   assert.equal(store.getConfig(0, {sessionId: 'chat-1', projectId: 'proj-1'}).effective.enabled, true);
+});
+
+test('verification includes lint alongside existing checks and ignores interactive scripts', async () => {
+  const markers = scripts => ({isDirectory: true, files: new Set(['package.json']), packageJson: JSON.stringify({scripts})});
+  const detect = scripts => commandsFromMarkers(markers(scripts));
+  const lint = 'eslint .';
+  assert.deepEqual(detect({lint}), ['npm run lint']);
+  assert.deepEqual(detect({lint, build: 'vite build'}), ['npm run build', 'npm run lint']);
+  assert.deepEqual(detect({lint, test: 'node --test'}), ['npm test', 'npm run lint']);
+  for (const script of ['  ', 'eslint --watch', 'eslint --watch=true .', 'jest --watchAll', undefined]) {
+    assert.deepEqual(detect({lint: script}), []);
+  }
+  const place = {
+    markers: async () => markers({lint}),
+    run: async command => ({command, passed: true, durationMs: 0, exitCode: 0, summary: 'Passed.'}),
+  };
+  const verify = commands => runVerifyOnStop({place, cwd: '.', turnId: 'test', config: {enabled: true, commands}});
+  assert.deepEqual((await verify()).checks.map(row => row.command), ['npm run lint']);
+  assert.deepEqual((await verify(['my-check'])).checks.map(row => row.command), ['my-check']);
+});
+
+test('lint-only packages keep the project’s existing checks in mixed-language folders', () => {
+  for (const [marker, checks] of [
+    ['Cargo.toml', ['cargo check --quiet', 'cargo test --quiet']],
+    ['go.mod', ['go test ./...']],
+    ['Package.swift', ['swift test']],
+    ['pyproject.toml', ['pytest -q']],
+    ['pytest.ini', ['pytest -q']],
+  ]) {
+    const files = new Set(['package.json', 'pnpm-lock.yaml', marker]);
+    const detect = scripts => commandsFromMarkers({isDirectory: true, files, packageJson: JSON.stringify({scripts})});
+    assert.deepEqual(detect({lint: 'eslint .'}), [...checks, 'pnpm run lint']);
+    assert.deepEqual(detect({lint: 'eslint --watch'}), checks);
+    assert.deepEqual(detect({test: 'node --test', lint: 'eslint .'}), ['pnpm test', 'pnpm run lint']);
+  }
+});
+
+test('abort releases the turn immediately but escalates only while verification is still running', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  for (const mode of ['stuck', 'exits', 'timeout-then-stop', 'aborted-at-launch']) {
+    const controller = new AbortController();
+    const done = Promise.withResolvers();
+    const signals = [];
+    const run = runVerifyCommand('check', '.', {
+      signal: controller.signal, timeoutMs: 500,
+      start() {
+        if (mode === 'aborted-at-launch') controller.abort();
+        return {done: done.promise, kill: signal => signals.push(signal)};
+      },
+    });
+    if (mode === 'timeout-then-stop') t.mock.timers.tick(500);
+    controller.abort();
+    await assert.rejects(run, {name: 'AbortError'});
+    assert.deepEqual(signals, ['SIGTERM']);
+    if (mode === 'exits') {
+      done.resolve({exitCode: 1});
+      await done.promise;
+    }
+    t.mock.timers.tick(2_001);
+    assert.deepEqual(signals, mode === 'exits' ? ['SIGTERM'] : ['SIGTERM', 'SIGKILL']);
+    done.resolve({exitCode: 1});
+  }
 });
 
 test('detectVerificationCommands: detects pnpm/npm/Cargo/Go and skips watch/placeholder scripts', () => {

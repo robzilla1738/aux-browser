@@ -354,6 +354,58 @@ export function encodeFloat32WavBase64(chunks: readonly Float32Array[], sourceRa
 }
 
 const MAX_WAV_BYTES = 24 * 1024 * 1024;
+type Recording = {parts: Float32Array[][]; rate: number; vocabulary?: readonly string[]; transcript: string[]; pending?: Promise<DictationStopResult>};
+
+/** Split without copying samples. Balance the parts to avoid a tiny final clip,
+ * and look for a pause near each cut so a word isn't split between requests. */
+export function dictationParts(chunks: Float32Array[], rate: number): Float32Array[][] {
+  const capacity = Math.floor((MAX_WAV_BYTES - 44) / 2 * (rate / 16_000));
+  let remaining = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  if (remaining <= capacity) return [chunks];
+  const parts: Float32Array[][] = [];
+  let index = 0, offset = 0;
+  while (remaining) {
+    const partCount = Math.ceil(remaining / capacity);
+    const target = Math.ceil(remaining / partCount);
+    let length = target;
+    if (target < remaining) {
+      // Measure 150 ms windows over the last five seconds before the cut.
+      // Keep enough room for the rest without forcing an extra request.
+      const start = Math.max(remaining - (partCount - 1) * capacity, target - Math.floor(rate * 5));
+      const window = Math.floor(rate * 0.15);
+      let energy = 0, lowest = Infinity, count = 0;
+      for (let i = index, at = -offset; at < target; i++) {
+        const chunk = chunks[i]!;
+        for (let j = Math.max(0, start - at); j < chunk.length && at + j < target; j++) {
+          energy += chunk[j]! ** 2;
+          if (++count < window) continue;
+          if (energy <= lowest) {
+            lowest = energy;
+            length = at + j + 1 - Math.floor(window / 2);
+          }
+          count = energy = 0;
+        }
+        at += chunk.length;
+      }
+    }
+    const part: Float32Array[] = [];
+    for (let left = length; left > 0;) {
+      const chunk = chunks[index]!;
+      const take = Math.min(left, chunk.length - offset);
+      part.push(chunk.subarray(offset, offset + take));
+      left -= take;
+      offset += take;
+      if (offset === chunk.length) {
+        index++;
+        offset = 0;
+      }
+    }
+    parts.push(part);
+    remaining -= length;
+  }
+  return parts;
+}
+
 /** Local / Custom STT dictation adapter over `getUserMedia` + daemon `speech.transcribe`,
  * using anti-aliased 16 kHz WAV encoding, AudioWorklet (with silent-sink fallback), post-grant
  * microphone ranking so Bluetooth earbuds don't hijack first-use dictation, and 24 MB payload guard. */
@@ -371,7 +423,7 @@ export function createLocalWhisperDictation(
   let level = 0;
   let listening = false;
   let activeVocabulary: readonly string[] | undefined;
-  let retainedRecording: {audioBase64: string; vocabulary?: readonly string[]} | undefined;
+  let retainedRecording: Recording | undefined;
 
   const cleanup = () => {
     listening = false;
@@ -409,9 +461,24 @@ export function createLocalWhisperDictation(
       applyCorrections: prefs.applyCorrections,
       trimSilence: true,
     })) as {text?: string};
-    retainedRecording = undefined;
     return {text: reply?.text ?? '', alreadyCleaned: true};
   };
+
+  function transcribe(recording: Recording) {
+    return recording.pending ??= transcribeParts(recording).finally(() => {recording.pending = undefined;});
+  }
+
+  async function transcribeParts(recording: Recording) {
+    while (recording.parts.length && retainedRecording === recording) {
+      const data = encodeFloat32WavBase64(recording.parts[0]!, recording.rate);
+      const reply = await transcribeBuffer(data, recording.vocabulary);
+      recording.transcript.push(reply.text);
+      recording.parts.shift();
+    }
+    if (retainedRecording !== recording) return {text: '', alreadyCleaned: true};
+    retainedRecording = undefined;
+    return {text: recording.transcript.filter(Boolean).join(' '), alreadyCleaned: true};
+  }
 
   async function startCapture() {
     const prefs = getPrefs();
@@ -508,19 +575,12 @@ export function createLocalWhisperDictation(
       chunks = [];
       cleanup();
       if (!recorded.length) return {text: '', alreadyCleaned: true};
-      const totalSamples = recorded.reduce((sum, c) => sum + c.length, 0);
-      const estimatedWavBytes = 44 + Math.floor(totalSamples / (rate / 16_000)) * 2;
-      if (estimatedWavBytes > MAX_WAV_BYTES) {
-        throw new Error('Recording exceeded 24 MB upload limit. Try a shorter clip.');
-      }
-      const audioBase64 = encodeFloat32WavBase64(recorded, rate);
-      // Keep the recording in memory until transcription succeeds so failed endpoints can retry without losing audio.
-      retainedRecording = {audioBase64, ...(activeVocabulary ? {vocabulary: activeVocabulary} : {})};
-      return transcribeBuffer(audioBase64, activeVocabulary);
+      retainedRecording = {parts: dictationParts(recorded, rate), rate, vocabulary: activeVocabulary, transcript: []};
+      return transcribe(retainedRecording);
     },
     async retry() {
       if (!retainedRecording) return {text: '', alreadyCleaned: true};
-      return transcribeBuffer(retainedRecording.audioBase64, retainedRecording.vocabulary);
+      return transcribe(retainedRecording);
     },
     discard() {
       retainedRecording = undefined;

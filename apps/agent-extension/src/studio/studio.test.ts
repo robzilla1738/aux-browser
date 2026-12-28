@@ -5,6 +5,7 @@ import {settle} from '../worker/testing/fakes.ts';
 import {world} from '../worker/testing/world.ts';
 import {initial, keyFor, stylesheet} from './model.ts';
 import {hideScript, injection} from './registration.ts';
+import {hideRules} from './shadow.ts';
 import {selectors, stable} from './selectors.ts';
 
 const SITE = 'https://example.com';
@@ -74,7 +75,35 @@ test('a rule names the element, not whatever has its role or one of its classes'
   const {unique} = selectors(undefined, document as unknown as Document);
   const of = (selector: string) => unique(document.querySelector(selector) as unknown as Element);
   assert.equal(of('.newsletter'), 'div[role="dialog"].newsletter.promo');
-  assert.equal(of('button'), 'button.bell');
+  assert.equal(of('button'), 'body > section > button.bell');
+  document.querySelector('nav')!.insertAdjacentHTML('beforeend', '<button class="bell">Ring</button>');
+  assert.equal(document.querySelectorAll(of('section button')).length, 1);
   assert.equal(of('nav'), '#site-nav');
   assert.doesNotMatch(of('section'), /_r_/);
+});
+
+test('a single zap follows its card when another arrives and Undo restores its style', async () => {
+  const window = new Window();
+  const {document, HTMLElement, SVGElement, MutationObserver, CSSStyleSheet, Element} = window;
+  Object.assign(globalThis, {document, HTMLElement, SVGElement, Element, MutationObserver, CSSStyleSheet,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
+    getComputedStyle: window.getComputedStyle.bind(window)});
+  document.body.innerHTML = '<section><div class="promo" style="display: flex">First</div></section>';
+  const first = document.querySelector('div')!;
+  const undo = hideRules([RULE])!;
+  try {
+    assert.equal(first.style.display, 'none');
+    first.insertAdjacentHTML('beforebegin', '<div class="promo">New</div>');
+    await window.happyDOM.waitUntilComplete();
+    assert.equal(first.style.display, 'none');
+    assert.equal(document.querySelector('div')!.style.display, '');
+  } finally {
+    undo();
+  }
+  assert.equal(first.style.display, 'flex');
+  const restore = hideRules([RULE])!;
+  assert.equal(first.style.display, 'flex');
+  assert.equal(document.querySelector('div')!.style.display, '');
+  restore();
+  await window.happyDOM.close();
 });

@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
-index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760dd0df6a5 100644
+index 071f2205482f268cff433e7ba4174c140cdecaa4..932d659a9f1d1f76d9dca764f5692ed2a3ad23fe 100644
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model.cc
 @@ -8,6 +8,7 @@
@@ -700,7 +700,33 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
    // There are three cases for adding to a split.
    // 1. Selecting an inactive tab and making it a split with the active.
    // 2. Selecting active and inactive tab and creating a split
-@@ -4371,10 +4815,35 @@ tabs::TabInterface* TabStripModel::GetTabForWebContents(
+@@ -4176,6 +4620,12 @@ std::vector<tabs::TabHandle> TabStripModel::GetTabsClosedByCommand(
+ 
+   std::vector<tabs::TabHandle> tabs_to_close;
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++  // Spaces sharing sign-ins keep their tabs in the same strip model.
++  const auto* window =
++      aux::AuxOrganizationWindowController::GetForTabStripModel(this);
++#endif
++
+   auto start_it = begin();
+ 
+   if (id == CommandCloseTabsToRight) {
+@@ -4196,6 +4646,12 @@ std::vector<tabs::TabHandle> TabStripModel::GetTabsClosedByCommand(
+       continue;
+     }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++    if (window && !window->ShowsInStrip(*tab)) {
++      continue;
++    }
++#endif
++
+     // If the tab that the context menu command is invoked on is not selected
+     // and also in a split, also exclude tabs from that split from being closed.
+     // We don't have to worry about the case when a split is selected, because
+@@ -4371,10 +4827,35 @@ tabs::TabInterface* TabStripModel::GetTabForWebContents(
  void TabStripModel::CloseTabs(base::span<content::WebContents* const> items,
                                uint32_t close_types) {
    std::vector<content::WebContents*> filtered_items;
@@ -736,7 +762,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
      } else {
        for (auto& observer : observers_) {
          observer.OnTabCloseCancelled(tab);
-@@ -4400,7 +4869,12 @@ void TabStripModel::CloseTabs(base::span<content::WebContents* const> items,
+@@ -4400,7 +4881,12 @@ void TabStripModel::CloseTabs(base::span<content::WebContents* const> items,
    ui::ListSelectionModel tmp_model = selection_model().GetListSelectionModel();
    DetachNotifications notifications(GetActiveTab(), tmp_model);
    const bool closed_all =
@@ -750,7 +776,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
  
    // When unload handler is triggered for all items, we should wait for the
    // result.
-@@ -4478,13 +4952,19 @@ tabs::TabStripModelSelectionState TabStripModel::GetSelectionStateFrom(
+@@ -4478,13 +4964,19 @@ tabs::TabStripModelSelectionState TabStripModel::GetSelectionStateFrom(
  bool TabStripModel::CloseWebContentses(
      base::span<content::WebContents* const> items,
      uint32_t close_types,
@@ -771,7 +797,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
      tabs::TabModel* tab_model = GetTabModelAtIndex(index);
      if (index == active_index() && !closing_all_) {
        tab_model->WillDeactivate(base::PassKey<TabStripModel>());
-@@ -4547,6 +5027,7 @@ bool TabStripModel::CloseWebContentses(
+@@ -4547,6 +5039,7 @@ bool TabStripModel::CloseWebContentses(
      original_indices[i] = GetIndexOfWebContents(items[i]);
    }
  
@@ -779,7 +805,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
    std::vector<std::unique_ptr<DetachedTab>> detached_tab;
    for (size_t i = 0; i < items.size(); ++i) {
      WebContents* closing_contents = items[i];
-@@ -4584,7 +5065,16 @@ bool TabStripModel::CloseWebContentses(
+@@ -4584,7 +5077,16 @@ bool TabStripModel::CloseWebContentses(
                        close_types & TabCloseTypes::CLOSE_EXPAND_SIDE_PANEL
                            ? TabRemovedReason::kDeletedAndExpandSidePanel
                            : TabRemovedReason::kDeleted,
@@ -797,7 +823,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
      detached_tab.push_back(std::move(dt));
    }
  
-@@ -4942,6 +5432,11 @@ split_tabs::SplitTabId TabStripModel::AddToSplitImpl(
+@@ -4942,6 +5444,11 @@ split_tabs::SplitTabId TabStripModel::AddToSplitImpl(
                                 IsTabPinned(pivot_index));
  
    contents_data_->CreateSplit(split_id, tabs, visual_data);
@@ -809,7 +835,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
    selection_model_.InvalidateListSelectionModel(base::PassKey<TabStripModel>());
  
    std::vector<std::pair<tabs::TabInterface*, int>> tabs_with_indices;
-@@ -4986,6 +5481,11 @@ void TabStripModel::RemoveSplitImpl(
+@@ -4986,6 +5493,11 @@ void TabStripModel::RemoveSplitImpl(
        GetTabsAndIndicesInSplit(split_id);
  
    contents_data_->Unsplit(split_id);
@@ -821,7 +847,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
    selection_model_.InvalidateListSelectionModel(base::PassKey<TabStripModel>());
  
    tabs::TabStripModelSelectionState old_selection_model = selection_model_;
-@@ -5353,18 +5853,38 @@ void TabStripModel::InsertTabAtIndexImpl(
+@@ -5353,18 +5865,38 @@ void TabStripModel::InsertTabAtIndexImpl(
  std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
      int index,
      tabs::TabInterface::DetachReason tab_detach_reason,
@@ -865,7 +891,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
    }
  
    if (tab_detach_reason == tabs::TabInterface::DetachReason::kDelete) {
-@@ -5415,6 +5935,13 @@ std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
+@@ -5415,6 +5947,13 @@ std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
                           std::nullopt);
    }
  
@@ -879,7 +905,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
    return old_data;
  }
  
-@@ -5460,7 +5987,23 @@ void TabStripModel::MoveTabToIndexImpl(
+@@ -5460,7 +5999,23 @@ void TabStripModel::MoveTabToIndexImpl(
    TabStripSelectionChange selection(GetActiveTab(),
                                      selection_model().GetListSelectionModel());
    if (move_within_split) {
@@ -904,7 +930,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
    } else {
      contents_data_->MoveTabRecursive(initial_index, final_index, group, pin);
    }
-@@ -5548,8 +6091,12 @@ void TabStripModel::TabGroupStateChanged(
+@@ -5548,8 +6103,12 @@ void TabStripModel::TabGroupStateChanged(
      return;
    }
  
@@ -917,7 +943,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
      tab_group->RemoveTab();
  
      // Send the observation
-@@ -5573,6 +6120,9 @@ void TabStripModel::TabGroupStateChanged(
+@@ -5573,6 +6132,9 @@ void TabStripModel::TabGroupStateChanged(
    }
  
    if (!new_group.has_value()) {
@@ -927,7 +953,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
      return;
    }
  
-@@ -5600,6 +6150,12 @@ void TabStripModel::TabGroupStateChanged(
+@@ -5600,6 +6162,12 @@ void TabStripModel::TabGroupStateChanged(
      TabGroupChange::VisualsChange visuals;
      NotifyTabGroupVisualsChanged(new_group.value(), visuals);
    }
@@ -940,7 +966,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
  }
  
  void TabStripModel::MaybeUpdateFocusModeForMovedTab(
-@@ -5875,6 +6431,10 @@ void TabStripModel::SetTabsPinned(std::vector<int> indices, bool pinned) {
+@@ -5875,6 +6443,10 @@ void TabStripModel::SetTabsPinned(std::vector<int> indices, bool pinned) {
  }
  
  int TabStripModel::SetTabPinnedImpl(int index, bool pinned) {
@@ -951,7 +977,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
    if (pinned && selection_model_.focused_group().has_value()) {
      had_pinned_tabs_in_focus_session_ = true;
    }
-@@ -5965,6 +6525,12 @@ void TabStripModel::SetSitesMuted(const std::vector<tabs::TabHandle>& tabs,
+@@ -5965,6 +6537,12 @@ void TabStripModel::SetSitesMuted(const std::vector<tabs::TabHandle>& tabs,
      }
      content::WebContents* web_contents = tab->GetContents();
      CHECK(web_contents);
@@ -964,7 +990,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
      GURL url = web_contents->GetLastCommittedURL();
  
      // `GetLastCommittedURL` could return an empty URL if no navigation has
-@@ -6531,7 +7097,8 @@ void TabStripModel::CreateHistoricalSplitIfClosing(
+@@ -6531,7 +7109,8 @@ void TabStripModel::CreateHistoricalSplitIfClosing(
        }
      }
      for (const auto& [split_id, count] : split_closing_counts) {
@@ -974,7 +1000,7 @@ index 071f2205482f268cff433e7ba4174c140cdecaa4..b6ad5ea5b2b2b3229e8c62c5d804f760
          delegate_->CreateHistoricalSplit(split_id);
        }
      }
-@@ -6573,3 +7140,18 @@ TabStripModel::ScopedTabStripModalUIImpl::ScopedTabStripModalUIImpl(
+@@ -6573,3 +7152,18 @@ TabStripModel::ScopedTabStripModalUIImpl::ScopedTabStripModalUIImpl(
  TabStripModel::ScopedTabStripModalUIImpl::~ScopedTabStripModalUIImpl() {
    model_->showing_modal_ui_ = false;
  }

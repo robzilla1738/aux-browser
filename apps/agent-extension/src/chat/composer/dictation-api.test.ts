@@ -2,7 +2,64 @@
 // a Project's words does not send the omitted argument that 702's browser refused ("Invalid dictation vocabulary").
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {browserDictation, createConfiguredDictation, encodeFloat32WavBase64, resampleToTargetRate} from './dictation-api.ts';
+import {browserDictation, createConfiguredDictation, DEFAULT_DICTATION_PREFS, dictationParts, encodeFloat32WavBase64, resampleToTargetRate} from './dictation-api.ts';
+
+test('WAV boundaries preserve every input sample, including a partial last second', () => {
+  const limit = (24 * 1024 * 1024 - 44) / 2;
+  const second = new Float32Array(16_000);
+  for (const count of [limit - 1, limit, limit + 1, limit * 2]) {
+    const chunks = [...Array(Math.floor(count / second.length)).fill(second), second.subarray(0, count % second.length)];
+    const parts = dictationParts(chunks, 16_000);
+    assert.equal(parts.length, count <= limit ? 1 : 2);
+    const sizes = parts.map(part => part.reduce((n, chunk) => n + chunk.length, 0));
+    assert.ok(sizes.every(size => size <= limit && size > 0));
+    assert.equal(sizes.reduce((a, b) => a + b), count);
+  }
+});
+
+test('long dictation retries only the failed part and finishes the transcript in order', async () => {
+  let capture!: {onaudioprocess?: (event: {inputBuffer: {getChannelData(): Float32Array}}) => void};
+  const descriptors = ['navigator', 'AudioContext'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  const mediaDevices = {enumerateDevices: async () => [], getUserMedia: async () => ({getAudioTracks: () => [], getTracks: () => []})};
+  class Context {
+    sampleRate = 16_000;
+    createMediaStreamSource() { return {connect() {}, disconnect() {}}; }
+    createScriptProcessor() { return capture = {...this.createMediaStreamSource(), onaudioprocess: undefined}; }
+    createGain() { return {...this.createMediaStreamSource(), gain: {value: 1}}; }
+    close() {}
+  }
+  const starts: number[] = [];
+  try {
+    Object.defineProperty(globalThis, 'navigator', {value: {mediaDevices}, configurable: true});
+    Object.defineProperty(globalThis, 'AudioContext', {value: Context, configurable: true});
+    const api = createConfiguredDictation({getPrefs: () => DEFAULT_DICTATION_PREFS, loadDaemon: async () => ({
+      binding: async () => ({accountId: 1}),
+      query: async () => ({config: {stt: {mode: 'custom', custom: {baseUrl: 'https://example.invalid'}}}}),
+      async mutate(_method: string, {audioBase64}: {audioBase64: string}) {
+        const wav = Buffer.from(audioBase64.slice(0, 64), 'base64');
+        assert.ok(wav.readUInt32LE(40) + 44 <= 24 * 1024 * 1024);
+        starts.push(wav.readInt16LE(44));
+        if (starts.length === 2) throw new Error('Try again');
+        return {text: ['first', '', 'second', 'third'][starts.length - 1]};
+      },
+    }) as never});
+    await api.start();
+    for (const amplitude of [0.1, 0.2, 0.3]) {
+      const data = new Float32Array(16_000).fill(amplitude);
+      for (let i = 0; i < 600; i++) capture.onaudioprocess!({inputBuffer: {getChannelData: () => data}});
+    }
+    await assert.rejects(api.stop(), /Try again/);
+    const transcript = {text: 'first second third', alreadyCleaned: true};
+    assert.deepEqual(await Promise.all([api.retry!(), api.retry!()]), [transcript, transcript]);
+    assert.equal(starts.length, 4);
+    assert.equal(starts[1], starts[2]);
+  } finally {
+    for (const [name, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  }
+});
 
 const browser = (acceptsVocabulary: boolean | undefined | Error) => {
   const calls: unknown[][] = [];

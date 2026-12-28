@@ -1,7 +1,7 @@
 /** GitHub reviews hold one reviewed head, repository and account. Aux keeps the draft locally and only
  * creates a GitHub pending review after approval. Its stable marker recovers uncertain publication.
  */
-import {normalizeReviewGuide, reviewGuideInput} from './code-review-guide.mjs';
+import {normalizeReviewGuide, reviewGuideRequest} from './code-review-guide.mjs';
 import {readPullRequestStack} from './code-pr-stack.mjs';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
@@ -89,7 +89,8 @@ export function createReviews({run, github, refuse, store, key, notify, readPr, 
       !SHA.test(pr.head?.sha ?? '') || !SHA.test(pr.base?.sha ?? '') || !pr.node_id || !login)
       throw refuse('PRECONDITION_FAILED', 'GitHub couldn’t verify this pull request and account.');
     return {repository, number: pr.number, id: pr.node_id, url: pr.html_url, login, head: pr.head.sha, base: pr.base.sha,
-      open: pr.state === 'open', author: pr.user?.login, title: pr.title};
+      open: pr.state === 'open', author: pr.user?.login, title: pr.title,
+      totals: {files: pr.changed_files, lines: (pr.additions ?? 0) + (pr.deletions ?? 0)}};
   };
   const same = (a, b) => a.repository.selector.toLowerCase() === b.repository.selector.toLowerCase() && a.id === b.id &&
     a.head === b.head && a.base === b.base && a.login.toLowerCase() === b.login.toLowerCase();
@@ -103,7 +104,7 @@ export function createReviews({run, github, refuse, store, key, notify, readPr, 
     if (!request) {
       request = get(root, context, revision.repository, '/files?per_page=100', true).then(async files => {
         checkCurrent(revision, await target(root, context, revision.repository));
-        return files.map(file => ({path: file.filename, previous: file.previous_filename, status: file.status, hunks: reviewHunks(file.patch)}));
+        return files.map(file => ({path: file.filename, previous: file.previous_filename, status: file.status, changedLines: file.changes, hunks: reviewHunks(file.patch)}));
       }).catch(error => { cache.delete(scope); throw error; });
       cache.set(scope, request);
       if (cache.size > 12) cache.delete(cache.keys().next().value);
@@ -247,11 +248,17 @@ export function createReviews({run, github, refuse, store, key, notify, readPr, 
       const files = await filesOf(root, context, revision);
       if (!files.length) throw refuse('BAD_REQUEST', 'This pull request has no changed files.');
       // The diff as much as the guide's model has room for (`data`'s bytes, given by the model's window).
-      const text = await generateGuide({accountId, chatId: chat.id, model, data: maxBytes => JSON.stringify({title: revision.title, files: reviewGuideInput(files, maxBytes)})});
+      let coverage;
+      const text = await generateGuide({accountId, chatId: chat.id, model, data: maxBytes => {
+        const request = reviewGuideRequest(files, revision.title, maxBytes, revision.totals);
+        if (!request) throw refuse('PRECONDITION_FAILED', 'The diff cannot fit in this model’s context. Choose a model with a larger context window.');
+        coverage = request.coverage;
+        return request.json;
+      }});
       const stops = normalizeReviewGuide(text, files);
       const confirmed = await contextFor(accountId, chat, root, isUser);
       checkCurrent(revision, await target(root, confirmed, revision.repository));
-      const guide = {version: 1, revision, model: {provider: model.provider, modelId: model.modelId}, stops};
+      const guide = {version: 1, revision, model: {provider: model.provider, modelId: model.modelId}, stops, ...coverage ? {coverage} : {}};
       store.write(id, guide);
       return {guide, stale: false};
     })().finally(() => generating.delete(id));

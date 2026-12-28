@@ -27,16 +27,18 @@ export function completionAffinity(model: {api?: string}, scope: string | undefi
 type Sized = {contextWindow: number; maxTokens: number};
 /** The room a judgment's answer keeps: the model's output size, at most a quarter of its window. */
 export const answerRoom = (model: Sized) => Math.max(1, Math.min(model.maxTokens, Math.floor(model.contextWindow / 4)));
-const INPUT_MARGIN = 8192;
+// Keep the usual provider margin on large windows and scale it on local models.
+const requestRoom = (model: Sized, system: string) =>
+  model.contextWindow - Math.min(8192, Math.ceil(model.contextWindow / 8)) - Math.ceil(Buffer.byteLength(system) / 4);
 /** The tokens of input a one-shot may send `model`: its window less the answer's room, the system prompt and the provider
  * layer's margin. */
-export const inputTokens = (model: Sized, system: string) => Math.max(0, model.contextWindow - answerRoom(model) - Math.ceil(system.length / 4) - INPUT_MARGIN);
+export const inputTokens = (model: Sized, system: string) => Math.max(0, requestRoom(model, system) - answerRoom(model));
 
 /** Asks `selection`'s model once. A selection the account cannot use now is refused with `MODEL_UNAVAILABLE`. `text` may be
  * made for the model resolved (sized with `inputTokens`); `maxTokens: null` leaves the answer the model's own output size;
- * `reasoning` is clamped to what the model takes. */
+ * `maxTokens: 'fit'` reserves the space actually used by a sized code request (three bytes per token). */
 export async function oneShot(models: OneShotModels, selection: Selection, {system, text, maxTokens = ONE_SHOT_CALL.maxTokens, reasoning = ONE_SHOT_CALL.reasoning, signal, cacheScope, temperature, serviceTier, responseSchema}:
-  {system: string; text: string | ((model: Model<Api>) => string); maxTokens?: number | null; reasoning?: string; signal?: AbortSignal | undefined; cacheScope?: string; temperature?: number | undefined; serviceTier?: 'auto' | 'default' | 'priority' | 'flex' | undefined; responseSchema?: {name: string; schema: Record<string, unknown>; strict?: boolean} | undefined}): Promise<OneShotReply> {
+  {system: string; text: string | ((model: Model<Api>) => string); maxTokens?: number | null | 'fit'; reasoning?: string; signal?: AbortSignal | undefined; cacheScope?: string; temperature?: number | undefined; serviceTier?: 'auto' | 'default' | 'priority' | 'flex' | undefined; responseSchema?: {name: string; schema: Record<string, unknown>; strict?: boolean} | undefined}): Promise<OneShotReply> {
   signal?.throwIfAborted();
   const resolved = await models.resolve(selection.modelId, selection.provider);
   signal?.throwIfAborted();
@@ -44,7 +46,9 @@ export async function oneShot(models: OneShotModels, selection: Selection, {syst
   // The provider layer takes the normalised transcript, the system prompt folded in as its first message.
   const input = typeof text === 'string' ? text : text(resolved.model), effort = clampThinkingLevel(resolved.model, reasoning as ModelThinkingLevel);
   // Reasoning models spend output tokens on thinking before emitting text; keep at least ONE_SHOT_CALL.maxTokens of headroom.
-  const limit = maxTokens === null ? null : effort !== 'off' ? Math.max(maxTokens, ONE_SHOT_CALL.maxTokens) : maxTokens;
+  const limit = maxTokens === 'fit'
+    ? Math.min(resolved.model.maxTokens, requestRoom(resolved.model, system) - Math.ceil(Buffer.byteLength(input) / 3))
+    : maxTokens === null ? null : effort !== 'off' ? Math.max(maxTokens, ONE_SHOT_CALL.maxTokens) : maxTokens;
   const context = normalizeContext({systemPrompt: system, messages: [{role: 'user', content: [{type: 'text', text: input}], timestamp: Date.now()}]});
   const reply = await runWithMultiKeyRotation(
     {
@@ -75,7 +79,7 @@ export async function oneShot(models: OneShotModels, selection: Selection, {syst
 export interface RetryOneShotOptions {
   system: string;
   text: string | ((model: Model<Api>) => string);
-  maxTokens?: number | null;
+  maxTokens?: number | null | 'fit';
   reasoning?: string;
   signal?: AbortSignal | undefined;
   cacheScope?: string;

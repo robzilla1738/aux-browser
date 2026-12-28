@@ -106,3 +106,40 @@ test('colours read across hex, rgb and hsl', () => {
   for (const query of ['#ff88', 'rgb(300, 0, 0)', 'hsl(400, 10%, 10%)', '#zzzzzz'])
     assert.equal(auxQuickAnswer(query), null, query);
 });
+
+test('exact units win over plurals and tiny results stay visible', () => {
+  assert.equal(auxQuickAnswer('500 ms to s').title, '0.5 s');
+  assert.equal(auxQuickAnswer('1 s to ms').title, '1,000 ms');
+  assert.equal(auxQuickAnswer('1000 ms to ft'), null);
+  assert.equal(value('500 milliseconds to s'), '0.5');
+  assert.equal(auxQuickAnswer('1/10000000').title, '1e-7');
+  assert.equal(auxQuickAnswer('1 B to GB').title, '1e-9 GB');
+});
+
+test('yearless dates follow the requested direction, including leap days', () => {
+  const now = new Date(2026, 11, 28, 12).getTime();
+  assert.equal(auxQuickAnswer('days since Dec 25', now).text, '3');
+  assert.equal(auxQuickAnswer('days until Dec 25', now).text, '362');
+  assert.equal(auxQuickAnswer('days since Dec 25 2027', now).text, '-362');
+  assert.match(auxQuickAnswer('days since Feb 29', now).subtitle, /2024$/);
+  assert.match(auxQuickAnswer('days until Feb 29', now).subtitle, /2028$/);
+  assert.equal(auxQuickAnswer('days since Feb 30', now), null);
+});
+
+test('conversions label midnight crossings and keep the copied time simple', () => {
+  const now = Date.UTC(2026, 11, 28, 18);
+  const earlier = auxQuickAnswer('9am Tokyo to Chicago', now);
+  assert.equal(earlier.title, '6:00 PM Chicago · previous day');
+  assert.equal(earlier.text, '6:00 PM');
+  assert.equal(auxQuickAnswer('6pm Chicago to Tokyo', now).title, '9:00 AM Tokyo · next day');
+  assert.equal(auxQuickAnswer('10am EST to CST', now).title, '9:00 AM CST');
+});
+
+test('transparent colors retain alpha in the answer, swatch and other forms', () => {
+  const red = auxQuickAnswer('rgba(255,0,0,0) to hex');
+  assert.equal(red.text, '#ff000000');
+  assert.equal(red.color, red.text);
+  assert.match(red.subtitle, /hsla\(0, 100%, 50%, 0\)/);
+  assert.equal(value('hsla(0,100%,50%,0.5) to hex'), '#ff000080');
+  assert.equal(value('hsla(0,100%,50%,0.5) to rgb'), 'rgba(255, 0, 0, 0.5)');
+});

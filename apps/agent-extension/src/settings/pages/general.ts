@@ -14,6 +14,8 @@ export const ROWS = {
   resetSearchRanking: {title: t('Reset learned search ranking'), description: t('Clear the ranking signals learned on this Mac'), terms: ['launcher', 'search', 'ranking', 'reset']},
   confirmQuit: {title: t('Ask before quitting'), description: t('Hold ⌘Q to quit, so a stray press doesn’t close Aux.')},
   menuBarItem: {title: t('Show Aux in the menu bar'), description: t('Chats that need you and chats at work, a click away.'), terms: ['menu bar', 'menubar', 'status item', 'tray']},
+  downloadFolder: {title: t('Download folder'), terms: ['location', 'save files', 'downloads directory']},
+  askDownload: {title: t('Ask where to save each file'), terms: ['downloads', 'save as']},
   downloadNames: {
     title: t('Name downloads for me'),
     description: t('Let your selected model rename generic downloads from the filename and page.'),
@@ -45,7 +47,7 @@ export const GENERAL: PageDefinition = {
   terms: ['default browser', 'make default', 'set default browser'],
   sections: [
     {title: t('Search & tabs'), fields: [ROWS.searchEngine, ROWS.newTabMode, ROWS.resetSearchRanking, ROWS.linkRouting, ROWS.tabCleanup], terms: ['preferences']},
-    {title: t('Browsing & media'), fields: [ROWS.confirmQuit, ROWS.menuBarItem, ROWS.downloadNames, ROWS.autoPip, ROWS.liveCaption]},
+    {title: t('Browsing & media'), fields: [ROWS.confirmQuit, ROWS.menuBarItem, ROWS.downloadFolder, ROWS.askDownload, ROWS.downloadNames, ROWS.autoPip, ROWS.liveCaption]},
     {title: t('Language'), fields: [ROWS.languages, ROWS.spellCheck]},
     // A row per installed app: the section is found by what is done there.
     {title: t('Screenshots'), fields: [ROWS.screenshot, ROWS.screenshotStyle, ROWS.screenshotColor, ROWS.screenshotPadding, ROWS.screenshotRadius, ROWS.screenshotShadow], terms: ['capture', 'screen shot']},

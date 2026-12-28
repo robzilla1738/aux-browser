@@ -2,6 +2,7 @@
 // and deterministic 400 parameter-rejection recovery for model providers.
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
+import type {ResolvedModel} from './manager.ts';
 
 export const MAX_RETRY_AFTER_MS = 15 * 60_000;
 /** Offline / Wi-Fi-wake unreachable errors get their own 1-hour wall-clock recovery window. */
@@ -983,6 +984,32 @@ export interface ModelFallbackConfig {
   minSwitchResetMs: number;
   chains: Record<string, ModelFallbackSelection[]>;
   defaultChain: ModelFallbackSelection[];
+}
+
+// Cooldown is only one reason a backup may be unusable. Resolve eligible routes
+// lazily in the chosen order so one stale entry cannot mask later backups.
+export async function pickFallbackModel(
+  router: FallbackRouter,
+  primary: string,
+  candidates: readonly ModelFallbackSelection[],
+  timing: {retryAfterMs?: number; minSwitchResetMs: number},
+  resolve: (candidate: ModelFallbackSelection) => Promise<ResolvedModel | undefined>,
+) {
+  const seen = new Set([primary]);
+  for (const candidate of candidates) {
+    const route = candidate.provider + '/' + candidate.modelId;
+    if (seen.has(route)) continue;
+    seen.add(route);
+    if (router.decide(primary, [route], timing).action !== 'switch') continue;
+    let resolved;
+    try {
+      resolved = await resolve(candidate);
+    } catch {
+      continue;
+    }
+    if (resolved && resolved.model.api !== 'aux-provider-cli') return {...resolved, selection: candidate};
+  }
+  return undefined;
 }
 
 export const DEFAULT_MODEL_FALLBACK_CONFIG: ModelFallbackConfig = Object.freeze({

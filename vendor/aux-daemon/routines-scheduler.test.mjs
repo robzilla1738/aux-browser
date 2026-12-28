@@ -5,22 +5,25 @@ import test from 'node:test';
 import {create as createStore} from './stores/routines.mjs';
 
 const DEVICE = 'local:test-device';
-function fixture(parent) {
+function fixture(parent, {started, ok} = {}) {
   const rows = new Map(), runs = [];
   const query = {
     get: () => [...rows.values()][0],
     all: () => [...rows.values()],
   };
+  const sessions = {};
   const db = {
-    select: () => ({from: () => ({where: () => query})}),
+    select: () => ({from: table => ({where: conditions => table === sessions ? {
+      get: () => started && conditions[0] === due.id && conditions[1] === 'scheduled:' + due.nextRunAt.toISOString() ? {id: 'run'} : undefined,
+    } : query})}),
     update: () => ({set: changes => ({where: id => ({run: () => rows.set(id, {...rows.get(id), ...changes})})})}),
   };
   const store = createStore({stateDb: () => db, stores: {routines: {
-    tables: {RoutineTable: {id: 'id'}, SessionTable: {}}, operators: {eq: (_column, value) => value, and: (...conditions) => conditions[0]},
+    tables: {RoutineTable: {id: 'id'}, SessionTable: sessions}, operators: {eq: (_column, value) => value, and: (...conditions) => conditions},
     settings: () => ({get: key => key === 'routineDeviceId' ? DEVICE : key === 'timezone' ? 'UTC' : undefined}),
     routineSchema: {parse: row => row}, EventBus: {emit() {}}, AccountRegistry: {getAll: () => ({accounts: []})},
     SessionStore: {get: () => parent}, logger: {warn() {}},
-    getNextRunAt: () => new Date('2026-11-20T15:00:00.000Z'), runRoutine: async (...args) => void runs.push(args),
+    getNextRunAt: () => new Date('2026-11-20T15:00:00.000Z'), runRoutine: async (...args) => { runs.push(args); return ok; },
   }}});
   return {store, rows, runs};
 }
@@ -36,6 +39,7 @@ test('a due child routine whose parent is archived advances and does not run', a
   assert.equal(rows.get(due.id).nextRunAt, '2026-11-20T15:00:00.000Z');
   assert.equal(rows.get(due.id).status, 'active');
   assert.deepEqual(runs, []);
+  assert.deepEqual(rows.get(due.id).metadata.lastSkip, {at: '2026-11-19T15:00:30.000Z', reason: 'archived'});
 });
 
 test('a due child routine whose parent is open advances and runs its occurrence', async () => {
@@ -55,4 +59,13 @@ test('a routine rescheduled after the due list was read waits for its new occurr
   await store.runDueRoutine(0, due, new Date('2026-11-19T15:00:30.000Z'));
   assert.equal(rows.get(due.id).nextRunAt, nextRunAt);
   assert.deepEqual(runs, []);
+});
+
+test('a failed Fast Action has a run, an unavailable target does not', async () => {
+  for (const started of [true, false]) {
+    const {store, rows} = fixture({id: 'parent'}, {started, ok: false});
+    rows.set(due.id, {...due});
+    await store.runDueRoutine(0, due, new Date('2026-11-19T15:00:30.000Z'));
+    assert.equal(rows.get(due.id).metadata.lastSkip?.reason, started ? undefined : 'unavailable');
+  }
 });

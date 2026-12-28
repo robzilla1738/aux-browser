@@ -1,3 +1,4 @@
+import './attachment-stack.css';
 import {ArrowRight, Bot, Check, GitFork, Pencil, RefreshCw, Split, Target, Undo2, X} from 'lucide-react';
 import {lazy, memo, Suspense, useContext, useEffect, useState, useSyncExternalStore} from 'react';
 import {McpAppChat} from '../mcp/mcp-context.ts';

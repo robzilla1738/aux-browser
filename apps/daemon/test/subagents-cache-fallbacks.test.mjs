@@ -10,6 +10,7 @@ import {ChatSession, memoryChatStore} from '../src/engine/session.ts';
 import {createAgentServer} from '../src/engine/server.ts';
 import {
   createFallbackRouter,
+  pickFallbackModel,
   createModelFallbackStore,
   getSharedCredentialPool,
   resetSharedCredentialPool,
@@ -290,6 +291,32 @@ test('rate-limits: live streamWithCredentials immediately fails over to healthy 
   resetSharedCredentialPool();
 });
 
+test('fallback resolves in order past missing, failing, CLI, duplicate and cooling models', async () => {
+  const router = createFallbackRouter();
+  const primary = 'main/a';
+  router.recordCooldown('backup/cooling', 60_000);
+  const visits = [];
+  const pick = (ids, retryAfterMs = 60_000) => pickFallbackModel(
+    router, primary, ids.map(modelId => ({modelId, provider: 'backup'})), {minSwitchResetMs: 10_000, retryAfterMs},
+    async ({modelId}) => {
+      visits.push(modelId);
+      if (modelId === 'missing') return undefined;
+      if (modelId === 'error') throw new Error('Model unavailable');
+      if (modelId === 'cli') return {model: {api: 'aux-provider-cli'}};
+      return {model: BACKUP_MODEL};
+    },
+  );
+  for (const chain of [['cli'], ['missing'], ['error'], ['cooling', 'cli', 'cli', 'missing', 'error'], []]) {
+    visits.length = 0;
+    assert.equal((await pick([...chain, 'ready', 'last'])).selection.modelId, 'ready');
+    assert.deepEqual(visits, [...new Set(chain.filter(id => id !== 'cooling')), 'ready']);
+  }
+  visits.length = 0;
+  assert.equal(await pick(['ready'], 300), undefined);
+  assert.deepEqual(visits, []);
+  assert.equal(await pick(['missing', 'error', 'cli']), undefined);
+});
+
 test('fallback store + createAgentServer automatic fallback chain switches on long 429/5xx outage and respects modelResolveEpoch', async () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'aux-fallback-store-'));
   try {
@@ -322,9 +349,10 @@ test('fallback store + createAgentServer automatic fallback chain switches on lo
     const rows = [];
     const seenStreams = [];
     let epoch = 1;
-    let currentKey = 'sk-old';
+    let currentKey = 'sk-old', visibleBeforeError = false;
 
     const server = createAgentServer({
+      retry: () => ({enabled: false}),
       store: {
         get: (_a, id) => id === 'c-fb' ? chatRow : undefined,
         update: (_a, _id, fields) => Object.assign(chatRow, fields),
@@ -357,6 +385,7 @@ test('fallback store + createAgentServer automatic fallback chain switches on lo
         queueMicrotask(() => {
           if (model.provider === 'openai') {
             const err = {role: 'assistant', content: [], api: model.api, provider: model.provider, model: model.id, stopReason: 'error', errorMessage: '429 rate limit exceeded (429 Retry-After-ms: 60000)', usage: mkUsage(0, 0), timestamp: Date.now()};
+            if (visibleBeforeError) s.push({type: 'text_delta', contentIndex: 0, delta: 'First', partial: {...err, content: [{type: 'text', text: 'First'}]}});
             s.push({type: 'error', reason: 'error', error: err});
             s.end(err);
           } else {
@@ -378,13 +407,28 @@ test('fallback store + createAgentServer automatic fallback chain switches on lo
     ]);
     assert.equal(rows.findLast(r => r.role === 'assistant')?.content?.[0]?.text, 'Handled by Anthropic fallback!');
 
+    const reply = () => rows.findLast(row => row.role === 'assistant');
+    assert.equal(reply().model, BACKUP_MODEL.id);
+    assert.deepEqual(reply().auxFallback, {from: 'openai/gpt-5.4', reason: 'rate_limit'});
+    await server.begin(1, 'c-fb', {role: 'user', content: [{type: 'text', text: 'Again'}], timestamp: Date.now()});
+    await server.waitForIdle(1, 'c-fb');
+    assert.equal(seenStreams[2].provider, 'anthropic');
+    assert.deepEqual(reply().auxFallback, {from: 'openai/gpt-5.4', reason: 'cooldown'});
+
     // Clear cooldown and bump modelResolveEpoch -> next turn picks up updated API key immediately!
     router.clearCooldown('openai/gpt-5.4');
     currentKey = 'sk-new';
     epoch = 2;
     await server.begin(1, 'c-fb', {role: 'user', content: [{type: 'text', text: 'Second'}], timestamp: Date.now()});
     await server.waitForIdle(1, 'c-fb');
-    assert.equal(seenStreams[2].apiKey, 'sk-new', 'modelResolveEpoch picks up Settings key update immediately');
+    assert.equal(seenStreams[3].apiKey, 'sk-new', 'modelResolveEpoch picks up Settings key update immediately');
+
+    router.clearCooldown('openai/gpt-5.4');
+    visibleBeforeError = true;
+    seenStreams.length = 0;
+    await server.begin(1, 'c-fb', {role: 'user', content: [{type: 'text', text: 'Final'}], timestamp: Date.now()});
+    await server.waitForIdle(1, 'c-fb');
+    assert.deepEqual(seenStreams.map(stream => stream.provider), ['openai'], 'no switch after visible output');
     await server.close();
   } finally {
     rmSync(tmp, {recursive: true, force: true});

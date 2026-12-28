@@ -256,14 +256,17 @@ SwitchList SwitchableTabs(BrowserWindowInterface* browser,
         continue;
       }
     } else {
-      // Include the originating page, this Space's Ghost tabs, and ordinary
-      // tabs still waiting for their logical IDs. A cold profile cannot infer
-      // which Space owns a restored physical tab until its snapshot arrives.
-      const bool ghost = aux::ghost::IsGhost(page);
-      if (scoped && tab != strip->GetActiveTab() &&
-          (result.owner.empty() || id || !controller->ShowsInStrip(*tab) ||
-           (!ghost && !controller->OrdinaryEligible(*tab)))) {
-        continue;
+      // An open bookmark can retain an ID without a row in SidebarOrder.
+      // Match those pages by handle, just like Ghost and pending tabs.
+      if (scoped && tab != strip->GetActiveTab()) {
+        if (result.owner.empty() || !controller->ShowsInStrip(*tab)) {
+          continue;
+        }
+        if (!controller->OpenBookmarkNodeId(*tab) &&
+            (id || (!aux::ghost::IsGhost(page) &&
+                    !controller->OrdinaryEligible(*tab)))) {
+          continue;
+        }
       }
       target = &result.targets.emplace_back();
     }

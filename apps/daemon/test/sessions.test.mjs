@@ -67,7 +67,6 @@ test('a folder-backed project keeps selected directories and grants each to a ne
   const chat = await caller.sessions.create({...query, permissionMode: 'read-only'});
   assert.deepEqual([chat.cwd, chat.runtimeConfig.workingDirs, chat.permission.files.writableRoots], [root, [assets], []]);
   assert.ok(chat.permission.files.readableRoots.includes(assets));
-  await settled(chat.id);
   const moved = await caller.sessions.moveToProject({accountId: 0, sessionId: chat.id, projectId: null});
   assert.deepEqual(moved.runtimeConfig.workingDirs, []);
   assert.ok(!moved.permission.files.readableRoots.includes(assets));
@@ -105,7 +104,7 @@ test('workspace mentions resolve only current Project and chat paths, honour Git
   await settled(privateChat.id);
 });
 
-test('a chat moves between Projects with its sub-chats: its folder follows when it was the old Project\'s; a sub-chat or an unknown Project is refused', async () => {
+test('a chat moves between Projects with its sub-chats: its folder follows when it was the old Project\'s; a sub-chat or an unknown Project is refused', async t => {
   const folder = name => {
     const made = path.join(project, name);
     mkdirSync(made, {recursive: true});
@@ -116,15 +115,17 @@ test('a chat moves between Projects with its sub-chats: its folder follows when 
   const chat = await caller.sessions.create({accountId: 0, title: 'Raised beds', projectId: 'beds'});
   const child = await caller.sessions.create({accountId: 0, title: 'Soil mix', parentId: chat.id});
   assert.deepEqual([chat.cwd, child.cwd, child.projectId], [path.join(project, 'beds'), path.join(project, 'beds'), 'beds']);
-  await assert.rejects(caller.sessions.moveToProject({accountId: 0, sessionId: chat.id, projectId: 'orchard'}), {code: 'BAD_REQUEST', message: /running or paused/});
-  await settled(chat.id);
-  await settled(child.id);
+  // Both chats are freshly created. A warmup alone should not require a retry.
   const moved = await caller.sessions.moveToProject({accountId: 0, sessionId: chat.id, projectId: 'orchard'});
   assert.deepEqual([moved.projectId, moved.cwd, moved.toolState.bash.cwd, moved.systemPrompt], ['orchard', path.join(project, 'orchard'), path.join(project, 'orchard'), '']);
   const after = await caller.sessions.get({accountId: 0, sessionId: child.id});
   assert.deepEqual([after.projectId, after.cwd], ['orchard', path.join(project, 'orchard')]);
   await assert.rejects(caller.sessions.moveToProject({accountId: 0, sessionId: child.id, projectId: 'beds'}), {code: 'BAD_REQUEST', message: /move with their parent task/});
   await assert.rejects(caller.sessions.moveToProject({accountId: 0, sessionId: chat.id, projectId: 'no-such'}), {code: 'NOT_FOUND'});
+  const engine = await (await server.bundle.loadSync()).settledAgentServer(server.running.daemon);
+  const running = t.mock.method(engine, 'isRunning', (_account, id) => id === child.id);
+  await assert.rejects(caller.sessions.moveToProject({accountId: 0, sessionId: chat.id, projectId: null}), {code: 'BAD_REQUEST', message: /running or paused/});
+  running.mock.restore();
   // Out of every Project: its folder was the old Project's, so it takes its own standalone session folder.
   const out = await caller.sessions.moveToProject({accountId: 0, sessionId: chat.id, projectId: null});
   assert.deepEqual([out.projectId, out.cwd, out.toolState.bash.cwd], [null, path.join(server.home, 'task', 'u', '0', 'sessions', chat.id), path.join(server.home, 'task', 'u', '0', 'sessions', chat.id)]);

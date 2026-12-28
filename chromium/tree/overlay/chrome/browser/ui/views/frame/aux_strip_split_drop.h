@@ -43,6 +43,8 @@ class StripSplitDrop {
 
   // Whether any tab of the strip can share the page with the dragged one.
   bool HasPartner() const;
+  // A live preview owns this release, whether over a tab or the page.
+  bool HasTarget() const { return target_.Get() != nullptr; }
   // The pointer is in the window, off the strip.
   void OverWindow(const gfx::Point& screen_point);
   // The pointer is on the strip, and the tab hasn't moved with it yet. What

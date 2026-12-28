@@ -16,7 +16,7 @@ export function create({accountProcedure, routines: service}) {
     // marked readOnly with runsOn {deviceId, deviceName}. They live outside the routines table, so nothing here can
     // schedule, run or delete them; a filtered list (a project, a parent task, a type) stays this Mac's alone.
     list: accountProcedure.input(z.object({...account, projectId: z.string().nullable().optional(), parentSessionId: z.string().optional(),
-      type: service.typeSchema.optional(), includeDeleted: z.boolean().optional()})).query(({ctx, input}) => {
+      type: service.typeSchema.optional(), withActivity: z.boolean().optional(), includeDeleted: z.boolean().optional()})).query(({ctx, input}) => {
       const local = service.list(ctx.accountId, {...input, chatSpace: ctx.chatSpace});
       const filtered = input.projectId !== undefined || input.parentSessionId !== undefined || input.type !== undefined;
       const rows = filtered ? local : [...local, ...service.elsewhere(ctx.accountId, ctx.chatSpace)];

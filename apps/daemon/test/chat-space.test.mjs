@@ -187,12 +187,36 @@ test('Project lists, links and moves follow the creating Space, even before the 
   assert.deepEqual(ids((await native(work, 'library')).projects[0].chats), ['invoices']);
 });
 
-test('mixed legacy Projects leave the other Space’s chats loose, visible and intact on deletion', async () => {
+test('mixed legacy Projects leave the other Space’s chats loose, visible and intact on deletion', async t => {
   const projectId = 'my-holiday', sessionId = 'forecast';
   await make(work, sessionId);
-  // A chat just made can't move while the engine loads it; here, with no model connected, that load ends in a failure.
-  await (await (await server.bundle.loadSync()).settledAgentServer(server.running.daemon))?.prewarm(0, sessionId).catch(() => {});
-  await call(undefined, 'sessions.moveToProject', {sessionId, projectId}, true);
+  const engine = await (await server.bundle.loadSync()).settledAgentServer(server.running.daemon);
+  let warm = Promise.withResolvers(), waited = Promise.withResolvers();
+  let loading = true, running = false;
+  t.mock.method(engine, 'isLoading', (_account, id) => id === sessionId && loading);
+  t.mock.method(engine, 'getLoadedAgent', (_account, id) => {
+    if (id !== sessionId || !loading) return;
+    waited.resolve();
+    return warm.promise;
+  });
+  t.mock.method(engine, 'isRunning', (_account, id) => id === sessionId && running);
+  const move = rpc(undefined, 'sessions.moveToProject', {sessionId, projectId}, true);
+  await Promise.race([waited.promise, move.then(() => assert.fail('move did not wait for loading'))]);
+  running = true;
+  loading = false;
+  warm.resolve();
+  const refused = await move;
+  assert.equal(refused.status, 400);
+  assert.match(refused.text, /running or paused/);
+  running = false;
+  loading = true;
+  warm = Promise.withResolvers();
+  waited = Promise.withResolvers();
+  const retry = call(undefined, 'sessions.moveToProject', {sessionId, projectId}, true);
+  await Promise.race([waited.promise, retry.then(() => assert.fail('move did not wait for loading'))]);
+  loading = false;
+  warm.reject(Error('No model available for warmup'));
+  await retry;
   assert.equal((await call(work, 'sessions.get', {sessionId})).projectId, null);
   assert.equal((await call(work, 'sessions.listPreviewItems', {sessionIds: [sessionId]}))[0].projectId, null);
   const library = await native(work, 'library', {activity: '1'});

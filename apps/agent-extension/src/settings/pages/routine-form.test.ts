@@ -1,7 +1,7 @@
 // The routine dialog's form: routine-dialog.md acceptance 4 to 7.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createInput, descriptionOf, formOf, hasChanges, isEditable, isValid, newForm, whyNotValid, repeatOf, titleOf, updateInput, type Saved} from './routine-form.ts';
+import {hasPassed, nextDay, createInput, descriptionOf, formOf, hasChanges, isEditable, isValid, newForm, whyNotValid, repeatOf, titleOf, updateInput, type Saved} from './routine-form.ts';
 
 const MODEL = {provider: 'aux', modelId: 'm', thinkingLevel: 'medium', fastMode: false};
 const defaults = {model: MODEL, permissionMode: 'guard'};
@@ -44,4 +44,24 @@ test('a disabled Create says the first thing it still needs', () => {
     ['Add a name to continue.', 'Add a prompt to continue.', 'Finish the schedule to continue.', 'Finish the schedule to continue.', 'Choose a model to continue.', 'Choose a task to continue.', undefined],
   );
   assert.equal(repeatOf({repeat: 'once', at: new Date(Date.UTC(2026, 11, 11, 15, 0))}), 'once');
+});
+
+test('converting a one-time instant to a daily wall time preserves the date, not the UTC zone', () => {
+  const at = new Date(2026, 11, 29, 9, 0, 0);
+  const routine = saved({rrule: createInput(4, {...newForm(defaults), schedule: {repeat: 'once', at}}, null, undefined).rrule});
+  const start = formOf(routine, defaults);
+  const edited = {...start, schedule: {repeat: 'daily', time: {hour: 9, minute: 0}} as const};
+  assert.equal(updateInput(4, routine, edited, start).rrule, 'DTSTART:20261229T090000\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0');
+  assert.equal(hasPassed(start.schedule, at.getTime() - 1), false);
+  assert.equal(hasPassed(start.schedule, at.getTime()), true);
+  assert.equal(hasPassed(start.schedule, at.getTime() + 1), true);
+  assert.deepEqual(nextDay(at, new Date(2026, 11, 31, 23)), new Date(2027, 0, 1, 9));
+});
+
+test('the first repeat date follows the account across midnight', () => {
+  const routine = saved({timezone: 'Asia/Tokyo', rrule: 'DTSTART:20261229T000000Z\nRRULE:FREQ=DAILY;COUNT=1'});
+  const start = formOf(routine, defaults);
+  const edit = (schedule: typeof start.schedule) => updateInput(4, routine, {...start, schedule}, start).rrule;
+  assert.equal(edit({repeat: 'daily', time: {hour: 9, minute: 0}}), 'DTSTART:20261229T090000\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0');
+  assert.equal(edit({repeat: 'interval', minutes: 20}), 'DTSTART:20261229T090000\nRRULE:FREQ=MINUTELY;INTERVAL=20');
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {allowed, canSave, DEFAULT_SHORTCUTS, hotkeyDescription, hotkeyOptions, moved, offered, ordered, removed, saved, shown, textError, toSave, whyNotSaved, type Draft} from './lasso.ts';
-import {description, disabled, otherDescription, split, type Routine} from './routines.ts';
+import {activity, description, disabled, otherDescription, runTime, split, type Routine} from './routines.ts';
 import {daysInWords, ruleOf, scheduleInWords, scheduleOf, typedTime, type Schedule} from './schedule.ts';
 
 // ---- The schedule
@@ -112,4 +112,15 @@ test('Lasso writes back the fields it does not know, and drops only the old enab
 test('a lasso shortcut’s disabled Save says what the text’s own message does not', () => {
   const draft = (more: Partial<Draft>): Draft => ({name: 'Explain', kind: 'text-selection', action: 'prompt', text: 'Explain {text}', ...more});
   assert.deepEqual([whyNotSaved(draft({name: ' '})), whyNotSaved(draft({action: 'open-url', text: ''})), whyNotSaved(draft({text: ''})), whyNotSaved(draft({}))], ['Add a name to continue.', 'Add a URL to continue.', undefined, undefined]);
+});
+
+test('a missed occurrence never reads like a successful run, and a later run replaces the skip', () => {
+  const routine: Routine = {id: 'r', name: 'Daily', status: 'active', environment: 'device', timezone: 'America/Chicago',
+    nextRunAt: '2026-12-30T15:00:00Z', metadata: {lastSkip: {reason: 'archived', at: '2026-12-29T15:00:00Z'}}};
+  assert.match(activity(routine)[0]!, /this Mac/);
+  assert.deepEqual(activity({...routine, environment: 'cloud'}), []);
+  assert.ok(otherDescription({...routine, timezone: 'Asia/Tokyo'}).endsWith(runTime(routine.nextRunAt!, 'Asia/Tokyo')));
+  assert.match(activity(routine)[1]!, /Parent task archived/);
+  assert.match(activity({...routine, lastRun: {status: 'errored', at: '2026-12-29T16:00:00Z'}})[1]!, /Failed/);
+  assert.deepEqual(activity({...routine, status: 'completed', metadata: {}, lastRun: null}), ['Schedule ended without a run']);
 });

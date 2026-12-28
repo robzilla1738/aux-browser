@@ -114,7 +114,19 @@ export type Session = {
 };
 
 /** `uploading` holds the ids of attachments still on their way to the chat; Send waits for them (8.1). `reading` counts files still being read before they are attached. */
-export type Composer = {input: Input; attachments: Attachment[]; uploading: string[]; reading: number; sender: Sender; isQueueActionInFlight: boolean; asksAboutQueue: boolean; notice: string; answering: boolean};
+export type Composer = {
+  input: Input;
+  attachments: Attachment[];
+  uploading: string[];
+  uploadFailures: ReadonlyMap<string, string>;
+  reading: number;
+  readingFiles: {id: string; name: string}[];
+  sender: Sender;
+  isQueueActionInFlight: boolean;
+  asksAboutQueue: boolean;
+  notice: string;
+  answering: boolean;
+};
 
 export type StoreOptions = {
   sessionId: string | undefined;
@@ -196,7 +208,7 @@ const draftOf = (content: Content | undefined): string => (content === undefined
 const messageOf = failureText;
 /** The chat could not be opened, and it was not the daemon being away: what was said, and asking again. */
 export type OpenFailure = {text: string; retry?(): void};
-const EMPTY: Composer = {input: {text: '', editing: undefined}, attachments: [], uploading: [], reading: 0, sender: IDLE, isQueueActionInFlight: false, asksAboutQueue: false, notice: '', answering: false};
+const EMPTY: Composer = {input: {text: '', editing: undefined}, attachments: [], uploading: [], uploadFailures: new Map(), reading: 0, readingFiles: [], sender: IDLE, isQueueActionInFlight: false, asksAboutQueue: false, notice: '', answering: false};
 const ANSWER_RELEASE_MS = 15_000;
 export const FOLLOWED_TAB = 'followed-tab';
 export const isFollowedSelection = (id: string): boolean => id.startsWith('selection:');
@@ -523,10 +535,12 @@ export function createChat(options: StoreOptions) {
     transcript.set(refreshed(transcript.get(), drawOptions()));
   };
   const compose = (change: Partial<Composer>) => composer.set({...composer.get(), ...change});
-  /** What a draft keeps (13): its text and attachments, but not the tab and selection the chat follows, nor a new chat's
-   * files, which are held with their bytes until the chat is made. */
+  /** Keep manual attachments. The panel tab owns pending file bytes in memory
+   * until the first message, never in the serialized draft. */
   const draftAttachments = (draft: Composer) => draft.attachments.filter(file => file.id !== FOLLOWED_TAB && !isFollowedSelection(file.id));
-  const keptAttachments = (draft: Composer) => draftAttachments(draft).filter(file => !(file.type === 'file' && typeof file.data === 'string'));
+  const keptAttachments = (draft: Composer) => sessionId === undefined && scopeOf().startsWith('panel-tab:')
+    ? draftAttachments(draft)
+    : draftAttachments(draft).filter(file => draft.uploadFailures.has(file.id) || !(file.type === 'file' && typeof file.data === 'string'));
   /** Restored attachments the chat is still to confirm it holds, once it can ask. */
   let deskTabs = options.deskTabs ?? [];
   let restoredToCheck: Attachment[] = [];
@@ -548,7 +562,11 @@ export function createChat(options: StoreOptions) {
   let wasEdited = false;
   const kept = isDraftBound() ? options.drafts?.read(scopeOf()) : undefined;
   const initialText = kept?.text ?? options.initialDraft ?? (options.githubTask && githubDraftText(options.githubTask));
-  if (initialText || kept?.attachments.length) compose({...(initialText ? {input: {text: initialText, editing: undefined}} : {}), ...(kept?.attachments.length ? {attachments: withSaved(kept.attachments)} : {})});
+  if (initialText || kept?.attachments.length) compose({
+    ...(initialText ? {input: {text: initialText, editing: undefined}} : {}),
+    ...(kept?.attachments.length ? {attachments: withSaved(kept.attachments)} : {}),
+    ...(kept?.uploadFailures ? {uploadFailures: kept.uploadFailures} : {}),
+  });
   if (sessionId === undefined && !kept && deskTabs.length) compose({attachments: deskTabs});
   const stopDesk = options.watchDesk?.(next => {
     if (closed) return;
@@ -575,7 +593,7 @@ export function createChat(options: StoreOptions) {
     const sent = inFlight;
     const text = sent ? leftAfterSend(sent.text, written.text) : written.text;
     const files = sent ? written.attachments.filter(file => !sent.attachments.includes(file)) : written.attachments;
-    options.drafts?.write(scopeOf(), text, files);
+    options.drafts?.write(scopeOf(), text, files, false, draft.uploadFailures);
   };
   // The draft is written as it changes, whatever changed it (13). A queued message being edited is not the draft.
   composer.subscribe(() => {
@@ -888,7 +906,7 @@ export function createChat(options: StoreOptions) {
     if (selection && (!modelAllowed(modelPolicy.get(), selection) || (modelPolicy.get()?.preferred && available && !modelOf(available, selection)))) return false;
     return canSend({
       isDisabled: false,
-      isUploading: draft.uploading.length > 0,
+      isUploading: draft.uploading.length > 0 || draft.uploadFailures.size > 0,
       isSending: draft.sender.phase === 'sending',
       text: input.text,
       attachments,
@@ -942,7 +960,25 @@ export function createChat(options: StoreOptions) {
   let pendingCompare: {sending: string; request: Record<string, unknown>} | undefined;
   let pendingGitHubTask: {sending: string; request: Record<string, unknown> & {message: readonly Message[]}} | undefined;
 
-  let awaitingReads = false;
+  // A panel can change tabs between reading a file and submitting the message.
+  // Keep the same composer alive through that handoff, including a retry.
+  let preparing = 0;
+  const hasPendingWork = () => {
+    const {sender, uploading, reading} = composer.get();
+    return preparing > 0 || sender.phase === 'sending' || uploading.length > 0 || reading > 0;
+  };
+  async function preparingFiles<Result>(work: () => Promise<Result>) {
+    preparing++;
+    try {
+      return await work();
+    } finally {
+      if (--preparing === 0) compose({});
+    }
+  }
+
+  let readFailures = 0;
+  let interruptedSend: {input: Input; resume(): Promise<boolean>} | undefined;
+  const retryWillSend = () => interruptedSend?.input === composer.get().input && composer.get().uploadFailures.size === 1;
   // Wait for both reading AND any uploads triggered when whileReading finishes attaching files,
   // so pressing Enter right as a file finishes reading never aborts silently on !sendable().
   const attachmentsReady = () => new Promise<void>(resolve => {
@@ -963,15 +999,18 @@ export function createChat(options: StoreOptions) {
     if (!sendable()) return false;
     // Files still being read go with the message: a send asked for meanwhile waits for them (and their upload), once.
     if (composer.get().reading) {
-      if (awaitingReads) return false;
-      awaitingReads = true;
-      try {
+      if (preparing) return false;
+      const {input} = composer.get(), failures = readFailures;
+      return preparingFiles(async () => {
         await attachmentsReady();
-      } finally {
-        awaitingReads = false;
-      }
-      if (closed || !sendable()) return false;
+        if (closed || readFailures !== failures || composer.get().input !== input) return false;
+        const resume = () => send(isCommandReturn, clearsQueue, activates, invocations);
+        if (!composer.get().uploadFailures.size) return resume();
+        interruptedSend = {input, resume};
+        return false;
+      });
     }
+    interruptedSend = undefined;
     const command = shellCommand(composer.get().input.text, shell !== undefined);
     if (command !== undefined) {
       // Nothing goes to the agent: the draft empties if it ran, and stays if it could not.
@@ -1659,18 +1698,30 @@ export function createChat(options: StoreOptions) {
   /** A file added to an open chat is uploaded at once; in a new chat it is held with its bytes and goes with the first message (5).
    * One with the id of one attached takes its place (a picture marked up). */
   async function attach(attachment: Attachment) {
+    interruptedSend = undefined;
     const present = composer.get().attachments, previous = present.find(each => each.id === attachment.id);
     compose({attachments: previous ? present.map(each => (each.id === attachment.id ? attachment : each)) : [...present, attachment]});
     if (sessionId === undefined || attachment.type !== 'file' || typeof attachment.data !== 'string') return;
-    compose({uploading: [...composer.get().uploading, attachment.id]});
-    const replace = (next: Attachment[]) => compose({attachments: next, uploading: composer.get().uploading.filter(id => id !== attachment.id)});
+    await upload(attachment);
+  }
+
+  function withoutFailure(id: string) {
+    const failures = new Map(composer.get().uploadFailures);
+    failures.delete(id);
+    return failures;
+  }
+
+  async function upload(attachment: Attachment) {
+    const {id} = attachment;
+    compose({uploading: [...composer.get().uploading, id], uploadFailures: withoutFailure(id)});
+    const uploading = () => composer.get().uploading.filter(current => current !== id);
     try {
       const uploaded = (await daemon.mutate('sessions.files.uploadAttachment', scoped({attachment}))) as Attachment;
-      replace(composer.get().attachments.map(each => (each.id === attachment.id ? {...uploaded, id: attachment.id} : each)));
+      if (!composer.get().attachments.includes(attachment)) return;
+      compose({attachments: composer.get().attachments.map(each => each === attachment ? {...uploaded, id} : each), uploading: uploading()});
     } catch (failure) {
-      // One that could not replace its attachment leaves it as it was.
-      replace(previous ? composer.get().attachments.map(each => (each.id === attachment.id ? previous : each)) : composer.get().attachments.filter(each => each.id !== attachment.id));
-      compose({notice: messageOf(failure)});
+      if (!composer.get().attachments.includes(attachment)) return;
+      compose({uploadFailures: new Map(composer.get().uploadFailures).set(id, messageOf(failure)), uploading: uploading()});
     }
   }
 
@@ -1791,6 +1842,7 @@ export function createChat(options: StoreOptions) {
     canFork: () => latestForkable() !== undefined,
     chatState,
     canSend: sendable,
+    hasPendingWork,
 
     open,
     async workspacePaths(query: string) {
@@ -1844,7 +1896,7 @@ export function createChat(options: StoreOptions) {
         compose({notice: t('Prompt saved. Your newer edits are still here.')});
         return;
       }
-      compose({input: {text: '', editing: undefined}, attachments: current.attachments.filter(file => !files.includes(file)), notice: t('Prompt saved.')});
+      compose({input: {text: '', editing: undefined}, attachments: current.attachments.filter(file => !files.includes(file)), uploadFailures: new Map(), notice: t('Prompt saved.')});
     },
     async restoreStashedPrompt(id: string) {
       const canRestore = () => isStashReady(composer.get()) && !composer.get().input.text.trim() && !draftAttachments(composer.get()).length;
@@ -1864,23 +1916,45 @@ export function createChat(options: StoreOptions) {
     typed: (text: string) => compose({input: {...composer.get().input, text}}),
     addDraft,
     choices: choices as Slice<NewChatChoices>,
-    async whileReading<Read extends {attached: readonly Attachment[]}>(work: Promise<Read>): Promise<Read> {
-      compose({reading: composer.get().reading + 1});
+    async whileReading<Read extends {attached: readonly Attachment[]; notice?: string}>(work: Promise<Read>, files: readonly {name: string}[] = []): Promise<Read> {
+      const pending: Composer['readingFiles'] = files.map(({name}) => ({id: crypto.randomUUID(), name}));
+      compose({reading: composer.get().reading + 1, readingFiles: [...composer.get().readingFiles, ...pending]});
       try {
         const read = await work;
+        if (read.notice) readFailures++;
         for (const attachment of read.attached) void attach(attachment);
         return read;
+      } catch (failure) {
+        readFailures++;
+        throw failure;
       } finally {
-        compose({reading: composer.get().reading - 1});
+        compose({reading: composer.get().reading - 1, readingFiles: composer.get().readingFiles.filter(file => !pending.includes(file))});
       }
     },
     attach,
+    retryWillSend,
+    async retryUpload(id: string) {
+      const {attachments, uploadFailures} = composer.get();
+      const file = attachments.find(each => each.id === id);
+      if (closed || !file || !uploadFailures.has(id)) return;
+      return preparingFiles(async () => {
+        await upload(file);
+        const current = composer.get();
+        if (!closed && !current.uploading.length && !current.uploadFailures.size && interruptedSend?.input === current.input) {
+          const request = interruptedSend;
+          interruptedSend = undefined;
+          await request.resume();
+        }
+      });
+    },
     detach(id: string) {
       // A removed page stays removed for that page.
       const removed = composer.get().attachments.find(attachment => attachment.id === id);
       if (id === FOLLOWED_TAB && typeof removed?.url === 'string') removedPages.add(removed.url);
       if (isFollowedSelection(id)) removedSelections.add(id);
-      compose({attachments: composer.get().attachments.filter(attachment => attachment.id !== id)});
+      interruptedSend = undefined;
+      compose({attachments: composer.get().attachments.filter(attachment => attachment.id !== id),
+        uploading: composer.get().uploading.filter(each => each !== id), uploadFailures: withoutFailure(id)});
     },
     /** The panel's tab follows navigation and tab switches, in a new chat and an open one alike, and goes with every message. */
     followTab(tab: Attachment | undefined) {
@@ -2101,6 +2175,7 @@ export function createChat(options: StoreOptions) {
     async runGoal(rest: string) {
       // The draft's scope as it is now: a new chat's, which the chat made for the goal leaves behind.
       const command = goalCommand(rest), current = goal.get(), drafted = scopeOf();
+      if (command.action === 'set' && composer.get().uploadFailures.size) return;
       if (command.action === 'show') return compose({notice: current ? t('Goal: {1}', current.objective) : t('No goal is set. Type /goal and what done means.'), input: {text: '', editing: undefined}});
       try {
         if (sessionId === undefined) {
@@ -2132,6 +2207,7 @@ export function createChat(options: StoreOptions) {
     controlGoal: (action: 'pause' | 'resume' | 'clear') => controlGoal({action}).catch(failure => compose({notice: messageOf(failure)})),
     /** `/moa <prompt>`: fans out to multiple configured models in parallel and synthesizes one unified answer. */
     async runMoa(rest: string) {
+      if (composer.get().uploadFailures.size) return;
       const prompt = rest.trim();
       if (!prompt) return compose({notice: '', input: {text: '/moa ', editing: undefined}});
       if (runningMoa) return;
@@ -2185,6 +2261,7 @@ export function createChat(options: StoreOptions) {
       }
     },
     async runSwarm(rest: string) {
+      if (composer.get().uploadFailures.size) return;
       const prompt = rest.trim();
       if (!prompt) return compose({notice: '', input: {text: '/swarm ', editing: undefined}});
       if (startingSwarm) return;

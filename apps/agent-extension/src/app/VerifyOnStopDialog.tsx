@@ -153,16 +153,18 @@ export function VerifyOnStopDialog({
               rows={3}
               dir="ltr"
               disabled={optionsDisabled}
-              placeholder={detected.length ? detected.join('\n') : 'pnpm test'}
+              placeholder={autoDetect && detected.length ? detected.join('\n') : 'pnpm test'}
               value={commandsText}
               onChange={event => setCommandsText(event.target.value)}
             />
-            {detected.length > 0 ? (
-              <small dir="auto">{t('Auto-detected: {1}', detected.join(' · '))}</small>
-            ) : null}
+            {enabled && !commands.length && (
+              <small dir="auto">{autoDetect && detected.length
+                ? t('Auto-detected: {1}', detected.join(' · '))
+                : autoDetect ? t('No checks detected. Add a command to run verification.') : t('Add a command or turn on auto-detection to run verification.')}</small>
+            )}
           </label>
           <Group>
-            <Row title={t('Auto-detect checks')} description={t('Detect test, typecheck, and lint scripts when no commands are listed.')}>
+            <Row title={t('Auto-detect checks')} description={t('Detect test, typecheck, build, and lint scripts when no commands are listed.')}>
               <Switch label={t('Auto-detect checks')} isOn={autoDetect} isDisabled={optionsDisabled} onChange={setAutoDetect} />
             </Row>
             <Row title={t('Run in read-only mode')} description={t('Also run checks after turns in Read only access.')}>

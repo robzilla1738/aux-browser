@@ -585,6 +585,16 @@ export function create(core: Core, daemon: Daemon, bindings: Bindings): Procedur
     cwd: z.string().min(1).optional(),
   });
 
+  record.previewSchedule = core.accountProcedure
+    .input(z.object({rrule: z.string().min(1)}))
+    .query(({ctx, input}) => {
+      const zone = String(settings(ctx.accountId).get('timezone') ?? 'UTC');
+      const now = new Date();
+      const rule = normalizeRRule(input.rrule, now, zone);
+      const next = getNextRunAt(rule, now, {timezone: zone});
+      return {nextRunAt: next?.toISOString() ?? null, timezone: zone};
+    }) as never;
+
   record.playbookLink = core.accountProcedure
     .input(z.object({routineId: z.string().min(1)}))
     .query(({ctx, input}) => playbookLinks.get(ctx.accountId, input.routineId)) as never;

@@ -72,7 +72,9 @@ function evaluate(tokens) {
 /** A value for reading (grouped) and for pasting (plain): twelve significant digits. */
 function format(value) {
   const rounded = Number(value.toPrecision(12));
-  return {text: String(rounded), title: rounded.toLocaleString('en-US', {maximumFractionDigits: 6})};
+  const text = String(rounded);
+  if (rounded !== 0 && Math.abs(rounded) < 0.000001) return {text, title: text};
+  return {text, title: rounded.toLocaleString('en-US', {maximumFractionDigits: 6})};
 }
 
 // Not arithmetic, whatever the digits suggest: dates, phone numbers, version-like runs.
@@ -108,7 +110,9 @@ const KINDS = [
 ];
 const find = name => {
   const key = name.toLowerCase().replace(/\s+/g, ' ').replace(/^°/, ''), singular = key.endsWith('s') ? key.slice(0, -1) : key;
-  for (const kind of KINDS) for (const entry of kind) if (entry.aliases.includes(key) || entry.aliases.includes(singular)) return {kind, entry};
+  for (const spelling of key === singular ? [key] : [key, singular]) {
+    for (const kind of KINDS) for (const entry of kind) if (entry.aliases.includes(spelling)) return {kind, entry};
+  }
   return null;
 };
 const TEMPERATURES = {c: 'celsius', f: 'fahrenheit', k: 'kelvin'};
@@ -206,10 +210,14 @@ function timezoneAnswer(query, now) {
   if (!Number.isInteger(hour) || hour > 24 || minute > 59 || (meridiem && (hour < 1 || hour > 12)) || (!meridiem && hour > 23)) return null;
   if (meridiem?.toLowerCase() === 'pm' && hour !== 12) hour += 12;
   if (meridiem?.toLowerCase() === 'am' && hour === 12) hour = 0;
-  const instant = zonedTimeToDate(from, new Date(now), hour, minute);
+  const today = new Date(now + offsetAt(from, new Date(now)));
+  const instant = zonedTimeToDate(from, today, hour, minute);
+  const dayIn = zone => Math.floor((instant.getTime() + offsetAt(zone, instant)) / DAY);
+  const shift = dayIn(to) - dayIn(from);
+  const rollover = shift === 0 ? '' : shift === 1 ? ' · next day' : shift === -1 ? ' · previous day' : ' · ' + longDay(dayIn(to) * DAY);
   const answer = clock(to, instant);
   const source = `${named ? named.toLowerCase() : `${hourText}${minuteText ? `:${minuteText}` : ''}${meridiem ? ` ${meridiem.toLowerCase()}` : ''}`} ${zoneName(fromName)}`;
-  return {text: answer, title: `${answer} ${zoneName(toName)}`, subtitle: source};
+  return {text: answer, title: `${answer} ${zoneName(toName)}${rollover}`, subtitle: source};
 }
 
 function timestampAnswer(query, now) {
@@ -283,8 +291,8 @@ const localDay = now => {
   const date = new Date(now);
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
 };
-/** A day typed as today, tomorrow, yesterday, 2027-01-15, 1/15/2027, Jan 15 or January 15, 2027 (the next one when no year). */
-function dayOf(text, now) {
+/** A day typed as today, tomorrow, yesterday, 2027-01-15, 1/15/2027, Jan 15 or January 15, 2027 (direction selects the year when omitted). */
+function dayOf(text, now, direction = 1) {
   const today = localDay(now);
   const word = {today: 0, now: 0, tomorrow: 1, yesterday: -1}[text];
   if (word !== undefined) return today + word * DAY;
@@ -298,8 +306,12 @@ function dayOf(text, now) {
   if (month < 0) return undefined;
   if (match[3]) return valid(Number(match[3]), month, Number(match[2]));
   const year = new Date(today).getUTCFullYear();
-  const day = valid(year, month, Number(match[2]));
-  return day === undefined ? undefined : day < today ? valid(year + 1, month, Number(match[2])) : day;
+  // February 29 can be eight years apart around a non-leap century.
+  for (let step = 0; step <= 8; step++) {
+    const day = valid(year + step * direction, month, Number(match[2]));
+    if (day !== undefined && (day - today) * direction >= 0) return day;
+  }
+  return undefined;
 }
 function valid(year, month, day) {
   const time = Date.UTC(year, month, day);
@@ -314,9 +326,10 @@ function dateAnswer(query, now) {
   const text = query.trim().toLowerCase().replace(/\s+/g, ' ');
   const counting = /^(?:how many )?(days|weeks) (until|till|to|since|from) (.+?)\??$/.exec(text);
   if (counting) {
-    const day = dayOf(counting[3], now);
+    const direction = counting[2] === 'since' || counting[2] === 'from' ? -1 : 1;
+    const day = dayOf(counting[3], now, direction);
     if (day === undefined) return null;
-    const days = Math.round((day - localDay(now)) / DAY) * (counting[2] === 'since' || counting[2] === 'from' ? -1 : 1);
+    const days = Math.round((day - localDay(now)) / DAY) * direction;
     const amount = counting[1] === 'weeks' ? Number((days / 7).toFixed(1)) : days;
     const answer = plural(amount, counting[1] === 'weeks' ? 'week' : 'day');
     return {text: String(amount), title: answer, subtitle: longDay(day)};
@@ -370,23 +383,31 @@ function colorAnswer(query) {
   const [, value, target] = /^(.+?)(?: (?:to|in|as) (hex|rgb|hsl))?$/.exec(text) ?? [];
   if (!value) return null;
   let rgb;
+  let alpha;
   let from;
   let match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(value);
   if (match) {
     const digits = match[1].length === 3 ? [...match[1]].map(digit => digit + digit).join('') : match[1];
     rgb = [0, 2, 4].map(at => parseInt(digits.slice(at, at + 2), 16));
     from = 'hex';
-  } else if ((match = /^rgba?\((\d{1,3}),\s*(\d{1,3}),\s*(\d{1,3})(?:,\s*(?:0|1|0?\.\d+))?\)$/.exec(value))) {
+  } else if ((match = /^rgba?\((\d{1,3}),\s*(\d{1,3}),\s*(\d{1,3})(?:,\s*(0|1(?:\.0+)?|0?\.\d+))?\)$/.exec(value))) {
     rgb = [match[1], match[2], match[3]].map(Number);
     if (rgb.some(part => part > 255)) return null;
+    alpha = match[4];
     from = 'rgb';
-  } else if ((match = /^hsla?\((\d{1,3}(?:\.\d+)?),\s*(\d{1,3}(?:\.\d+)?)%,\s*(\d{1,3}(?:\.\d+)?)%(?:,\s*(?:0|1|0?\.\d+))?\)$/.exec(value))) {
+  } else if ((match = /^hsla?\((\d{1,3}(?:\.\d+)?),\s*(\d{1,3}(?:\.\d+)?)%,\s*(\d{1,3}(?:\.\d+)?)%(?:,\s*(0|1(?:\.0+)?|0?\.\d+))?\)$/.exec(value))) {
     const [h, s, l] = [match[1], match[2], match[3]].map(Number);
     if (h > 360 || s > 100 || l > 100) return null;
     rgb = rgbFromHsl(h % 360, s, l).map(part => clamp(part, 255));
+    alpha = match[4];
     from = 'hsl';
   } else return null;
   const forms = {hex: hexOf(rgb), rgb: rgbText(rgb), hsl: hslText(hslOf(rgb))};
+  if (alpha !== undefined) {
+    forms.hex += hex2(Number(alpha) * 255);
+    forms.rgb = 'rgba' + forms.rgb.slice(3, -1) + ', ' + alpha + ')';
+    forms.hsl = 'hsla' + forms.hsl.slice(3, -1) + ', ' + alpha + ')';
+  }
   const pick = target ?? (from === 'hex' ? 'rgb' : 'hex');
   const others = Object.entries(forms).filter(([key]) => key !== pick).map(([, form]) => form);
   return {text: forms[pick], title: forms[pick], subtitle: others.join(' · '), color: forms.hex};

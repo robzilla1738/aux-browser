@@ -359,6 +359,16 @@ export async function create(core: Core, daemon: Daemon, bindings: Bindings): Pr
     touchLastActive(accountId: number, projectId: string, at: Date): void} = createProjectStore(bindings);
 
   async function moveSessionToProject(accountId: number, sessionId: string, projectId: string | null) {
+    // Loading prepares a chat without starting a run. Let any warmup finish, even if
+    // no model is available. Re-read the whole family before the synchronous move.
+    const own = await folders(), liveServer = await settledServer();
+    let lineage = store.lineage(accountId, sessionId);
+    while (liveServer) {
+      const warming = lineage.flatMap(id => liveServer.isLoading(accountId, id) ? liveServer.getLoadedAgent(accountId, id) ?? [] : []);
+      if (!warming.length) break;
+      await Promise.allSettled(warming);
+      lineage = store.lineage(accountId, sessionId);
+    }
     const session = loaded(accountId, sessionId) as ChatRow & {parentId?: string | null; projectId?: string | null; status?: string; permissionMode?: string; runtimeConfig?: {workingDirs?: string[]}};
     // The refusals in today's order (6.4), before anything is written.
     if ((session.projectId ?? null) === projectId) return session;
@@ -369,15 +379,10 @@ export async function create(core: Core, daemon: Daemon, bindings: Bindings): Pr
     const target = projectId ? projects.get(accountId, projectId) : undefined;
     if (projectId && !target) throw new TRPCError({code: 'NOT_FOUND', message: `Project not found: ${projectId}`});
     if (target?.archivedAt) refuse(`Project is archived: ${projectId}`);
-    const all: typeof session[] = [session];
-    // Descendants by parent, each read whole (a list row carries no working folder).
-    for (let at = 0; at < all.length; at++) for (const child of (store.listByParentId as unknown as (accountId: number, parentId: string, archived?: string) => {id: string}[])(accountId, all[at]!.id, 'include'))
-      all.push(loaded(accountId, child.id) as typeof session);
-    // A chat just made is loading while the engine warms it (DM-4), so it is refused like a running one.
-    const liveServer = live();
-    if (all.some(chat => chat.status === 'running' || chat.status === 'suspended' || liveServer?.isRunning(accountId, chat.id) || liveServer?.isLoading(accountId, chat.id)))
+    const all = lineage.reverse().map(id => id === sessionId ? session : loaded(accountId, id) as typeof session);
+    if (all.some(chat => chat.status === 'running' || chat.status === 'suspended' || agentServer.isRunning(accountId, chat.id)))
       refuse('Before moving this chat, finish or stop the running or paused work in it and its child tasks.');
-    const taskRoot = paths.accountTaskRoot(accountId), sessionDir = taskDir(session, accountId), to = target?.workspacePath ?? sessionDir, own = await folders();
+    const taskRoot = paths.accountTaskRoot(accountId), sessionDir = taskDir(session, accountId), to = target?.workspacePath ?? sessionDir;
     // A chat in no Project works in its own session folder (or the account's task root for older chats).
     const previous = session.projectId ? projects.get(accountId, session.projectId) : undefined;
     const from = previous?.workspacePath;
@@ -406,6 +411,11 @@ export async function create(core: Core, daemon: Daemon, bindings: Bindings): Pr
     } catch (error) {
       database.exec('ROLLBACK');
       throw error;
+    }
+    // Retire the warmed prompt and tools before a new turn can use the old project.
+    if (liveServer) for (const chat of all) if (liveServer.getLoadedAgent(accountId, chat.id)) {
+      void liveServer.disposeSession(accountId, chat.id, 'idle').catch(error =>
+        daemon.logger.warn('[sessions] Could not release a moved chat', {sessionId: chat.id, error}));
     }
     if (projectId) projects.touchLastActive(accountId, projectId, new Date());
     for (const chat of all) void daemon.bus.emit('session:updated', {accountId, sessionId: chat.id, session: store.get(accountId, chat.id)});

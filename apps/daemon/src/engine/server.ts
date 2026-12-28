@@ -514,6 +514,7 @@ export function createAgentServer(options: ServerOptions) {
       let activeKey = prePicked ? prePicked.apiKey : rawKey;
       let activeRoute = prePicked ? routeIdOf(prePicked.selection) : primaryRoute;
       tried.add(activeRoute);
+      let switchReason = prePicked ? 'cooldown' : undefined;
 
       const isFallbackTrigger = (kind: string) => kind === 'rate_limit' || kind === 'quota' || kind === 'server';
       const tryNextFallback = async (reason: {kind: string; retryAfterMs?: number | undefined}) => {
@@ -532,6 +533,7 @@ export function createAgentServer(options: ServerOptions) {
         options.logger?.info?.('[FallbackRouter] Switching model route on outage/rate-limit', {
           accountId, sessionId: chat.id, from: activeRoute, to: nextRoute, reason: reason.kind,
         });
+        switchReason ??= reason.kind;
         activeModel = next.model;
         activeKey = next.apiKey;
         activeRoute = nextRoute;
@@ -581,7 +583,11 @@ export function createAgentServer(options: ServerOptions) {
             let switched = false;
 
             try {
-              for await (const event of inner) {
+              for await (const received of inner) {
+                // The saved message and the streamed completion must agree on the serving route.
+                const event = switchReason && received?.type === 'done' && received.message
+                  ? {...received, message: {...received.message, auxFallback: {from: primaryRoute, reason: switchReason}}}
+                  : received;
                 if (!committed) {
                   if (event?.type === 'error') {
                     const errReply = event.error;

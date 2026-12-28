@@ -32,7 +32,7 @@ class AuxOrganizationWindowController final : public OrganizationWindowDelegate,
   explicit AuxOrganizationWindowController(BrowserWindowInterface&);
   ~AuxOrganizationWindowController() override;
   static AuxOrganizationWindowController* FromBrowser(BrowserWindowInterface*);
-  static AuxOrganizationWindowController* GetForTabStripModel(TabStripModel*);
+  static AuxOrganizationWindowController* GetForTabStripModel(const TabStripModel*);
   void RebindForProfileSwitch();
   void Shutdown();
   bool is_shutdown() const { return shutdown_; }
@@ -54,6 +54,9 @@ class AuxOrganizationWindowController final : public OrganizationWindowDelegate,
   // agent's tabs and a bookmark's tab are not; the strip and the sidebar's
   // Tabs list show the same ones.
   bool OrdinaryEligible(const tabs::TabInterface& tab) const;
+  // Open bookmarks have their own sidebar rows. They are still live tabs for
+  // the horizontal strip and the switcher, even without an ordinary entry.
+  std::optional<int64_t> OpenBookmarkNodeId(tabs::TabInterface& tab) const;
   // Whether anything says which tabs are ordinary: the sidebar's projection, or
   // this window's own rule with tabs across the top.
   bool HasOrdinaryEligibility() const;

@@ -374,6 +374,7 @@ const KNOWN_ERRORS = [
   'Resolve and stage Git conflicts before committing.',
   'This branch has no open pull request to watch.',
   'gh couldn’t read the pull request.',
+  'The diff cannot fit in this model’s context. Choose a model with a larger context window.',
   'That app isn’t installed.',
   'That file isn’t in this chat’s folder.',
   'The terminal isn’t running.',

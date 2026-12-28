@@ -31,7 +31,7 @@ export const formOf = (routine: Saved, defaults: {model: Model | undefined; perm
   parentSessionId: routine.parentSessionId,
 });
 
-const ruleOrUndefined = (schedule: Schedule): string | undefined => {
+export const ruleOrUndefined = (schedule: Schedule): string | undefined => {
   if (schedule.repeat === 'interval' && !(Number.isInteger(schedule.minutes) && schedule.minutes > 0)) return undefined;
   if (schedule.repeat === 'custom' && !(Number.isInteger(schedule.interval) && schedule.interval > 0)) return undefined;
   if (schedule.repeat === 'once' && !Number.isFinite(schedule.at.getTime())) return undefined;
@@ -64,12 +64,40 @@ export const createInput = (accountId: number, form: Form, projectId: string | n
   ...(browserBinding ? {browserBinding} : {}),
   sessionConfig: {model: form.model, permissionMode: form.permissionMode, notificationsEnabled: form.notificationsEnabled},
 });
+/** A one-time instant is stored in UTC. Repeating times are wall times.
+ * Preserve the selected start date without making the repeat hour UTC. */
+export function editedRule(routine: Saved, schedule: Schedule, start: Schedule) {
+  const rule = ruleOf(schedule);
+  if (schedule.repeat === 'once' || schedule.repeat === 'raw') return rule;
+  if (start.repeat === 'once') {
+    // The scheduler interprets a floating DTSTART in the account's zone,
+    // which can already be a day ahead of the Mac showing the editor.
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: routine.timezone, hourCycle: 'h23', year: 'numeric', month: '2-digit',
+      day: '2-digit', hour: '2-digit', minute: '2-digit',
+    }).formatToParts(start.at);
+    const part = (name: string) => parts.find(item => item.type === name)!.value;
+    const day = part('year').padStart(4, '0') + part('month') + part('day');
+    const two = (value: number) => String(value).padStart(2, '0');
+    const time = 'time' in schedule ? two(schedule.time.hour) + two(schedule.time.minute) : part('hour') + part('minute');
+    return `DTSTART:${day}T${time}00\nRRULE:${rule}`;
+  }
+  const originalStart = routine.rrule && startLineOf(routine.rrule);
+  return originalStart ? `${originalStart}\nRRULE:${rule}` : rule;
+}
+
+export const hasPassed = (schedule: Schedule, now = Date.now()) => schedule.repeat === 'once' && schedule.at.getTime() <= now;
+export function nextDay(at: Date, now = new Date()) {
+  const next = new Date(now);
+  next.setDate(next.getDate() + 1);
+  next.setHours(at.getHours(), at.getMinutes(), 0, 0);
+  return next;
+}
+
 /** An edit sends the name and prompt, the rule only if the schedule changed, and only the session fields that changed. */
 export function updateInput(accountId: number, routine: Saved, form: Form, start: Form) {
   const rule = ruleOf(form.schedule);
-  const originalStart = routine.rrule && startLineOf(routine.rrule);
-  const recurring = form.schedule.repeat !== 'once' && form.schedule.repeat !== 'raw';
-  const rrule = originalStart && recurring ? `${originalStart}\nRRULE:${rule}` : rule;
+  const rrule = editedRule(routine, form.schedule, start.schedule);
   const sessionConfig = {
     ...(JSON.stringify(form.model) === JSON.stringify(start.model) ? {} : {model: form.model}),
     ...(form.permissionMode === start.permissionMode ? {} : {permissionMode: form.permissionMode}),

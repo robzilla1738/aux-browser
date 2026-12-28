@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
-index b486175d412dc6fa80e56c97c4a32911bf45ce99..295fe41f49fb873fce97d7b71756bced5768a90c 100644
+index b486175d412dc6fa80e56c97c4a32911bf45ce99..e9354a6e8a3cf0e274ea681cd349ac6507b47626 100644
 --- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
 +++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
 @@ -42,6 +42,8 @@
@@ -49,7 +49,18 @@ index b486175d412dc6fa80e56c97c4a32911bf45ce99..295fe41f49fb873fce97d7b71756bced
        if (ShouldDragWindowUsingSystemDnD()) {
          return StartSystemDnDSessionIfNecessary(attached_context_,
                                                  point_in_screen);
-@@ -1080,6 +1097,10 @@ TabDragController::Liveness TabDragController::ContinueDragging(
+@@ -853,6 +870,10 @@ TabDragController::Liveness TabDragController::Drag(
+   return ContinueDragging(point_in_screen);
+ }
+ 
++bool TabDragController::HasAuxSplitTarget() const {
++  return aux_split_drop_ && aux_split_drop_->HasTarget();
++}
++
+ void TabDragController::EndDrag(EndDragReason reason) {
+   TRACE_EVENT0("views", "TabDragController::EndDrag");
+   presentation_time_recorder_.reset();
+@@ -1080,6 +1101,10 @@ TabDragController::Liveness TabDragController::ContinueDragging(
  
    CHECK(attached_context_, base::NotFatalUntil::M162);
  
@@ -60,7 +71,7 @@ index b486175d412dc6fa80e56c97c4a32911bf45ce99..295fe41f49fb873fce97d7b71756bced
    TabDragContext* target_context = source_context_;
    if (detach_behavior_ == DetachBehavior::kDetachable) {
      auto [alive, context, drop_target] = GetDragTargetForPoint(point_in_screen);
-@@ -1138,7 +1159,41 @@ TabDragController::Liveness TabDragController::ContinueDragging(
+@@ -1138,7 +1163,41 @@ TabDragController::Liveness TabDragController::ContinueDragging(
    if (current_state_ == DragState::kDraggingTabs &&
        attached_context_->GetPositioningDelegate()) {
      dragging_tabs_session_->MoveAttached(point_in_screen);
@@ -80,13 +91,13 @@ index b486175d412dc6fa80e56c97c4a32911bf45ce99..295fe41f49fb873fce97d7b71756bced
 +    // The strip moves the tab that is open, so that is the dragged one again.
 +    aux_split_drop_->ReturnToStrip();
 +    return std::nullopt;
-   }
++  }
 +  BrowserView* const own = GetBrowserViewForContext(attached_context_);
 +  gfx::NativeWindow under;
 +  if (GetLocalProcessWindow(point_in_screen, /*exclude_dragged_view=*/false,
 +                            &under) == Liveness::kDeleted) {
 +    return Liveness::kDeleted;
-+  }
+   }
 +  BrowserView* const over =
 +      under ? BrowserView::GetBrowserViewForNativeWindow(under) : nullptr;
 +  // The split's own preview, and any other popup of the window, is no window
@@ -102,7 +113,7 @@ index b486175d412dc6fa80e56c97c4a32911bf45ce99..295fe41f49fb873fce97d7b71756bced
    return Liveness::kAlive;
  }
  
-@@ -1151,6 +1206,7 @@ TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
+@@ -1151,6 +1210,7 @@ TabDragController::Liveness TabDragController::DragBrowserToNewTabStrip(
    base::WeakPtr<TabDragController> ref = weak_factory_.GetWeakPtr();
  
    dragging_tabs_session_ = nullptr;
@@ -110,7 +121,7 @@ index b486175d412dc6fa80e56c97c4a32911bf45ce99..295fe41f49fb873fce97d7b71756bced
  
    if (!target_context) {
      return DetachIntoNewBrowserAndRunMoveLoop(point_in_screen);
-@@ -1525,6 +1581,8 @@ void TabDragController::AttachToNewContext(
+@@ -1525,6 +1585,8 @@ void TabDragController::AttachToNewContext(
    TabStripModel* tab_strip_model = attached_context_->GetTabStripModel();
    selection_model_before_attach_ =
        tab_strip_model->selection_model().GetListSelectionModel();
@@ -119,7 +130,7 @@ index b486175d412dc6fa80e56c97c4a32911bf45ce99..295fe41f49fb873fce97d7b71756bced
  
    // Insert at any valid index in the tabstrip. We'll fix up the insertion
    // index in MoveAttached() later, if we're transitioning to kDraggingTabs;
-@@ -2134,6 +2192,16 @@ void TabDragController::EndDragImpl(EndDragType type) {
+@@ -2134,6 +2196,16 @@ void TabDragController::EndDragImpl(EndDragType type) {
  
    bring_to_front_timer_.Stop();
  
@@ -136,7 +147,7 @@ index b486175d412dc6fa80e56c97c4a32911bf45ce99..295fe41f49fb873fce97d7b71756bced
    // Before clearing the tab drag data check to see if there was a tab that was
    // dragged from out of a tab group into a tab group.
    NotifyEventIfTabAddedToGroup();
-@@ -2210,6 +2278,9 @@ void TabDragController::EndDragImpl(EndDragType type) {
+@@ -2210,6 +2282,9 @@ void TabDragController::EndDragImpl(EndDragType type) {
    owning_context->DestroyDragController();
  
    CloseOrRestoreDeferredEmptyBrowsers(std::move(deferred_browsers));
@@ -146,7 +157,7 @@ index b486175d412dc6fa80e56c97c4a32911bf45ce99..295fe41f49fb873fce97d7b71756bced
  }
  
  void TabDragController::RevertDrag() {
-@@ -3309,6 +3380,19 @@ void TabDragController::StartDraggingTabsSession(
+@@ -3309,6 +3384,19 @@ void TabDragController::StartDraggingTabsSession(
        drag_data_, *attached_context_,
        *attached_context_->GetPositioningDelegate(), initial_move,
        start_point_in_screen);
