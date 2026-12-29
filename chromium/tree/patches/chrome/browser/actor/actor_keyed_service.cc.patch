@@ -1,25 +1,24 @@
 diff --git a/chrome/browser/actor/actor_keyed_service.cc b/chrome/browser/actor/actor_keyed_service.cc
-index 4d23dbc8b2651f45e3d08099944ae884085e4274..8be556bfa763b5895aaef6e44253ae44bbae8811 100644
+index 3f71681ecbce91b73ae5ceb5100e4ac4315eb3d3..0bd07622deac5a3d04eb85cb6762ffa0acf1515d 100644
 --- a/chrome/browser/actor/actor_keyed_service.cc
 +++ b/chrome/browser/actor/actor_keyed_service.cc
-@@ -26,6 +26,7 @@
- #include "chrome/browser/actor/actor_surface_registry.h"
+@@ -29,6 +29,7 @@
  #include "chrome/browser/actor/actor_tab_data.h"
  #include "chrome/browser/actor/actor_task.h"
+ #include "chrome/browser/actor/tools/file_picker_interceptor.h"
 +#include "chrome/browser/buildflags.h"
  #include "components/sessions/core/session_id.h"
  #include "ui/base/page_transition_types.h"
  #if BUILDFLAG(IS_ANDROID)
-@@ -192,20 +193,8 @@ ActorKeyedService::ActorKeyedService(Profile* profile) : profile_(profile) {
+@@ -206,19 +207,8 @@ ActorKeyedService::ActorKeyedService(Profile* profile) : profile_(profile) {
      InitializeTraceRecording(trace_path);
    }
  
 -  // TODO(crbug.com/572907956): Reconsider ownership of
 -  // ChromeActuationTransportHandlerFactory.
 -  if (base::FeatureList::IsEnabled(browser_actuator::kBrowserActuator)) {
--    browser_actuator::transport::TransportService* transport_service =
--        browser_actuator::transport::TransportServiceFactory::GetForProfile(
--            profile_);
+-    stream_transport::TransportService* transport_service =
+-        stream_transport::TransportServiceFactory::GetForProfile(profile_);
 -    if (transport_service && transport_service->GetChannel()) {
 -      actuation_transport_handler_factory_ =
 -          std::make_unique<ChromeActuationTransportHandlerFactory>(this);
@@ -33,7 +32,7 @@ index 4d23dbc8b2651f45e3d08099944ae884085e4274..8be556bfa763b5895aaef6e44253ae44
  }
  
  void ActorKeyedService::InitializeTraceRecording(
-@@ -337,6 +326,17 @@ ActorKeyedService* ActorKeyedService::Get(content::BrowserContext* context) {
+@@ -455,6 +445,17 @@ ActorKeyedService* ActorKeyedService::Get(content::BrowserContext* context) {
    return ActorKeyedServiceFactory::GetActorKeyedService(context);
  }
  
@@ -50,9 +49,9 @@ index 4d23dbc8b2651f45e3d08099944ae884085e4274..8be556bfa763b5895aaef6e44253ae44
 +
  const ActorTask* ActorKeyedService::GetActingActorTaskForWebContents(
      content::WebContents* web_contents) {
-   const ActorSurfaceHandle actor_surface_handle =
-@@ -603,6 +603,24 @@ TaskId ActorKeyedService::CreateTask(
-       /*initial_invocation_source=*/std::nullopt, allowed_schemes);
+   // ActorSurfaceHandle::From() is linear in the number of live surfaces
+@@ -730,6 +731,26 @@ TaskId ActorKeyedService::CreateTask(
+                                std::move(options));
  }
  
 +TaskId ActorKeyedService::CreateTaskWithDelegate(
@@ -60,10 +59,12 @@ index 4d23dbc8b2651f45e3d08099944ae884085e4274..8be556bfa763b5895aaef6e44253ae44
 +    const EnterprisePolicyChecker* policy_checker,
 +    base::WeakPtr<ActorTaskDelegate> delegate,
 +    AllowedSchemes allowed_schemes) {
-+  return CreateTaskWithOptions(
-+      source_info, policy_checker, /*options=*/nullptr, std::move(delegate),
-+      actor_ui_state_manager_.get(),
-+      /*initial_invocation_source=*/std::nullopt, allowed_schemes);
++  ActorTaskOptions options;
++  options.delegate = std::move(delegate);
++  options.allowed_schemes = allowed_schemes;
++  return CreateTaskWithOptions(source_info, policy_checker,
++                               actor_ui_state_manager_.get(),
++                               std::move(options));
 +}
 +
 +// static
@@ -76,7 +77,7 @@ index 4d23dbc8b2651f45e3d08099944ae884085e4274..8be556bfa763b5895aaef6e44253ae44
  TaskId ActorKeyedService::CreateTaskWithOptions(
      const TaskSourceInfo& source_info,
      const EnterprisePolicyChecker* policy_checker,
-@@ -827,32 +845,35 @@ void ActorKeyedService::RequestActorSurfaceObservation(
+@@ -972,32 +993,35 @@ void ActorKeyedService::RequestActorSurfaceObservation(
              if (result.has_value() &&
                  result.value()->annotated_page_content_result.has_value()) {
                auto& fetch_result = **result;

@@ -1,32 +1,31 @@
 diff --git a/chrome/browser/resources/settings/about_page/about_page.ts b/chrome/browser/resources/settings/about_page/about_page.ts
-index 0390827104e8db8f2cb9591900bc7fe507f4080f..76d3fa4b4c0fc48414b042cf493d61c8be972524 100644
+index 528bbe93162a184ebd81a645e539edf0937a5548..f79bbd3a7b7939d995a05df663fcfe4601e94f30 100644
 --- a/chrome/browser/resources/settings/about_page/about_page.ts
 +++ b/chrome/browser/resources/settings/about_page/about_page.ts
-@@ -87,9 +87,11 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
- 
-       // <if expr="not is_chromeos">
-       obsoleteSystemInfo_: {type: Object},
-+      isAux_: {type: Boolean},
+@@ -90,6 +90,7 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
        showUpdateStatus_: {type: Boolean},
        showButtonContainer_: {type: Boolean},
        showRelaunch_: {type: Boolean},
 +      showReviewUpdate_: {type: Boolean},
        // </if>
  
-       // <if expr="_google_chrome">
-@@ -125,8 +127,11 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+       settingsRefresh2026Enabled_: {type: Boolean},
+@@ -127,11 +128,14 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
    protected accessor showUpdateStatus_: boolean = false;
    protected accessor showButtonContainer_: boolean = false;
    protected accessor showRelaunch_: boolean = false;
 +  protected accessor showReviewUpdate_: boolean = false;
    // </if>
  
-+  protected accessor isAux_: boolean = loadTimeData.getBoolean('isAux');
+   protected accessor settingsRefresh2026Enabled_: boolean =
+       loadTimeData.getString('settingsRefresh2026') !== '';
+ 
++  protected readonly isAux_: boolean = loadTimeData.getBoolean('isAux');
 +
    // <if expr="_google_chrome">
-   protected accessor feedbackAllowedPref_:
+   private accessor feedbackAllowedPref_:
        chrome.settingsPrivate.PrefObject<boolean>|undefined;
-@@ -163,12 +168,10 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+@@ -172,12 +176,10 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
  
      if (changedPrivateProperties.has('currentUpdateStatusEvent_')) {
        this.showRelaunch_ = this.checkStatus_(UpdateStatus.NEARLY_UPDATED);
@@ -43,10 +42,10 @@ index 0390827104e8db8f2cb9591900bc7fe507f4080f..76d3fa4b4c0fc48414b042cf493d61c8
      }
    }
    // </if>
-@@ -233,6 +236,10 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+@@ -242,6 +244,10 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+     this.performRestart(RestartType.RELAUNCH);
    }
  
-   // <if expr="not is_chromeos">
 +  protected onReviewUpdateClick_() {
 +    this.aboutBrowserProxy_.refreshUpdateStatus(true);
 +  }
@@ -54,7 +53,7 @@ index 0390827104e8db8f2cb9591900bc7fe507f4080f..76d3fa4b4c0fc48414b042cf493d61c8
    private updateShowUpdateStatus_() {
      if (this.obsoleteSystemInfo_.endOfLine) {
        this.showUpdateStatus_ = false;
-@@ -249,7 +256,11 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+@@ -258,7 +264,11 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
    protected getUpdateStatusMessage_(): TrustedHTML {
      switch (this.currentUpdateStatusEvent_!.status) {
        case UpdateStatus.CHECKING:

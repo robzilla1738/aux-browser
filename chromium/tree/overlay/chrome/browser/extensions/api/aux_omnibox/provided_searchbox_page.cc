@@ -675,6 +675,10 @@ void ProvidedSearchboxPage::OnPermissionPromptChanged(
                               .Set("height", prompt_size.height()));
 }
 
+void ProvidedSearchboxPage::OnSpeechAudioLevelChanged(float level) {
+  newer_native_state_.Set("speechAudioLevel", static_cast<double>(level));
+}
+
 void ProvidedSearchboxPage::SetRestoredTabIds(const std::vector<int32_t>& ids) {
   base::ListValue list;
   for (int32_t id : ids) {
@@ -703,6 +707,19 @@ void ProvidedSearchboxPage::UpdateProfileInfo(const GURL& avatar_url,
                                          .Set("avatarUrl", avatar_url.spec())
                                          .Set("name", name)
                                          .Set("email", email));
+}
+
+void ProvidedSearchboxPage::SetSearchEngineInfo(SearchEngineInfoPtr info) {
+  if (!info) {
+    newer_native_state_.Remove("searchEngineInfo");
+    return;
+  }
+  newer_native_state_.Set(
+      "searchEngineInfo",
+      base::DictValue()
+          .Set("placeholderText", info->placeholder_text)
+          .Set("iconPath", info->icon_path)
+          .Set("darkModeIconPath", info->dark_mode_icon_path));
 }
 
 }  // namespace searchbox::mojom

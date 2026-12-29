@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
-index 3dd21b8a25d8f5153d21d6cfe3bfbb9968b258f5..30349ad5b0f8abc9687aef6f2afc95c07774d042 100644
+index a0b70b956954e67a3033193623542d5519972583..150ed4eea73a141be3deaac6abdf8b8e0cf3c0dc 100644
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
 @@ -24,6 +24,7 @@
@@ -8,9 +8,9 @@ index 3dd21b8a25d8f5153d21d6cfe3bfbb9968b258f5..30349ad5b0f8abc9687aef6f2afc95c0
  #include "chrome/browser/browser_about_handler.h"
 +#include "chrome/browser/buildflags.h"
  #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager_uma_helper.h"
  #include "chrome/browser/platform_util.h"
- #include "chrome/browser/prefs/incognito_mode_prefs.h"
-@@ -88,6 +89,17 @@
+@@ -89,6 +90,17 @@
  #include "ui/display/screen.h"
  #include "url/url_constants.h"
  
@@ -28,7 +28,7 @@ index 3dd21b8a25d8f5153d21d6cfe3bfbb9968b258f5..30349ad5b0f8abc9687aef6f2afc95c0
  #if BUILDFLAG(IS_ANDROID)
  #error This file should only be included on desktop.
  #endif  // BUILDFLAG(IS_ANDROID)
-@@ -580,10 +592,50 @@ std::unique_ptr<content::WebContents> CreateTargetContents(
+@@ -588,10 +600,50 @@ std::unique_ptr<content::WebContents> CreateTargetContents(
    // subsequent navigation is cross-process (i.e. cross-SiteInstance), then it
    // will stay in the same BrowsingInstance (creating frame proxies as needed)
    // preserving the requested opener relationship along the way.
@@ -83,7 +83,7 @@ index 3dd21b8a25d8f5153d21d6cfe3bfbb9968b258f5..30349ad5b0f8abc9687aef6f2afc95c0
  
    WebContents::CreateParams create_params(
        params.browser->GetProfile(), initial_site_instance_for_new_contents);
-@@ -995,6 +1047,79 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+@@ -1031,6 +1083,79 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
      params->window_action = NavigateParams::WindowAction::kShowWindowInactive;
    }
  
@@ -163,7 +163,7 @@ index 3dd21b8a25d8f5153d21d6cfe3bfbb9968b258f5..30349ad5b0f8abc9687aef6f2afc95c0
    // Determine if the navigation was user initiated. If it was, we need to
    // inform the target WebContents, and we may need to update the UI.
    bool user_initiated =
-@@ -1136,11 +1261,22 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+@@ -1172,11 +1297,22 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
        }
  
        std::optional<tab_groups::TabGroupId> group = params->group;
@@ -186,7 +186,7 @@ index 3dd21b8a25d8f5153d21d6cfe3bfbb9968b258f5..30349ad5b0f8abc9687aef6f2afc95c0
        // The navigation should insert a new tab into the target Browser.
        params->browser->GetTabStripModel()->AddTab(
            std::move(tab_to_insert), params->tabstrip_index, params->transition,
-@@ -1162,8 +1298,17 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+@@ -1198,8 +1334,17 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
              params->source_contents ? tabs::TabInterface::MaybeGetFromContents(
                                            params->source_contents)
                                      : active_tab;

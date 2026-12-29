@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.cc b/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.cc
-index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b41d2794d 100644
+index d71c82ef0b84ad01d5d1bee86b206421798e3b14..58b70146a4201dac231f749a2db33a3e7e12f451 100644
 --- a/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.cc
 +++ b/chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.cc
 @@ -2,8 +2,10 @@
@@ -13,7 +13,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
  #include <optional>
  
  #include "base/auto_reset.h"
-@@ -2179,12 +2181,91 @@ AvatarToolbarButtonStateManager::~AvatarToolbarButtonStateManager() {
+@@ -2198,12 +2200,91 @@ AvatarToolbarButtonStateManager::~AvatarToolbarButtonStateManager() {
    states_.clear();
  }
  
@@ -106,7 +106,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
  
      // States should initialize here, making sure that this should happen after
      // all main states are created. This would allow the `Init()` functions of
-@@ -2192,9 +2273,19 @@ void AvatarToolbarButtonStateManager::InitializeStates() {
+@@ -2211,9 +2292,19 @@ void AvatarToolbarButtonStateManager::InitializeStates() {
      // constructor there could be a chance that no active state exist yet.
      for (auto& state : states_) {
        state.second->Init();
@@ -126,7 +126,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
  }
  
  StateProvider* AvatarToolbarButtonStateManager::GetActiveStateProvider() const {
-@@ -2266,6 +2357,12 @@ void AvatarToolbarButtonStateManager::RemoveObserver(
+@@ -2285,12 +2376,23 @@ void AvatarToolbarButtonStateManager::RemoveObserver(
    observer_list_.RemoveObserver(observer);
  }
  
@@ -139,10 +139,9 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
  void AvatarToolbarButtonStateManager::RegisterObserver(Observer* observer) {
    state_manager_observers_.emplace_back(*observer);
  }
-@@ -2273,6 +2370,11 @@ void AvatarToolbarButtonStateManager::RegisterObserver(Observer* observer) {
+ 
  void AvatarToolbarButtonStateManager::HandleButtonPressed(
-     bool is_source_accelerator,
-     base::ScopedClosureRunner keep_anchor_visible) {
+     bool is_source_accelerator) {
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
 +  if (aux_profile_switch_prepared_) {
 +    return;
@@ -151,7 +150,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
  #if !BUILDFLAG(IS_CHROMEOS)
    if (browser_ &&
        BrowserUserEducationInterface::From(browser_)->IsFeaturePromoActive(
-@@ -2378,6 +2480,17 @@ void AvatarToolbarButtonStateManager::NotifyButtonPressed() {
+@@ -2401,6 +2503,17 @@ void AvatarToolbarButtonStateManager::NotifyButtonPressed() {
        &AvatarToolbarButtonInterface::Observer::OnButtonPressed);
  }
  
@@ -169,7 +168,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
  void AvatarToolbarButtonStateManager::NotifyIconUpdated() {
    for (auto& state : states_) {
      state.second->OnIconUpdated();
-@@ -2396,8 +2509,8 @@ void AvatarToolbarButtonStateManager::NotifyIPHPromoChanged(bool has_promo) {
+@@ -2419,8 +2532,8 @@ void AvatarToolbarButtonStateManager::NotifyIPHPromoChanged(bool has_promo) {
  void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
      BrowserWindowInterface* browser) {
    // Add each possible state for each Profile type or browser configuration,
@@ -180,7 +179,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
  
    Profile* profile = browser->GetProfile();
  
-@@ -2413,7 +2526,7 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+@@ -2436,7 +2549,7 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
    }
  
    if (profile->IsRegularProfile()) {
@@ -189,7 +188,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
          static_cast<Observer*>(&OnSigninCoordinator::GetForProfile(*profile)));
      states_[ButtonState::kOnSignin] =
          std::make_unique<OnSigninStateProvider>(browser,
-@@ -2449,7 +2562,7 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+@@ -2472,7 +2585,7 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
              /*state_observer=*/this);
  
  #if BUILDFLAG(ENABLE_DICE_SUPPORT)
@@ -198,16 +197,16 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
          &PromoStateProviderCoordinator::GetOrCreateForProfile(*profile)));
      states_[ButtonState::kPromo] =
          std::make_unique<PromoStateProvider>(browser,
-@@ -2471,7 +2584,7 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+@@ -2505,7 +2618,7 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+     if (passkeys_locked_provider) {
        states_[ButtonState::kPasskeysLockedError] =
-           std::make_unique<PasskeyStateProvider>(profile,
-                                                  /*state_observer=*/this);
+           std::move(passkeys_locked_provider);
 -      RegisterObserver(static_cast<Observer*>(
 +      RegisterProfileObserver(static_cast<Observer*>(
            &AvatarToolbarButtonPasskeyStateChangeReporter::GetOrCreateForProfile(
                *profile)));
      }
-@@ -2513,6 +2626,11 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
+@@ -2547,6 +2660,11 @@ void AvatarToolbarButtonStateManager::CreateStatesAndListeners(
  
  void AvatarToolbarButtonStateManager::OnStateProviderUpdateRequest(
      StateProvider* requesting_state) {
@@ -219,7 +218,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
    if (is_initializing_) {
      return;
    }
-@@ -2547,6 +2665,11 @@ void AvatarToolbarButtonStateManager::OnStateProviderUpdateRequest(
+@@ -2581,6 +2699,11 @@ void AvatarToolbarButtonStateManager::OnStateProviderUpdateRequest(
  }
  
  void AvatarToolbarButtonStateManager::ComputeButtonActiveState() {
@@ -231,7 +230,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
    if (is_initializing_) {
      return;
    }
-@@ -2606,6 +2729,12 @@ void AvatarToolbarButtonStateManager::
+@@ -2640,6 +2763,12 @@ void AvatarToolbarButtonStateManager::
  }
  
  void AvatarToolbarButtonStateManager::UpdateButtonIcon() {
@@ -244,7 +243,7 @@ index eb7aad3954cae02558f05083266b44109fbfbed1..e1cac80b258eb90bac8a4306a92dc13b
    avatar_control_->UpdateIcon();
  }
  
-@@ -2615,10 +2744,21 @@ void AvatarToolbarButtonStateManager::OnAiSubscriptionTierUpdated(
+@@ -2649,10 +2778,21 @@ void AvatarToolbarButtonStateManager::OnAiSubscriptionTierUpdated(
  }
  
  void AvatarToolbarButtonStateManager::UpdateButtonText() {

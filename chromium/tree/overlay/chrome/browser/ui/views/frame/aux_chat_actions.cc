@@ -23,7 +23,6 @@
 #include "chrome/browser/ui/tabs/aux_chat_tab_association.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_service.h"
 #include "chrome/browser/ui/views/frame/aux_action_menu.h"
 #include "chrome/browser/ui/views/frame/aux_bookmark_confirmation.h"
 #include "chrome/grit/aux_library_strings.h"
@@ -578,13 +577,11 @@ void AuxChatActions::RunCommand(std::string id, int command) {
       if (!browser || !profile || browser->GetProfile() != profile.get()) {
         break;
       }
-      if (auto* service = ToastService::From(browser.get())) {
-        if (auto* toasts = service->toast_controller()) {
-          ToastParams params(ToastId::kCopiedToClipboard);
-          params.body_string_override =
-              GetStringUTF16(IDS_AUX_CHAT_SESSION_ID_COPIED);
-          toasts->MaybeShowToast(std::move(params));
-        }
+      if (auto* toasts = ToastController::From(browser.get())) {
+        ToastParams params(ToastId::kCopiedToClipboard);
+        params.body_string_override =
+            GetStringUTF16(IDS_AUX_CHAT_SESSION_ID_COPIED);
+        toasts->MaybeShowToast(std::move(params));
       }
       break;
     }

@@ -666,7 +666,7 @@ void AuxStripOrganization::OnTabStripModelChanged(TabStripModel*, const TabStrip
   QueueRefresh();
 }
 
-void AuxStripOrganization::OnTabPinnedStateChanged(tabs::TabInterface*, int) {
+void AuxStripOrganization::OnTabPinnedStateChanged(tabs::TabHandle) {
   QueueRefresh();
 }
 

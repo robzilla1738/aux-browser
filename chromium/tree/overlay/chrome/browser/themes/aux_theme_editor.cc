@@ -493,8 +493,6 @@ void AddWindowShadeMixers(ui::ColorMixer& mixer, SkColor shade,
   mixer[kColorInfoBarButtonIconHovered] = {text};
   mixer[kColorInfoBarButtonIconDisabled] = {SkColorSetA(text, 0x61)};
   mixer[kColorInfoBarContentAreaSeparator] = {SkColorSetA(text, 0x24)};
-  mixer[kColorInfoBarQueuedCountPillBackground] = {
-      ChromeControlFill(TintedInk(shade), ChromeControlState::kQuiet)};
   mixer[kColorInfoBarQueuedCountPillForeground] = {text};
   mixer[ui::kColorInfoBarIcon] = {text};
   mixer[ui::kColorTooltipBackground] = {shade};

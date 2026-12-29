@@ -11,7 +11,8 @@
 
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
-#include "base/memory/memory_pressure_listener.h"
+#include "base/memory/memory_pressure_level.h"
+#include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/memory_coordinator/memory_limit.h"
@@ -49,8 +50,7 @@ class AuxBackgroundMemoryReclaimPolicy
       public performance_manager::ProcessNodeObserver,
       public performance_manager::PageNodeObserver,
       public performance_manager::FrameNodeObserver,
-      public performance_manager::PageLiveStateObserver,
-      public base::MemoryPressureListener {
+      public performance_manager::PageLiveStateObserver {
  public:
   // `policy_manager` defaults to content::BrowserMemoryCoordinator::Get().
   // `has_spares_callback` and `restore_spare_callback` default to checking and
@@ -135,8 +135,7 @@ class AuxBackgroundMemoryReclaimPolicy
   void OnIsDevToolsOpenChanged(
       const performance_manager::PageNode* page_node) override;
 
-  // base::MemoryPressureListener:
-  void OnMemoryPressure(base::MemoryPressureLevel level) override;
+  void OnMemoryPressure(base::MemoryPressureLevel level);
 
   // Test inspection helpers.
   std::optional<base::MemoryLimit> GetAppliedRendererLimitForTesting(
@@ -169,8 +168,7 @@ class AuxBackgroundMemoryReclaimPolicy
   base::RepeatingCallback<bool()> has_spares_callback_;
   base::RepeatingClosure restore_spare_callback_;
 
-  std::optional<base::MemoryPressureListenerRegistration>
-      pressure_registration_;
+  base::CallbackListSubscription pressure_registration_;
 
   base::MemoryPressureLevel system_pressure_level_ =
       base::MEMORY_PRESSURE_LEVEL_NONE;

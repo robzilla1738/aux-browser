@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
-index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b10a2a44c1 100644
+index 6c8c3d3fb1d2fe0a93961042fe65b1f1e6a941ec..9bd30d0d02c9d29ea4e6e1a671fb14101e15f672 100644
 --- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
 +++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
 @@ -4,10 +4,31 @@
@@ -34,7 +34,15 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
  #include "base/command_line.h"
  #include "base/containers/fixed_flat_map.h"
  #include "base/feature_list.h"
-@@ -77,6 +98,12 @@
+@@ -20,7 +41,6 @@
+ #include "base/notimplemented.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/trace_event/trace_event.h"
+-#include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/actor/ui/actor_ui_metrics.h"
+ #include "chrome/browser/command_updater.h"
+@@ -77,6 +97,12 @@
  #include "chrome/browser/ui/views/extensions/extensions_toolbar_coordinator.h"
  #include "chrome/browser/ui/views/extensions/extensions_toolbar_desktop.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -46,8 +54,8 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
 +#endif
  #include "chrome/browser/ui/views/frame/custom_corners_background.h"
  #include "chrome/browser/ui/views/frame/top_container_view.h"
- #include "chrome/browser/ui/views/glic/glic_button_interface.h"
-@@ -287,6 +314,11 @@ ToolbarView::ToolbarView(BrowserWindowInterface* browser,
+ #include "chrome/browser/ui/views/global_media_controls/media_toolbar_button.h"
+@@ -285,6 +311,11 @@ ToolbarView::ToolbarView(BrowserWindowInterface* browser,
      scoped_unowned_user_data_.emplace(browser_->GetUnownedUserDataHost(),
                                        *this);
    }
@@ -59,7 +67,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
  
    SetID(VIEW_ID_TOOLBAR);
    SetProperty(views::kElementIdentifierKey, kToolbarElementId);
-@@ -306,6 +338,11 @@ ToolbarView::ToolbarView(BrowserWindowInterface* browser,
+@@ -304,6 +335,11 @@ ToolbarView::ToolbarView(BrowserWindowInterface* browser,
  }
  
  ToolbarView::~ToolbarView() {
@@ -71,7 +79,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    if (glic_split_button_controller_) {
      glic_split_button_controller_->SetVerticalTabsDelegate(nullptr);
    }
-@@ -323,6 +360,203 @@ ToolbarView::~ToolbarView() {
+@@ -321,6 +357,203 @@ ToolbarView::~ToolbarView() {
    }
  }
  
@@ -275,7 +283,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
  // Forwards the early teardown request to the WebUI toolbar web view to stop
  // renderer script execution before IPC disconnection.
  void ToolbarView::DestroyWebUIToolbarWebContents() {
-@@ -383,10 +617,24 @@ void ToolbarView::Init() {
+@@ -381,10 +614,24 @@ void ToolbarView::Init() {
      pinned_toolbar_actions_container_ = AddChildView(
          std::make_unique<PinnedToolbarActionsContainer>(browser_view_, this));
      pinned_toolbar_actions_ = pinned_toolbar_actions_container_;
@@ -300,7 +308,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
          .SetDefault(views::kFlexBehaviorKey,
                      views::FlexSpecification(
                          views::LayoutOrientation::kHorizontal,
-@@ -412,19 +660,17 @@ void ToolbarView::Init() {
+@@ -410,19 +657,17 @@ void ToolbarView::Init() {
    PrefService* const prefs = browser_->GetProfile()->GetPrefs();
  
    std::unique_ptr<ExtensionsToolbarDesktop> extensions_container;
@@ -322,7 +330,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    if (!features::IsWebUIMediaButtonEnabled()) {
      media_button = std::make_unique<MediaToolbarButtonView>(
          browser_view_, std::make_unique<MediaToolbarButtonContextualMenu>(
-@@ -432,6 +678,16 @@ void ToolbarView::Init() {
+@@ -430,6 +675,16 @@ void ToolbarView::Init() {
    }
  #endif
  
@@ -339,7 +347,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    // Always add children in order from left to right, for accessibility.
    if (!features::IsWebUIBackForwardButtonEnabled()) {
      back_ = AddChildView(std::make_unique<BackForwardButton>(
-@@ -465,10 +721,14 @@ void ToolbarView::Init() {
+@@ -463,10 +718,14 @@ void ToolbarView::Init() {
          browser_, base::BindRepeating(callback, browser_, IDC_HOME)));
    }
  
@@ -354,15 +362,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
  
    if (location_bar_view) {
      location_bar_view_ = AddChildView(std::move(location_bar_view));
-@@ -476,7 +736,6 @@ void ToolbarView::Init() {
-   } else {
-     location_bar_ = toolbar_webview_->GetLocationBar();
-   }
--
-   bool is_glic_left_of_profile =
-       features::kGlicToolbarButtonLocationParam.Get() ==
-           features::GlicToolbarButtonLocation::kLeftOfProfileChip ||
-@@ -501,16 +760,6 @@ void ToolbarView::Init() {
+@@ -506,16 +765,6 @@ void ToolbarView::Init() {
      }
    }
  
@@ -379,7 +379,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    if (!features::IsWebUIPinnedToolbarActionsEnabled()) {
      pinned_toolbar_actions_container_ = AddChildView(
          std::make_unique<PinnedToolbarActionsContainer>(browser_view_, this));
-@@ -525,7 +774,7 @@ void ToolbarView::Init() {
+@@ -530,7 +779,7 @@ void ToolbarView::Init() {
      const bool should_show_chrome_labs_ui =
          ShouldShowChromeLabsUI(browser_->GetProfile());
      if (should_show_chrome_labs_ui) {
@@ -388,7 +388,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
            chrome_labs_prefs::kBrowserLabsEnabledEnterprisePolicy, prefs,
            base::BindRepeating(&ToolbarView::OnChromeLabsPrefChanged,
                                base::Unretained(this)));
-@@ -535,7 +784,7 @@ void ToolbarView::Init() {
+@@ -540,7 +789,7 @@ void ToolbarView::Init() {
        // value. Only call OnChromeLabsPrefChanged if there is a change from
        // the initial value.
        pinned_toolbar_actions_container_->GetActionItemFor(kActionShowChromeLabs)
@@ -397,7 +397,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
                         should_show_chrome_labs_ui);
      }
    }
-@@ -559,6 +808,38 @@ void ToolbarView::Init() {
+@@ -564,6 +813,38 @@ void ToolbarView::Init() {
      media_button_ = AddChildView(std::move(media_button));
    }
  
@@ -436,7 +436,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    if (glic::GlicEnabling::IsProfileEligible(browser_view_->GetProfile())) {
      if (ttc::AiOverlayDialogController::IsEnabledForProfile(
              browser_view_->GetProfile()) &&
-@@ -638,26 +919,31 @@ void ToolbarView::Init() {
+@@ -643,26 +924,31 @@ void ToolbarView::Init() {
    // the widget (widget found by way of app_menu_button_->GetWidget()).
    app_menu_icon_controller_.UpdateDelegate();
  
@@ -472,7 +472,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    }
  
    auto* vertical_tab_strip_state_controller =
-@@ -701,8 +987,48 @@ void ToolbarView::Init() {
+@@ -706,8 +992,48 @@ void ToolbarView::Init() {
    }
  
    initialized_ = true;
@@ -521,7 +521,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
  void ToolbarView::InitGlicContainer() {
    if ((base::FeatureList::IsEnabled(features::kGlicActorUi) &&
         features::kGlicActorUiTaskIcon.Get()) ||
-@@ -1223,6 +1549,11 @@ void ToolbarView::Update(WebContents* tab) {
+@@ -1282,6 +1608,11 @@ void ToolbarView::Update(WebContents* tab) {
    if (extensions_container_) {
      extensions_container_->UpdateAllIcons();
    }
@@ -533,7 +533,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
  
    if (pinned_toolbar_actions_container_) {
      pinned_toolbar_actions_container_->UpdateAllIcons();
-@@ -1412,8 +1743,179 @@ bool ToolbarView::GetAcceleratorForCommandId(
+@@ -1471,8 +1802,179 @@ bool ToolbarView::GetAcceleratorForCommandId(
  ////////////////////////////////////////////////////////////////////////////////
  // ToolbarView, views::View overrides:
  
@@ -713,7 +713,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    gfx::Size size;
    switch (display_mode_) {
      case DisplayMode::kCustomTab:
-@@ -1421,6 +1923,14 @@ gfx::Size ToolbarView::CalculatePreferredSize(
+@@ -1480,6 +1982,14 @@ gfx::Size ToolbarView::CalculatePreferredSize(
        break;
      case DisplayMode::kLocation:
        size = location_bar_->PreferredSize();
@@ -728,7 +728,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
        break;
      case DisplayMode::kNormal:
        size = AccessiblePaneView::CalculatePreferredSize(available_size);
-@@ -1442,6 +1952,32 @@ gfx::Size ToolbarView::CalculatePreferredSize(
+@@ -1501,6 +2011,32 @@ gfx::Size ToolbarView::CalculatePreferredSize(
  }
  
  gfx::Size ToolbarView::GetMinimumSize() const {
@@ -761,7 +761,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    gfx::Size size;
    switch (display_mode_) {
      case DisplayMode::kCustomTab:
-@@ -1449,6 +1985,14 @@ gfx::Size ToolbarView::GetMinimumSize() const {
+@@ -1508,6 +2044,14 @@ gfx::Size ToolbarView::GetMinimumSize() const {
        break;
      case DisplayMode::kLocation:
        size = location_bar_->MinimumSize();
@@ -776,7 +776,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
        break;
      case DisplayMode::kNormal:
        size = AccessiblePaneView::GetMinimumSize();
-@@ -1495,6 +2039,18 @@ void ToolbarView::Layout(PassKey) {
+@@ -1554,6 +2098,18 @@ void ToolbarView::Layout(PassKey) {
    }
  
    if (display_mode_ == DisplayMode::kNormal) {
@@ -795,7 +795,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
      LayoutCommon();
    }
  
-@@ -1515,8 +2071,15 @@ void ToolbarView::Layout(PassKey) {
+@@ -1574,8 +2130,15 @@ void ToolbarView::Layout(PassKey) {
      }
    }
  
@@ -813,7 +813,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    LayoutSuperclass<AccessiblePaneView>(this);
  }
  
-@@ -1550,7 +2113,8 @@ void ToolbarView::ChildPreferredSizeChanged(views::View* child) {
+@@ -1609,7 +2172,8 @@ void ToolbarView::ChildPreferredSizeChanged(views::View* child) {
  
  void ToolbarView::ChildVisibilityChanged(views::View* child) {
    if (child == home_) {
@@ -823,7 +823,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
        base::UmaHistogramBoolean("Toolbar.Overflow.HomeButton", true);
      }
    }
-@@ -1563,7 +2127,9 @@ void ToolbarView::ChildVisibilityChanged(views::View* child) {
+@@ -1622,7 +2186,9 @@ void ToolbarView::ChildVisibilityChanged(views::View* child) {
  // the location bar gets focus, not the first control in the toolbar - and
  // also so that it selects all content in the location bar.
  views::View* ToolbarView::GetDefaultFocusableChild() {
@@ -833,8 +833,8 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
 +                                        : location_bar_view_;
  }
  
- void ToolbarView::InitLayout() {
-@@ -1618,6 +2184,19 @@ void ToolbarView::InitLayout() {
+ void ToolbarView::RequestFocus() {
+@@ -1688,6 +2254,19 @@ void ToolbarView::InitLayout() {
                                         extensions_flex_rule);
    }
  
@@ -854,7 +854,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    if (pinned_toolbar_actions_container_) {
      pinned_toolbar_actions_container_->SetProperty(
          views::kFlexBehaviorKey,
-@@ -1716,6 +2295,13 @@ void ToolbarView::LayoutCommon() {
+@@ -1786,6 +2365,13 @@ void ToolbarView::LayoutCommon() {
  
    gfx::Insets interior_margin =
        GetLayoutInsets(LayoutInset::TOOLBAR_INTERIOR_MARGIN);
@@ -868,7 +868,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
  
    if (app_menu_button_) {
      const bool expanded = app_menu_button_->IsLabelPresentAndVisible();
-@@ -1762,7 +2348,15 @@ void ToolbarView::LayoutCommon() {
+@@ -1832,6 +2418,10 @@ void ToolbarView::LayoutCommon() {
        interior_margin.set_right(0);
      }
    }
@@ -876,6 +876,12 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
 +    interior_margin.set_left(std::max(interior_margin.left(),
 +                                      aux_sidebar_navigation_leading_inset_));
 +  }
+   // Let `toolbar_webview_` span the vertical interior margins, so outset focus
+   // rings and similar aren't clipped. Native children keep the margins.
+   if (toolbar_webview_) {
+@@ -1841,6 +2431,10 @@ void ToolbarView::LayoutCommon() {
+                           0));
+   }
    layout_manager_->SetInteriorMargin(interior_margin);
 +  // In the sidebar back, forward and reload sit at the end of the caption row.
 +  layout_manager_->SetMainAxisAlignment(aux_sidebar_navigation_layout_
@@ -884,7 +890,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
  
    // Extend buttons to the window edge if we're either in a maximized or
    // fullscreen window. This makes the buttons easier to hit, see Fitts' law.
-@@ -1772,7 +2366,8 @@ void ToolbarView::LayoutCommon() {
+@@ -1850,7 +2444,8 @@ void ToolbarView::LayoutCommon() {
    // `SetIsMaximizedOrFullscreen` remains reliably synchronized with window
    // bounds without requiring supplemental widget observation hooks.
    const bool is_maximized_or_fullscreen =
@@ -894,7 +900,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
                                  browser_->GetWindow()->IsFullscreen());
  
    const int margin = is_maximized_or_fullscreen ? leading_interior_margin : 0;
-@@ -1789,7 +2384,14 @@ void ToolbarView::LayoutCommon() {
+@@ -1867,7 +2462,14 @@ void ToolbarView::LayoutCommon() {
      }
    } else {
      if (back_) {
@@ -910,7 +916,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
      }
    }
  
-@@ -1832,7 +2434,7 @@ void ToolbarView::UpdateTypeAndSeverity(
+@@ -1910,7 +2512,7 @@ void ToolbarView::UpdateTypeAndSeverity(
  }
  
  ExtensionsContainerViews* ToolbarView::GetExtensionsContainerViews() {
@@ -919,7 +925,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
      return toolbar_webview_->extensions_container_views();
    }
    return extensions_container_;
-@@ -1853,7 +2455,41 @@ gfx::Size ToolbarView::GetToolbarButtonSize() const {
+@@ -1931,7 +2533,41 @@ gfx::Size ToolbarView::GetToolbarButtonSize() const {
    return gfx::Size(size, size);
  }
  
@@ -961,7 +967,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
    ExtensionsContainerViews* extensions_container =
        GetExtensionsContainerViews();
    if (extensions_container && extensions_container->IsVisible()) {
-@@ -2026,11 +2662,14 @@ views::View* ToolbarView::GetViewForDrop() {
+@@ -2100,11 +2736,14 @@ views::View* ToolbarView::GetViewForDrop() {
  }
  
  void ToolbarView::OnChromeLabsPrefChanged() {
@@ -977,7 +983,7 @@ index 92f0a46aa4976d206b03b5552c710d4217fe177c..9cfb2f39e3a35a8de45de97eaa9055b1
        ShouldShowChromeLabsUI(browser_->GetProfile()));
    GetViewAccessibility().AnnounceText(l10n_util::GetStringUTF16(
        chrome_labs_action->GetVisible()
-@@ -2044,16 +2683,27 @@ void ToolbarView::LoadImages() {
+@@ -2118,16 +2757,27 @@ void ToolbarView::LoadImages() {
    if (extensions_container_) {
      extensions_container_->UpdateAllIcons();
    }

@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/sessions/session_service.cc b/chrome/browser/sessions/session_service.cc
-index 79486349538ed02ce3204fab86c3542e3cfca89a..e8f6c68b90e798f49e6ef95beeddf53b9862640c 100644
+index f3f9bb8f09d452496a596d2fc8167010c01e06c6..620e388ea2ff4ea3c421da1a0dba76e8a13fb7e3 100644
 --- a/chrome/browser/sessions/session_service.cc
 +++ b/chrome/browser/sessions/session_service.cc
 @@ -22,6 +22,9 @@
@@ -32,7 +32,7 @@ index 79486349538ed02ce3204fab86c3542e3cfca89a..e8f6c68b90e798f49e6ef95beeddf53b
  bool ShouldTriggerSessionRestoreForBrowser(BrowserWindowInterface* browser) {
  #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
    if (base::FeatureList::IsEnabled(
-@@ -417,7 +433,10 @@ void SessionService::TabClosed(SessionID window_id, SessionID tab_id) {
+@@ -423,7 +439,10 @@ void SessionService::TabClosed(SessionID window_id, SessionID tab_id) {
  }
  
  void SessionService::WindowOpened(BrowserWindowInterface* browser) {
@@ -44,7 +44,7 @@ index 79486349538ed02ce3204fab86c3542e3cfca89a..e8f6c68b90e798f49e6ef95beeddf53b
      return;
    }
  
-@@ -672,6 +691,15 @@ void SessionService::BuildCommandsForTab(
+@@ -691,6 +710,15 @@ void SessionService::BuildCommandsForTab(
                                                         serialized_ua_override));
    }
  
@@ -60,7 +60,7 @@ index 79486349538ed02ce3204fab86c3542e3cfca89a..e8f6c68b90e798f49e6ef95beeddf53b
    if (group.has_value()) {
      command_storage_manager()->AppendRebuildCommand(
          sessions::CreateTabGroupCommand(session_id, std::move(group)));
-@@ -727,6 +755,7 @@ bool SessionService::IsOnlyOneTabLeft() const {
+@@ -749,6 +777,7 @@ bool SessionService::IsOnlyOneTabLeft() const {
         &window_count](BrowserWindowInterface* browser) {
          const SessionID window_id = browser->GetSessionID();
          if (ShouldTrackBrowser(browser) &&
@@ -68,7 +68,7 @@ index 79486349538ed02ce3204fab86c3542e3cfca89a..e8f6c68b90e798f49e6ef95beeddf53b
              !window_closing_ids_.contains(window_id)) {
            if (++window_count > 1) {
              is_only_one_tab_left = false;
-@@ -755,7 +784,8 @@ bool SessionService::HasOpenTrackableBrowsers(SessionID window_id) const {
+@@ -784,7 +813,8 @@ bool SessionService::HasOpenTrackableBrowsers(
          const SessionID browser_id = browser->GetSessionID();
          if (browser_id != window_id &&
              !window_closing_ids_.contains(browser_id)) {
@@ -76,5 +76,5 @@ index 79486349538ed02ce3204fab86c3542e3cfca89a..e8f6c68b90e798f49e6ef95beeddf53b
 +          if (ShouldTrackBrowser(browser) &&
 +              !IsEmptyAuxProfileSwitchCache(browser)) {
              has_open_trackable = true;
-           }
-         }
+             if (!committed_pending_window_close_ids_.contains(browser_id)) {
+               has_non_committed_open_trackable = true;

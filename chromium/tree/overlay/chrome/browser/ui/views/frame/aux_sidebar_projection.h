@@ -89,8 +89,7 @@ class AuxSidebarProjection final : public TabStripModelObserver,
   void TabGroupedStateChanged(TabStripModel* model,
                               std::optional<tab_groups::TabGroupId> old_group,
                               std::optional<tab_groups::TabGroupId> new_group,
-                              tabs::TabInterface* tab,
-                              int index) override;
+                              tabs::TabHandle) override;
   void OnTabStripModelDestroyed(TabStripModel* model) override;
 
   // bookmarks::BookmarkModelObserver:

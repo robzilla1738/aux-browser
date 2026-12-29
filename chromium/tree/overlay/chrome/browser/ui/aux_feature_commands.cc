@@ -42,7 +42,6 @@
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_service.h"
 #include "chrome/browser/ui/views/frame/aux_capture.h"
 #include "chrome/browser/ui/views/frame/aux_chat_navigation.h"
 #include "chrome/browser/ui/views/frame/aux_organization_ui_commands.h"
@@ -163,8 +162,7 @@ void ShowPassingNote(BrowserWindowInterface& browser, const std::u16string& mess
     toast->ShowPassing(message);
     return;
   }
-  auto* service = ToastService::From(&browser);
-  auto* controller = service ? service->toast_controller() : nullptr;
+  auto* controller = ToastController::From(&browser);
   if (!controller) return;
   ToastParams params(id);
   params.body_string_override = message;
@@ -274,8 +272,7 @@ bool MoveAuxSelectedTabToSpace(BrowserWindowInterface* browser,
 void NoteOpenedInBackground(BrowserWindowInterface& browser) {
   // A background link belongs to the originating page, even with the
   // sidebar open. Leave its undo toast in place.
-  auto* service = ToastService::From(&browser);
-  if (auto* controller = service ? service->toast_controller() : nullptr)
+  if (auto* controller = ToastController::From(&browser))
     controller->MaybeShowToast(ToastParams(ToastId::kAuxOpenedInBackground));
 }
 

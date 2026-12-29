@@ -1,21 +1,28 @@
 diff --git a/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc b/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
-index d2b935e0c80a1a82d08b4da25496f5b0b5360773..4300c7c79958ef629bec5f9bf59307f34f89fe45 100644
+index c7ce1bb79b8f1eabdde3fc1691f80960a63663d2..d395755624860673be560069c7a6e4d6f8f14bd5 100644
 --- a/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_view_vertical_layout.cc
-@@ -49,14 +49,22 @@ views::ProposedLayout TabViewVerticalLayout::CalculateProposedLayout(
-     const views::SizeBounds& size_bounds) const {
-   const int width =
-       size_bounds.width().value_or(tabs::kVerticalTabStripUncollapsedMaxWidth);
--  const int height = GetLayoutConstant(
--      TabView().pinned_ ? LayoutConstant::kVerticalTabPinnedHeight
--                        : LayoutConstant::kVerticalTabHeight);
+@@ -53,12 +53,13 @@ gfx::Size TabViewVerticalLayout::GetPreferredSize(
+ gfx::Size TabViewVerticalLayout::GetPreferredSize(
+     const views::View* host,
+     const views::SizeBounds& available_size) const {
 +  // Pinned rows take precedence over the narrower session layout.
-+  // Ordinary rows use the Chromium tab height.
 +  const int height = TabView().pinned_ ? 40
 +      : (TabView().is_agent_session_tab_ ? 32
 +          : GetLayoutConstant(LayoutConstant::kVerticalTabHeight));
-   views::ProposedLayout layouts;
-   layouts.host_size = gfx::Size(width, height);
+   return gfx::Size(
+-      available_size.width().value_or(
+-          tabs::kVerticalTabStripUncollapsedMaxWidth),
+-      GetLayoutConstant(TabView().pinned_
+-                            ? LayoutConstant::kVerticalTabPinnedHeight
+-                            : LayoutConstant::kVerticalTabHeight));
++      available_size.width().value_or(tabs::kVerticalTabStripUncollapsedMaxWidth),
++      height);
+ }
+ 
+ views::ProposedLayout TabViewVerticalLayout::CalculateProposedLayout(
+@@ -69,7 +70,13 @@ views::ProposedLayout TabViewVerticalLayout::CalculateProposedLayout(
+   const int height = layouts.host_size.height();
  
    gfx::Rect bounds_remaining = gfx::Rect(layouts.host_size);
 -  bounds_remaining.Inset(TabView().tab_styling()->GetContentsInsets());
@@ -29,7 +36,7 @@ index d2b935e0c80a1a82d08b4da25496f5b0b5360773..4300c7c79958ef629bec5f9bf59307f3
  
    // If the tab is collapsed but animating with a wider width then we shouldn't
    // center the contents.
-@@ -172,21 +180,15 @@ bool TabViewVerticalLayout::IsChildVisible(const views::View* child_view,
+@@ -185,21 +192,15 @@ bool TabViewVerticalLayout::IsChildVisible(const views::View* child_view,
        return false;
      }
  
@@ -42,7 +49,7 @@ index d2b935e0c80a1a82d08b4da25496f5b0b5360773..4300c7c79958ef629bec5f9bf59307f3
 +    // Show the close button only on hover or keyboard
 +    // focus, including for the active tab.
      const bool hovered_or_focused =
-         TabView().hovered_ || TabView().HasFocus() ||
+         TabView().IsHovering() || TabView().HasFocus() ||
          (TabView().close_button_ && TabView().close_button_->HasFocus());
 -    if (width <
 -        TabView().UncollapsedMinWidth() - kUncollapsedMinWidthThreshold) {

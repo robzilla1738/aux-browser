@@ -1,24 +1,24 @@
 diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-index 30860e09d2840d71fd4c60962c2167ec164e73f3..c5199850fd1a3d84afe6ddd0f9cd25a7f512e8a7 100644
+index 60374203e0eda4bb431acc47aac7fe472d46e945..409de225c84548d634897e3c6aa67a78f2590d20 100644
 --- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-@@ -11,6 +11,7 @@
- #include <algorithm>
+@@ -13,6 +13,7 @@
  #include <limits>
+ #include <map>
  #include <optional>
 +#include <set>
  #include <tuple>
  #include <utility>
- 
-@@ -55,6 +56,7 @@
- #include "ui/base/ui_base_features.h"
+ #include <vector>
+@@ -60,6 +61,7 @@
  #include "ui/display/display.h"
  #include "ui/display/screen.h"
+ #include "ui/events/base_event_utils.h"
 +#include "ui/events/cocoa/cocoa_event_utils.h"
  #include "ui/events/event_utils.h"
  #include "ui/events/keycodes/dom/dom_code.h"
  #include "ui/events/keycodes/dom/keycode_converter.h"
-@@ -111,11 +113,13 @@ class DummyHostHelper : public RenderWidgetHostNSViewHostHelper {
+@@ -116,11 +118,13 @@ class DummyHostHelper : public RenderWidgetHostNSViewHostHelper {
        const ui::LatencyInfo& latency_info,
        const std::vector<blink::mojom::EditCommandPtr> commands) override {}
    void RouteOrProcessMouseEvent(
@@ -34,7 +34,7 @@ index 30860e09d2840d71fd4c60962c2167ec164e73f3..c5199850fd1a3d84afe6ddd0f9cd25a7
    void ForwardMouseEvent(const blink::WebMouseEvent& web_event) override {}
    void ForwardWheelEvent(const blink::WebMouseWheelEvent& web_event) override {}
    void PinchEvent(blink::WebGestureEvent pinch_event,
-@@ -212,6 +216,8 @@ void ExtractUnderlines(NSAttributedString* string,
+@@ -233,6 +237,8 @@ void ExtractUnderlines(NSAttributedString* string,
  // deferred.
  @property(weak, nonatomic, class) NSWindow* deferredResignKeyWindow;
  
@@ -43,7 +43,7 @@ index 30860e09d2840d71fd4c60962c2167ec164e73f3..c5199850fd1a3d84afe6ddd0f9cd25a7
  - (void)keyEvent:(NSEvent*)theEvent wasKeyEquivalent:(BOOL)equiv;
  - (void)windowDidChangeScreenOrBackingProperties:(NSNotification*)notification;
  - (void)windowChangedGlobalFrame:(NSNotification*)notification;
-@@ -265,6 +271,8 @@ gfx::PointF GetSanitizedFlippedPoint(NSPoint point, CGFloat height) {
+@@ -287,6 +293,8 @@ gfx::PointF GetSanitizedFlippedPoint(NSPoint point, CGFloat height) {
    // information) and access to accessibility structures (only present in the
    // browser process).
    raw_ptr<remote_cocoa::RenderWidgetHostNSViewHostHelper> _hostHelper;
@@ -52,7 +52,7 @@ index 30860e09d2840d71fd4c60962c2167ec164e73f3..c5199850fd1a3d84afe6ddd0f9cd25a7
  
    // This ivar is the cocoa delegate of the NSResponder.
    NSObject<RenderWidgetHostViewMacDelegate>* __strong _responderDelegate;
-@@ -706,17 +714,19 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -734,17 +742,19 @@ static NSWindow* __weak _deferredResignKeyWindow;
  }
  
  - (NSTextCheckingType)allowedTextCheckingTypes {
@@ -80,16 +80,16 @@ index 30860e09d2840d71fd4c60962c2167ec164e73f3..c5199850fd1a3d84afe6ddd0f9cd25a7
      checkingTypes |= NSTextCheckingTypeQuote | NSTextCheckingTypeDash;
    }
    return checkingTypes;
-@@ -967,6 +977,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
- }
- 
+@@ -997,6 +1007,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
  - (void)setHostDisconnected {
+   ui::ClearLeftMousePressForDragForView(self);
+ 
 +  _nativeInputDocumentBinding.clear();
 +  _embeddedNativeInputDocumentBindings.clear();
    // Set the host to be an abandoned message pipe, and set the hostHelper
    // to forward messages to that host.
    std::ignore = _dummyHost.BindNewPipeAndPassReceiver();
-@@ -1361,7 +1373,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -1415,7 +1427,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
    }
  
    _lastMouseScreenPosition = event.PositionInScreen();
@@ -99,7 +99,7 @@ index 30860e09d2840d71fd4c60962c2167ec164e73f3..c5199850fd1a3d84afe6ddd0f9cd25a7
  }
  
  - (void)tabletEvent:(NSEvent*)theEvent {
-@@ -1596,6 +1609,9 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -1651,6 +1664,9 @@ static NSWindow* __weak _deferredResignKeyWindow;
    // all event and Ime messages target the same RenderWidgetHost throughout this
    // function call.
    _host->BeginKeyboardEvent();
@@ -109,7 +109,7 @@ index 30860e09d2840d71fd4c60962c2167ec164e73f3..c5199850fd1a3d84afe6ddd0f9cd25a7
  
    bool shouldAutohideCursor = _textInputType != ui::TEXT_INPUT_TYPE_NONE &&
                                eventType == NSEventTypeKeyDown &&
-@@ -1905,6 +1921,51 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -1960,6 +1976,51 @@ static NSWindow* __weak _deferredResignKeyWindow;
    _host->LookUpDictionaryOverlayAtPoint(rootPoint);
  }
  
@@ -161,7 +161,7 @@ index 30860e09d2840d71fd4c60962c2167ec164e73f3..c5199850fd1a3d84afe6ddd0f9cd25a7
  - (void)scrollWheel:(NSEvent*)event {
    // Consult with the delegate to see if it wants to handle the event. If the
    // delegate has handled the event, it takes priority over the page scrolling.
-@@ -1932,7 +1993,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -1987,7 +2048,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
    // build a mouse wheel event, and pass it on to the renderer for processing.
    WebMouseWheelEvent webEvent = WebMouseWheelEventBuilder::Build(event, self);
    webEvent.rails_mode = _mouseWheelFilter.UpdateRailsMode(webEvent);

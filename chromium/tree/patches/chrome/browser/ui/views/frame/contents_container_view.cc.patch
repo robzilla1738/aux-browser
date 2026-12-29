@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/contents_container_view.cc b/chrome/browser/ui/views/frame/contents_container_view.cc
-index a4780823228f9b629cb9afa092650a7258550660..af0d8750a12de1e8c57b912f3e19c260efea88e1 100644
+index f5d16db04285668d58a8bb655553493f6146baee..f56d89b9456a87726c3bb88a1a63e5490e614a8b 100644
 --- a/chrome/browser/ui/views/frame/contents_container_view.cc
 +++ b/chrome/browser/ui/views/frame/contents_container_view.cc
 @@ -21,11 +21,17 @@
@@ -298,28 +298,39 @@ index a4780823228f9b629cb9afa092650a7258550660..af0d8750a12de1e8c57b912f3e19c260
        views::SizeBounds(full_contents_bounds.size()));
  
    if (new_tab_footer_view_) {
-@@ -606,15 +766,20 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
-     // the outline. Shrink the available space by corner radius to ensure we
-     // have space to draw it at the corners.
-     views::SizeBounds available_space(width, height);
--    available_space.Enlarge(-ContentsContainerOutline::kCornerRadius,
--                            -ContentsContainerOutline::kCornerRadius);
-+    available_space.Enlarge(-ContentsContainerOutline::CornerRadius(),
-+                            -ContentsContainerOutline::CornerRadius());
-     gfx::Size mini_toolbar_size =
-         mini_toolbar_->GetPreferredSize(available_space);
-     const int offset_x = width - mini_toolbar_size.width();
-     const int offset_y = height - mini_toolbar_size.height();
-     const gfx::Rect mini_toolbar_rect =
--        gfx::Rect(offset_x, offset_y, mini_toolbar_size.width(),
--                  mini_toolbar_size.height());
-+        aux_pill
-+            ? gfx::Rect((width - std::min(width, mini_toolbar_size.width())) / 2,
-+                        pill_top,
-+                        std::min(width, mini_toolbar_size.width()),
-+                        mini_toolbar_size.height())
-+            : gfx::Rect(offset_x, offset_y, mini_toolbar_size.width(),
-+                        mini_toolbar_size.height());
-     layouts.child_layouts.emplace_back(
-         mini_toolbar_.get(), mini_toolbar_->GetVisible(), mini_toolbar_rect);
-   }
+@@ -603,21 +763,26 @@ views::ProposedLayout ContentsContainerView::CalculateProposedLayout(
+ 
+   if (mini_toolbar_) {
+     if (mini_toolbar_->GetVisible()) {
+-      // |mini_toolbar_| should be offset in the bottom right corner,
+-      // overlapping the outline. Shrink the available space by corner radius to
+-      // ensure we have space to draw it at the corners.
++      // |mini_toolbar_| should be offset in the bottom right corner, overlapping
++      // the outline. Shrink the available space by corner radius to ensure we
++      // have space to draw it at the corners.
+       views::SizeBounds available_space(width, height);
+-      available_space.Enlarge(-ContentsContainerOutline::kCornerRadius,
+-                              -ContentsContainerOutline::kCornerRadius);
++      available_space.Enlarge(-ContentsContainerOutline::CornerRadius(),
++                              -ContentsContainerOutline::CornerRadius());
+       gfx::Size mini_toolbar_size =
+           mini_toolbar_->GetPreferredSize(available_space);
+       const int offset_x = width - mini_toolbar_size.width();
+       const int offset_y = height - mini_toolbar_size.height();
+       const gfx::Rect mini_toolbar_rect =
+-          gfx::Rect(offset_x, offset_y, mini_toolbar_size.width(),
+-                    mini_toolbar_size.height());
+-      layouts.child_layouts.emplace_back(mini_toolbar_.get(), true,
+-                                         mini_toolbar_rect);
++          aux_pill
++              ? gfx::Rect((width - std::min(width, mini_toolbar_size.width())) / 2,
++                          pill_top,
++                          std::min(width, mini_toolbar_size.width()),
++                          mini_toolbar_size.height())
++              : gfx::Rect(offset_x, offset_y, mini_toolbar_size.width(),
++                          mini_toolbar_size.height());
++      layouts.child_layouts.emplace_back(
++          mini_toolbar_.get(), true, mini_toolbar_rect);
+     } else {
+       layouts.child_layouts.emplace_back(mini_toolbar_.get(), false,
+                                          gfx::Rect());

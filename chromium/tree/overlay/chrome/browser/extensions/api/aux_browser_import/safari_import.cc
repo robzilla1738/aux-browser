@@ -22,6 +22,7 @@
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/importer/external_process_importer_host.h"
 #include "chrome/browser/importer/importer_progress_observer.h"
@@ -29,6 +30,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/reading_list/reading_list_model_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/history/core/browser/history_service.h"
@@ -242,7 +244,7 @@ class SafariImport::Impl final
         this, /*presenter=*/nullptr, &pdm->payments_data_manager(), history,
         bookmarks, reading_list, sync_service, prefs,
         user_data_importer::MakeBookmarkParser(),
-        g_browser_process->GetApplicationLocale(),
+        g_browser_process->GetFeatures()->application_locale_storage()->GetTag(),
         /*include_passwords=*/false, /*include_payment_cards=*/false);
 
     progress_ = 0.08;

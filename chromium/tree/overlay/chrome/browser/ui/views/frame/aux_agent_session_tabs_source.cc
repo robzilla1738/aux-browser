@@ -478,7 +478,7 @@ void AgentSessionTabsSource::OnTabChangedAt(tabs::TabInterface*, TabChangeType t
 }
 void AgentSessionTabsSource::TabGroupedStateChanged(
     TabStripModel*, std::optional<tab_groups::TabGroupId>,
-    std::optional<tab_groups::TabGroupId>, tabs::TabInterface*, int) {
+    std::optional<tab_groups::TabGroupId>, tabs::TabHandle) {
   Reconcile(/*force=*/true);
 }
 void AgentSessionTabsSource::OnTabGroupChanged(const TabGroupChange&) {

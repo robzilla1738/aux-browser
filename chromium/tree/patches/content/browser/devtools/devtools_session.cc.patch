@@ -1,32 +1,35 @@
 diff --git a/content/browser/devtools/devtools_session.cc b/content/browser/devtools/devtools_session.cc
-index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a81623514ed6 100644
+index 332fc68860128e7587c0dafdb6252562f87d5d2f..df1882c5c36dcb86ee71776e5fbe03c448d2c01d 100644
 --- a/content/browser/devtools/devtools_session.cc
 +++ b/content/browser/devtools/devtools_session.cc
-@@ -4,13 +4,19 @@
+@@ -4,6 +4,7 @@
  
  #include "content/browser/devtools/devtools_session.h"
  
 +#include <algorithm>
-+#include <string_view>
- #include <utility>
- #include <vector>
- 
+ #include <optional>
+ #include <string>
+ #include <string_view>
+@@ -13,11 +14,15 @@
+ #include "base/containers/fixed_flat_set.h"
  #include "base/containers/flat_set.h"
  #include "base/functional/bind.h"
 +#include "base/json/json_reader.h"
 +#include "base/json/json_writer.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/string_view_util.h"
 +#include "base/task/single_thread_task_runner.h"
  #include "base/trace_event/trace_event.h"
  #include "content/browser/bad_message.h"
 +#include "content/browser/devtools/devtools_instrumentation.h"
  #include "content/browser/devtools/devtools_manager.h"
- #include "content/public/browser/render_process_host.h"
  #include "content/browser/devtools/protocol/devtools_domain_handler.h"
-@@ -26,6 +32,27 @@
- 
+ #include "content/browser/devtools/protocol/protocol.h"
+@@ -34,6 +39,26 @@
  namespace content {
  namespace {
-+
+ 
 +// A referenced Aux document that's gone before a command runs refuses it; one
 +// that went while it ran may have taken its effect, so the caller is told. A
 +// command whose purpose is to move the tab (CrossesDocuments) keeps its answer
@@ -47,10 +50,10 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
 +  return name.starts_with("Input.") || std::ranges::contains(kCrossing, name);
 +}
 +
- // Keep in sync with WebDevToolsAgent::ShouldInterruptForMethod.
- // TODO(petermarshall): find a way to share this.
- bool ShouldSendOnIO(crdtp::span<uint8_t> method) {
-@@ -284,6 +311,98 @@ void DevToolsSession::MojoConnectionDestroyed() {
+ bool ShouldSendOnIO(std::string_view method) {
+   static constexpr auto kEntries = base::MakeFixedFlatSet<std::string_view>({
+       "Debugger.getPossibleBreakpoints",
+@@ -464,6 +489,98 @@ void DevToolsSession::MojoConnectionDestroyed() {
  
  // The client of the devtools session will call this method to send a message
  // to handlers / agents that the session is connected with.
@@ -149,7 +152,7 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
  void DevToolsSession::DispatchProtocolMessage(
      base::span<const uint8_t> message) {
    if (client_->UsesBinaryProtocol()) {
-@@ -334,6 +453,28 @@ void DevToolsSession::DispatchProtocolMessage(
+@@ -514,6 +631,28 @@ void DevToolsSession::DispatchProtocolMessage(
      }
      message = converted_cbor_message;
    }
@@ -178,7 +181,7 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
    // At this point |message| is CBOR.
    crdtp::Dispatchable dispatchable(
        crdtp::SpanFrom(message), std::string_view(),
-@@ -354,7 +495,7 @@ void DevToolsSession::DispatchProtocolMessage(
+@@ -534,7 +673,7 @@ void DevToolsSession::DispatchProtocolMessage(
      return;
    }
    if (dispatchable.SessionId().empty()) {
@@ -187,7 +190,7 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
      return;
    }
    std::string session_id(dispatchable.SessionId().begin(),
-@@ -373,12 +514,15 @@ void DevToolsSession::DispatchProtocolMessage(
+@@ -553,12 +692,15 @@ void DevToolsSession::DispatchProtocolMessage(
    }
    DevToolsSession* session = it->second;
    DCHECK(!session->proxy_delegate_);
@@ -205,7 +208,7 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
    if ((browser_only_ || runtime_resume_) &&
        crdtp::SpanEquals(crdtp::SpanFrom(kResumeMethod),
                          dispatchable.Method())) {
-@@ -386,8 +530,13 @@ void DevToolsSession::DispatchProtocolMessageInternal(
+@@ -566,8 +708,13 @@ void DevToolsSession::DispatchProtocolMessageInternal(
        std::move(runtime_resume_).Run();
      }
      if (browser_only_) {
@@ -220,7 +223,7 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
        return;
      }
    }
-@@ -417,6 +566,11 @@ void DevToolsSession::HandleCommand(base::span<const uint8_t> message) {
+@@ -597,6 +744,11 @@ void DevToolsSession::HandleCommand(base::span<const uint8_t> message) {
  void DevToolsSession::HandleCommandInternal(crdtp::Dispatchable dispatchable,
                                              base::span<const uint8_t> message) {
    DCHECK(dispatchable.ok());
@@ -232,7 +235,7 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
    TRACE_EVENT(
        "devtools", "DevToolsSession::HandleCommand in Browser",
        perfetto::Flow::ProcessScoped(dispatchable.CallId()), "method",
-@@ -489,6 +643,23 @@ content::DevToolsAgentHostClient* DevToolsSession::GetClient() {
+@@ -669,6 +821,23 @@ content::DevToolsAgentHostClient* DevToolsSession::GetClient() {
  
  void DevToolsSession::DispatchToAgent(const PendingMessage& message) {
    DCHECK(!browser_only_);
@@ -255,8 +258,8 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
 +  if (aux_guard != aux_document_calls_.end()) aux_guard->second.sent = true;
    // We send all messages on the IO channel for workers so that messages like
    // Debugger.pause don't get stuck behind other blocking messages.
-   if (ShouldSendOnIO(crdtp::SpanFrom(message.method)) || use_io_session_) {
-@@ -556,12 +727,39 @@ void DevToolsSession::ClearPendingMessages(bool did_crash) {
+   if (ShouldSendOnIO(message.method) || use_io_session_) {
+@@ -737,12 +906,39 @@ void DevToolsSession::ClearPendingMessages(bool did_crash) {
  void DevToolsSession::SendProtocolResponse(
      int call_id,
      std::unique_ptr<protocol::Serializable> message) {
@@ -296,8 +299,8 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
    DispatchProtocolMessageToClient(message->Serialize());
    // |this| may be deleted at this point.
  }
-@@ -627,6 +825,11 @@ void DevToolsSession::DispatchProtocolResponse(
-     return;
+@@ -808,6 +1004,11 @@ void DevToolsSession::DispatchProtocolResponse(
+   }
    pending_messages_.erase(it->second);
    waiting_for_response_.erase(it);
 +  if (const char* refusal = AuxDocumentResponseRefusal(call_id, /*from_agent=*/true)) {
@@ -305,10 +308,10 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
 +        crdtp::DispatchResponse::ServerError(refusal))->Serialize());
 +    return;
 +  }
+   // The client reads the call id from the message and not from |call_id|, so
+   // the validation makes sure that the two are equal.
    DispatchProtocolResponseOrNotification(client_, agent_host_,
-                                          std::move(message), session_id_,
-                                          /*is_notification=*/false);
-@@ -636,7 +839,10 @@ void DevToolsSession::DispatchProtocolResponse(
+@@ -819,7 +1020,10 @@ void DevToolsSession::DispatchProtocolResponse(
  void DevToolsSession::DispatchProtocolNotification(
      blink::mojom::DevToolsMessagePtr message,
      blink::mojom::RendererOriginatingSessionStatePtr updates) {
@@ -318,8 +321,8 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
 +  if (!AuxMayNotify()) return;
    DispatchProtocolResponseOrNotification(client_, agent_host_,
                                           std::move(message), session_id_,
-                                          /*is_notification=*/true);
-@@ -695,12 +901,15 @@ DevToolsSession* DevToolsSession::AttachChildSession(
+                                          /*call_id=*/std::nullopt);
+@@ -879,12 +1083,15 @@ DevToolsSession* DevToolsSession::AttachChildSession(
      DevToolsAgentHostImpl* agent_host,
      DevToolsAgentHostClient* client,
      Mode mode,
@@ -335,4 +338,4 @@ index 81b08ffd02f5281b38d4a7823e8eb15c1cb19d89..b063101f81dce9788fd163de8476a816
 +  if (attached_by) session->aux_attached_by_ = attached_by->weak_factory_.GetWeakPtr();
    DevToolsSession* session_ptr = session.get();
    // If attach did not succeed, |session| is already destroyed.
-   if (!agent_host->AttachInternal(std::move(session)))
+   if (!agent_host->AttachInternal(std::move(session))) {

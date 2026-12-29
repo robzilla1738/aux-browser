@@ -1,10 +1,10 @@
 # Chromium integration
 
-Aux targets Chromium 159.0.8154.108 on Apple silicon. The source here supports the native Mac CLI, project generation, localized resources and selected native tests. The [Mac app build](../scripts/mac/README.md) builds the complete browser and app from this delta. See the [component guide](../README.md#what-you-can-build) for the pieces you can build separately.
+Aux targets Chromium 160.0.8195.89 on Apple silicon. The source here supports the native Mac CLI, project generation, localized resources and selected native tests. The [Mac app build](../scripts/mac/README.md) builds the complete browser and app from this delta. See the [component guide](../README.md#what-you-can-build) for the pieces you can build separately.
 
 ## Source layout
 
-- [base.json](base.json) pins [Chromium](https://chromium.googlesource.com/chromium/src/+/f26d35916422bec2c3e3f8447eb6ecd068c43095) and the [DevTools frontend](https://chromium.googlesource.com/devtools/devtools-frontend/+/40da9a2f224cd64c35cc55d804891e70885339ba) at the revision selected by Chromium's DEPS.
+- [base.json](base.json) pins [Chromium](https://chromium.googlesource.com/chromium/src/+/b85fa27a237367c06909cf9badbf7031c248134d) and the [DevTools frontend](https://chromium.googlesource.com/devtools/devtools-frontend/+/bdaddeea1247953d5fea726d2e7a6af5e8c423ea) at the revision selected by Chromium's DEPS.
 - [tree/overlay](tree/overlay) holds new files at paths relative to Chromium's `src`.
 - [tree/patches](tree/patches) contains one full-index Git diff per existing file. A DevTools patch lives at its full path, with paths inside the diff relative to the DevTools repository.
 - [tree/manifest.json](tree/manifest.json) records SHA-256 digests for each diff and every resulting file. [NOTICES.md](NOTICES.md) explains the upstream terms and attributions.

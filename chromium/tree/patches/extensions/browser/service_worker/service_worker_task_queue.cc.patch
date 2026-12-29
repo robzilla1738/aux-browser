@@ -1,5 +1,5 @@
 diff --git a/extensions/browser/service_worker/service_worker_task_queue.cc b/extensions/browser/service_worker/service_worker_task_queue.cc
-index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04b67f92cc 100644
+index 1598bae8b01399e6aa03f31b3060121aede03157..be66d42a611e016505e5c535acca9eb1487103e4 100644
 --- a/extensions/browser/service_worker/service_worker_task_queue.cc
 +++ b/extensions/browser/service_worker/service_worker_task_queue.cc
 @@ -10,11 +10,14 @@
@@ -234,7 +234,7 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
    service_worker_context->RegisterServiceWorker(
        script_url,
        blink::StorageKey::CreateFirstParty(url::Origin::Create(option.scope)),
-@@ -680,6 +796,11 @@ void ServiceWorkerTaskQueue::DeactivateExtension(const Extension* extension) {
+@@ -679,6 +795,11 @@ void ServiceWorkerTaskQueue::DeactivateExtension(const Extension* extension) {
  
    RunAndClearPendingTasksWithNullContext(context_id);
    const bool worker_previously_registered = worker_state->IsRegistered();
@@ -246,7 +246,7 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
    worker_state_observations_.RemoveObservation(worker_state);
    worker_state_map_.erase(context_id);
    pending_tasks_map_.erase(context_id);
-@@ -725,6 +846,7 @@ ServiceWorkerTaskQueue::GetOrAddPendingTasks(
+@@ -724,6 +845,7 @@ ServiceWorkerTaskQueue::GetOrAddPendingTasks(
  void ServiceWorkerTaskQueue::AddPendingTaskForContext(
      PendingTask&& pending_task,
      const SequencedContextId& context_id) {
@@ -254,7 +254,7 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
    GetOrAddPendingTasks(context_id).push_back(std::move(pending_task));
  }
  
-@@ -751,6 +873,7 @@ bool ServiceWorkerTaskQueue::HasPendingTasks(
+@@ -750,6 +872,7 @@ bool ServiceWorkerTaskQueue::HasPendingTasks(
  void ServiceWorkerTaskQueue::MaybeStartWorker(
      ServiceWorkerState* worker_state,
      const SequencedContextId& context_id) {
@@ -262,7 +262,7 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
    if (worker_state->IsStarting()) {
      return;
    }
-@@ -765,6 +888,7 @@ void ServiceWorkerTaskQueue::MaybeStartWorker(
+@@ -764,6 +887,7 @@ void ServiceWorkerTaskQueue::MaybeStartWorker(
  void ServiceWorkerTaskQueue::RetryRegisterServiceWorker(
      const SequencedContextId& context_id,
      RegistrationReason reason) {
@@ -270,7 +270,7 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
  
    // Ensure the activation is still current.
-@@ -791,6 +915,7 @@ void ServiceWorkerTaskQueue::RetryRegisterServiceWorker(
+@@ -790,6 +914,7 @@ void ServiceWorkerTaskQueue::RetryRegisterServiceWorker(
  
  void ServiceWorkerTaskQueue::RetryStartWorker(
      const SequencedContextId& context_id) {
@@ -278,7 +278,7 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
  
    // Ensure the activation is still current.
-@@ -931,6 +1056,9 @@ bool ServiceWorkerTaskQueue::ScheduleRetry(
+@@ -930,6 +1055,9 @@ bool ServiceWorkerTaskQueue::ScheduleRetry(
      RetryMap& retry_map,
      std::optional<blink::ServiceWorkerStatusCode> failure_status,
      base::OnceClosure retry_callback) {
@@ -288,9 +288,9 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
    auto& retry_state = retry_map[token];
    if (!retry_state) {
      retry_state =
-@@ -972,6 +1100,12 @@ void ServiceWorkerTaskQueue::DidRegisterServiceWorker(
+@@ -970,6 +1098,12 @@ void ServiceWorkerTaskQueue::DidRegisterServiceWorker(
+     const SequencedContextId& context_id,
      RegistrationReason reason,
-     base::Time start_time,
      blink::ServiceWorkerStatusCode status_code) {
 +  CHECK_GT(registration_callbacks_, 0u);
 +  --registration_callbacks_;
@@ -301,8 +301,8 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
    const bool success = IsWorkerRegistrationSuccess(status_code);
    base::UmaHistogramBoolean(
        "Extensions.ServiceWorkerBackground.WorkerRegistrationState2", success);
-@@ -1086,8 +1220,12 @@ void ServiceWorkerTaskQueue::DidRegisterServiceWorker(
-                           base::Time::Now() - start_time);
+@@ -1082,8 +1216,12 @@ void ServiceWorkerTaskQueue::DidRegisterServiceWorker(
+   }
  
    worker_state->SetRegistrationState(RegistrationState::kRegistered);
 -  pending_storage_registrations_.insert_or_assign(
@@ -316,7 +316,7 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
  
    if (HasPendingTasks(context_id)) {
      MaybeStartWorker(worker_state, context_id);
-@@ -1249,6 +1387,7 @@ void ServiceWorkerTaskQueue::OnRegistrationStoredSync(int64_t registration_id,
+@@ -1245,6 +1383,7 @@ void ServiceWorkerTaskQueue::OnRegistrationStoredSync(int64_t registration_id,
    SequencedContextId context_id = {
        extension_id, browser_context_->UniqueToken(), activation_token};
    pending_storage_registrations_.erase(iter);
@@ -324,7 +324,7 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
  
    ExtensionRegistry* registry = ExtensionRegistry::Get(browser_context_);
    const Extension* extension =
-@@ -1261,6 +1400,33 @@ void ServiceWorkerTaskQueue::OnRegistrationStoredSync(int64_t registration_id,
+@@ -1257,6 +1396,33 @@ void ServiceWorkerTaskQueue::OnRegistrationStoredSync(int64_t registration_id,
    }
  }
  
@@ -358,7 +358,7 @@ index a570f3682a062cf5843f5e1e64572f475a772e9c..1fd1d9e3c5144ea82d7c71e1aee85b04
  void ServiceWorkerTaskQueue::OnRegistrationDeletedSync(int64_t registration_id,
                                                         const GURL& scope) {
    if (scope.SchemeIs(kExtensionScheme) && scope.GetPath() == "/") {
-@@ -1462,6 +1628,12 @@ void ServiceWorkerTaskQueue::StopObserving(
+@@ -1458,6 +1624,12 @@ void ServiceWorkerTaskQueue::StopObserving(
  void ServiceWorkerTaskQueue::DidVerifyRegistration(
      const SequencedContextId& context_id,
      content::ServiceWorkerCapability capability) {

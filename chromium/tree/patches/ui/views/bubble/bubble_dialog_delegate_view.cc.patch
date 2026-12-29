@@ -1,8 +1,8 @@
 diff --git a/ui/views/bubble/bubble_dialog_delegate_view.cc b/ui/views/bubble/bubble_dialog_delegate_view.cc
-index 7c694e327f16c51e01f03f67095f134f831c70f7..41231b8884b145d63b660a6409adc5177f2c3019 100644
+index 9065cee1b8bfdec11b1d0da4c1b38a89624c71c7..97ed27bc9668b397e4f2e6ce968879fbba56d5c2 100644
 --- a/ui/views/bubble/bubble_dialog_delegate_view.cc
 +++ b/ui/views/bubble/bubble_dialog_delegate_view.cc
-@@ -69,6 +69,10 @@
+@@ -70,6 +70,10 @@
  #include "ui/base/win/shell.h"
  #endif
  
@@ -13,7 +13,7 @@ index 7c694e327f16c51e01f03f67095f134f831c70f7..41231b8884b145d63b660a6409adc517
  #if BUILDFLAG(IS_MAC)
  #include "ui/views/widget/widget_utils_mac.h"
  #else
-@@ -216,7 +220,22 @@ Widget* CreateBubbleWidget(BubbleDialogDelegate* bubble,
+@@ -217,7 +221,22 @@ Widget* CreateBubbleWidget(BubbleDialogDelegate* bubble,
    bubble_params.activatable = bubble->CanActivate()
                                    ? Widget::InitParams::Activatable::kYes
                                    : Widget::InitParams::Activatable::kNo;
@@ -36,21 +36,7 @@ index 7c694e327f16c51e01f03f67095f134f831c70f7..41231b8884b145d63b660a6409adc517
    // TODO(crbug.com/580312768): CHECK-exclusion: Convert to a CHECK once we are
    // confident it won't be triggered.
    DCHECK(bubble_params.parent || !bubble->has_parent());
-@@ -354,7 +373,12 @@ class BubbleDialogDelegate::AnchorWidgetObserver : public WidgetObserver,
-   void OnWidgetThemeChanged(Widget* widget) override {
-     // TODO(dfried): Consider merging BubbleWidget with ThemeCopyingWidget
-     // instead of observing the theme here.
--    owner_->GetWidget()->ThemeChanged();
-+    // The anchor can notify while the delegate is being created or retired,
-+    // before it has an attached bubble widget. Initialization supplies the
-+    // current theme when the widget becomes available.
-+    if (Widget* bubble_widget = owner_->GetWidget()) {
-+      bubble_widget->ThemeChanged();
-+    }
-   }
- 
- #if !BUILDFLAG(IS_MAC)
-@@ -648,6 +672,7 @@ std::unique_ptr<FrameView> BubbleDialogDelegate::CreateFrameView(
+@@ -655,6 +674,7 @@ std::unique_ptr<FrameView> BubbleDialogDelegate::CreateFrameView(
    std::unique_ptr<BubbleBorder> border =
        std::make_unique<BubbleBorder>(arrow(), GetShadow());
    border->set_background_color(background_color());
@@ -58,7 +44,7 @@ index 7c694e327f16c51e01f03f67095f134f831c70f7..41231b8884b145d63b660a6409adc517
    if (shadow_config_.elevation.has_value()) {
      border->set_md_shadow_elevation(shadow_config_.elevation.value());
    }
-@@ -749,6 +774,17 @@ BubbleBorder::Shadow BubbleDialogDelegate::GetShadow() const {
+@@ -757,6 +777,17 @@ BubbleBorder::Shadow BubbleDialogDelegate::GetShadow() const {
    return shadow_config_.shadow_type;
  }
  

@@ -1,5 +1,5 @@
 diff --git a/net/http/http_response_info.cc b/net/http/http_response_info.cc
-index 62d0c1949d207f0a678140f7fec8b1343a0a9af7..f88f786d6da48f5227776a97e810bb5594ef10d7 100644
+index 16cdb19da1b9a95648b161da9d3cf3613fda1633..4873e1996d076062418b2befaeb83c3f19b69d8c 100644
 --- a/net/http/http_response_info.cc
 +++ b/net/http/http_response_info.cc
 @@ -5,6 +5,7 @@
@@ -10,17 +10,28 @@ index 62d0c1949d207f0a678140f7fec8b1343a0a9af7..f88f786d6da48f5227776a97e810bb55
  #include <utility>
  #include <vector>
  
-@@ -158,6 +159,7 @@ enum {
-   // This bit is set if the zstd uncompressed body size is stored, indicating
+@@ -159,12 +160,16 @@ enum {
    // the response body on disk is zstd-compressed.
    RESPONSE_EXTRA_INFO_HAS_ZSTD_UNCOMPRESSED_BODY_SIZE = 1 << 4,
+ 
++  // Aux 159 already stored DNS receipts in bit 5. Reusing it for credentials
++  // would misclassify existing credentialed cache entries.
 +  RESPONSE_EXTRA_INFO_HAS_DNS_CANONICAL_NAME = 1 << 5,
++
+   // Set when the response was fetched without credentials. Stored negated so
+   // cache entries lacking this bit deserialize as credentialed (fail-closed).
+   //
+   // TODO(crbug.com/40186884): Stop reading/writing once
+-  // `kSplitCacheByIncludeCredentials` ships (keep 1 << 5 reserved).
+-  RESPONSE_EXTRA_INFO_WAS_FETCHED_WITHOUT_CREDENTIALS = 1 << 5,
++  // `kSplitCacheByIncludeCredentials` ships (keep 1 << 6 reserved).
++  RESPONSE_EXTRA_INFO_WAS_FETCHED_WITHOUT_CREDENTIALS = 1 << 6,
  };
  
  HttpResponseInfo::HttpResponseInfo() = default;
-@@ -413,6 +415,28 @@ bool HttpResponseInfo::InitFromPickle(base::PickleIterator iter,
-     zstd_uncompressed_body_size = size;
-   }
+@@ -423,6 +428,28 @@ bool HttpResponseInfo::InitFromPickle(base::PickleIterator iter,
+   was_fetched_with_credentials =
+       (extra_flags & RESPONSE_EXTRA_INFO_WAS_FETCHED_WITHOUT_CREDENTIALS) == 0;
  
 +  dns_canonical_name_receipt.reset();
 +  if (extra_flags & RESPONSE_EXTRA_INFO_HAS_DNS_CANONICAL_NAME) {
@@ -47,7 +58,7 @@ index 62d0c1949d207f0a678140f7fec8b1343a0a9af7..f88f786d6da48f5227776a97e810bb55
    return true;
  }
  
-@@ -450,6 +474,14 @@ std::unique_ptr<base::Pickle> HttpResponseInfo::MakePickleImpl(
+@@ -460,6 +487,14 @@ std::unique_ptr<base::Pickle> HttpResponseInfo::MakePickleImpl(
    pickle->Reserve(10900);
    int flags = RESPONSE_INFO_VERSION;
    int extra_flags = 0;
@@ -62,7 +73,7 @@ index 62d0c1949d207f0a678140f7fec8b1343a0a9af7..f88f786d6da48f5227776a97e810bb55
    if (ssl_info.is_valid()) {
      flags |= RESPONSE_INFO_HAS_CERT;
      flags |= RESPONSE_INFO_HAS_CERT_STATUS;
-@@ -577,6 +609,10 @@ std::unique_ptr<base::Pickle> HttpResponseInfo::MakePickleImpl(
+@@ -591,6 +626,10 @@ std::unique_ptr<base::Pickle> HttpResponseInfo::MakePickleImpl(
      pickle->WriteInt64(zstd_uncompressed_body_size.value());
    }
  

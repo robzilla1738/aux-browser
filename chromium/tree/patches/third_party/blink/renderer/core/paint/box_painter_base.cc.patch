@@ -1,5 +1,5 @@
 diff --git a/third_party/blink/renderer/core/paint/box_painter_base.cc b/third_party/blink/renderer/core/paint/box_painter_base.cc
-index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f20f058ab 100644
+index 3882c6f6a2a3ee919fe1f094012494925c2e46ba..c8c698e5f3ca43d7fa03fa43824d14c545ea0083 100644
 --- a/third_party/blink/renderer/core/paint/box_painter_base.cc
 +++ b/third_party/blink/renderer/core/paint/box_painter_base.cc
 @@ -4,11 +4,13 @@
@@ -175,7 +175,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f
    // This call takes the unscaled image, applies the given scale, and paints
    // it into the snapped_dest_rect using phase from one_tile_rect and the
    // given repeat spacing. Note the phase is already scaled.
-@@ -1022,6 +1065,22 @@ inline bool CanUseBottomLayerFastPath(
+@@ -1022,6 +1065,29 @@ inline bool CanUseBottomLayerFastPath(
    return true;
  }
  
@@ -185,31 +185,38 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f
 +                       const FloatRoundedRect& rect) {
 +  const bool forced = style.ForceDark() && !context.IsAutoDarkModePaused() &&
 +                      !info.is_mask && !info.is_printing;
-+  if (forced && info.color_ink) {
-+    context.FillRoundedRect(rect, info.color, *info.color_ink);
++  const AutoDarkMode background(DarkModeFilter::ElementRole::kBackground,
++                                forced);
++  if (!forced) {
++    context.FillRoundedRect(rect, info.color.ToPaintColor(), background);
 +    return;
 +  }
-+  const Color color =
-+      forced ? ForcedDarkSurfaceColor(style, info.color) : info.color;
-+  context.FillRoundedRect(
-+      rect, color, AutoDarkMode(DarkModeFilter::ElementRole::kBackground, forced));
++
++  // Raster substitution cannot apply the dark treatment to a new sample.
++  AnimatedColor color = info.color;
++  color.source.has_untracked_dependencies = true;
++  if (!info.color_ink) {
++    color.value = ForcedDarkSurfaceColor(style, color.value);
++  }
++  context.FillRoundedRect(rect, color.ToPaintColor(),
++                          info.color_ink.value_or(background));
 +}
 +
  inline bool PaintFastBottomLayer(const Document& document,
                                   Node* node,
                                   const LayoutObject* paint_timing_layout_object,
-@@ -1097,9 +1156,7 @@ inline bool PaintFastBottomLayer(const Document& document,
+@@ -1097,9 +1163,7 @@ inline bool PaintFastBottomLayer(const Document& document,
      // animated. Otherwise, paint it directly into the context.
      if (!PaintBGColorWithPaintWorklet(document, info, node, style, color_border,
                                        context)) {
 -      context.FillRoundedRect(
--          color_border, info.color,
+-          color_border, info.color.ToPaintColor(),
 -          PaintAutoDarkMode(style, DarkModeFilter::ElementRole::kBackground));
 +      FillBoxBackground(context, style, info, color_border);
      }
    }
  
-@@ -1112,8 +1169,8 @@ inline bool PaintFastBottomLayer(const Document& document,
+@@ -1112,8 +1176,8 @@ inline bool PaintFastBottomLayer(const Document& document,
        inspector_paint_image_event::Data, node, *info.image,
        gfx::RectF(image->Rect()), gfx::RectF(image_border.Rect()));
  
@@ -220,19 +227,19 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f
  
    Image::ImageClampingMode clamping_mode =
        Image::ImageClampingMode::kClampImageToSourceRect;
-@@ -1252,9 +1309,8 @@ void PaintFillLayerBackground(const Document& document,
+@@ -1252,9 +1316,8 @@ void PaintFillLayerBackground(const Document& document,
      if (!PaintBGColorWithPaintWorklet(document, info, node, style,
                                        FloatRoundedRect(background_rect),
                                        context)) {
 -      context.FillRect(
--          background_rect, info.color,
+-          background_rect, info.color.ToPaintColor(),
 -          PaintAutoDarkMode(style, DarkModeFilter::ElementRole::kBackground));
 +      FillBoxBackground(context, style, info,
 +                        FloatRoundedRect(background_rect));
      }
    }
  
-@@ -1277,7 +1333,7 @@ void PaintFillLayerBackground(const Document& document,
+@@ -1277,7 +1340,7 @@ void PaintFillLayerBackground(const Document& document,
                          ComputeReportPaintTiming(
                              paint_timing_layout_object, *image, *info.image,
                              context, gfx::RectF(geometry.SnappedDestRect())),
@@ -241,7 +248,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f
    }
  }
  
-@@ -1342,7 +1398,7 @@ void BoxPainterBase::PaintFillLayer(
+@@ -1342,7 +1405,7 @@ void BoxPainterBase::PaintFillLayer(
    if (rect.IsEmpty())
      return;
  
@@ -250,7 +257,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f
        GetFillLayerInfo(color, bg_layer, bleed_avoidance,
                         paint_info.IsPaintingBackgroundInContentsSpace(),
                         paint_info.GetPaintFlags());
-@@ -1356,7 +1412,27 @@ void BoxPainterBase::PaintFillLayer(
+@@ -1356,7 +1419,27 @@ void BoxPainterBase::PaintFillLayer(
      return;
    }
  
@@ -263,7 +270,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f
 +      // A color under an image is the surface the image is seen on.
 +      fill_layer_info.color_ink = ForcedDarkInk(
 +          *layout_object, size, size,
-+          style_.HasBackgroundImage() ? nullptr : &fill_layer_info.color,
++          style_.HasBackgroundImage() ? nullptr : &fill_layer_info.color.value,
 +          /*gradient=*/nullptr, is_text);
 +    }
 +  }
@@ -278,7 +285,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f
    GraphicsContextStateSaver clip_with_scrolling_state_saver(
        context, fill_layer_info.is_clipped_with_local_scrolling);
    auto scrolled_paint_rect = rect;
-@@ -1378,8 +1454,12 @@ void BoxPainterBase::PaintFillLayer(
+@@ -1378,8 +1461,12 @@ void BoxPainterBase::PaintFillLayer(
      // Prepare compositing state first so that it's ready in case the layer
      // references an SVG <mask> element.
      if (ShouldApplyBlendOperation(fill_layer_info, bg_layer)) {
@@ -293,7 +300,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f
      }
  
      if (NeedsMaskLuminanceLayer(bg_layer)) {
-@@ -1419,11 +1499,23 @@ void BoxPainterBase::PaintFillLayer(
+@@ -1419,11 +1506,23 @@ void BoxPainterBase::PaintFillLayer(
                DocumentLifecycle::kPrePaintClean);
      geometry.Calculate(bg_layer, bg_paint_context, rect, scrolled_paint_rect,
                         paint_info);
@@ -318,7 +325,7 @@ index 91ada2463b3a1b998b50f41a5eb61f9901d3f366..c1b9a2673fe3000f705864995fa8362f
  
      image_rendering_settings_context.emplace(context,
                                               style_.GetInterpolationQuality(),
-@@ -1459,7 +1551,6 @@ void BoxPainterBase::PaintFillLayer(
+@@ -1459,7 +1558,6 @@ void BoxPainterBase::PaintFillLayer(
      return;
    }
  

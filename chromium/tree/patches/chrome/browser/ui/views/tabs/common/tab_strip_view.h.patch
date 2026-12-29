@@ -1,31 +1,31 @@
 diff --git a/chrome/browser/ui/views/tabs/common/tab_strip_view.h b/chrome/browser/ui/views/tabs/common/tab_strip_view.h
-index e99ecc19ce2503ae3363d08f7194110501530497..ffa9f133e5b3d416b34d056d9fb165fb704d7d39 100644
+index ca88b27e8aea719f5d761f538358d116a0d19f05..398705853ce5d6695939bfb612f3f01bbcc0e58f 100644
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.h
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.h
-@@ -6,6 +6,7 @@
- #define CHROME_BROWSER_UI_VIEWS_TABS_COMMON_TAB_STRIP_VIEW_H_
+@@ -7,6 +7,7 @@
  
  #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ref.h"
 +#include "base/memory/weak_ptr.h"
  #include "base/scoped_observation.h"
  #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
  #include "components/prefs/pref_change_registrar.h"
-@@ -42,7 +43,8 @@ class TabStripView final : public views::View,
+@@ -43,13 +44,27 @@ class TabStripView final : public views::View,
    METADATA_HEADER(TabStripView, views::View)
  
   public:
--  explicit TabStripView(TabCollectionNode* collection_node);
-+  explicit TabStripView(TabCollectionNode* collection_node,
+-  explicit TabStripView(RootTabCollectionNode* collection_node);
++  explicit TabStripView(RootTabCollectionNode* collection_node,
 +                        bool external_scroll = false);
    TabStripView(const TabStripView&) = delete;
    TabStripView& operator=(const TabStripView&) = delete;
    ~TabStripView() override;
-@@ -51,6 +53,18 @@ class TabStripView final : public views::View,
  
    views::Separator* GetTabsSeparator() const { return tabs_separator_; }
  
 +  // Expose the retained collection for traversal by the region.
-+  TabCollectionNode* collection_node() const { return collection_node_; }
++  TabCollectionNode* collection_node() const;
++  TabCollectionNode* GetNodeForTab(tabs::TabHandle handle) const;
 +
 +  // The region owns the shared scrolling body.
 +  // Set mode in the root-view factory before its collection children attach.
@@ -39,7 +39,7 @@ index e99ecc19ce2503ae3363d08f7194110501530497..ffa9f133e5b3d416b34d056d9fb165fb
    PinnedTabContainerView* GetPinnedTabsContainer() const;
    UnpinnedTabContainerView* GetUnpinnedTabsContainer() const;
    TabScrollButtonContainer* GetScrollButtonContainer() const;
-@@ -75,6 +89,7 @@ class TabStripView final : public views::View,
+@@ -74,6 +89,7 @@ class TabStripView final : public views::View,
        const views::ScrollView* scroll_view) const;
  
    void SetCollapsedState(bool is_collapsed);
@@ -47,16 +47,16 @@ index e99ecc19ce2503ae3363d08f7194110501530497..ffa9f133e5b3d416b34d056d9fb165fb
    void SetIsAnimatingSize(bool is_animating);
  
    bool IsPositionInWindowCaption(const gfx::Point& point);
-@@ -132,6 +147,8 @@ class TabStripView final : public views::View,
+@@ -130,6 +146,8 @@ class TabStripView final : public views::View,
+   views::View* AddScrollViewContents(std::unique_ptr<views::View> view);
    void RemoveScrollViewContents(views::View* view);
    void SetScrollViewProperties(views::ScrollView* scroll_view);
-   void ResetCollectionNode();
 +  bool ContainsRepresentedTabView(const views::View* view) const;
 +  void OrderExternalPinnedContainer();
  
    // Scrolls the scroll view(s) to ensure that the specified target tabs/views
    // are visible within the viewport.
-@@ -199,6 +216,9 @@ class TabStripView final : public views::View,
+@@ -200,6 +218,9 @@ class TabStripView final : public views::View,
        unpinned_left_overflow_indicator_ = nullptr;
    raw_ptr<HorizontalTabStripOverflowIndicatorView>
        unpinned_right_overflow_indicator_ = nullptr;
@@ -66,7 +66,7 @@ index e99ecc19ce2503ae3363d08f7194110501530497..ffa9f133e5b3d416b34d056d9fb165fb
    raw_ptr<TabScrollButtonContainer> tab_scroll_button_container_ = nullptr;
  
    bool is_first_window_presentation_ = true;
-@@ -228,6 +248,8 @@ class TabStripView final : public views::View,
+@@ -230,6 +251,8 @@ class TabStripView final : public views::View,
  
    base::ScopedObservation<views::Widget, views::WidgetObserver>
        widget_observation_{this};

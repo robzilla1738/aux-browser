@@ -118,7 +118,8 @@ void DispatchSnapshot(ProfileManager& manager,
       service->ResetFromCurrentBrowsersWithWriteCompletion(std::move(done));
     }
   } else {
-    service->ResetFromCurrentBrowsers();
+    service->ResetFromCurrentBrowsers(
+        SessionServiceBase::ResetReason::kAuxSessionSnapshot);
   }
   accounting.DidDispatchPath();
 }

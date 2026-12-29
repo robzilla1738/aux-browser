@@ -32,8 +32,8 @@
 #include "chrome/browser/ui/views/frame/aux_popup_surface.h"
 #include "chrome/browser/ui/views/frame/aux_shortcut_tip.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -1175,7 +1175,7 @@ bool CanPopOutAux(content::WebContents& page) {
   // Screenshots turned off by policy are off here too, and so is Pop Out
   // switched off in Settings › Experiments.
   Profile* profile = Profile::FromBrowserContext(page.GetBrowserContext());
-  return !profile->GetPrefs()->GetBoolean(prefs::kDisableScreenshots) &&
+  return !profile->GetPrefs()->GetBoolean(policy::policy_prefs::kDisableScreenshots) &&
          experiments::IsOn(profile, experiments::Experiment::kPopOutSmartCopy);
 }
 

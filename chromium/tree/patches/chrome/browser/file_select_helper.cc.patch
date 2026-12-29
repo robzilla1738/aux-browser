@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/file_select_helper.cc b/chrome/browser/file_select_helper.cc
-index a4371ce077f7ad5f1d7b28d03720e22e27ab7983..36519d362f52143370f40aa793dc4ac38b246ae1 100644
+index cd017ce0928759e030a7c29b779dcdcb9d892a01..1636dabf268a565750f93019ab1c2e40832a17bb 100644
 --- a/chrome/browser/file_select_helper.cc
 +++ b/chrome/browser/file_select_helper.cc
 @@ -3,6 +3,7 @@
@@ -73,17 +73,17 @@ index a4371ce077f7ad5f1d7b28d03720e22e27ab7983..36519d362f52143370f40aa793dc4ac3
 -    const FileChooserParams& params) {
 +    const FileChooserParams& params,
 +    base::RepeatingCallback<content::WebContents*()> dialog_owner) {
-   // An actor task acting on this tab may have staged files for upload, in
-   // which case the request is answered with those files and no file picker is
-   // shown.
+   // An actor task acting on this tab may handle the chooser request (either
+   // answering it with staged files or suppressing it while controlling the
+   // tab), in which case no file picker is shown.
    if (actor::MaybeInterceptFileChooser(*render_frame_host, listener, params)) {
      return;
    }
 -
    Profile* profile = Profile::FromBrowserContext(
        render_frame_host->GetProcess()->GetBrowserContext());
- 
-@@ -670,6 +690,7 @@ void FileSelectHelper::RunFileChooser(
+   // Top Chrome WebUIs can share TopChromeWebUIProfile across users and must
+@@ -673,6 +693,7 @@ void FileSelectHelper::RunFileChooser(
    // message.
    scoped_refptr<FileSelectHelper> file_select_helper(
        new FileSelectHelper(profile));
@@ -91,7 +91,7 @@ index a4371ce077f7ad5f1d7b28d03720e22e27ab7983..36519d362f52143370f40aa793dc4ac3
    file_select_helper->RunFileChooser(render_frame_host, std::move(listener),
                                       params.Clone());
  }
-@@ -703,6 +724,7 @@ void FileSelectHelper::RunFileChooser(
+@@ -707,6 +728,7 @@ void FileSelectHelper::RunFileChooser(
        << "The default_file_name parameter should not contain path separators";
  
    render_frame_host_ = render_frame_host;
@@ -99,7 +99,7 @@ index a4371ce077f7ad5f1d7b28d03720e22e27ab7983..36519d362f52143370f40aa793dc4ac3
    web_contents_ = WebContents::FromRenderFrameHost(render_frame_host);
    listener_ = std::move(listener);
    InitLifecycleObserver(web_contents_);
-@@ -769,6 +791,11 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+@@ -773,6 +795,11 @@ void FileSelectHelper::RunFileChooserOnUIThread(
    if (!web_contents_) {
      return;
    }
@@ -111,7 +111,7 @@ index a4371ce077f7ad5f1d7b28d03720e22e27ab7983..36519d362f52143370f40aa793dc4ac3
  
  #if !BUILDFLAG(IS_ANDROID)
    // The dialog is parented to the browser window rather than to the tab, so
-@@ -778,7 +805,7 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+@@ -782,7 +809,7 @@ void FileSelectHelper::RunFileChooserOnUIThread(
    // tabs during the asynchronous work above. Cancel the request instead; the
    // page sees this as a `cancel` event on the input.
    tabs::TabInterface* tab =
@@ -120,7 +120,7 @@ index a4371ce077f7ad5f1d7b28d03720e22e27ab7983..36519d362f52143370f40aa793dc4ac3
    if (tab && !tab->IsActivated()) {
      RunFileChooserEnd();
      return;
-@@ -803,6 +830,14 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+@@ -807,6 +834,14 @@ void FileSelectHelper::RunFileChooserOnUIThread(
        &FileSelectHelper::OnCancelledByWindowSize, base::Unretained(this)));
  #endif  // !BUILDFLAG(IS_ANDROID)
  
@@ -135,7 +135,7 @@ index a4371ce077f7ad5f1d7b28d03720e22e27ab7983..36519d362f52143370f40aa793dc4ac3
    select_file_dialog_ = ui::SelectFileDialog::Create(
        this, std::make_unique<ChromeSelectFilePolicy>(web_contents_));
    if (!select_file_dialog_)
-@@ -826,9 +861,6 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+@@ -830,9 +865,6 @@ void FileSelectHelper::RunFileChooserOnUIThread(
        NOTREACHED();
    }
  
@@ -145,7 +145,7 @@ index a4371ce077f7ad5f1d7b28d03720e22e27ab7983..36519d362f52143370f40aa793dc4ac3
  #if BUILDFLAG(IS_ANDROID)
    select_file_dialog_->SetAcceptTypes(params->accept_types);
    select_file_dialog_->SetUseMediaCapture(params->use_media_capture);
-@@ -994,8 +1026,10 @@ void FileSelectHelper::InitLifecycleObserver(
+@@ -998,8 +1030,10 @@ void FileSelectHelper::InitLifecycleObserver(
    CHECK(web_contents, base::NotFatalUntil::M162);
    content::WebContentsObserver::Observe(web_contents);
  

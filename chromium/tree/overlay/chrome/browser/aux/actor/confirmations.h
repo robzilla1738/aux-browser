@@ -107,7 +107,11 @@ class ConfirmationDelegate : public ::actor::ActorTaskDelegate {
   void RequestToShowGmailOtpConfirmationDialog(
       ::actor::TaskId task_id,
       const std::string& verification_code,
+      const std::string& sender_address,
       GmailOtpConfirmationCallback callback) override;
+  void DidToolValidation(::actor::TaskId task_id,
+                         const ::actor::ToolRequest& request,
+                         ToolValidationCallback callback) override;
 
  private:
   bool AllowsNavigation(::actor::TaskId task_id, const url::Origin& origin);

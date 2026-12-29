@@ -17,10 +17,12 @@
 #include "base/test/test_future.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/actor_task_options.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/enterprise_policy_checker.h"
 #include "chrome/browser/actor/site_policy.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/tools/wait_tool.h"
 #include "chrome/browser/actor/ui/test_support/mock_event_dispatcher.h"
 #include "chrome/browser/aux/actor/confirmations.h"
@@ -92,10 +94,11 @@ class ConfirmationEngineTest : public ChromeRenderViewHostTestHarness {
         .WillByDefault(::actor::UiEventDispatcherCallback<
                        ::actor::ui::UiEventDispatcher::ActorTaskAsyncChange>(
             ok));
+    ::actor::ActorTaskOptions options;
+    options.delegate = delegate_->GetWeakPtr();
     task_ = ::actor::ActorTask::CreateForTesting(
         *::actor::ActorKeyedService::Get(profile()), ::actor::TaskId(1),
-        std::move(dispatcher), /*options=*/nullptr, std::move(source),
-        &policy_checker_, delegate_->GetWeakPtr());
+        std::move(dispatcher), source, &policy_checker_, options);
   }
 
   // Runs one page action (a wait, which checks the tab's URL) on `url`. When
@@ -123,7 +126,8 @@ class ConfirmationEngineTest : public ChromeRenderViewHostTestHarness {
       }
     }
     CHECK_EQ(result.Get().size(), 1u);
-    return result.Get()[0].result->code;
+    const auto& error = result.Get().front().tool_result.error();
+    return error ? error->code : ActionResultCode::kOk;
   }
 
   ::actor::MayActOnUrlBlockReason Navigate(const GURL& destination) {
@@ -149,6 +153,16 @@ class ConfirmationEngineTest : public ChromeRenderViewHostTestHarness {
       ::actor::EnterprisePolicyChecker::UrlBlockReason::kNotBlocked};
   std::unique_ptr<::actor::ActorTask> task_;
 };
+
+TEST_F(ConfirmationEngineTest, ValidatedToolContinuesAsynchronously) {
+  MakeTask(ConfirmationDelegate::Mode::kAsk);
+  base::test::TestFuture<::actor::mojom::ActionResultPtr> result;
+  delegate_->DidToolValidation(::actor::TaskId(1), *::actor::MakeWaitRequest(),
+                               result.GetCallback());
+  EXPECT_FALSE(result.IsReady());
+  EXPECT_TRUE(::actor::IsOk(*result.Get()));
+  EXPECT_TRUE(requested_.empty());
+}
 
 TEST_F(ConfirmationEngineTest, ALocalhostPageActionRunsOnTheSessionsYes) {
   MakeTask(ConfirmationDelegate::Mode::kAsk,

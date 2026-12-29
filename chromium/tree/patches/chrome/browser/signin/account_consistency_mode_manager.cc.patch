@@ -1,45 +1,53 @@
 diff --git a/chrome/browser/signin/account_consistency_mode_manager.cc b/chrome/browser/signin/account_consistency_mode_manager.cc
-index 04b273a20e8cfb5fd4ecf9081ba940f17848b905..39fcfd1febcb835f2782eb7fea3d424132233434 100644
+index c41ff73f9e03ca5bb2d4b57c2e60fb28dc03ebad..003ac691fab47e0de54b7fd6f15f1d7318bd1f91 100644
 --- a/chrome/browser/signin/account_consistency_mode_manager.cc
 +++ b/chrome/browser/signin/account_consistency_mode_manager.cc
-@@ -9,6 +9,7 @@
- #include "base/command_line.h"
- #include "base/logging.h"
+@@ -14,6 +14,7 @@
  #include "base/metrics/field_trial_params.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
 +#include "chrome/browser/buildflags.h"
- #include "base/metrics/histogram_macros.h"
  #include "base/strings/string_util.h"
  #include "build/build_config.h"
-@@ -115,16 +116,22 @@ AccountConsistencyModeManager::AccountConsistencyModeManager(Profile* profile)
-   CHECK(profile_, base::NotFatalUntil::M162);
-   CHECK(ShouldBuildServiceForProfile(profile), base::NotFatalUntil::M162);
- #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-+#if !BUILDFLAG(ENABLE_AUX_BROWSER)
-   auto* entry = g_browser_process->profile_manager()
-                     ? g_browser_process->profile_manager()
-                           ->GetProfileAttributesStorage()
-                           .GetProfileAttributesWithPath(profile_->GetPath())
-                     : nullptr;
-+#endif
-   PrefService* prefs = profile_->GetPrefs();
-   // Propagate settings changes from the previous launch to the signin-allowed
-   // pref.
-+#if BUILDFLAG(ENABLE_AUX_BROWSER)
-+  bool signin_allowed = false;
-+#else
-   bool signin_allowed = IsDiceSignInAllowed(entry) &&
-                         prefs->GetBoolean(prefs::kSigninAllowedOnNextStartup);
-+#endif
+ #include "chrome/browser/browser_process.h"
+@@ -135,6 +136,10 @@ ComputeSigninAllowedOnStartupState(PrefService* prefs,
  
-   // Disable sign-in if experimental-ai is enabled, regardless of channel.
-   auto* command_line = base::CommandLine::ForCurrentProcess();
-@@ -148,7 +155,9 @@ AccountConsistencyModeManager::~AccountConsistencyModeManager() = default;
+ bool IsSigninAllowedForStartupState(
+     AccountConsistencyModeManager::SigninAllowedOnStartupState state) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  // Aux accounts are separate from Chrome browser sign-in.
++  return false;
++#else
+   switch (state) {
+     case AccountConsistencyModeManager::SigninAllowedOnStartupState::
+         kAllowedByPref:
+@@ -156,6 +161,7 @@ bool IsSigninAllowedForStartupState(
+       return !base::FeatureList::IsEnabled(kCacheSigninAllowedOnNextStartup);
+   }
+   NOTREACHED();
++#endif
+ }
+ #endif
+ 
+@@ -202,7 +208,8 @@ AccountConsistencyModeManager::AccountConsistencyModeManager(Profile* profile)
+   PrefService* prefs = profile_->GetPrefs();
+   const SigninAllowedOnStartupState startup_state =
+       ComputeSigninAllowedOnStartupState(prefs, profile_->GetPath());
+-  const bool signin_allowed = IsSigninAllowedForStartupState(startup_state);
++  const bool signin_allowed =
++      IsSigninAllowedForStartupState(startup_state);
+   prefs->SetBoolean(prefs::kSigninAllowed, signin_allowed);
+ 
+   // Seed or reset the cache to the current value of
+@@ -240,8 +247,10 @@ void AccountConsistencyModeManager::Shutdown() {
  // static
  void AccountConsistencyModeManager::RegisterProfilePrefs(
      user_prefs::PrefRegistrySyncable* registry) {
 -  registry->RegisterBooleanPref(prefs::kSigninAllowedOnNextStartup, true);
-+  // Aux has no Google account sign-in or sync.
+-  registry->RegisterBooleanPref(prefs::kSigninAllowedOnNextStartupCache, true);
 +  registry->RegisterBooleanPref(prefs::kSigninAllowedOnNextStartup,
++                                !BUILDFLAG(ENABLE_AUX_BROWSER));
++  registry->RegisterBooleanPref(prefs::kSigninAllowedOnNextStartupCache,
 +                                !BUILDFLAG(ENABLE_AUX_BROWSER));
  }
  

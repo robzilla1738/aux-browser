@@ -40,6 +40,7 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/navigation_ui_data.h"
 #include "content/public/browser/preload_pipeline_info.h"
 #include "content/public/browser/preloading.h"
 #include "content/public/browser/prerender_handle.h"
@@ -548,7 +549,8 @@ class NtpPrerenderService final : public base::SupportsUserData::Data,
         /*preloading_attempt=*/nullptr,
         /*url_match_predicate=*/{},
         /*prerender_navigation_handle_callback=*/{},
-        /*allow_reuse=*/false);
+        /*allow_reuse=*/false,
+        /*navigation_ui_data=*/nullptr);
     if (!handle_) {
       Reset();
       return;

@@ -1,0 +1,27 @@
+diff --git a/components/login_detection/login_detection_tab_helper.cc b/components/login_detection/login_detection_tab_helper.cc
+index 55d2a179252c33e574962e167020be9402f8ad2b..42298de7c98c2673bf9f768f280411a2205def6b 100644
+--- a/components/login_detection/login_detection_tab_helper.cc
++++ b/components/login_detection/login_detection_tab_helper.cc
+@@ -14,6 +14,9 @@
+ #include "components/prefs/pref_service.h"
+ #include "components/site_isolation/site_isolation_policy.h"
+ #include "components/user_prefs/user_prefs.h"
++#if defined(ENABLE_AUX_BROWSER)
++#include "content/public/browser/aux_ghost_partition.h"
++#endif
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+@@ -81,6 +84,12 @@ void LoginDetectionTabHelper::MaybeCreateForWebContents(
+       web_contents->GetBrowserContext()->IsOffTheRecord()) {
+     return;
+   }
++#if defined(ENABLE_AUX_BROWSER)
++  // A Ghost's sign-ins add no OAuth sites to its Space's prefs.
++  if (aux::ghost::IsGhost(web_contents)) {
++    return;
++  }
++#endif
+   if (!IsLoginDetectionFeatureEnabled()) {
+     return;
+   }

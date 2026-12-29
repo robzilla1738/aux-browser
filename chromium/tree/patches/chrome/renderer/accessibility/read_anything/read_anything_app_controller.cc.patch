@@ -1,8 +1,8 @@
 diff --git a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc b/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
-index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c6776c990 100644
+index c4899b262e174ab5450a05e3ce262804ab70c14c..9278c7dcc456ad4f7a5f0b9eb82a7da8745e1a5d 100644
 --- a/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
 +++ b/chrome/renderer/accessibility/read_anything/read_anything_app_controller.cc
-@@ -1236,13 +1236,15 @@ void ReadAnythingAppController::OnSettingsRestoredFromPrefs(
+@@ -1314,13 +1314,15 @@ void ReadAnythingAppController::OnSettingsRestoredFromPrefs(
      base::ListValue languages_enabled_in_pref,
      read_anything::mojom::HighlightGranularity granularity,
      read_anything::mojom::LineFocus last_non_disabled_line_focus,
@@ -19,10 +19,10 @@ index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c
    ExecuteJavaScript("chrome.readingMode.restoreSettingsFromPrefs();");
    // Only redraw if there is an active tree.
    if (needs_redraw_for_links &&
-@@ -1295,6 +1297,13 @@ gin::ObjectTemplateBuilder ReadAnythingAppController::GetObjectTemplateBuilder(
-           "wideLetterSpacing")
-       .SetProperty<&ReadAnythingAppController::VeryWideLetterSpacing>(
-           "veryWideLetterSpacing")
+@@ -1367,6 +1369,13 @@ gin::ObjectTemplateBuilder ReadAnythingAppController::GetObjectTemplateBuilder(
+           "looseLineSpacing")
+       .SetProperty<&ReadAnythingAppController::VeryLooseLineSpacing>(
+           "veryLooseLineSpacing")
 +      .SetProperty<&ReadAnythingAppController::ColumnWidth>("columnWidth")
 +      .SetProperty<&ReadAnythingAppController::NarrowColumnWidth>(
 +          "narrowColumnWidth")
@@ -33,7 +33,7 @@ index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c
        .SetProperty<&ReadAnythingAppController::ColorTheme>("colorTheme")
        .SetProperty<&ReadAnythingAppController::HighlightGranularity>(
            "highlightGranularity")
-@@ -1397,6 +1406,7 @@ gin::ObjectTemplateBuilder ReadAnythingAppController::GetObjectTemplateBuilder(
+@@ -1469,6 +1478,7 @@ gin::ObjectTemplateBuilder ReadAnythingAppController::GetObjectTemplateBuilder(
            "isPhraseHighlightingEnabled")
        .SetProperty<&ReadAnythingAppController::GetReadabilityTitle>("htmlTitle")
        .SetProperty<&ReadAnythingAppController::GetDocumentUrl>("documentUrl")
@@ -41,7 +41,7 @@ index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c
        .SetProperty<&ReadAnythingAppController::GetReadabilityContentHtml>(
            "htmlContent")
        .SetProperty<&ReadAnythingAppController::GetReadabilityAnchors>(
-@@ -1444,6 +1454,8 @@ gin::ObjectTemplateBuilder ReadAnythingAppController::GetObjectTemplateBuilder(
+@@ -1516,6 +1526,8 @@ gin::ObjectTemplateBuilder ReadAnythingAppController::GetObjectTemplateBuilder(
            "onLetterSpacingChange")
        .SetMethod<&ReadAnythingAppController::OnLineSpacingChange>(
            "onLineSpacingChange")
@@ -50,8 +50,8 @@ index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c
        .SetMethod<&ReadAnythingAppController::OnThemeChange>("onThemeChange")
        .SetMethod<&ReadAnythingAppController::OnFontChange>("onFontChange")
        .SetMethod<&ReadAnythingAppController::OnSpeechRateChange>(
-@@ -1658,6 +1670,22 @@ int ReadAnythingAppController::VeryWideLetterSpacing() const {
-   return std::to_underlying(read_anything::mojom::LetterSpacing::kVeryWide);
+@@ -1720,6 +1732,22 @@ int ReadAnythingAppController::VeryLooseLineSpacing() const {
+   return std::to_underlying(read_anything::mojom::LineSpacing::kVeryLoose);
  }
  
 +int ReadAnythingAppController::ColumnWidth() const {
@@ -73,7 +73,7 @@ index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c
  int ReadAnythingAppController::DefaultTheme() const {
    return std::to_underlying(read_anything::mojom::Colors::kDefault);
  }
-@@ -1787,7 +1815,17 @@ int ReadAnythingAppController::LineFocusCursorLine() const {
+@@ -1849,7 +1877,17 @@ int ReadAnythingAppController::LineFocusCursorLine() const {
  }
  
  int ReadAnythingAppController::MaxLineWidth() const {
@@ -91,8 +91,8 @@ index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c
 +  NOTREACHED();
  }
  
- int ReadAnythingAppController::ActivePresentationState() const {
-@@ -1935,6 +1973,10 @@ std::string ReadAnythingAppController::GetDocumentUrl() const {
+ int ReadAnythingAppController::WebUiOwner() const {
+@@ -1997,6 +2035,10 @@ std::string ReadAnythingAppController::GetDocumentUrl() const {
    return doc_root->GetStringAttribute(ax::mojom::StringAttribute::kUrl);
  }
  
@@ -103,7 +103,7 @@ index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c
  std::string ReadAnythingAppController::GetHtmlId(
      ui::AXNodeID ax_node_id) const {
    // During rapid navigations, the active tree ID can temporarily point to a
-@@ -2440,6 +2482,14 @@ void ReadAnythingAppController::OnLineSpacingChange(int value) {
+@@ -2501,6 +2543,14 @@ void ReadAnythingAppController::OnLineSpacingChange(int value) {
    }
  }
  
@@ -118,7 +118,7 @@ index b4623d3a4d9126c03733e00d24e318e47a02617c..d98e976c6d237539002771f27694604c
  void ReadAnythingAppController::OnThemeChange(int value) {
    if (const auto maybe_enum = ToEnum<read_anything::mojom::Colors>(value)) {
      page_handler_->OnColorChange(maybe_enum.value());
-@@ -2833,6 +2883,27 @@ void ReadAnythingAppController::OnTranslationFailed() {
+@@ -2946,6 +2996,27 @@ void ReadAnythingAppController::OnTranslationFailed() {
    SetTranslationState(ReadAnythingAppModel::TranslationState::kFailed);
  }
  

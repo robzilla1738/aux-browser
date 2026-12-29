@@ -54,7 +54,6 @@
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_service.h"
 #include "chrome/browser/ui/views/frame/aux_chat_navigation.h"
 #include "chrome/browser/ui/views/frame/aux_emoji_picker.h"
 #include "chrome/browser/ui/views/frame/aux_native_task_feed.h"
@@ -242,8 +241,7 @@ void ShowMoveToast(BrowserWindowInterface* browser, std::u16string message) {
     toast->ShowPassing(message);
     return;
   }
-  auto* service = ToastService::From(browser);
-  auto* controller = service ? service->toast_controller() : nullptr;
+  auto* controller = ToastController::From(browser);
   if (!controller) return;
   ToastParams params(ToastId::kAuxShareNote);
   params.body_string_override = std::move(message);

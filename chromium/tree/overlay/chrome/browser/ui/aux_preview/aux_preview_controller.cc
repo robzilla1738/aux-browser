@@ -9,6 +9,7 @@
 #include <optional>
 #include <utility>
 #include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
@@ -455,7 +456,7 @@ void IntoSpace(std::shared_ptr<Window> window, organization::DirectorySpace spac
 // The main windows on screen, the one used last first: none put away behind
 // another Space's window, busy, or a preview.
 struct ShownFrames {
-  std::vector<BrowserWindowInterface*> windows;
+  std::vector<raw_ptr<BrowserWindowInterface>> windows;
   std::vector<SpaceFrame> frames;
 };
 ShownFrames CollectShownFrames(const Window& window) {

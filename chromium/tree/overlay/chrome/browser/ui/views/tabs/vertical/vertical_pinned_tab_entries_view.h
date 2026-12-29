@@ -111,7 +111,7 @@ class VerticalPinnedTabEntriesView : public views::View,
                               const TabStripModelChange&,
                               const TabStripSelectionChange&) override;
   void OnTabChangedAt(tabs::TabInterface*, TabChangeType) override;
-  void OnTabPinnedStateChanged(tabs::TabInterface*, int) override;
+  void OnTabPinnedStateChanged(tabs::TabHandle) override;
   void OnTabStripModelDestroyed(TabStripModel*) override;
 
  private:

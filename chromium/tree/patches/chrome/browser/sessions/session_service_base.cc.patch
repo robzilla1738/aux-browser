@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/sessions/session_service_base.cc b/chrome/browser/sessions/session_service_base.cc
-index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f00a861437 100644
+index 225084e89491529c74377f381f3ad0be6b63b193..fe3682e605290bb9369ca1defdcb4583589abad7 100644
 --- a/chrome/browser/sessions/session_service_base.cc
 +++ b/chrome/browser/sessions/session_service_base.cc
 @@ -3,6 +3,7 @@
@@ -10,7 +10,7 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
  
  #include <stddef.h>
  
-@@ -21,6 +22,12 @@
+@@ -25,6 +26,12 @@
  #include "build/build_config.h"
  #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
  #include "chrome/browser/browser_process.h"
@@ -23,7 +23,16 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/sessions/session_service_base_observer.h"
  #include "chrome/browser/sessions/session_service_log.h"
-@@ -232,6 +239,59 @@ void SessionServiceBase::ResetFromCurrentBrowsers() {
+@@ -166,6 +173,8 @@ std::string_view ResetReasonToString(SessionServiceBase::ResetReason reason) {
+       return "NavigationIndexOutOfRange";
+     case SessionServiceBase::ResetReason::kWebAppReparenting:
+       return "WebAppReparenting";
++    case SessionServiceBase::ResetReason::kAuxSessionSnapshot:
++      return "AuxSessionSnapshot";
+   }
+ }
+ 
+@@ -258,6 +267,59 @@ void SessionServiceBase::ResetFromCurrentBrowsersForTesting() {
    }
  }
  
@@ -38,7 +47,7 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
 +    return;
 +  }
 +  auto weak = weak_factory_.GetWeakPtr();
-+  ResetFromCurrentBrowsers();
++  ResetFromCurrentBrowsers(ResetReason::kAuxSessionSnapshot);
 +  if (!weak) {
 +    sessions::SessionWriteCompletion result;
 +    result.backend_outcomes.push_back(
@@ -83,8 +92,8 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
  void SessionServiceBase::SetTabWindow(SessionID window_id, SessionID tab_id) {
    if (!ShouldTrackChangesToWindow(window_id)) {
      return;
-@@ -279,8 +339,24 @@ void SessionServiceBase::TabInserted(WebContents* contents) {
-   if (!ShouldTrackChangesToWindow(session_tab_helper->window_id())) {
+@@ -312,6 +374,13 @@ void SessionServiceBase::TabInserted(WebContents* contents) {
+     RecordUntrackedWindowChange(session_tab_helper->window_id());
      return;
    }
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
@@ -94,6 +103,11 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
 +    return;
 +  }
 +#endif
+   RecordTrackedWindowChange(session_tab_helper->window_id());
+   if (windows_empty_at_last_rebuild_.erase(session_tab_helper->window_id())) {
+     base::UmaHistogramBoolean(
+@@ -319,6 +388,15 @@ void SessionServiceBase::TabInserted(WebContents* contents) {
+   }
    SetTabWindow(session_tab_helper->window_id(),
                 session_tab_helper->session_id());
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
@@ -108,7 +122,7 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
    std::string app_id = apps::GetAppIdForWebContents(contents);
    if (!app_id.empty()) {
      SetTabExtensionAppID(session_tab_helper->window_id(),
-@@ -329,6 +405,12 @@ void SessionServiceBase::TabRestored(WebContents* tab, bool pinned) {
+@@ -367,6 +445,12 @@ void SessionServiceBase::TabRestored(WebContents* tab, bool pinned) {
    if (!ShouldTrackChangesToWindow(session_tab_helper->window_id())) {
      return;
    }
@@ -121,7 +135,7 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
  
    BuildCommandsForTab(session_tab_helper->window_id(), tab, -1, std::nullopt,
                        std::nullopt, pinned, nullptr);
-@@ -382,6 +464,13 @@ void SessionServiceBase::GetLastSession(LastSessionCallback callback) {
+@@ -422,6 +506,13 @@ void SessionServiceBase::GetLastSession(LastSessionCallback callback) {
                       weak_factory_.GetWeakPtr(), std::move(callback)));
  }
  
@@ -135,7 +149,7 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
  void SessionServiceBase::SetWindowAppName(SessionID window_id,
                                            const std::string& app_name) {
    if (!ShouldTrackChangesToWindow(window_id)) {
-@@ -619,6 +708,23 @@ void SessionServiceBase::BuildCommandsForTab(
+@@ -677,6 +768,23 @@ void SessionServiceBase::BuildCommandsForTab(
    const SessionID session_id(session_tab_helper->session_id());
    command_storage_manager()->AppendRebuildCommand(
        sessions::CreateSetTabWindowCommand(window_id, session_id));
@@ -159,7 +173,7 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
  
    const int current_index = tab->GetController().GetCurrentEntryIndex();
    const int min_index =
-@@ -792,6 +898,16 @@ void SessionServiceBase::BuildCommandsForBrowser(
+@@ -851,6 +959,16 @@ void SessionServiceBase::BuildCommandsForBrowser(
              browser->GetSessionID(),
              tabs::VerticalTabStripStateController::kUncollapsedWidthKey,
              base::NumberToString(controller->GetUncollapsedWidth())));
@@ -176,7 +190,7 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
    }
  
    int index = 0;
-@@ -803,8 +919,17 @@ void SessionServiceBase::BuildCommandsForBrowser(
+@@ -863,8 +981,17 @@ void SessionServiceBase::BuildCommandsForBrowser(
      const std::optional<split_tabs::SplitTabId> split_id =
          tab_strip->GetSplitForTab(index);
  
@@ -196,7 +210,7 @@ index 59f610ada3ad5ee08f0766cf05af435f2ca3b214..e4d2e179b8a124d728c0fc7ea7dde8f0
  
      index++;
    }
-@@ -873,8 +998,19 @@ bool SessionServiceBase::ShouldTrackBrowser(
+@@ -970,8 +1097,19 @@ bool SessionServiceBase::ShouldTrackBrowser(
      return false;
    }
  

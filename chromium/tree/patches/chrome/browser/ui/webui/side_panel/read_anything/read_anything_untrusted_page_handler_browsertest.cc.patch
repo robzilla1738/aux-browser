@@ -1,16 +1,16 @@
 diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler_browsertest.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler_browsertest.cc
-index a536731b279b4197bfcb51aec0426f68a60324d6..6a83b038f0c163fbfc235ce78ffde8ff9f3a0571 100644
+index 11c11956ff72c9839945b713078e65637625f654..277afbdc886f696b69f390480e96be084f23f504 100644
 --- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler_browsertest.cc
 +++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler_browsertest.cc
-@@ -35,6 +35,7 @@
- #include "chrome/browser/feedback/public/feedback_source.h"
- #include "chrome/browser/pdf/pdf_extension_test_util.h"
+@@ -37,6 +37,7 @@
  #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/readaloud/read_aloud_service.h"
+ #include "chrome/browser/readaloud/read_aloud_service_factory.h"
 +#include "chrome/browser/themes/aux_theme_editor.h"
  #include "chrome/browser/translate/chrome_translate_client.h"
  #include "chrome/browser/ui/actions/chrome_action_id.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
-@@ -42,6 +43,7 @@
+@@ -44,6 +45,7 @@
  #include "chrome/browser/ui/read_anything/read_anything_entry_point_controller.h"
  #include "chrome/browser/ui/read_anything/read_anything_immersive_web_view.h"
  #include "chrome/browser/ui/read_anything/read_anything_prefs.h"
@@ -18,7 +18,7 @@ index a536731b279b4197bfcb51aec0426f68a60324d6..6a83b038f0c163fbfc235ce78ffde8ff
  #include "chrome/browser/ui/side_panel/side_panel_entry.h"
  #include "chrome/browser/ui/side_panel/side_panel_enums.h"
  #include "chrome/browser/ui/side_panel/side_panel_registry.h"
-@@ -155,7 +157,8 @@ class MockPage : public read_anything::mojom::UntrustedPage {
+@@ -161,7 +163,8 @@ class MockPage : public read_anything::mojom::UntrustedPage {
                 base::ListValue languages_enabled_in_pref,
                 read_anything::mojom::HighlightGranularity granularity,
                 read_anything::mojom::LineFocus last_non_disabled_line_focus,
@@ -28,7 +28,7 @@ index a536731b279b4197bfcb51aec0426f68a60324d6..6a83b038f0c163fbfc235ce78ffde8ff
    MOCK_METHOD(void,
                OnImageDataDownloaded,
                (const ui::AXTreeID&, int, const SkBitmap&));
-@@ -205,6 +208,19 @@ class MockPage : public read_anything::mojom::UntrustedPage {
+@@ -217,6 +220,19 @@ class MockPage : public read_anything::mojom::UntrustedPage {
                (bool is_translated),
                (override));
    MOCK_METHOD(void, OnTranslationFailed, (), (override));
@@ -48,7 +48,7 @@ index a536731b279b4197bfcb51aec0426f68a60324d6..6a83b038f0c163fbfc235ce78ffde8ff
  
    mojo::Receiver<read_anything::mojom::UntrustedPage> receiver_{this};
  };
-@@ -687,9 +703,12 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest,
+@@ -752,9 +768,12 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest,
        read_anything::mojom::HighlightGranularity::kDefaultValue;
    auto expected_line_focus = read_anything::mojom::LineFocus::kDefaultValue;
    bool expected_line_focus_enabled = false;
@@ -61,7 +61,7 @@ index a536731b279b4197bfcb51aec0426f68a60324d6..6a83b038f0c163fbfc235ce78ffde8ff
    prefs->SetString(prefs::kAccessibilityReadAnythingFontName,
                     expected_font_name);
    prefs->SetDouble(prefs::kAccessibilityReadAnythingFontScale,
-@@ -707,7 +726,8 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest,
+@@ -772,7 +791,8 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest,
            expected_font_scale, expected_links_enabled, expected_images_enabled,
            expected_color, expected_speech_rate, testing::IsEmpty(),
            testing::IsEmpty(), expected_highlight_granularity,
@@ -71,7 +71,7 @@ index a536731b279b4197bfcb51aec0426f68a60324d6..6a83b038f0c163fbfc235ce78ffde8ff
        .Times(1);
  
    handler_ = CreateHandler();
-@@ -921,6 +941,21 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest,
+@@ -958,6 +978,21 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest,
    ASSERT_EQ(spacing2, static_cast<int>(kSpacing2));
  }
  
@@ -93,7 +93,7 @@ index a536731b279b4197bfcb51aec0426f68a60324d6..6a83b038f0c163fbfc235ce78ffde8ff
  IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest, OnColorChange) {
    const read_anything::mojom::Colors kColor1 =
        read_anything::mojom::Colors::kBlue;
-@@ -1215,7 +1250,7 @@ IN_PROC_BROWSER_TEST_F(
+@@ -1252,7 +1287,7 @@ IN_PROC_BROWSER_TEST_F(
    // Verify the values passed to the page are correct.
    EXPECT_CALL(page_, OnSettingsRestoredFromPrefs(
                           _, _, _, _, _, _, _, expected_speech_rate, _, _,
@@ -102,7 +102,7 @@ index a536731b279b4197bfcb51aec0426f68a60324d6..6a83b038f0c163fbfc235ce78ffde8ff
        .Times(1)
        .WillOnce(testing::WithArgs<8, 9>([&](base::DictValue voices,
                                              base::ListValue langs) {
-@@ -1246,7 +1281,7 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest,
+@@ -1283,7 +1318,7 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest,
    // Re-activating the handler should restore settings.
    EXPECT_CALL(page_, OnSettingsRestoredFromPrefs(
                           _, _, _, _, _, _, read_anything::mojom::Colors::kDark,
@@ -111,11 +111,10 @@ index a536731b279b4197bfcb51aec0426f68a60324d6..6a83b038f0c163fbfc235ce78ffde8ff
        .Times(1);
  
    Activate(true);
-@@ -5135,4 +5170,48 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerUserEducationTest,
-   handler_->OnLineFocusChanged(read_anything::mojom::LineFocus::kLineStatic,
-                                read_anything::mojom::LineFocus::kLineStatic);
+@@ -5513,4 +5548,47 @@ IN_PROC_BROWSER_TEST_F(
+             bad_message_observer.WaitForBadMessage());
  }
-+
+ 
 +IN_PROC_BROWSER_TEST_F(ReadAnythingUntrustedPageHandlerTest,
 +                       OnWindowStyleChange_PushesAuxChromeGeometry) {
 +  RegisterAuxReadingModeChromeGeometryProvider();

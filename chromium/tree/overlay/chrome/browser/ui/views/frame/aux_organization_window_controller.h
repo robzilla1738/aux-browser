@@ -267,15 +267,15 @@ class AuxOrganizationWindowController final : public OrganizationWindowDelegate,
   void EnsureSavedThenClose(tabs::TabHandle, base::OnceCallback<void(bool)>);
   void OnTabStripModelChanged(TabStripModel*, const TabStripModelChange&,
                               const TabStripSelectionChange&) override;
-  void OnTabPinnedStateChanged(tabs::TabInterface*, int) override;
+  void OnTabPinnedStateChanged(tabs::TabHandle) override;
   void OnTabStripModelDestroyed(TabStripModel*) override;
   void TabGroupedStateChanged(TabStripModel*, std::optional<tab_groups::TabGroupId>,
-                              std::optional<tab_groups::TabGroupId>, tabs::TabInterface*, int) override;
+                              std::optional<tab_groups::TabGroupId>, tabs::TabHandle) override;
   void OnTabGroupChanged(const TabGroupChange&) override;
   // A split forming, changing panes or coming apart changes which tabs share a
   // sidebar row, with no tab strip change of its own.
   void OnSplitTabChanged(const SplitTabChange&) override;
-  void OnTabCloseCancelled(const tabs::TabInterface*) override;
+  void OnTabCloseCancelled(tabs::TabHandle tab) override;
   base::WeakPtr<BrowserWindowInterface> browser_;
   raw_ptr<Profile> profile_ = nullptr;
   raw_ptr<TabStripModel> model_ = nullptr;

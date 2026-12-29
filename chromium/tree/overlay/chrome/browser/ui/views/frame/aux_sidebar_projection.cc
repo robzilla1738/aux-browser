@@ -284,8 +284,7 @@ void AuxSidebarProjection::OnSplitTabChanged(const SplitTabChange& change) {
 void AuxSidebarProjection::TabGroupedStateChanged(TabStripModel* model,
                                                   std::optional<tab_groups::TabGroupId> old_group,
                                                   std::optional<tab_groups::TabGroupId> new_group,
-                                                  tabs::TabInterface* tab,
-                                                  int index) {
+                                                  tabs::TabHandle) {
   QueueRefresh();
 }
 

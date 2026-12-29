@@ -1,5 +1,5 @@
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122bb845cf7 100644
+index 6149578b26303588af89e5f9230b3f65fc727296..a5f6c140c5114ca5fe7cdd23c2e09fa2b1dcbfd3 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
 @@ -73,6 +73,11 @@ declare_args() {
@@ -14,7 +14,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
  }
  
  assert(!is_ios, "Chromium/iOS shouldn't use anything in //chrome")
-@@ -533,7 +538,25 @@ if (is_win) {
+@@ -534,7 +539,25 @@ if (is_win) {
    }
  
    tweak_info_plist("chrome_app_plist") {
@@ -41,7 +41,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
      args = [
        "--breakpad=0",
        "--scm=1",
-@@ -552,6 +575,40 @@ if (is_win) {
+@@ -553,6 +576,40 @@ if (is_win) {
      } else {
        args += [ "--keystone=0" ]
      }
@@ -82,7 +82,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
    }
  
    mac_app_bundle("chrome_app") {
-@@ -566,7 +623,9 @@ if (is_win) {
+@@ -567,7 +624,9 @@ if (is_win) {
  
      sources = [ "app/chrome_exe_main_mac.c" ]
  
@@ -93,7 +93,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
  
      deps = [
        "//base:compiler_specific",
-@@ -592,16 +651,35 @@ if (is_win) {
+@@ -593,16 +652,35 @@ if (is_win) {
      if (enable_updater) {
        bundle_deps += [ ":chromium_updater_privileged_helper" ]
      }
@@ -131,13 +131,13 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
      }
  
      if (is_component_build) {
-@@ -643,6 +721,18 @@ if (is_win) {
-         "@executable_path/../Frameworks/$chrome_framework_name.framework/Versions/$chrome_framework_version/Libraries/libaperitif.dylib",
-         "--allow",
+@@ -646,6 +724,18 @@ if (is_win) {
          "@executable_path/../Frameworks/$chrome_framework_name.framework/Versions/$chrome_framework_version/$chrome_framework_name",
+         "--allow",
+         "/usr/lib/libc++abi.dylib",
 +      ]
 +      if (enable_aux_browser) {
-+        # The descendant engine's system libraries load before libSystem
++        # Aux's system libraries follow libc++abi and precede libSystem
 +        # (--exact-match checks order).
 +        args += [
 +          "--allow",
@@ -150,7 +150,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
          "--allow",
          "/usr/lib/libSystem.B.dylib",
        ]
-@@ -797,10 +887,18 @@ if (is_win) {
+@@ -800,10 +890,18 @@ if (is_win) {
        # certificate and will not necessarily work in any other build.
        entitlements_templates += [ "app/app-entitlements-chrome.plist" ]
      }
@@ -169,7 +169,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
      ]
      visibility = [ "//chrome/installer/mac:copies" ]
    }
-@@ -1084,6 +1182,8 @@ if (is_win) {
+@@ -1017,6 +1115,8 @@ if (is_win) {
        "//components/crash/core/app:chrome_crashpad_handler",
      ]
  
@@ -178,7 +178,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
      foreach(helper_params, chrome_mac_helpers) {
        sources +=
            [ "$root_out_dir/${chrome_helper_name}${helper_params[2]}.app" ]
-@@ -1132,6 +1232,8 @@ if (is_win) {
+@@ -1065,6 +1165,8 @@ if (is_win) {
        "//chrome/browser/mac:install",
      ]
  
@@ -187,7 +187,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
      if (icu_use_data_file) {
        sources += [ "$root_out_dir/icudtl.dat" ]
        public_deps += [ "//third_party/icu:icudata" ]
-@@ -1340,6 +1442,7 @@ if (is_win) {
+@@ -1275,6 +1377,7 @@ if (is_win) {
      ]
  
      sources = [
@@ -195,7 +195,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
        "app/chrome_crash_reporter_client.cc",
        "app/chrome_crash_reporter_client.h",
        "app/chrome_crash_reporter_client_mac.mm",
-@@ -1384,8 +1487,18 @@ if (is_win) {
+@@ -1319,8 +1422,18 @@ if (is_win) {
        deps += [ "//chrome/browser/chrome_for_testing:browser" ]
      }
  
@@ -215,7 +215,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
      }
  
      ldflags = [ "-ObjC" ]
-@@ -1441,7 +1554,10 @@ if (is_win) {
+@@ -1376,7 +1489,10 @@ if (is_win) {
        bundle_deps += [ ":chrome_renderer_library" ]
      }
  
@@ -227,7 +227,7 @@ index f36d478df172b25d39da15cfb788177b6da317d9..46f2fe2db5f30a7b70d4eb2a05f40122
      if (!is_component_build && !using_sanitizer) {
        configs += [ ":chrome_dll_symbol_exports" ]
      }
-@@ -2086,10 +2202,15 @@ if (enable_separate_renderer_binary) {
+@@ -2039,10 +2155,15 @@ if (enable_separate_renderer_binary) {
      "common/chrome_content_client.h",
    ]
  

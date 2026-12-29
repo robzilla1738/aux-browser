@@ -3,6 +3,7 @@
 #include "third_party/blink/renderer/core/css/aux_cosmetic_filter.h"
 
 #include "base/location.h"
+#include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_context.h"
@@ -19,7 +20,6 @@
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/wtf.h"
 
@@ -65,10 +65,10 @@ class AuxSharedStyleSheetCache final
   };
 
   static AuxSharedStyleSheetCache& Instance() {
-    DEFINE_STATIC_LOCAL(Persistent<AuxSharedStyleSheetCache>, instance,
-                        (MakeGarbageCollected<AuxSharedStyleSheetCache>()));
     CHECK(IsMainThread());
-    return *instance;
+    static const base::NoDestructor<Persistent<AuxSharedStyleSheetCache>> instance(
+        MakeGarbageCollected<AuxSharedStyleSheetCache>());
+    return **instance;
   }
 
   StyleSheetContents* GetOrParse(uint64_t cache_key,
@@ -123,10 +123,10 @@ class AuxCosmeticIndexCache final
     : public GarbageCollected<AuxCosmeticIndexCache> {
  public:
   static AuxCosmeticIndexCache& Instance() {
-    DEFINE_STATIC_LOCAL(Persistent<AuxCosmeticIndexCache>, instance,
-                        (MakeGarbageCollected<AuxCosmeticIndexCache>()));
     CHECK(IsMainThread());
-    return *instance;
+    static const base::NoDestructor<Persistent<AuxCosmeticIndexCache>> instance(
+        MakeGarbageCollected<AuxCosmeticIndexCache>());
+    return **instance;
   }
 
   bool Has(uint64_t generic_id) const {

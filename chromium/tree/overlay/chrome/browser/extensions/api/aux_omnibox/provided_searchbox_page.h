@@ -46,10 +46,12 @@ class ProvidedSearchboxPage final : public Page {
   void UpdateAimPopupEligibility(bool eligible) override;
   void UpdateSmartTabSharingActive(bool active) override;
   void OnPermissionPromptChanged(bool is_showing, const ::gfx::Size& prompt_size) override;
+  void OnSpeechAudioLevelChanged(float level) override;
   void SetRestoredTabIds(const std::vector<int32_t>& ids) override;
   void SetAimThreadRestoredTabs(std::vector<TabInfoPtr> tabs) override;
   void OnScreenshotMenuClosed() override;
   void UpdateProfileInfo(const ::GURL& avatar_url, const std::string& name, const std::string& email) override;
+  void SetSearchEngineInfo(SearchEngineInfoPtr info) override;
  private:
   void Send(std::string event, base::DictValue payload = {}, bool has_payload = true);
   raw_ptr<Profile> profile_;
