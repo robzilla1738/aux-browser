@@ -201,7 +201,14 @@ struct SealedChannelTests {
         await channel.start()
         let account = RemoteUser(id: "account", email: "fixture@example.test")
         let store = MemoryRemoteCredentialStore(.init(user: account, accessToken: "fixture", refreshToken: "fixture", expiresAt: .distantFuture))
-        let client = RemoteControl(store: store)
+        // Exercise the reply winning the race even when scheduling the fixture takes longer than the deadline.
+        let (timer, clock) = AsyncStream<Void>.makeStream()
+        defer { clock.finish() }
+        let client = RemoteControl(store: store, sleep: { duration in
+            #expect(duration == .milliseconds(350))
+            var ticks = timer.makeAsyncIterator()
+            _ = await ticks.next()
+        })
         await client.installTestChannel(channel, host: "test-mac")
         let notice = try #require(RemotePreviewNotice(info: ["registrationId": UUID().uuidString, "noticeId": UUID().uuidString,
                                                            "sessionId": "other-chat", "host": "other-mac"]))
