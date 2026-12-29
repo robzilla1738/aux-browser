@@ -92,6 +92,20 @@ class SignTests(unittest.TestCase):
                          {"signing-identifier": "dev.aux.browser.daemon"})
         self.assertIsNone(sign.launch_parent(sign.DAEMON_APP, identity("adhoc"), anchored=False))
 
+    def test_chromium_160_helper_inventory_is_exact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            helpers = app / sign.VERSIONED / "Helpers"
+            for target, _, _ in sign.TARGETS:
+                if (app / target).parent != helpers or not target.endswith(".app"):
+                    (app / target).mkdir(parents=True, exist_ok=True)
+            for suffix in ("", " (Renderer)", " (GPU)", " (CDM)", " (Alerts)"):
+                (helpers / f"Aux Helper{suffix}.app").mkdir()
+            self.assertEqual(sign.targets(app, release=False), sign.TARGETS)
+            (helpers / "Aux Helper (Aperitif).app").mkdir()
+            with self.assertRaisesRegex(ValueError, "Unexpected Chromium helper"):
+                sign.targets(app, release=False)
+
     def test_targets_sign_inside_out(self):
         order = [target for target, _, _ in [*sign.SPARKLE_TARGETS, *sign.TARGETS]]
         for inner, outer in ((sign.PQ_FLOOR_BROKER, sign.SPARKLE), (sign.MEMORY_HELPER, sign.DAEMON_APP),

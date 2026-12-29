@@ -435,7 +435,7 @@ class AuxAudioBrainSessionTest : public ChromeRenderViewHostTestHarness {
         },
         base::Unretained(&events_)));
     SetSidePanelOpenerForTesting(base::BindRepeating(
-        [](std::vector<content::WebContents*>* opened,
+        [](std::vector<raw_ptr<content::WebContents>>* opened,
            content::WebContents* contents) { opened->push_back(contents); },
         base::Unretained(&side_panel_opens_)));
   }
@@ -444,6 +444,7 @@ class AuxAudioBrainSessionTest : public ChromeRenderViewHostTestHarness {
     SetCaptureBackendFactoryForTesting(CaptureBackendFactory());
     SetEventObserverForTesting(EventObserverForTesting());
     SetSidePanelOpenerForTesting(SidePanelOpenerForTesting());
+    side_panel_opens_.clear();
     ChromeRenderViewHostTestHarness::TearDown();
   }
 
@@ -459,7 +460,7 @@ class AuxAudioBrainSessionTest : public ChromeRenderViewHostTestHarness {
 
   FakeCaptureBackend::State backend_state_;
   std::vector<base::DictValue> events_;
-  std::vector<content::WebContents*> side_panel_opens_;
+  std::vector<raw_ptr<content::WebContents>> side_panel_opens_;
 };
 
 TEST_F(AuxAudioBrainSessionTest, ZeroSilentCaptureWithoutExplicitOptIn) {

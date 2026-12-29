@@ -1,14 +1,17 @@
 diff --git a/chrome/browser/ui/views/tabs/tab_container.cc b/chrome/browser/ui/views/tabs/tab_container.cc
-index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1f30e919c 100644
+index 7d556bae654ef3941f1b28fa5da983e257eccffd..cc67c7077eae9a9480cf046eada727adb1baea1d 100644
 --- a/chrome/browser/ui/views/tabs/tab_container.cc
 +++ b/chrome/browser/ui/views/tabs/tab_container.cc
-@@ -7,8 +7,13 @@
+@@ -7,11 +7,16 @@
  #include <algorithm>
  #include <memory>
  
 +#include "base/auto_reset.h"
  #include "base/check.h"
+ #include "base/functional/bind.h"
  #include "base/i18n/rtl.h"
+ #include "base/location.h"
+ #include "base/task/single_thread_task_runner.h"
 +#include "cc/paint/paint_flags.h"
 +#include "chrome/browser/buildflags.h"
 +#include "chrome/browser/themes/aux_theme_editor.h"
@@ -16,7 +19,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/browser/ui/views/frame/browser_root_view.h"
-@@ -31,6 +36,12 @@
+@@ -34,6 +39,12 @@
  #include "components/tab_groups/tab_group_id.h"
  #include "ui/base/metadata/metadata_impl_macros.h"
  #include "ui/base/mojom/menu_source_type.mojom.h"
@@ -27,9 +30,9 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
 +#include "ui/gfx/geometry/insets.h"
 +#include "ui/gfx/geometry/rect_f.h"
  #include "ui/display/screen.h"
+ #include "ui/gfx/animation/animation.h"
  #include "ui/gfx/image/image_skia.h"
- #include "ui/gfx/image/image_skia_operations.h"
-@@ -144,9 +155,100 @@ TabContainer::~TabContainer() {
+@@ -148,9 +159,100 @@ TabContainer::~TabContainer() {
    // but before moving the mouse.
    RemoveMessageLoopObserver();
  
@@ -130,7 +133,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
  void TabContainer::SetAvailableWidthCallback(
      base::RepeatingCallback<int()> available_width_callback) {
    available_width_callback_ = available_width_callback;
-@@ -694,6 +796,13 @@ void TabContainer::AnimateToIdealBounds() {
+@@ -708,6 +810,13 @@ void TabContainer::AnimateToIdealBounds() {
      AnimateTabSlotViewTo(header, target_bounds);
    }
  
@@ -144,7 +147,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    AnimateViewTo(&*overall_bounds_view_, gfx::Rect(GetIdealTrailingX(), 0));
  
    // Because the preferred size of the tabstrip depends on the IsAnimating()
-@@ -718,7 +827,7 @@ void TabContainer::CompleteAnimationAndLayout() {
+@@ -734,7 +843,7 @@ void TabContainer::CompleteAnimationAndLayout() {
    UpdateIdealBounds();
    SnapToIdealBounds();
  
@@ -153,7 +156,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    UpdateAccessibleTabIndicesIfNeeded();
    SchedulePaint();
  }
-@@ -765,7 +874,10 @@ void TabContainer::ExitTabClosingMode() {
+@@ -781,7 +890,10 @@ void TabContainer::ExitTabClosingMode() {
  
  void TabContainer::SetTabSlotVisibility() {
    UpdateIdealBounds();
@@ -164,7 +167,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    const std::optional<tab_groups::TabGroupId> focused_group =
        controller_->GetFocusedGroup();
  
-@@ -773,6 +885,16 @@ void TabContainer::SetTabSlotVisibility() {
+@@ -789,6 +901,16 @@ void TabContainer::SetTabSlotVisibility() {
    bool last_tab_visible = false;
    std::optional<tab_groups::TabGroupId> last_tab_group;
    std::vector<Tab*> tabs = layout_helper_->GetTabs();
@@ -181,7 +184,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    for (auto it = tabs.rbegin(); true; ++it) {
      Tab* tab = it != tabs.rend() ? *it : nullptr;
      if (last_tab_group.has_value() &&
-@@ -802,7 +924,7 @@ void TabContainer::SetTabSlotVisibility() {
+@@ -818,7 +940,7 @@ void TabContainer::SetTabSlotVisibility() {
      }
  
      std::optional<tab_groups::TabGroupId> current_group = tab->group();
@@ -190,7 +193,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
      last_tab_group = tab->closing() ? std::nullopt : current_group;
  
      // Tabs outside the focused group are implicitly collapsed in focus mode,
-@@ -823,8 +945,10 @@ void TabContainer::SetTabSlotVisibility() {
+@@ -839,8 +961,10 @@ void TabContainer::SetTabSlotVisibility() {
          current_group.has_value() &&
          controller_->IsGroupCollapsed(current_group.value());
  
@@ -202,7 +205,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
          (tab->bounds().width() <= tab->tab_style()->GetTabOverlap());
      const bool should_be_visible = is_collapsed ? false : last_tab_visible;
  
-@@ -889,10 +1013,21 @@ void TabContainer::Layout(PassKey) {
+@@ -913,10 +1037,21 @@ void TabContainer::Layout(PassKey) {
      SnapToIdealBounds();
    }
  
@@ -225,7 +228,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
  void TabContainer::PaintChildren(const views::PaintInfo& paint_info) {
    // N.B. We override PaintChildren only to define paint order for our children.
    // We do this instead of GetChildrenInZOrder because GetChildrenInZOrder is
-@@ -1137,8 +1272,10 @@ void TabContainer::MouseMovedOutOfHost() {
+@@ -1161,8 +1296,10 @@ void TabContainer::MouseMovedOutOfHost() {
  }
  
  void TabContainer::OnBoundsAnimatorProgressed(views::BoundsAnimator* animator) {
@@ -238,7 +241,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    PreferredSizeChanged();
  }
  
-@@ -1170,8 +1307,12 @@ void TabContainer::AnimateViewTo(
+@@ -1194,8 +1331,12 @@ void TabContainer::AnimateViewTo(
      View* view,
      const gfx::Rect& target,
      std::unique_ptr<gfx::AnimationDelegate> delegate) {
@@ -253,7 +256,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    bounds_animator_.AnimateViewTo(view, target, std::move(delegate));
  }
  
-@@ -1202,7 +1343,14 @@ void TabContainer::UpdateIdealBounds() {
+@@ -1226,7 +1367,14 @@ void TabContainer::UpdateIdealBounds() {
      return;
    }
  
@@ -269,7 +272,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
  }
  
  void TabContainer::SnapToIdealBounds() {
-@@ -1222,6 +1370,12 @@ void TabContainer::SnapToIdealBounds() {
+@@ -1246,6 +1394,12 @@ void TabContainer::SnapToIdealBounds() {
      header_pair.second->UpdateBounds();
    }
  
@@ -282,7 +285,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    overall_bounds_view_->SetBoundsRect(gfx::Rect(GetIdealTrailingX(), 0));
  
    // If a drag session is active, inform the parent container that the
-@@ -1392,15 +1546,19 @@ gfx::Rect TabContainer::GetTargetBoundsForClosingTab(
+@@ -1436,15 +1590,19 @@ gfx::Rect TabContainer::GetTargetBoundsForClosingTab(
  }
  
  int TabContainer::GetIdealTrailingX() const {
@@ -308,7 +311,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
      return std::nullopt;
    }
  
-@@ -1491,6 +1649,9 @@ bool TabContainer::IsTabVisible(const Tab* tab) const {
+@@ -1535,6 +1693,9 @@ bool TabContainer::IsTabVisible(const Tab* tab) const {
    if (!tab) {
      return false;
    }
@@ -318,7 +321,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    if (tab->data().pinned) {
      return true;
    }
-@@ -1687,7 +1848,8 @@ Tab* TabContainer::FindTabHitByPoint(const gfx::Point& point) {
+@@ -1731,7 +1892,8 @@ Tab* TabContainer::FindTabHitByPoint(const gfx::Point& point) {
    return nullptr;
  }
  
@@ -328,7 +331,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    // Detached tabs should always be invisible (as they close).
    if (tab->detached()) {
      return false;
-@@ -1696,11 +1858,11 @@ bool TabContainer::ShouldTabBeVisible(const Tab* tab) const {
+@@ -1740,11 +1902,11 @@ bool TabContainer::ShouldTabBeVisible(const Tab* tab) const {
    // If the tab would be clipped by the trailing edge of the strip, even if the
    // tabstrip were resized to its greatest possible width, it shouldn't be
    // visible.
@@ -342,7 +345,7 @@ index 18323408ab55b71896a7fe81e9cdf3933cba10c5..c1ee1d3881b7cea1a3ac82313c966af1
    if (right_edge > tabstrip_right) {
      return false;
    }
-@@ -1737,12 +1899,11 @@ bool TabContainer::ShouldTabBeVisible(const Tab* tab) const {
+@@ -1781,12 +1943,11 @@ bool TabContainer::ShouldTabBeVisible(const Tab* tab) const {
    // calculation.
    const Tab* active_tab =
        GetTabAtModelIndex(controller_->GetActiveIndex().value());

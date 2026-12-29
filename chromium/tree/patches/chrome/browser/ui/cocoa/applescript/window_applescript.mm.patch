@@ -1,10 +1,10 @@
 diff --git a/chrome/browser/ui/cocoa/applescript/window_applescript.mm b/chrome/browser/ui/cocoa/applescript/window_applescript.mm
-index 9d001477fe93e349289cb44c7af13c3ba0ce05c8..d0fc1d7c27b5086f92ae906c37bbedc5df7c188b 100644
+index b744a8477e415951c9bb76d010bee8575e44a757..80181ef892c56098f8bdac9a26b2ad71b13465ec 100644
 --- a/chrome/browser/ui/cocoa/applescript/window_applescript.mm
 +++ b/chrome/browser/ui/cocoa/applescript/window_applescript.mm
-@@ -5,12 +5,20 @@
- #import "chrome/browser/ui/cocoa/applescript/window_applescript.h"
- 
+@@ -10,12 +10,20 @@
+ #include <algorithm>
+ #include <map>
  #include <memory>
 +#import "chrome/browser/ui/cocoa/applescript/space_applescript.h"
 +#include "chrome/browser/buildflags.h"
@@ -23,7 +23,7 @@ index 9d001477fe93e349289cb44c7af13c3ba0ce05c8..d0fc1d7c27b5086f92ae906c37bbedc5
  #import "chrome/browser/chrome_browser_application_mac.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/ui/browser_commands.h"
-@@ -43,6 +51,23 @@
+@@ -52,6 +60,23 @@
  
  @end
  
@@ -47,8 +47,8 @@ index 9d001477fe93e349289cb44c7af13c3ba0ce05c8..d0fc1d7c27b5086f92ae906c37bbedc5
  @implementation WindowAppleScript {
    // A note about lifetimes: It's not expected that this object will ever be
    // deleted behind the back of this class. AppleScript does not hold onto
-@@ -59,8 +84,15 @@
-   NSScriptCommand* command = [NSScriptCommand currentCommand];
+@@ -68,8 +93,15 @@
+   NSScriptCommand* command = AppleScript::GetCurrentScriptCommand();
    NSString* mode = command.evaluatedArguments[@"KeyDictionary"][@"mode"];
  
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
@@ -63,7 +63,7 @@ index 9d001477fe93e349289cb44c7af13c3ba0ce05c8..d0fc1d7c27b5086f92ae906c37bbedc5
      AppleScript::SetError(AppleScript::Error::kGetProfile);
      return nil;
    } else {
-@@ -85,10 +117,17 @@
+@@ -95,6 +127,12 @@
  }
  
  - (instancetype)initWithProfile:(Profile*)aProfile {
@@ -72,16 +72,11 @@ index 9d001477fe93e349289cb44c7af13c3ba0ce05c8..d0fc1d7c27b5086f92ae906c37bbedc5
 +    AppleScript::SetError(AppleScript::Error::kGetProfile);
 +    return nil;
 +  }
-+#else
-   if (!aProfile) {
-     self = nil;
-     return nil;
-   }
 +#endif
+   CHECK(aProfile);
  
-   if ((self = [super init])) {
-     // Since AppleScript requests can arrive at any time, including during
-@@ -131,6 +170,31 @@
+   // Since AppleScript requests can arrive at any time, including during browser
+@@ -133,6 +171,31 @@
    return self;
  }
  

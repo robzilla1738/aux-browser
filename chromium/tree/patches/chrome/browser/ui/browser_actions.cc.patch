@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/ui/browser_actions.cc b/chrome/browser/ui/browser_actions.cc
-index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e0f912e22 100644
+index 120fdf2b9c85c0dceb938f00f4ef53b73d668fe4..e567ad65d83c25e04afe085f21feaee4adc10384 100644
 --- a/chrome/browser/ui/browser_actions.cc
 +++ b/chrome/browser/ui/browser_actions.cc
-@@ -11,6 +11,7 @@
+@@ -10,6 +10,7 @@
  #include <utility>
  #include <vector>
  
@@ -28,15 +28,17 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
  #include "chrome/app/vector_icons/vector_icons.h"
  #include "chrome/browser/browsing_data/browsing_data_important_sites_util.h"
  #include "chrome/browser/contextual_cueing/contextual_cueing_controller.h"
-@@ -172,6 +184,7 @@
+@@ -178,6 +190,9 @@
  #include "chrome/browser/ui/views/contextual_tasks/contextual_tasks_ephemeral_button_controller.h"
  #include "chrome/browser/ui/views/contextual_tasks/contextual_tasks_ephemeral_button_utils.h"
  #include "chrome/browser/ui/views/file_system_access/file_system_access_bubble_controller.h"
++#include "chrome/browser/ui/aux_feature_commands.h"
++#include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
 +#include "chrome/browser/ui/views/frame/aux_tab_switcher.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
  #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
  #include "chrome/browser/ui/views/js_optimization/js_optimizations_page_action_controller.h"
-@@ -1237,13 +1250,14 @@ void BrowserActions::InitializeChromeMenuActions() {
+@@ -1209,14 +1224,15 @@ void BrowserActions::InitializeChromeMenuActions() {
    root_action_item_->AddChild(
        ChromeMenuAction(
            base::BindRepeating(
@@ -46,14 +48,15 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
 +                Profile* profile = bwi->GetProfile();
                  CHECK(IncognitoModePrefs::IsIncognitoTypeAllowed(
                      profile, IncognitoModePrefs::IncognitoModeType::kStandard));
-                 chrome::NewIncognitoWindow(profile);
+                 chrome::NewIncognitoWindow(profile,
+                                            GetInvocationEventTime(context));
                },
 -              profile),
 +              bwi),
            kActionNewIncognitoWindow, IDS_NEW_INCOGNITO_WINDOW,
            IDS_NEW_INCOGNITO_WINDOW,
            features::IsRoundedIconsEnabled() ? kIncognitoIcon
-@@ -1259,13 +1273,14 @@ void BrowserActions::InitializeChromeMenuActions() {
+@@ -1234,14 +1250,15 @@ void BrowserActions::InitializeChromeMenuActions() {
    root_action_item_->AddChild(
        ChromeMenuAction(
            base::BindRepeating(
@@ -63,14 +66,15 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
 +                Profile* profile = bwi->GetProfile();
                  CHECK(enterprise_isolated_mode::IsolatedModeReplacesIncognito(
                      profile));
-                 chrome::NewIncognitoWindow(profile);
+                 chrome::NewIncognitoWindow(profile,
+                                            GetInvocationEventTime(context));
                },
 -              profile),
 +              bwi),
            kActionNewIsolatedWindow, IDS_NEW_ISOLATED_WINDOW,
            IDS_NEW_ISOLATED_WINDOW,
            features::IsRoundedIconsEnabled()
-@@ -1348,9 +1363,13 @@ void BrowserActions::InitializeChromeMenuActions() {
+@@ -1329,9 +1346,13 @@ void BrowserActions::InitializeChromeMenuActions() {
                    // The controller is only instantiated for normal browsers.
                    return;
                  }
@@ -87,7 +91,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
                  if (context.GetProperty(chrome::kActionInvocationSourceKey) ==
                      chrome::ActionInvocationSource::kKeyboardShortcut) {
                    base::RecordAction(base::UserMetricsAction(
-@@ -1419,11 +1438,153 @@ void BrowserActions::InitializeChromeMenuActions() {
+@@ -1400,11 +1421,153 @@ void BrowserActions::InitializeChromeMenuActions() {
              .Build());
    }
  
@@ -241,7 +245,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
                  const NewTabTypes new_tab_type =
                      context.GetProperty(chrome::kActionInvocationSourceKey) ==
                              chrome::ActionInvocationSource::kViewButton
-@@ -1433,9 +1594,19 @@ void BrowserActions::InitializeChromeMenuActions() {
+@@ -1414,9 +1577,19 @@ void BrowserActions::InitializeChromeMenuActions() {
                },
                bwi))
            .SetActionId(kActionNewTab)
@@ -261,7 +265,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
            .SetAccelerator(
                ui::Accelerator(GetAcceleratorForCommandId(IDC_NEW_TAB)))
            .SetImage(ui::ImageModel::FromVectorIcon(
-@@ -1948,6 +2119,13 @@ void BrowserActions::InitializeChromeMenuActions() {
+@@ -1941,6 +2114,13 @@ void BrowserActions::InitializeChromeMenuActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -275,7 +279,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
                  BrowserSelectFileDialogController::From(bwi)->OpenFile();
                },
                bwi))
-@@ -2398,10 +2576,16 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -2398,10 +2578,16 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -292,7 +296,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
                },
                bwi))
            .SetActionId(kActionInstallPwa)
-@@ -2900,14 +3084,15 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -2943,8 +3129,9 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
    root_action_item_->AddChild(
        actions::ActionItem::Builder(
            base::BindRepeating(
@@ -301,7 +305,9 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
                   actions::ActionInvocationContext context) {
 +                Profile* profile = bwi->GetProfile();
                  PrefService* prefs = profile->GetPrefs();
-                 prefs->SetBoolean(
+                 CHECK(
+                     !prefs->IsManagedPreference(prefs::kUseCustomChromeFrame));
+@@ -2952,7 +3139,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
                      prefs::kUseCustomChromeFrame,
                      !prefs->GetBoolean(prefs::kUseCustomChromeFrame));
                },
@@ -310,7 +316,33 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
            .SetActionId(kUseSystemTitleBar)
            .Build());
  #endif  // BUILDFLAG(IS_LINUX)
-@@ -3214,15 +3399,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -3236,6 +3423,12 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+           base::BindRepeating(
+               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                  actions::ActionInvocationContext context) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++                if (AuxIsControlKeyDown()) {
++                  AuxCycleTabs(bwi, /*forward=*/true);
++                  return;
++                }
++#endif
+                 base::RecordAction(
+                     base::UserMetricsAction("Accel_SelectNextTab"));
+                 chrome::SelectNextTab(bwi);
+@@ -3249,6 +3442,12 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+           base::BindRepeating(
+               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                  actions::ActionInvocationContext context) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++                if (AuxIsControlKeyDown()) {
++                  AuxCycleTabs(bwi, /*forward=*/false);
++                  return;
++                }
++#endif
+                 base::RecordAction(
+                     base::UserMetricsAction("Accel_SelectPreviousTab"));
+                 chrome::SelectPreviousTab(bwi);
+@@ -3262,15 +3461,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -327,7 +359,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
                },
                bwi))
            .SetActionId(kActionCycleToNextTab)
-@@ -3233,15 +3410,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -3281,15 +3472,7 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -344,7 +376,32 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
                },
                bwi))
            .SetActionId(kActionCycleToPrevTab)
-@@ -3711,6 +3880,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -3428,6 +3611,12 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+           base::BindRepeating(
+               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                  actions::ActionInvocationContext context) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
++                if (auto* sidebar =
++                        aux::AuxOrganizationWindowController::FromBrowser(bwi)) {
++                  sidebar->ExpectReopenedTab();
++                }
++#endif
+                 chrome::RestoreTab(bwi);
+               },
+               bwi))
+@@ -3572,6 +3761,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+           base::BindRepeating(
+               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                  actions::ActionInvocationContext context) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++                if (aux::CreateAuxFolderWithSelectedTab(bwi)) {
++                  return;
++                }
++#endif
+                 chrome::CreateNewTabGroup(bwi);
+                 base::UmaHistogramEnumeration(
+                     "TabGroups.Shortcuts",
+@@ -3750,6 +3944,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
            base::BindRepeating(
                [](BrowserWindowInterface* bwi, actions::ActionItem* item,
                   actions::ActionInvocationContext context) {
@@ -356,7 +413,7 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
                  if (!BrowserWindow::FromBrowser(bwi)->IsLocationBarVisible()) {
                    return;
                  }
-@@ -3727,6 +3901,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+@@ -3766,6 +3965,11 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
                   actions::ActionInvocationContext context) {
                  base::RecordAction(
                      base::UserMetricsAction("Accel_Focus_Search"));
@@ -368,7 +425,21 @@ index 66af63af2653863a989b72062e4689033bf5deeb..0b68f696eea5ff5a64855b3fd969023e
                  chrome::FocusSearch(bwi);
                },
                bwi))
-@@ -5717,3 +5896,342 @@ void BrowserActions::InitializeSubmenuActions() {
+@@ -4299,9 +4503,13 @@ void BrowserActions::InitializeToolbarAndMiscActions() {
+           base::BindRepeating(
+               [](BrowserWindowInterface* bwi, actions::ActionItem* item,
+                  actions::ActionInvocationContext context) {
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++                chrome::ShowExtensions(webui::GetBrowserForOpeningWebUi(bwi));
++#else
+                 NavigateToManagePasswordsPage(
+                     bwi,
+                     password_manager::ManagePasswordsReferrer::kChromeMenuItem);
++#endif
+               },
+               bwi))
+           .SetActionId(kActionViewPasswords)
+@@ -5842,3 +6050,342 @@ void BrowserActions::InitializeSubmenuActions() {
            /*is_pinnable=*/false)
            .Build());
  }

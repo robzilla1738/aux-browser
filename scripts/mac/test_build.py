@@ -175,7 +175,7 @@ class DriverTests(unittest.TestCase):
     def test_a_framework_without_its_links_fails_the_build(self):
         with tempfile.TemporaryDirectory() as temporary:
             framework = Path(temporary) / "Aux Framework.framework"
-            version = framework / "Versions/159.0.8154.108"
+            version = framework / "Versions/160.0.8195.89"
             (version / "Resources").mkdir(parents=True)
             (version / "Aux Framework").write_text("")
             # What a restaged framework is when its packaging action doesn't run again: the version alone.

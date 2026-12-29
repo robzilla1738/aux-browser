@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
-index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f289049d6f 100644
+index 4772cd2202fc0931fba308dfa8ec5d36299459e7..de23f91ab6894027d53156855368795fb4bc4485 100644
 --- a/chrome/browser/app_controller_mac.mm
 +++ b/chrome/browser/app_controller_mac.mm
 @@ -43,6 +43,12 @@
@@ -15,7 +15,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
  #include "chrome/browser/browser_process.h"
  #include "chrome/browser/browser_process_platform_part.h"
  #include "chrome/browser/command_updater_impl.h"
-@@ -76,6 +82,7 @@
+@@ -75,6 +81,7 @@
  #include "chrome/browser/task_manager/task_manager_metrics_recorder.h"
  #include "chrome/browser/ui/browser_command_controller.h"
  #include "chrome/browser/ui/browser_commands.h"
@@ -23,7 +23,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
  #include "chrome/browser/ui/browser_live_tab_context.h"
  #include "chrome/browser/ui/browser_mac.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
-@@ -97,6 +104,7 @@
+@@ -96,6 +103,7 @@
  #include "chrome/browser/ui/dialogs/browser_dialogs.h"
  #include "chrome/browser/ui/extensions/application_launch.h"
  #include "chrome/browser/ui/profiles/profile_picker.h"
@@ -31,14 +31,14 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
  #include "chrome/browser/ui/startup/first_run_service.h"
  #include "chrome/browser/ui/startup/google_chrome_scheme_util.h"
  #include "chrome/browser/ui/startup/startup_browser_creator.h"
-@@ -108,6 +116,7 @@
+@@ -107,6 +115,7 @@
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
  #include "chrome/browser/ui/ui_features.h"
 +#include "base/logging.h"
  #include "chrome/browser/ui/views/color_provider_browser_helper.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
  #include "chrome/browser/ui/webui/util/webui_util_desktop.h"
- #include "chrome/browser/web_applications/web_app_helpers.h"
 @@ -137,6 +146,9 @@
  #include "extensions/browser/extension_registry.h"
  #include "extensions/browser/extension_system.h"
@@ -49,7 +49,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
  #include "net/base/apple/url_conversions.h"
  #include "net/base/filename_util.h"
  #include "ui/base/base_window.h"
-@@ -438,6 +450,14 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
+@@ -428,6 +440,14 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
                                           Profile* profile);
  
  void OpenStartupTabsInBrowser(StartupTabs tabs) {
@@ -64,7 +64,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    StartupTabs regular_tabs;
    std::vector<base::FilePath> shortcuts;
  
-@@ -542,6 +562,7 @@ Profile* GetLastProfileMac() {
+@@ -532,6 +552,7 @@ Profile* GetLastProfileMac() {
  - (void)initMenuState;
  - (void)initProfileMenu;
  - (void)updateConfirmToQuitPrefMenuItem:(NSMenuItem*)item;
@@ -72,7 +72,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
  - (void)cancelConfirmQuitPanel;
  - (void)registerServicesMenuTypesTo:(NSApplication*)app;
  - (void)checkForAnyKeyWindows;
-@@ -679,6 +700,9 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -673,6 +694,9 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
  };
  
  @implementation AppController {
@@ -82,7 +82,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    // Manages the state of the command menu items.
    std::unique_ptr<CommandUpdater> _menuState;
  
-@@ -717,6 +741,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -711,6 +735,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
    // |_startupTabs| so that they can go in the first browser window/tab.
    StartupTabs _startupTabs;
    BOOL _startupComplete;
@@ -91,9 +91,9 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
 +  BOOL _quitRequestedDuringStartup;
 +#endif
  
-   // Outlets for testing close tab/window menu items.
-   NSMenuItem* __strong _cmdWMenuItemForTesting;
-@@ -918,6 +946,16 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+   // Deferred `NSApplicationDidFinishLaunchingNotification` received while the
+   // Enterprise startup dialog was showing.
+@@ -916,6 +944,16 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
    // Set up the command updater for when there are no windows open
    [self initMenuState];
  
@@ -110,7 +110,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    // Initialize the Profile menu.
    [self initProfileMenu];
  }
-@@ -935,7 +973,40 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -931,7 +969,40 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
    [self initShareMenu];
  }
  
@@ -151,7 +151,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    if ([self confirmQuitIfNeeded] == ConfirmQuitResultAborted) {
      return;
    }
-@@ -958,6 +1029,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -954,6 +1025,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
        freService->FinishFirstRunWithoutResumeTask();
      }
    }
@@ -162,7 +162,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
  
    // Check for in-process downloads, and prompt the user if they really want
    // to quit (and thus cancel downloads).
-@@ -993,6 +1068,9 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -989,6 +1064,9 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
  }
  
  - (void)stopTryingToTerminateApplication {
@@ -172,8 +172,8 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    if (browser_shutdown::IsTryingToQuit()) {
      // Reset the "trying to quit" state, so that closing all browser windows
      // will no longer lead to termination.
-@@ -1302,6 +1380,9 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
-   }
+@@ -1305,6 +1383,9 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+   CHECK(!_startupComplete);
  
    [self setUpdateCheckInterval];
 +#if BUILDFLAG(ENABLE_AUX_SPARKLE)
@@ -182,7 +182,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
  
    // If enabled, keep Chrome alive when apps are open instead of quitting all
    // apps.
-@@ -1365,6 +1446,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -1368,6 +1449,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
  
    [MenuControllerCocoa
        initializeWithNewMenuIconScheme:features::IsMenuSimplificationEnabled()];
@@ -193,7 +193,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
  }
  
  - (void)observeValueForKeyPath:(NSString*)keyPath
-@@ -1581,10 +1666,52 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -1586,10 +1671,52 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
    return [self safeProfileForNewWindows:unsafeLastProfile] ? YES : NO;
  }
  
@@ -246,7 +246,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    BOOL enable = NO;
    // Whether the profile is loaded and opening a new browser window is allowed.
    BOOL canOpenNewBrowser = [self canOpenNewBrowser];
-@@ -1881,6 +2008,13 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -1886,6 +2013,13 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
      }
    }
  
@@ -260,7 +260,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    base::FilePath lastProfilePath = GetStartupProfilePathMac();
    CHECK_NE(lastProfilePath, ProfileManager::GetSystemProfilePath(),
             base::NotFatalUntil::M163);
-@@ -1964,7 +2098,14 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -1969,7 +2103,14 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
    NSMenu* mainMenu = [NSApp mainMenu];
    NSMenuItem* profileMenu = [mainMenu itemWithTag:IDC_PROFILE_MAIN_MENU];
  
@@ -276,7 +276,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
      [mainMenu removeItem:profileMenu];
      return;
    }
-@@ -1990,17 +2131,21 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -1995,17 +2136,21 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
  // the app menu right above the Quit menu item. This method will refresh the
  // display of that item depending on the preference state.
  - (void)updateConfirmToQuitPrefMenuItem:(NSMenuItem*)item {
@@ -303,7 +303,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
  - (BOOL)shouldEnableConfirmToQuitPrefMenuItem {
    const PrefService* prefService = g_browser_process->local_state();
    return !prefService->FindPreference(prefs::kConfirmToQuitEnabled)
-@@ -2061,6 +2206,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -2067,6 +2212,10 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
  }
  
  - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
@@ -314,7 +314,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    StartupTabs startupTabs;
    for (NSURL* url in urls) {
      // Handle the google-chrome:// scheme (and chromium://).
-@@ -2076,11 +2225,27 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+@@ -2082,11 +2231,27 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
          startupTabs.emplace_back(gurl, /*is_untrusted_launch=*/true);
        }
      } else {
@@ -344,7 +344,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    if (!startupTabs.empty()) {
      [self openStartupTabsReplacingNTP:std::move(startupTabs)];
    }
-@@ -2644,8 +2809,9 @@ void UpdateProfileInUse(Profile* profile) {
+@@ -2660,8 +2825,9 @@ void UpdateProfileInUse(Profile* profile) {
    [AppController.sharedController setLastProfile:profile];
  }
  
@@ -355,7 +355,7 @@ index 0513dec6f9cec26eb64358ba0f32b561d70aa39c..ea847666de3621c65b171a3fde7641f2
    if (!profile)
      return;  // No suitable profile to open the URLs, do nothing.
    // Prefer a regular (non-incognito) profile
-@@ -2653,6 +2819,30 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
+@@ -2669,6 +2835,30 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
      profile = ProfileManager::MaybeForceOffTheRecordMode(
          profile->GetOriginalProfile());
    }

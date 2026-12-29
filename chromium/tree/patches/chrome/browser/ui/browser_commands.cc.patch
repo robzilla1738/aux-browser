@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
-index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a790afb5d6 100644
+index 9d29638d02116480699362140d96b3a911f6401a..1acbea41a4abbed52adb2ee4ec0125ea040ca1bc 100644
 --- a/chrome/browser/ui/browser_commands.cc
 +++ b/chrome/browser/ui/browser_commands.cc
-@@ -123,7 +123,9 @@
+@@ -126,7 +126,9 @@
  #include "chrome/browser/ui/tabs/split_tab_util.h"
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/browser/ui/tabs/tab_group_model.h"
@@ -12,7 +12,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
  #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
  #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
  #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
-@@ -223,9 +225,20 @@
+@@ -226,9 +228,20 @@
  #include "ui/events/keycodes/keyboard_codes.h"
  #include "ui/views/focus/focus_manager.h"
  #include "ui/views/views_features.h"
@@ -33,7 +33,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
  #if BUILDFLAG(ENABLE_EXTENSIONS)
  #include "chrome/browser/ui/extensions/app_launch_params.h"
  #include "chrome/browser/ui/extensions/application_launch.h"
-@@ -639,6 +652,35 @@ void FocusAdjacentTabGroupInFocusMode(TabStripModel* tab_strip_model,
+@@ -688,6 +701,35 @@ void FocusAdjacentTabGroupInFocusMode(TabStripModel* tab_strip_model,
    tab_strip_model->EnterFocusMode(groups_in_order[target_index]);
  }
  
@@ -69,14 +69,15 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
  }  // namespace
  
  using base::UserMetricsAction;
-@@ -975,9 +1017,17 @@ BrowserWindowInterface* OpenEmptyWindow(Profile* profile,
+@@ -1028,10 +1070,18 @@ BrowserWindowInterface* OpenEmptyWindow(Profile* profile,
                                     true);
    params.should_trigger_session_restore = should_trigger_session_restore;
  
 +  base::TimeTicks now = base::TimeTicks::Now();
    BrowserWindowInterface* browser =
        waap::CreateBrowserWindowAndRecordCreationSource(
-           std::move(params), waap::NewWindowCreationSource::kNewEmptyWindow);
+           std::move(params), waap::NewWindowCreationSource::kNewEmptyWindow,
+           trigger_time);
 +  if (NativePerformance::Enabled() && !profile->IsOffTheRecord()) {
 +    if (auto* observer = NativePerformance::ForWidget(
 +            views::Widget::GetWidgetForNativeWindow(
@@ -87,7 +88,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
  
    // Startup tabs could be created during browser creation. Add an empty tab
    // only if no tabs are created.
-@@ -1389,8 +1439,19 @@ content::WebContents& NewTab(BrowserWindowInterface* browser,
+@@ -1445,8 +1495,19 @@ content::WebContents& NewTab(BrowserWindowInterface* browser,
  
    if (WindowFeatureController::From(browser)->SupportsWindowFeature(
            WindowFeatureController::WindowFeature::kFeatureTabStrip)) {
@@ -109,7 +110,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
    }
  
    ScopedTabbedBrowserDisplayer displayer(browser->GetProfile());
-@@ -1468,9 +1529,26 @@ void CloseTab(BrowserWindowInterface* browser) {
+@@ -1524,9 +1585,26 @@ void CloseTab(BrowserWindowInterface* browser) {
    // If the selection model consists of only the indices of a single split tab,
    // decide if just the active tab in the split is closed instead of all tabs in
    // the split.
@@ -136,7 +137,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
  
    if (only_active_split_tab_selected) {
      RecordTabCloseCount(1);
-@@ -1587,6 +1665,12 @@ void MoveTabPrevious(BrowserWindowInterface* browser) {
+@@ -1643,6 +1721,12 @@ void MoveTabPrevious(BrowserWindowInterface* browser) {
  void SelectNumberedTab(BrowserWindowInterface* browser,
                         int index,
                         TabStripUserGestureDetails gesture_detail) {
@@ -149,7 +150,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
    TabStripModel* model = browser->GetTabStripModel();
    std::optional<tab_groups::TabGroupId> focused_group =
        model->GetFocusedGroup();
-@@ -1607,6 +1691,11 @@ void SelectNumberedTab(BrowserWindowInterface* browser,
+@@ -1663,6 +1747,11 @@ void SelectNumberedTab(BrowserWindowInterface* browser,
  
  void SelectLastTab(BrowserWindowInterface* browser,
                     TabStripUserGestureDetails gesture_detail) {
@@ -161,7 +162,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
    TabStripModel* model = browser->GetTabStripModel();
    std::optional<tab_groups::TabGroupId> focused_group =
        model->GetFocusedGroup();
-@@ -1668,6 +1757,14 @@ bool CanMoveTabsToNewWindow(BrowserWindowInterface* browser,
+@@ -1724,6 +1813,14 @@ bool CanMoveTabsToNewWindow(BrowserWindowInterface* browser,
        }
      }
    }
@@ -176,7 +177,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
    return browser->GetTabStripModel()->count() >
           static_cast<int>(tab_indices.size());
  }
-@@ -1691,10 +1788,49 @@ void MoveGroupToNewWindow(BrowserWindowInterface* browser,
+@@ -1747,10 +1844,49 @@ void MoveGroupToNewWindow(BrowserWindowInterface* browser,
  }
  
  void MoveTabsToNewWindow(BrowserWindowInterface* browser,
@@ -228,7 +229,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
  
    BrowserWindowInterface* new_browser;
    if (browser->GetType() == BrowserWindowInterface::Type::TYPE_APP &&
-@@ -1806,11 +1942,17 @@ void NewSplitTab(BrowserWindowInterface* browser,
+@@ -1864,11 +2000,17 @@ void NewSplitTab(BrowserWindowInterface* browser,
    const int active_index = tab_strip_model->active_index();
    // In Incognito or Enterprise Isolated modes, we can't show the regular Split
    // View NTP so default to the regular NTP which renders special content.
@@ -246,7 +247,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
    tab_strip_model->delegate()->AddTabAt(
        new_tab_url, active_index + 1, true,
        tab_strip_model->GetTabGroupForTab(active_index),
-@@ -2073,8 +2215,14 @@ void BookmarkCurrentTab(BrowserWindowInterface* browser) {
+@@ -2141,8 +2283,14 @@ void BookmarkCurrentTab(BrowserWindowInterface* browser) {
    if (!BookmarkCurrentTabHelper(browser, model, &url, &title)) {
      return;
    }
@@ -261,7 +262,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
    bool is_bookmarked_by_user = bookmarks::IsBookmarkedByUser(model, url);
    // Make sure the model actually added a bookmark before showing the star. A
    // bookmark isn't created if the url is invalid.
-@@ -2125,10 +2273,25 @@ bool CanBookmarkCurrentTab(BrowserWindowInterface* browser) {
+@@ -2193,10 +2341,25 @@ bool CanBookmarkCurrentTab(BrowserWindowInterface* browser) {
  void BookmarkAllTabs(BrowserWindowInterface* browser) {
    base::RecordAction(UserMetricsAction("BookmarkAllTabs"));
  
@@ -287,7 +288,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
    return browser->GetTabStripModel()->count() > 1 &&
           CanBookmarkCurrentTab(browser);
  }
-@@ -2535,7 +2698,24 @@ void FindPrevious(BrowserWindowInterface* browser) {
+@@ -2601,7 +2764,24 @@ void FindPrevious(BrowserWindowInterface* browser) {
  void FindInPage(BrowserWindowInterface* browser,
                  bool find_next,
                  bool forward_direction) {
@@ -313,7 +314,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
  }
  
  void ShowTabSearch(BrowserWindowInterface* browser) {
-@@ -2625,6 +2805,14 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
+@@ -2691,6 +2871,14 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
    if (!controller) {
      return;
    }
@@ -328,7 +329,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
    bool collapse = controller->GetCollapseState() ==
                    tabs::VerticalTabStripCollapseState::kExpanded;
    controller->RequestCollapse(collapse);
-@@ -2633,6 +2821,14 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
+@@ -2699,6 +2887,14 @@ void ToggleCollapseVerticalTabs(BrowserWindowInterface* browser) {
  bool CanCloseFind(BrowserWindowInterface* browser) {
    WebContents* current_tab =
        browser->GetTabStripModel()->GetActiveWebContents();
@@ -343,7 +344,7 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
    if (!current_tab) {
      return false;
    }
-@@ -2954,7 +3150,14 @@ bool IsDebuggerAttachedToCurrentTab(BrowserWindowInterface* browser) {
+@@ -3020,7 +3216,14 @@ bool IsDebuggerAttachedToCurrentTab(BrowserWindowInterface* browser) {
  void CopyURL(BrowserWindowInterface* browser,
               content::WebContents* web_contents) {
    ui::ScopedClipboardWriter scw(ui::ClipboardBuffer::kCopyPaste);
@@ -357,4 +358,4 @@ index 99a8ccd83b4f7da993daafa2d8776d6dc91e122a..e10d7bbd3dde8674da091b93e48b43a7
 +#endif
  
  #if !BUILDFLAG(IS_ANDROID)
-   if (toast_features::IsEnabled(toast_features::kLinkCopiedToast)) {
+   if (browser) {

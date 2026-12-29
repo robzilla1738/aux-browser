@@ -1,42 +1,37 @@
 diff --git a/chrome/browser/metrics/chrome_feature_list_creator.cc b/chrome/browser/metrics/chrome_feature_list_creator.cc
-index dbf10a26eae44aa286126ac39aff016932b44b46..cc47876b9f0a6e507bf5ada7edc6c57b18a63460 100644
+index 19001ca39dd0d3b4319e49082495ef67e0be420a..552289c208262b38f34576d1009d7fb080d40705 100644
 --- a/chrome/browser/metrics/chrome_feature_list_creator.cc
 +++ b/chrome/browser/metrics/chrome_feature_list_creator.cc
-@@ -11,6 +11,7 @@
- #include "base/base64.h"
+@@ -13,15 +13,27 @@
+ #include "base/check_deref.h"
  #include "base/command_line.h"
  #include "base/files/file_path.h"
 +#include "base/files/file_util.h"
  #include "base/memory/scoped_refptr.h"
- #include "base/metrics/histogram_functions.h"
  #include "base/path_service.h"
-@@ -20,12 +21,24 @@
- #include "base/trace_event/trace_event.h"
  #include "chrome/browser/about_flags.h"
- #include "chrome/browser/devtools/features.h"
 +#include "chrome/browser/buildflags.h"
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
 +#include "chrome/browser/aux/aux_perf_features.h"
 +#endif
- #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
- #include "chrome/browser/first_run/first_run.h"
  #include "chrome/browser/metrics/chrome_metrics_services_manager_client.h"
  #include "chrome/browser/prefs/browser_prefs.h"
+ #include "chrome/browser/prefs/chrome_command_line_pref_store.h"
  #include "chrome/browser/prefs/chrome_pref_service_factory.h"
 +#include "chrome/common/chrome_constants.h"
  #include "chrome/common/chrome_paths.h"
+ #include "chrome/common/crash_keys.h"
 +#include "chrome/common/chrome_paths_internal.h"
-+#include "chrome/browser/buildflags.h"
 +#include "chrome/browser/aux/ordinary_startup_build.h"
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
 +#include "chrome/browser/aux/AuxBrowserPrivateRoots.h"
 +#include "chrome/browser/aux/AuxNativeParentColdLaunch.h"
 +#endif
- #include "chrome/common/chrome_switches.h"
+ #include "components/network_time/network_time_tracker.h"
+ #include "components/prefs/pref_registry_simple.h"
+ #include "components/variations/feature_list_creator/feature_list_creator.h"
+@@ -49,6 +61,12 @@
  #include "chrome/installer/util/initial_preferences.h"
- #include "components/content_settings/core/common/features.h"
-@@ -47,6 +60,11 @@
- #include "components/variations/android/variations_seed_bridge.h"
  #endif
  
 +#if BUILDFLAG(IS_MAC)
@@ -44,13 +39,14 @@ index dbf10a26eae44aa286126ac39aff016932b44b46..cc47876b9f0a6e507bf5ada7edc6c57b
 +#include "components/os_crypt/common/keychain_password_mac.h"
 +#endif
 +
- #if BUILDFLAG(IS_WIN)
- #include "chrome/installer/util/google_update_settings.h"
- #include "components/language/core/browser/pref_names.h"
-@@ -128,10 +146,36 @@ ChromeFeatureListCreator::ChromeFeatureListCreator() {
- }
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
+ #include "chrome/browser/ash/settings/about_flags.h"
+@@ -132,10 +150,36 @@ ChromeFeatureListCreator::ChromeFeatureListCreator()
  
  void ChromeFeatureListCreator::CreatePrefService() {
+   CHECK(!local_state_);
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && defined(AUX_SEALED_NATIVE_COLD_ENTRY)
 +  // Native provenance alone cannot authorize the Local State read.
 +  CHECK(aux::peer::CaptureActualChromiumBrowserRoots() ||
@@ -84,23 +80,23 @@ index dbf10a26eae44aa286126ac39aff016932b44b46..cc47876b9f0a6e507bf5ada7edc6c57b
  
    auto pref_registry = base::MakeRefCounted<PrefRegistrySimple>();
    RegisterLocalState(pref_registry.get());
-@@ -253,13 +297,16 @@ void ChromeFeatureListCreator::SetUpFieldTrials() {
-   std::vector<std::string> variation_ids =
-       about_flags::RegisterAllFeatureVariationParameters(&flags_storage,
-                                                          feature_list.get());
+@@ -229,14 +273,17 @@ ChromeFeatureListCreator::GetOrCreateMetricsServicesManager() {
+   return *metrics_services_manager_;
+ }
+ 
+-#if BUILDFLAG(IS_CHROMEOS)
+ void ChromeFeatureListCreator::WillSetUpFieldTrials(
+     base::FeatureList& feature_list) {
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
-+  aux::RegisterAuxPerformanceFeatures(feature_list.get());
++  aux::RegisterAuxPerformanceFeatures(&feature_list);
 +#endif
++#if BUILDFLAG(IS_CHROMEOS)
+   // On ChromeOS, the platform needs to be able to access the
+   // FeatureList::Accessor. On other platforms, this API should not be used.
+   cros_feature_list_accessor_ = feature_list.ConstructAccessor();
+-}
+ #endif  // BUILDFLAG(IS_CHROMEOS)
++}
  
-   variations::VariationsService* variations_service =
-       metrics_services_manager_->GetVariationsService();
-+  auto extra_overrides = content::GetSwitchDependentFeatureOverrides(
-+      *base::CommandLine::ForCurrentProcess());
-   variations_service->SetUpFieldTrials(
--      variation_ids,
--      content::GetSwitchDependentFeatureOverrides(
--          *base::CommandLine::ForCurrentProcess()),
-+      variation_ids, extra_overrides,
-       std::move(feature_list), browser_field_trials_.get());
-   metrics_services_manager_client_->OnFieldTrialsInitialized();
- 
+ variations::PlatformFieldTrials&
+ ChromeFeatureListCreator::GetPlatformFieldTrials() {

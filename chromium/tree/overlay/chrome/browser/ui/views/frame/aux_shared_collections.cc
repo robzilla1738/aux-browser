@@ -20,7 +20,6 @@
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_service.h"
 #include "chrome/browser/ui/views/frame/aux_chat_navigation.h"
 #include "chrome/browser/ui/views/frame/aux_frame_metrics.h"
 #include "chrome/browser/ui/views/frame/aux_popup_surface.h"
@@ -732,8 +731,7 @@ void AuxSharedCollections::Note(base::WeakPtr<BrowserWindowInterface> browser,
   }
   // Tabs across the top: the browser's own toast carries the note, and the
   // same button (toast_service.cc registers it).
-  auto* service = ToastService::From(browser.get());
-  auto* controller = service ? service->toast_controller() : nullptr;
+  auto* controller = ToastController::From(browser.get());
   if (!controller) return;
   ToastParams params(action == NoteAction::kManage   ? ToastId::kAuxShareManage
                      : action == NoteAction::kSignIn ? ToastId::kAuxShareSignIn

@@ -1,24 +1,24 @@
 diff --git a/third_party/blink/renderer/core/css/style_engine.cc b/third_party/blink/renderer/core/css/style_engine.cc
-index 6424570c58bda18da47b6b7359afd428f40c5ea8..b9ce4e2db37fde003810acf9767b065cd2991683 100644
+index 850a02ff042023689d964a43a4fc62da4eb128e3..db35e2d1129a2d66b813eef083afecfe2752773c 100644
 --- a/third_party/blink/renderer/core/css/style_engine.cc
 +++ b/third_party/blink/renderer/core/css/style_engine.cc
-@@ -37,6 +37,7 @@
- #include "base/hash/hash.h"
+@@ -36,6 +36,7 @@
+ #include "base/functional/function_ref.h"
  #include "base/rand_util.h"
  #include "third_party/blink/public/mojom/timing/resource_timing.mojom-blink.h"
 +#include "third_party/blink/renderer/core/css/aux_cosmetic_filter.h"
  #include "third_party/blink/renderer/core/css/cascade_layer_map.h"
  #include "third_party/blink/renderer/core/css/cascade_layered.h"
  #include "third_party/blink/renderer/core/css/check_pseudo_has_cache_scope.h"
-@@ -130,6 +131,7 @@
- #include "third_party/blink/renderer/core/view_transition/view_transition_utils.h"
+@@ -132,6 +133,7 @@
+ #include "third_party/blink/renderer/platform/crypto.h"
  #include "third_party/blink/renderer/platform/fonts/font_selector.h"
  #include "third_party/blink/renderer/platform/geometry/physical_size.h"
 +#include "third_party/blink/renderer/platform/graphics/dark_mode_color_classifier.h"
  #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
  #include "third_party/blink/renderer/platform/instrumentation/histogram.h"
  #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
-@@ -364,6 +366,48 @@ void StyleEngine::RemoveInjectedSheet(const StyleSheetKey& key,
+@@ -375,6 +377,48 @@ void StyleEngine::RemoveInjectedSheet(const StyleSheetKey& key,
    }
  }
  
@@ -67,7 +67,7 @@ index 6424570c58bda18da47b6b7359afd428f40c5ea8..b9ce4e2db37fde003810acf9767b065c
  CSSStyleSheet& StyleEngine::CreateInspectorStyleSheet() {
    auto* contents = MakeGarbageCollected<StyleSheetContents>(
        MakeGarbageCollected<CSSParserContext>(*document_));
-@@ -650,6 +694,10 @@ void StyleEngine::PrepareUpdateActiveStyleSheetsInShadow(
+@@ -663,6 +707,10 @@ void StyleEngine::PrepareUpdateActiveStyleSheetsInShadow(
  void StyleEngine::UpdateActiveUserStyleSheets() {
    DCHECK(user_style_dirty_);
  
@@ -78,15 +78,15 @@ index 6424570c58bda18da47b6b7359afd428f40c5ea8..b9ce4e2db37fde003810acf9767b065c
    ActiveStyleSheetVector new_active_sheets;
    for (auto& sheet : injected_user_style_sheets_) {
      // TODO: Support mixins in user stylesheets.
-@@ -1137,6 +1185,7 @@ void StyleEngine::DidDetach() {
-   environment_variables_ = nullptr;
+@@ -1151,6 +1199,7 @@ void StyleEngine::DidDetach() {
    style_containment_scope_tree_ = nullptr;
+   scroll_target_group_scope_tree_ = nullptr;
    inspector_style_sheet_list_.clear();
 +  aux_cosmetic_filter_ = nullptr;
  }
  
- bool StyleEngine::ClearFontFaceCacheAndAddUserFonts(
-@@ -4314,6 +4363,7 @@ void StyleEngine::UpdateStyleAndLayoutTree() {
+ bool StyleEngine::RebuildCSSConnectedFontFaces(
+@@ -4389,6 +4438,7 @@ void StyleEngine::UpdateStyleAndLayoutTree() {
  
    UpdateViewportStyle();
  
@@ -94,7 +94,7 @@ index 6424570c58bda18da47b6b7359afd428f40c5ea8..b9ce4e2db37fde003810acf9767b065c
    if (GetDocument().documentElement()) {
      UpdateViewportSize();
      NthIndexCache nth_index_cache(GetDocument());
-@@ -4322,6 +4372,30 @@ void StyleEngine::UpdateStyleAndLayoutTree() {
+@@ -4397,6 +4447,30 @@ void StyleEngine::UpdateStyleAndLayoutTree() {
        SCOPED_BLINK_UMA_HISTOGRAM_TIMER_HIGHRES("Style.RecalcTime");
        Element* viewport_defining = GetDocument().ViewportDefiningElement();
        RecalcStyle();
@@ -125,16 +125,16 @@ index 6424570c58bda18da47b6b7359afd428f40c5ea8..b9ce4e2db37fde003810acf9767b065c
        if (viewport_defining != GetDocument().ViewportDefiningElement()) {
          ViewportDefiningElementDidChange();
        }
-@@ -4343,7 +4417,7 @@ void StyleEngine::UpdateStyleAndLayoutTree() {
-   } else {
-     style_recalc_root_.Clear();
+@@ -4424,7 +4498,7 @@ void StyleEngine::UpdateStyleAndLayoutTree() {
+       tree->ClearDirtyScope();
+     }
    }
 -  UpdateColorSchemeBackground();
 +  UpdateColorSchemeBackground(color_scheme_changed);
    GetStyleResolver().PropagateStyleToViewport();
  }
  
-@@ -4593,7 +4667,7 @@ void StyleEngine::UpdateColorScheme() {
+@@ -4677,7 +4751,7 @@ void StyleEngine::UpdateColorScheme() {
    }
    mojom::blink::PreferredContrast old_preferred_contrast = preferred_contrast_;
    preferred_contrast_ = settings->GetPreferredContrast();
@@ -143,7 +143,7 @@ index 6424570c58bda18da47b6b7359afd428f40c5ea8..b9ce4e2db37fde003810acf9767b065c
    force_dark_mode_enabled_ = settings->GetForceDarkModeEnabled();
    bool media_feature_override_color_scheme = false;
    bool media_feature_override_contrast = false;
-@@ -4646,16 +4720,81 @@ void StyleEngine::UpdateColorScheme() {
+@@ -4730,16 +4804,81 @@ void StyleEngine::UpdateColorScheme() {
      force_dark_mode_enabled_ = false;
    }
  
@@ -226,7 +226,7 @@ index 6424570c58bda18da47b6b7359afd428f40c5ea8..b9ce4e2db37fde003810acf9767b065c
  void StyleEngine::UpdateColorSchemeMetrics() {
    const Settings* settings = GetDocument().GetSettings();
    if (settings->GetForceDarkModeEnabled()) {
-@@ -4949,6 +5088,7 @@ void StyleEngine::Trace(Visitor* visitor) const {
+@@ -5038,6 +5177,7 @@ void StyleEngine::Trace(Visitor* visitor) const {
    visitor->Trace(injected_user_style_sheets_);
    visitor->Trace(injected_author_style_sheets_);
    visitor->Trace(active_user_style_sheets_);

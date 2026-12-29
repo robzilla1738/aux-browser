@@ -1,8 +1,8 @@
 diff --git a/extensions/browser/extension_protocols.cc b/extensions/browser/extension_protocols.cc
-index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c1dcce67c 100644
+index b46f1af22e510e8e832f7186a409268451081b8b..fd85047baa983d00aa0b6da764c1a1e96a755b4e 100644
 --- a/extensions/browser/extension_protocols.cc
 +++ b/extensions/browser/extension_protocols.cc
-@@ -47,6 +47,7 @@
+@@ -48,6 +48,7 @@
  #include "components/guest_view/buildflags/buildflags.h"
  #include "components/keyed_service/content/browser_context_keyed_service_shutdown_notifier_factory.h"
  #include "components/keyed_service/core/keyed_service_shutdown_notifier.h"
@@ -10,7 +10,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/browser_task_traits.h"
  #include "content/public/browser/browser_thread.h"
-@@ -57,6 +58,7 @@
+@@ -58,6 +59,7 @@
  #include "content/public/browser/render_process_host.h"
  #include "content/public/common/child_process_id.h"
  #include "content/public/common/content_features.h"
@@ -18,7 +18,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
  #include "extensions/browser/component_extension_resource_manager.h"
  #include "extensions/browser/content_verifier/content_verifier.h"
  #include "extensions/browser/content_verifier/content_verify_job.h"
-@@ -135,16 +137,24 @@ struct ResourceInfo {
+@@ -136,16 +138,24 @@ struct ResourceInfo {
    ResourceInfo(base::FilePath file_path,
                 base::Time last_modified_time,
                 int64_t size,
@@ -45,7 +45,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
  };
  
  void GenerateBackgroundPageContents(const Extension* extension,
-@@ -164,7 +174,8 @@ void GenerateBackgroundPageContents(const Extension* extension,
+@@ -165,7 +175,8 @@ void GenerateBackgroundPageContents(const Extension* extension,
  
  ResourceInfo ReadResourceInfo(const extensions::ExtensionResource& resource,
                                const base::FilePath& directory,
@@ -55,7 +55,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
    // NOTE: ExtensionResource::GetFilePath() must be called on a sequence which
    // tolerates blocking operations.
    base::FilePath file_path = resource.GetFilePath();
-@@ -172,6 +183,7 @@ ResourceInfo ReadResourceInfo(const extensions::ExtensionResource& resource,
+@@ -173,6 +184,7 @@ ResourceInfo ReadResourceInfo(const extensions::ExtensionResource& resource,
    base::Time last_modified_time;
    int64_t size = 0;
    std::optional<std::string> contents;
@@ -63,7 +63,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
    if (base::PathExists(file_path)) {
      base::File::Info info;
      if (base::GetFileInfo(file_path, &info)) {
-@@ -183,11 +195,15 @@ ResourceInfo ReadResourceInfo(const extensions::ExtensionResource& resource,
+@@ -184,11 +196,15 @@ ResourceInfo ReadResourceInfo(const extensions::ExtensionResource& resource,
        if (base::ReadFileToString(file_path, &file_contents)) {
          contents = std::move(file_contents);
        }
@@ -80,7 +80,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
  }
  
  bool ExtensionCanLoadInIncognito(bool is_main_frame,
-@@ -434,7 +450,8 @@ scoped_refptr<net::HttpResponseHeaders> BuildHttpHeaders(
+@@ -435,7 +451,8 @@ scoped_refptr<net::HttpResponseHeaders> BuildHttpHeaders(
      const std::string* cross_origin_opener_policy,
      const std::set<std::string>* origin_trial_tokens,
      bool send_cors_header,
@@ -90,7 +90,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
    std::string raw_headers;
    raw_headers.append("HTTP/1.1 200 OK");
    if (!content_security_policy.empty()) {
-@@ -484,6 +501,12 @@ scoped_refptr<net::HttpResponseHeaders> BuildHttpHeaders(
+@@ -485,6 +502,12 @@ scoped_refptr<net::HttpResponseHeaders> BuildHttpHeaders(
      raw_headers.append("Service-Worker-Allowed: /");
    }
  
@@ -103,9 +103,9 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
    raw_headers.append(2, '\0');
    return base::MakeRefCounted<net::HttpResponseHeaders>(raw_headers);
  }
-@@ -612,14 +635,16 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
-       bool is_web_view_request,
+@@ -614,14 +637,16 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
        content::ChildProcessId render_process_id,
+       bool is_pdf_process,
        content::BrowserContext* browser_context,
 -      const std::optional<url::Origin>& initiator_origin) {
 +      const std::optional<url::Origin>& initiator_origin,
@@ -116,15 +116,15 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
      // the URLLoader or the URLLoaderClient connection gets dropped).
      auto* url_loader = new ExtensionURLLoader(
          std::move(loader), std::move(client), request, is_web_view_request,
--        render_process_id, browser_context, initiator_origin);
-+        render_process_id, browser_context, initiator_origin,
+-        render_process_id, is_pdf_process, browser_context, initiator_origin);
++        render_process_id, is_pdf_process, browser_context, initiator_origin,
 +        is_ghost_navigation);
      url_loader->Start();
    }
  
-@@ -652,11 +677,13 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
-       bool is_web_view_request,
+@@ -655,12 +680,14 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
        content::ChildProcessId render_process_id,
+       bool is_pdf_process,
        content::BrowserContext* browser_context,
 -      const std::optional<url::Origin>& initiator_origin)
 +      const std::optional<url::Origin>& initiator_origin,
@@ -132,13 +132,14 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
        : request_(request),
          browser_context_(browser_context),
          is_web_view_request_(is_web_view_request),
--        render_process_id_(render_process_id) {
-+        render_process_id_(render_process_id),
+         render_process_id_(render_process_id),
+-        is_pdf_process_(is_pdf_process) {
++        is_pdf_process_(is_pdf_process),
 +        is_ghost_navigation_(is_ghost_navigation) {
      if (base::FeatureList::IsEnabled(
              features::kEnforceDedicatedWorkerSameOriginCheck)) {
        if (initiator_origin && initiator_origin->scheme() == kExtensionScheme) {
-@@ -703,8 +730,17 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+@@ -716,8 +743,17 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
          registry->GenerateInstalledExtensionsSet().GetByIDorGUID(extension_id);
      const ExtensionSet& enabled_extensions = registry->enabled_extensions();
      const ProcessMap* process_map = ProcessMap::Get(browser_context_);
@@ -157,7 +158,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
  
      // Redirect guid to id.
      if (extension && request_.url.GetHost() == extension->guid()) {
-@@ -726,7 +762,7 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+@@ -739,7 +775,7 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
      if (!AllowExtensionResourceLoad(
              request_, request_.destination,
              static_cast<ui::PageTransition>(request_.transition_type),
@@ -166,7 +167,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
              extension.get(), incognito_enabled, enabled_extensions,
              *process_map, upstream_url_)) {
        CompleteRequestAndDeleteThis(net::ERR_BLOCKED_BY_CLIENT);
-@@ -748,7 +784,7 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+@@ -761,7 +797,7 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
                            const base::Version& extension_version,
                            scoped_refptr<net::HttpResponseHeaders> headers,
                            scoped_refptr<ContentVerifier> content_verifier,
@@ -175,7 +176,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
      DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
  
      // If the BrowserContext is shutting down, keyed services (like
-@@ -810,7 +846,8 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+@@ -823,7 +859,8 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
      content::CreateFileURLLoaderBypassingSecurityChecks(
          std::move(request_), loader_.Unbind(), client_.Unbind(),
          std::make_unique<FileLoaderObserver>(std::move(verify_job)),
@@ -185,7 +186,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
  
      DeleteThis();
    }
-@@ -902,6 +939,10 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+@@ -915,6 +952,10 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
      bool send_cors_header = false;
      bool follow_symlinks_anywhere = false;
      bool include_allow_service_worker_header = false;
@@ -196,7 +197,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
  
      if (extension) {
        GetSecurityPolicyForURL(
-@@ -946,7 +987,8 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+@@ -959,7 +1000,8 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
        head->headers = BuildHttpHeaders(
            content_security_policy, cross_origin_embedder_policy,
            cross_origin_opener_policy, origin_trial_tokens,
@@ -206,7 +207,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
        if (is_background_page_url) {
          std::string contents;
          GenerateBackgroundPageContents(extension.get(), &head->mime_type,
-@@ -974,7 +1016,8 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+@@ -987,7 +1029,8 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
      auto headers =
          BuildHttpHeaders(content_security_policy, cross_origin_embedder_policy,
                           cross_origin_opener_policy, origin_trial_tokens,
@@ -216,7 +217,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
      // Component extension resources may be part of the embedder's resource
      // files, for example component_extension_resources.pak in Chrome.
      int resource_id = 0;
-@@ -1038,17 +1081,22 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
+@@ -1051,17 +1094,22 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
          extensions::ExtensionSystem::Get(browser_context_)->content_verifier();
  
      std::string mime_type;
@@ -241,9 +242,9 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
          base::BindOnce(&ExtensionURLLoader::OnResourceInfoRead,
                         weak_ptr_factory_.GetWeakPtr(), resource,
                         extension->version(), std::move(headers),
-@@ -1069,6 +1117,9 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
-   // the objects.
+@@ -1083,6 +1131,9 @@ class ExtensionURLLoader : public network::mojom::URLLoader {
    const content::ChildProcessId render_process_id_;
+   const bool is_pdf_process_;
  
 +  // Whether this is a navigation of a Ghost's frame, which has no process yet.
 +  const bool is_ghost_navigation_;
@@ -251,7 +252,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
    // Tracker for favicon callback.
    std::unique_ptr<base::CancelableTaskTracker> tracker_;
  
-@@ -1090,7 +1141,8 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+@@ -1104,7 +1155,8 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
        content::BrowserContext* browser_context,
        bool is_web_view_request,
        content::ChildProcessId render_process_id,
@@ -261,7 +262,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
      DCHECK(browser_context);
  
      mojo::PendingRemote<network::mojom::URLLoaderFactory> pending_remote;
-@@ -1108,7 +1160,7 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+@@ -1122,7 +1174,7 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
  
      base::MakeSelfDeleting<ExtensionURLLoaderFactory>(
          browser_context, is_web_view_request, render_process_id,
@@ -270,7 +271,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
          pending_remote.InitWithNewPipeAndPassReceiver());
  
      return pending_remote;
-@@ -1125,13 +1177,15 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+@@ -1139,6 +1191,7 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
        bool is_web_view_request,
        content::ChildProcessId render_process_id,
        std::optional<url::Origin> initiator_origin,
@@ -278,30 +279,27 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
        mojo::PendingReceiver<network::mojom::URLLoaderFactory> factory_receiver,
        base::SelfDeletingPassKey key)
        : network::SelfDeletingURLLoaderFactory(std::move(factory_receiver), key),
-         browser_context_(browser_context),
+@@ -1146,7 +1199,8 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
          is_web_view_request_(is_web_view_request),
          render_process_id_(render_process_id),
+         is_pdf_process_(util::IsPdfProcess(render_process_id)),
 -        initiator_origin_(std::move(initiator_origin)) {
 +        initiator_origin_(std::move(initiator_origin)),
 +        is_ghost_navigation_(is_ghost_navigation) {
      DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
  
      // base::Unretained is safe below, because lifetime of
-@@ -1163,9 +1217,10 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
-       override {
-     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-     DCHECK_EQ(kExtensionScheme, request.url.GetScheme());
--    ExtensionURLLoader::CreateAndStart(
--        std::move(loader), std::move(client), request, is_web_view_request_,
--        render_process_id_, browser_context_, initiator_origin_);
-+    ExtensionURLLoader::CreateAndStart(std::move(loader), std::move(client),
-+                                       request, is_web_view_request_,
-+                                       render_process_id_, browser_context_,
-+                                       initiator_origin_, is_ghost_navigation_);
+@@ -1181,7 +1235,8 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+     ExtensionURLLoader::CreateAndStart(std::move(loader), std::move(client),
+                                        request, is_web_view_request_,
+                                        render_process_id_, is_pdf_process_,
+-                                       browser_context_, initiator_origin_);
++                                       browser_context_, initiator_origin_,
++                                       is_ghost_navigation_);
    }
  
    void OnBrowserContextDestroyed() {
-@@ -1184,6 +1239,9 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
+@@ -1201,6 +1256,9 @@ class ExtensionURLLoaderFactory : public network::SelfDeletingURLLoaderFactory {
  
    const std::optional<url::Origin> initiator_origin_;
  
@@ -311,7 +309,7 @@ index f3ff290f30864e8af916537437708afdb912e7cc..8b5c6bf678e7595afee89d74e062885c
    base::CallbackListSubscription browser_context_shutdown_subscription_;
  };
  
-@@ -1196,9 +1254,11 @@ void SetExtensionProtocolTestHandler(ExtensionProtocolTestHandler* handler) {
+@@ -1213,9 +1271,11 @@ void SetExtensionProtocolTestHandler(ExtensionProtocolTestHandler* handler) {
  mojo::PendingRemote<network::mojom::URLLoaderFactory>
  CreateExtensionNavigationURLLoaderFactory(
      content::BrowserContext* browser_context,

@@ -1,8 +1,8 @@
 diff --git a/content/browser/devtools/protocol/target_handler.cc b/content/browser/devtools/protocol/target_handler.cc
-index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c141ddde84 100644
+index 5e056f8dee043706d525830adcfaef91e62693b0..01896bf298d1251ad08591781400d4f585d8fbd0 100644
 --- a/content/browser/devtools/protocol/target_handler.cc
 +++ b/content/browser/devtools/protocol/target_handler.cc
-@@ -31,6 +31,7 @@
+@@ -32,6 +32,7 @@
  #include "content/browser/renderer_host/frame_tree_node.h"
  #include "content/browser/renderer_host/navigation_request.h"
  #include "content/browser/web_contents/web_contents_impl.h"
@@ -10,7 +10,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/cors_origin_pattern_setter.h"
  #include "content/public/browser/devtools_agent_host_client.h"
-@@ -44,6 +45,22 @@ namespace content::protocol {
+@@ -45,6 +46,22 @@ namespace content::protocol {
  
  namespace {
  
@@ -33,7 +33,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
  constexpr net::NetworkTrafficAnnotationTag
      kSettingsProxyConfigTrafficAnnotation =
          net::DefineNetworkTrafficAnnotation("devtools_proxy_config", R"(
-@@ -76,6 +93,25 @@ constexpr net::NetworkTrafficAnnotationTag
+@@ -77,6 +94,25 @@ constexpr net::NetworkTrafficAnnotationTag
  static const char kNotAllowedError[] = "Not allowed";
  static const char kMethod[] = "method";
  static const char kResumeMethod[] = "Runtime.runIfWaitingForDebugger";
@@ -59,7 +59,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
  
  static const char kInitializerScript[] = R"(
    (function() {
-@@ -477,6 +513,9 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
+@@ -479,6 +515,9 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
      if (handler->root_session_->GetClient()->UsesBinaryProtocol()) {
        flatten_protocol = true;
      }
@@ -69,7 +69,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
      auto session = base::WrapUnique(
          new Session(handler, agent_host, id, flatten_protocol));
      DevToolsAgentHostImpl* agent_host_impl =
-@@ -493,10 +532,16 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
+@@ -495,10 +534,16 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
          resume_callback = base::BindOnce(&Session::ResumeIfThrottled,
                                           base::Unretained(session.get()));
        }
@@ -87,7 +87,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
        if (!devtools_session) {
          session->agent_host_ = nullptr;
          return std::nullopt;
-@@ -654,6 +699,10 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
+@@ -673,6 +718,10 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
      return GetRootClient()->MayAttachToURL(url, is_webui);
    }
  
@@ -98,7 +98,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
    bool IsTrusted() override { return GetRootClient()->IsTrusted(); }
  
    bool MayReadLocalFiles() override {
-@@ -952,6 +1001,9 @@ bool TargetHandler::AutoAttach(TargetAutoAttacher* source,
+@@ -1005,6 +1054,9 @@ bool TargetHandler::AutoAttach(TargetAutoAttacher* source,
                                 bool waiting_for_debugger) {
    CHECK(host, base::NotFatalUntil::M159);
    CHECK(auto_attach_target_filter_, base::NotFatalUntil::M159);
@@ -108,7 +108,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
    if (!auto_attach_target_filter_->Match(*host)) {
      return false;
    }
-@@ -1125,6 +1177,11 @@ Response TargetHandler::SetDiscoverTargets(
+@@ -1187,6 +1239,11 @@ Response TargetHandler::SetDiscoverTargets(
    return Response::Success();
  }
  
@@ -120,7 +120,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
  void TargetHandler::SetAutoAttach(
      bool auto_attach,
      bool wait_for_debugger_on_start,
-@@ -1136,6 +1193,10 @@ void TargetHandler::SetAutoAttach(
+@@ -1198,6 +1255,10 @@ void TargetHandler::SetAutoAttach(
          "Only flatten protocol is supported with browser level auto-attach"));
      return;
    }
@@ -131,7 +131,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
    if (!auto_attach && filter && !filter->empty()) {
      callback->sendFailure(Response::InvalidParams(
          "Target filter should be empty when disabling auto-attach"));
-@@ -1215,9 +1276,12 @@ Response TargetHandler::AttachToTarget(const std::string& target_id,
+@@ -1277,9 +1338,12 @@ Response TargetHandler::AttachToTarget(const std::string& target_id,
    // TODO(dgozman): only allow reported hosts.
    scoped_refptr<DevToolsAgentHost> agent_host =
        DevToolsAgentHost::GetForId(target_id);
@@ -145,7 +145,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
    std::optional<std::string> session_id =
        Session::Attach(this, agent_host.get(), false, flatten.value_or(false));
    if (!session_id) {
-@@ -1285,7 +1349,7 @@ Response TargetHandler::GetTargetInfo(
+@@ -1347,7 +1411,7 @@ Response TargetHandler::GetTargetInfo(
    // TODO(dgozman): only allow reported hosts.
    scoped_refptr<DevToolsAgentHost> agent_host(
        DevToolsAgentHost::GetForId(target_id));
@@ -154,7 +154,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
      return Response::InvalidParams(kTargetNotFound);
    }
    *target_info = BuildTargetInfo(agent_host.get());
-@@ -1299,7 +1363,7 @@ Response TargetHandler::ActivateTarget(const std::string& target_id) {
+@@ -1361,7 +1425,7 @@ Response TargetHandler::ActivateTarget(const std::string& target_id) {
    // TODO(dgozman): only allow reported hosts.
    scoped_refptr<DevToolsAgentHost> agent_host(
        DevToolsAgentHost::GetForId(target_id));
@@ -163,7 +163,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
      return Response::InvalidParams(kTargetNotFound);
    }
    agent_host->Activate();
-@@ -1310,7 +1374,7 @@ Response TargetHandler::CloseTarget(const std::string& target_id,
+@@ -1387,7 +1451,7 @@ Response TargetHandler::CloseTarget(const std::string& target_id,
                                      bool* out_success) {
    scoped_refptr<DevToolsAgentHost> agent_host =
        DevToolsAgentHost::GetForId(target_id);
@@ -172,7 +172,7 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
      return Response::InvalidParams(kTargetNotFound);
    }
    if (access_mode_ == AccessMode::kAutoAttachOnly) {
-@@ -1474,6 +1538,9 @@ Response TargetHandler::GetTargets(
+@@ -1568,6 +1632,9 @@ Response TargetHandler::GetTargets(
    CHECK(effective_filter, base::NotFatalUntil::M159);
    *target_infos = std::make_unique<protocol::Array<Target::TargetInfo>>();
    for (const auto& host : DevToolsAgentHost::GetOrCreateAll()) {
@@ -180,19 +180,19 @@ index ab929ab0fc46fabe12904a4c62d0377f5d98385c..0db7c834291b10b7fc6ad2b385e1b1c1
 +      continue;
 +    }
      if (effective_filter->Match(*host)) {
- #if !BUILDFLAG(IS_ANDROID)
        // Do not return initial WebUI as the DevTools targets.
-@@ -1498,7 +1565,8 @@ bool TargetHandler::ShouldForceDevToolsAgentHostCreation() {
- void TargetHandler::DevToolsAgentHostCreated(DevToolsAgentHost* host) {
-   CHECK(discover(), base::NotFatalUntil::M159);
-   CHECK(host, base::NotFatalUntil::M159);
+       // TODO(crbug.com/444358999): consider adding this into the `filter` when
+@@ -1594,7 +1661,8 @@ void TargetHandler::DevToolsAgentHostCreated(DevToolsAgentHost* host) {
+   if (!discover()) {
+     return;
+   }
 -  if (!discover_target_filter_->Match(*host)) {
 +  if (IsHiddenGhostTarget(root_session_, host) ||
 +      !discover_target_filter_->Match(*host)) {
      return;
    }
    // If we start discovering late, all existing agent hosts will be reported,
-@@ -1693,6 +1761,34 @@ void TargetHandler::DisposeBrowserContext(
+@@ -1801,6 +1869,34 @@ void TargetHandler::DisposeBrowserContext(
            std::move(callback)));
  }
  

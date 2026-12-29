@@ -1,8 +1,8 @@
 diff --git a/ui/views/controls/scroll_view.cc b/ui/views/controls/scroll_view.cc
-index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..745f562cd1bc6eafc8c8249afd3ca6cc83842a8b 100644
+index 5395eb805a24403a81701d817e14d8f217490e86..24f185986f6d4bf4072cbc85052853612d89e7ab 100644
 --- a/ui/views/controls/scroll_view.cc
 +++ b/ui/views/controls/scroll_view.cc
-@@ -38,6 +38,7 @@
+@@ -39,6 +39,7 @@
  #include "ui/views/property_effects.h"
  #include "ui/views/style/platform_style.h"
  #include "ui/views/view.h"
@@ -10,7 +10,7 @@ index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..745f562cd1bc6eafc8c8249afd3ca6cc
  #include "ui/views/view_utils.h"
  #include "ui/views/widget/widget.h"
  
-@@ -817,7 +818,23 @@ void ScrollView::Layout(PassKey) {
+@@ -1003,7 +1004,23 @@ void ScrollView::Layout(PassKey) {
  
    gfx::Rect available_rect = GetContentsBounds();
    views::SizeBounds available_size(available_rect.size());
@@ -35,7 +35,7 @@ index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..745f562cd1bc6eafc8c8249afd3ca6cc
      int content_width = available_rect.width();
      int content_height = contents_->GetHeightForWidth(content_width);
      if (content_height > available_rect.height()) {
-@@ -878,14 +895,16 @@ void ScrollView::Layout(PassKey) {
+@@ -1064,14 +1081,16 @@ void ScrollView::Layout(PassKey) {
    viewport_bounds.set_width(viewport_bounds.width() - vert_sb_layout_width);
    viewport_bounds.set_height(viewport_bounds.height() - horiz_sb_layout_height);
  
@@ -59,7 +59,7 @@ index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..745f562cd1bc6eafc8c8249afd3ca6cc
    }
  
    bool should_layout_contents = false;
-@@ -893,8 +912,10 @@ void ScrollView::Layout(PassKey) {
+@@ -1079,8 +1098,10 @@ void ScrollView::Layout(PassKey) {
    bool vert_sb_required = false;
    if (contents_) {
      gfx::Size content_size = contents_->size();
@@ -72,7 +72,7 @@ index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..745f562cd1bc6eafc8c8249afd3ca6cc
        content_size = contents_->GetPreferredSize(available_size);
      }
      ComputeScrollBarsVisibility(viewport_size, content_size, &horiz_sb_required,
-@@ -954,7 +975,7 @@ void ScrollView::Layout(PassKey) {
+@@ -1140,7 +1161,7 @@ void ScrollView::Layout(PassKey) {
  
    // Update to the real client size with the visible scrollbars.
    contents_viewport_->SetBoundsRect(viewport_bounds);
@@ -81,7 +81,7 @@ index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..745f562cd1bc6eafc8c8249afd3ca6cc
      contents_->DeprecatedLayoutImmediately(
          DeprecatedLayoutImmediatelyPassKey());
    }
-@@ -964,8 +985,10 @@ void ScrollView::Layout(PassKey) {
+@@ -1150,8 +1171,10 @@ void ScrollView::Layout(PassKey) {
    // events will correctly hit it, and overscroll looks correct.
    if (contents_ && ScrollsWithLayers()) {
      gfx::Size container_size = contents_ ? contents_->size() : gfx::Size();
@@ -94,7 +94,7 @@ index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..745f562cd1bc6eafc8c8249afd3ca6cc
        container_size = contents_->GetPreferredSize(available_size);
      }
      container_size.SetToMax(viewport_bounds.size());
-@@ -1007,7 +1030,12 @@ void ScrollView::Layout(PassKey) {
+@@ -1193,7 +1216,12 @@ void ScrollView::Layout(PassKey) {
                            scroll_with_layers_enabled_);
    ConstrainScrollToBounds(contents_viewport_, contents_,
                            scroll_with_layers_enabled_);
@@ -108,20 +108,16 @@ index bfa697bdbcfaf7a4bdbee4120c744bda740da99b..745f562cd1bc6eafc8c8249afd3ca6cc
    UpdateScrollBarPositions();
    if (contents_) {
      UpdateOverflowIndicatorVisibility(CurrentOffset());
-@@ -1085,8 +1113,10 @@ void ScrollView::OnScrollEvent(ui::ScrollEvent* event) {
- 
+@@ -1254,7 +1282,7 @@ void ScrollView::OnScrollEvent(ui::ScrollEvent* event) {
    ui::ScrollInputHandler* compositor_scroller =
        GetWidget()->GetCompositor()->scroll_input_handler();
--  if (compositor_scroller && scroll_synchronizer_count_ == 0) {
--    CHECK(scroll_with_layers_enabled_, base::NotFatalUntil::M163);
-+  // Without layers there is no contents layer for the compositor to scroll,
-+  // so the event falls through as a mouse wheel.
-+  if (compositor_scroller && ScrollsWithLayers() &&
-+      scroll_synchronizer_count_ == 0) {
-     if (compositor_scroller->OnScrollEvent(e, contents_->layer())) {
-       e.SetHandled();
-       e.StopPropagation();
-@@ -1631,6 +1661,15 @@ void ScrollView::SetUseContentsPreferredSize(bool use_contents_preferred_size) {
+   const bool will_compositor_scroll =
+-      compositor_scroller && scroll_synchronizer_count_ == 0;
++      compositor_scroller && ScrollsWithLayers() && scroll_synchronizer_count_ == 0;
+ 
+   // Possibly force the scroll event to horizontal based on the configuration
+   // option.
+@@ -1807,6 +1835,15 @@ void ScrollView::SetUseContentsPreferredSize(bool use_contents_preferred_size) {
    OnPropertyChanged(&use_contents_preferred_size_, PropertyEffects::kLayout);
  }
  

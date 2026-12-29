@@ -29,7 +29,7 @@
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/aux/actor/agent_surface.h"
 #include "chrome/browser/browser_actuator/browser_actuator_service_factory.h"
-#include "chrome/browser/browser_actuator/transport/transport_service_factory.h"
+#include "chrome/browser/stream_transport/transport_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/aux/page_identity.h"
@@ -1215,7 +1215,7 @@ IN_PROC_BROWSER_TEST_F(AuxActorBrowserTest, BrowserActuatorStaysOff) {
   EXPECT_TRUE(::actor::ActorKeyedService::Get(profile));
   EXPECT_FALSE(browser_actuator::BrowserActuatorServiceFactory::GetForProfile(profile));
   EXPECT_FALSE(
-      browser_actuator::transport::TransportServiceFactory::GetForProfile(profile));
+      stream_transport::TransportServiceFactory::GetForProfile(profile));
 }
 
 // Active Aux agent tabs and headless surfaces keep Visibility::VISIBLE (via

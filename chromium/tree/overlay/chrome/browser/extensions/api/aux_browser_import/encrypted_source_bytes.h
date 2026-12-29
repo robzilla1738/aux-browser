@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/values.h"
 
 namespace aux_import {
@@ -28,10 +29,8 @@ inline std::optional<std::string_view> GetEncryptedSourceBytes(
   if (const auto* text = row.FindString(key)) {
     return *text;
   }
-  if (const auto* bytes = row.FindBlob(key)) {
-    return bytes->empty() ? std::string_view()
-                         : std::string_view(reinterpret_cast<const char*>(bytes->data()),
-                                            bytes->size());
+  if (const auto bytes = row.FindBlob(key)) {
+    return base::as_string_view(*bytes);
   }
   return std::nullopt;
 }

@@ -216,11 +216,13 @@ class BookmarkEditDelegate final : public ui::DialogModelDelegate {
 
 // The rows shown in a list, in order.
 class Rows {
+  using Storage = std::vector<raw_ptr<Row>>;
+
  public:
   class Iterator {
    public:
-    explicit Iterator(std::vector<views::View*>::const_iterator it) : it_(it) {}
-    Row* operator*() const { return static_cast<Row*>(*it_); }
+    explicit Iterator(Storage::const_iterator it) : it_(it) {}
+    Row* operator*() const { return it_->get(); }
     Iterator& operator++() {
       ++it_;
       return *this;
@@ -228,20 +230,20 @@ class Rows {
     bool operator!=(const Iterator& other) const { return it_ != other.it_; }
 
    private:
-    std::vector<views::View*>::const_iterator it_;
+    Storage::const_iterator it_;
   };
 
   void Add(Row* row) { views_.push_back(row); }
   size_t size() const { return views_.size(); }
   bool empty() const { return views_.empty(); }
-  Row* operator[](size_t i) const { return static_cast<Row*>(views_[i]); }
+  Row* operator[](size_t i) const { return views_[i].get(); }
   Row* front() const { return (*this)[0]; }
   Row* back() const { return (*this)[size() - 1]; }
   Iterator begin() const { return Iterator(views_.begin()); }
   Iterator end() const { return Iterator(views_.end()); }
 
  private:
-  std::vector<views::View*> views_;
+  Storage views_;
 };
 
 // Where the list's own layout puts each child at its full height, whatever
@@ -868,9 +870,8 @@ bool VerticalTabBookmarksView::Impl::OpenEnabled(const BookmarkNode* node,
                                                  int command) const {
   if (!ScopeCurrent() || !model_ || !model_->loaded() || !node || !node->is_url())
     return false;
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes = {node};
   if (command == kUrlIncognito)
-    return bookmarks::IsOpenInIncognitoAllowed(nodes, profile_);
+    return bookmarks::IsOpenInIncognitoAllowed({node}, profile_);
   if (command == kUrlNewWindow &&
       IncognitoModePrefs::GetAvailability(profile_) ==
           policy::IncognitoModeAvailability::kForced)
@@ -879,7 +880,7 @@ bool VerticalTabBookmarksView::Impl::OpenEnabled(const BookmarkNode* node,
   if (command == kUrlSplit && tabs_ && tabs_->GetActiveTab() &&
       tabs_->GetActiveTab()->GetSplit())
     return false;
-  return bookmarks::HasBookmarkURLs(nodes);
+  return bookmarks::HasBookmarkURLs({node});
 }
 
 // --- Rebuild -----------------------------------------------------------------
@@ -2112,8 +2113,7 @@ bool VerticalTabBookmarksView::Impl::BookmarkRowReleased(Row& row,
     if (!node)
       return true;
     if (OpenEnabled(node, kUrlSplit)) {
-      std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes = {node};
-      bookmarks::OpenAllIfAllowed(&*browser_, nodes, WindowOpenDisposition::kNewBackgroundTab,
+      bookmarks::OpenAllIfAllowed(&*browser_, {node}, WindowOpenDisposition::kNewBackgroundTab,
                                   bookmarks::OpenAllBookmarksContext::kInSplit);
     } else {
       ActivateBookmark(*node, ui::MouseEvent(ui::EventType::kMousePressed, gfx::Point(),
@@ -2719,8 +2719,7 @@ void VerticalTabBookmarksView::Impl::RunMenuAction(bool run, uint64_t token) {
   if (*command < kUrlIncognito || *command > kUrlSplit || !OpenEnabled(node, *command))
     return;
   const size_t which = *command - kUrlIncognito;
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes = {node};
-  bookmarks::OpenAllIfAllowed(&*browser_, nodes, dispositions[which], contexts[which]);
+  bookmarks::OpenAllIfAllowed(&*browser_, {node}, dispositions[which], contexts[which]);
 }
 
 bool VerticalTabBookmarksView::Impl::IsCommandIdChecked(int command_id) const {

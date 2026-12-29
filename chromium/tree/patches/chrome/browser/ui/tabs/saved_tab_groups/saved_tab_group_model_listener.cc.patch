@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.cc b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.cc
-index 1eb86af6e185a7cd642109f4679a4575151aa8db..4bcc8ab5f0fb0d7a18218678c8eaa01ae5456d91 100644
+index 6c7f0d610f91cd60912ab099fb75de3991085296..5a577a8174c3ec534e2b940b3c33baede7d60d7a 100644
 --- a/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.cc
 +++ b/chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_model_listener.cc
 @@ -5,9 +5,19 @@
@@ -113,10 +113,10 @@ index 1eb86af6e185a7cd642109f4679a4575151aa8db..4bcc8ab5f0fb0d7a18218678c8eaa01a
    LocalTabGroupListener* listener =
        base::FindOrNull(local_tab_group_listeners_, change.group);
    if (!listener) {
-@@ -140,6 +199,12 @@ void SavedTabGroupModelListener::TabGroupedStateChanged(
-     std::optional<tab_groups::TabGroupId> new_local_group_id,
-     tabs::TabInterface* tab,
-     int index) {
+@@ -143,6 +202,12 @@ void SavedTabGroupModelListener::TabGroupedStateChanged(
+   if (!tab_interface) {
+     return;
+   }
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
 +  ++aux_callback_depth_;
 +  base::ScopedClosureRunner callback_scope(base::BindOnce(
@@ -126,7 +126,7 @@ index 1eb86af6e185a7cd642109f4679a4575151aa8db..4bcc8ab5f0fb0d7a18218678c8eaa01a
    // Remove `contents` from its current saved group, if it's in one.
    for (auto& [local_group_id, listener] : local_tab_group_listeners_) {
      if (local_group_id != new_local_group_id) {
-@@ -172,6 +237,12 @@ void SavedTabGroupModelListener::OnTabStripModelChanged(
+@@ -176,6 +241,12 @@ void SavedTabGroupModelListener::OnTabStripModelChanged(
      TabStripModel* tab_strip_model,
      const TabStripModelChange& change,
      const TabStripSelectionChange& selection) {
@@ -139,7 +139,7 @@ index 1eb86af6e185a7cd642109f4679a4575151aa8db..4bcc8ab5f0fb0d7a18218678c8eaa01a
    switch (change.type()) {
      case TabStripModelChange::kMoved: {
        std::optional<tab_groups::TabGroupId> local_id =
-@@ -216,6 +287,12 @@ void SavedTabGroupModelListener::OnTabStripModelChanged(
+@@ -220,6 +291,12 @@ void SavedTabGroupModelListener::OnTabStripModelChanged(
  
  void SavedTabGroupModelListener::WillCloseAllTabs(
      TabStripModel* tab_strip_model) {
@@ -152,7 +152,7 @@ index 1eb86af6e185a7cd642109f4679a4575151aa8db..4bcc8ab5f0fb0d7a18218678c8eaa01a
    CHECK(tab_strip_model);
    if (!tab_strip_model->group_model()) {
      return;
-@@ -237,6 +314,12 @@ bool SavedTabGroupModelListener::IsTrackingLocalTabGroup(
+@@ -241,6 +318,12 @@ bool SavedTabGroupModelListener::IsTrackingLocalTabGroup(
  void SavedTabGroupModelListener::ConnectToLocalTabGroup(
      const SavedTabGroup& saved_tab_group,
      std::map<tabs::TabInterface*, base::Uuid> tab_guid_mapping) {
@@ -165,7 +165,7 @@ index 1eb86af6e185a7cd642109f4679a4575151aa8db..4bcc8ab5f0fb0d7a18218678c8eaa01a
    const tab_groups::TabGroupId local_group_id =
        saved_tab_group.local_group_id().value();
  
-@@ -296,12 +379,24 @@ void SavedTabGroupModelListener::ResumeLocalObservation() {
+@@ -300,12 +383,24 @@ void SavedTabGroupModelListener::ResumeLocalObservation() {
  void SavedTabGroupModelListener::DisconnectLocalTabGroup(
      tab_groups::TabGroupId tab_group_id,
      ClosingSource closing_source) {
@@ -190,7 +190,7 @@ index 1eb86af6e185a7cd642109f4679a4575151aa8db..4bcc8ab5f0fb0d7a18218678c8eaa01a
    if (local_tab_group_listeners_.contains(local_group_id)) {
      // Prevent further observations for `local_group_id` as we attempt to close
      // the tab group.
-@@ -314,6 +409,12 @@ void SavedTabGroupModelListener::RemoveLocalGroupFromSync(
+@@ -318,6 +413,12 @@ void SavedTabGroupModelListener::RemoveLocalGroupFromSync(
  
  void SavedTabGroupModelListener::UpdateLocalGroupFromSync(
      tab_groups::TabGroupId local_group_id) {
@@ -203,7 +203,7 @@ index 1eb86af6e185a7cd642109f4679a4575151aa8db..4bcc8ab5f0fb0d7a18218678c8eaa01a
    LocalTabGroupListener* listener =
        base::FindOrNull(local_tab_group_listeners_, local_group_id);
    if (!listener) {
-@@ -328,7 +429,19 @@ void SavedTabGroupModelListener::UpdateLocalGroupFromSync(
+@@ -332,7 +433,19 @@ void SavedTabGroupModelListener::UpdateLocalGroupFromSync(
  
  void SavedTabGroupModelListener::OnBrowserCreated(
      BrowserWindowInterface* browser) {
@@ -224,7 +224,7 @@ index 1eb86af6e185a7cd642109f4679a4575151aa8db..4bcc8ab5f0fb0d7a18218678c8eaa01a
  }
  
  std::pair<SavedTabGroup, std::map<tabs::TabInterface*, base::Uuid>>
-@@ -367,4 +480,276 @@ SavedTabGroupModelListener::CreateSavedTabGroupAndTabMapping(
+@@ -371,4 +484,276 @@ SavedTabGroupModelListener::CreateSavedTabGroupAndTabMapping(
    return std::pair(std::move(saved_tab_group), std::move(tab_guid_mapping));
  }
  

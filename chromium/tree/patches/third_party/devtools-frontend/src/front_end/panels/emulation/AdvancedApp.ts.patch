@@ -1,29 +1,30 @@
 diff --git a/front_end/panels/emulation/AdvancedApp.ts b/front_end/panels/emulation/AdvancedApp.ts
-index 199ae25afcc0fd42a3b6189ff7359fcb09ea155f..7238c71c216f5925b64263cfcfbe1df53e6322f7 100644
+index 462df8bfd02be6a040162f5469b8fcba3cc3540f..5c8d4e9699b616bcbfbedcb9327f7ac621eb00b2 100644
 --- a/front_end/panels/emulation/AdvancedApp.ts
 +++ b/front_end/panels/emulation/AdvancedApp.ts
-@@ -69,6 +69,15 @@ export class AdvancedApp implements UI.App.App {
-     this.onDockSideChange();
+@@ -147,6 +147,16 @@ export class AdvancedApp implements UI.App.App {
+     this.#onDockSideChange();
  
      console.timeStamp('AdvancedApp.attachToBody');
 +    // Stack a narrow pane without changing the user's saved docking preference.
 +    // Register before RootView measures the page so both views resize together.
 +    window.addEventListener('resize', () => {
 +      const side = UI.DockController.DockController.instance().dockSide();
-+      if (!this.changingDockSide && side && side !== UI.DockController.DockState.UNDOCKED &&
-+          this.rootSplitWidget.isVertical() !== (this.layoutSide(side) !== UI.DockController.DockState.BOTTOM)) {
-+        this.updateForDocked(side);
++      if (!this.#changingDockSide && side && side !== UI.DockController.DockState.UNDOCKED &&
++          this.#dockSide !== this.#layoutSide(side)) {
++        this.#updateForDocked(side);
++        this.#performUpdate();
 +      }
 +    });
-     rootView.attachToDocument(document);
-     rootView.focus();
-     this.inspectedPagePlaceholder.update();
-@@ -147,7 +156,18 @@ export class AdvancedApp implements UI.App.App {
-     this.inspectedPagePlaceholder.update();
+     this.#rootView.attachToDocument(document);
+     this.#rootView.focus();
+     this.#inspectedPagePlaceholder.update();
+@@ -250,7 +260,18 @@ export class AdvancedApp implements UI.App.App {
+     this.#inspectedPagePlaceholder?.update();
    }
  
--  private updateForDocked(dockSide: UI.DockController.DockState): void {
-+  private layoutSide(side: UI.DockController.DockState): UI.DockController.DockState {
+-  #updateForDocked(dockSide: UI.DockController.DockState): void {
++  #layoutSide(side: UI.DockController.DockState): UI.DockController.DockState {
 +    // InspectedPagePlaceholder and InspectorView require 150 and 250 DIP.
 +    // Keep the breakpoint in sync with Aux's native contents layout.
 +    const width = Math.round(window.innerWidth * UI.ZoomManager.ZoomManager.instance().zoomFactor());
@@ -33,8 +34,8 @@ index 199ae25afcc0fd42a3b6189ff7359fcb09ea155f..7238c71c216f5925b64263cfcfbe1df5
 +    return side;
 +  }
 +
-+  private updateForDocked(preferredSide: UI.DockController.DockState): void {
-+    const dockSide = this.layoutSide(preferredSide);
-     const resizerElement = (this.rootSplitWidget.resizerElement() as HTMLElement);
-     resizerElement.style.transform = dockSide === UI.DockController.DockState.RIGHT ? 'translateX(2px)' :
-         dockSide === UI.DockController.DockState.LEFT                               ? 'translateX(-2px)' :
++  #updateForDocked(preferredSide: UI.DockController.DockState): void {
++    const dockSide = this.#layoutSide(preferredSide);
+     const isVertical = dockSide === UI.DockController.DockState.RIGHT || dockSide === UI.DockController.DockState.LEFT;
+     const isSidebarSecond =
+         dockSide === UI.DockController.DockState.RIGHT || dockSide === UI.DockController.DockState.BOTTOM;

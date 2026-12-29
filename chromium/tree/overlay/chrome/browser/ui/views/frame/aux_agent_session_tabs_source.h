@@ -66,7 +66,7 @@ class AgentSessionTabsSource final : public TabStripModelObserver {
   void OnTabChangedAt(tabs::TabInterface*, TabChangeType) override;
   void TabGroupedStateChanged(TabStripModel*,
       std::optional<tab_groups::TabGroupId>,
-      std::optional<tab_groups::TabGroupId>, tabs::TabInterface*, int) override;
+      std::optional<tab_groups::TabGroupId>, tabs::TabHandle) override;
   void OnTabGroupChanged(const TabGroupChange&) override;
   void OnTabStripModelDestroyed(TabStripModel*) override;
   base::WeakPtr<BrowserWindowInterface> browser_;

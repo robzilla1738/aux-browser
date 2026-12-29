@@ -47,8 +47,8 @@
 #include "chrome/browser/ui/views/frame/aux_smart_copy_format.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/theme_copying_widget.h"
-#include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/vector_icons/vector_icons.h"
@@ -483,7 +483,7 @@ bool Capturable(content::WebContents* page) {
   // Screenshots turned off by policy are off here too.
   return !Profile::FromBrowserContext(page->GetBrowserContext())
               ->GetPrefs()
-              ->GetBoolean(prefs::kDisableScreenshots);
+              ->GetBoolean(policy::policy_prefs::kDisableScreenshots);
 }
 
 // A line in the pane's ink.

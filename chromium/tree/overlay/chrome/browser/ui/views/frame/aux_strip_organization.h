@@ -121,7 +121,7 @@ class AuxStripOrganization final : public TabStripModelObserver,
   void OnTabStripModelChanged(TabStripModel* model,
                               const TabStripModelChange& change,
                               const TabStripSelectionChange& selection) override;
-  void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
+  void OnTabPinnedStateChanged(tabs::TabHandle) override;
   void OnTabStripModelDestroyed(TabStripModel* model) override;
 
   // bookmarks::BaseBookmarkModelObserver:

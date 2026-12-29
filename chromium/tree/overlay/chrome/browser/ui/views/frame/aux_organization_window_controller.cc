@@ -3010,13 +3010,13 @@ void AuxOrganizationWindowController::OnTabStripModelChanged(TabStripModel* mode
   }
   QueueReconcile();
 }
-void AuxOrganizationWindowController::OnTabPinnedStateChanged(tabs::TabInterface*, int) {
+void AuxOrganizationWindowController::OnTabPinnedStateChanged(tabs::TabHandle) {
   cached_ready_.reset();
 }
 // Joining or leaving the agent's group changes which list owns a tab's row.
 void AuxOrganizationWindowController::TabGroupedStateChanged(TabStripModel* model,
     std::optional<tab_groups::TabGroupId>, std::optional<tab_groups::TabGroupId>,
-    tabs::TabInterface*, int) {
+    tabs::TabHandle) {
   if (Current() && model == model_) { cached_ready_.reset(); QueueReconcile(); }
 }
 void AuxOrganizationWindowController::OnTabGroupChanged(const TabGroupChange& change) {
@@ -3029,8 +3029,8 @@ void AuxOrganizationWindowController::OnSplitTabChanged(const SplitTabChange& ch
   strip_changed_ = true;
   QueueReconcile();
 }
-void AuxOrganizationWindowController::OnTabCloseCancelled(const tabs::TabInterface* tab) {
-  if (tab) FinishManualUnload(tab->GetHandle(), false);
+void AuxOrganizationWindowController::OnTabCloseCancelled(tabs::TabHandle tab) {
+  FinishManualUnload(tab, false);
 }
 void AuxOrganizationWindowController::OnTabStripModelDestroyed(TabStripModel* model) {
   if (model_ != model) return;

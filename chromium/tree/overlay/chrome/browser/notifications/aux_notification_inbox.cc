@@ -26,6 +26,7 @@
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/browser/api/messaging/channel_endpoint.h"
 #include "extensions/browser/api/messaging/message_port.h"
 #include "extensions/browser/api/messaging/message_service.h"
@@ -87,7 +88,8 @@ void Send(Profile& profile, const char* event, base::DictValue payload) {
         id, extensions::Message(std::move(*serialized), false, false));
   }
   if (delegate) {
-    delegate->ClosePort(id, -1, extensions::PortContext::ForNativeHost(), true,
+    delegate->ClosePort(id, content::ChildProcessId(),
+                        extensions::PortContext::ForNativeHost(), true,
                         std::string());
   }
 }

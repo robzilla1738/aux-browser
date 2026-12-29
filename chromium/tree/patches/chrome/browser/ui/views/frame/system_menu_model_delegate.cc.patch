@@ -1,18 +1,20 @@
 diff --git a/chrome/browser/ui/views/frame/system_menu_model_delegate.cc b/chrome/browser/ui/views/frame/system_menu_model_delegate.cc
-index c1eb4d11f57912c6f5a21440899299947a6ef7b3..7674700f3cd094e410d14967e707598e287ee91c 100644
+index 46ebbbe6733ed6b6c6418c3e5034c416c5640142..42c11fcd16e5a321d7f3c11962b2c829d47a5507 100644
 --- a/chrome/browser/ui/views/frame/system_menu_model_delegate.cc
 +++ b/chrome/browser/ui/views/frame/system_menu_model_delegate.cc
-@@ -4,6 +4,9 @@
+@@ -4,8 +4,10 @@
  
  #include "chrome/browser/ui/views/frame/system_menu_model_delegate.h"
  
-+#include "build/build_config.h"
+-#include "base/metrics/user_metrics.h"
+ #include "build/build_config.h"
 +#include "chrome/browser/buildflags.h"
 +
- #include "base/metrics/user_metrics.h"
- #include "build/build_config.h"
++#include "base/metrics/user_metrics.h"
  #include "chrome/app/chrome_command_ids.h"
-@@ -27,6 +30,12 @@
+ #include "chrome/browser/glic/glic_pref_names.h"
+ #include "chrome/browser/glic/public/glic_enabling.h"
+@@ -27,6 +29,12 @@
  #include "components/sessions/core/tab_restore_service.h"
  #include "ui/base/l10n/l10n_util.h"
  
@@ -25,7 +27,7 @@ index c1eb4d11f57912c6f5a21440899299947a6ef7b3..7674700f3cd094e410d14967e707598e
  #if BUILDFLAG(IS_CHROMEOS)
  #include "chromeos/ui/frame/desks/move_to_desks_menu_delegate.h"
  #include "chromeos/ui/frame/desks/move_to_desks_menu_model.h"
-@@ -50,6 +59,24 @@ SystemMenuModelDelegate::SystemMenuModelDelegate(
+@@ -50,6 +58,24 @@ SystemMenuModelDelegate::SystemMenuModelDelegate(
  
  SystemMenuModelDelegate::~SystemMenuModelDelegate() = default;
  
@@ -50,10 +52,10 @@ index c1eb4d11f57912c6f5a21440899299947a6ef7b3..7674700f3cd094e410d14967e707598e
  bool SystemMenuModelDelegate::IsCommandIdChecked(int command_id) const {
  #if BUILDFLAG(IS_LINUX)
    if (command_id == IDC_USE_SYSTEM_TITLE_BAR) {
-@@ -61,6 +88,11 @@ bool SystemMenuModelDelegate::IsCommandIdChecked(int command_id) const {
- }
- 
- bool SystemMenuModelDelegate::IsCommandIdEnabled(int command_id) const {
+@@ -68,6 +94,11 @@ bool SystemMenuModelDelegate::IsCommandIdEnabled(int command_id) const {
+     return false;
+   }
+ #endif
 +#if BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC)
 +  if (aux::AuxSpaceMenu::Owns(command_id)) {
 +    return space_menu_ && space_menu_->IsCommandIdEnabled(command_id);
@@ -62,7 +64,7 @@ index c1eb4d11f57912c6f5a21440899299947a6ef7b3..7674700f3cd094e410d14967e707598e
  #if BUILDFLAG(IS_CHROMEOS)
    if (command_id == chromeos::MoveToDesksMenuModel::kMenuCommandId) {
      return chromeos::MoveToDesksMenuDelegate::ShouldShowMoveToDesksMenu();
-@@ -126,6 +158,12 @@ bool SystemMenuModelDelegate::IsCommandIdVisible(int command_id) const {
+@@ -133,6 +164,12 @@ bool SystemMenuModelDelegate::IsCommandIdVisible(int command_id) const {
  bool SystemMenuModelDelegate::GetAcceleratorForCommandId(
      int command_id,
      ui::Accelerator* accelerator) const {
@@ -75,7 +77,7 @@ index c1eb4d11f57912c6f5a21440899299947a6ef7b3..7674700f3cd094e410d14967e707598e
    return provider_->GetAcceleratorForCommandId(command_id, accelerator);
  }
  
-@@ -212,8 +250,14 @@ std::u16string SystemMenuModelDelegate::GetLabelForCommandId(
+@@ -219,8 +256,14 @@ std::u16string SystemMenuModelDelegate::GetLabelForCommandId(
      case IDC_TOGGLE_VERTICAL_TABS_COLLAPSE: {
        auto* controller = tabs::VerticalTabStripStateController::From(browser_);
        CHECK(controller);
@@ -90,7 +92,7 @@ index c1eb4d11f57912c6f5a21440899299947a6ef7b3..7674700f3cd094e410d14967e707598e
        break;
      }
      case IDC_TOGGLE_VERTICAL_TABS_EXPAND_ON_HOVER: {
-@@ -249,6 +293,15 @@ std::u16string SystemMenuModelDelegate::GetLabelForCommandId(
+@@ -256,6 +299,15 @@ std::u16string SystemMenuModelDelegate::GetLabelForCommandId(
  }
  
  void SystemMenuModelDelegate::ExecuteCommand(int command_id, int event_flags) {

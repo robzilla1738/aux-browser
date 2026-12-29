@@ -1,5 +1,5 @@
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
-index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..f84c4c3e2d1b3fd45ee723e0d95dc46f2c4c9aa6 100644
+index ca52815ca277e192e29cd1b90f7480ea09439ed4..a5da29ed414250e93d48872070ff4847573e0e98 100644
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
 @@ -10,6 +10,7 @@
@@ -10,7 +10,7 @@ index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..f84c4c3e2d1b3fd45ee723e0d95dc46f
  #include "base/check.h"
  #include "base/command_line.h"
  #include "base/compiler_specific.h"
-@@ -120,7 +121,12 @@
+@@ -121,7 +122,12 @@
  #endif  // BUILDFLAG(IS_WIN)
  
  #if BUILDFLAG(IS_MAC)
@@ -23,7 +23,7 @@ index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..f84c4c3e2d1b3fd45ee723e0d95dc46f
  #include "chrome/app/chrome_main_mac.h"
  #include "chrome/browser/mac/code_sign_clone_manager.h"
  #include "chrome/browser/mac/relauncher.h"
-@@ -184,8 +190,29 @@
+@@ -185,8 +191,29 @@
  #include "chrome/child/pdf_child_init.h"
  #endif
  
@@ -54,10 +54,10 @@ index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..f84c4c3e2d1b3fd45ee723e0d95dc46f
  #include "chrome/browser/chrome_content_browser_client.h"  // nogncheck
  #include "chrome/browser/chrome_resource_bundle_helper.h"  // nogncheck
  #include "chrome/browser/defaults.h"  // nogncheck
-@@ -650,8 +677,81 @@ struct MainFunction {
- };
+@@ -658,8 +685,81 @@ void RemoveDisableWebSecuritySwitch() {
+       switches::kDisableWebSecurity);
+ }
  
- #if !defined(BUILDING_CHROME_RENDERER)
 +#if BUILDFLAG(IS_MAC) && defined(AUX_BROWSER_ONLY_NATIVE_STARTUP)
 +bool LexicallyCanonicalOrdinaryHome(std::string_view path) {
 +  if (path.empty() || path.front() != '/' || path == "/" || path.back() == '/') return false;
@@ -136,7 +136,7 @@ index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..f84c4c3e2d1b3fd45ee723e0d95dc46f
  #if BUILDFLAG(IS_WIN)
    // Reach out to chrome_elf for the truth on the user data directory.
    // Note that in tests, this links to chrome_elf_test_stubs.
-@@ -749,6 +849,7 @@ void InitializeUserDataDir(base::CommandLine* command_line) {
+@@ -757,6 +857,7 @@ void InitializeUserDataDir(base::CommandLine* command_line) {
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
  #endif  // BUILDFLAG(IS_WIN)
@@ -144,7 +144,7 @@ index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..f84c4c3e2d1b3fd45ee723e0d95dc46f
  }
  #endif  // !defined(BUILDING_CHROME_RENDERER)
  
-@@ -970,6 +1071,14 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
+@@ -997,6 +1098,14 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
        chrome_content_browser_client_->startup_data()
            ->chrome_feature_list_creator();
  
@@ -156,10 +156,10 @@ index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..f84c4c3e2d1b3fd45ee723e0d95dc46f
 +  }
 +#endif
 +
-   if (!IsInitFeatureListEarly()) {
-     // The DBus initialization above is needed for FeatureList creation here;
-     // and features are needed for Mojo initialization.
-@@ -1208,6 +1317,92 @@ void ChromeMainDelegate::SetupTracing() {
+   if (DidPerformEarlyInitialization()) {
+ #if BUILDFLAG(IS_ANDROID)
+     // Java might have created Local State early, but deferred creating the
+@@ -1238,6 +1347,92 @@ void ChromeMainDelegate::SetupTracing() {
  }
  
  std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
@@ -252,7 +252,7 @@ index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..f84c4c3e2d1b3fd45ee723e0d95dc46f
    crash_reporter::InitializeCrashKeys();
  
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -1606,6 +1801,16 @@ void ChromeMainDelegate::PreSandboxStartup() {
+@@ -1651,6 +1846,16 @@ void ChromeMainDelegate::PreSandboxStartup() {
  #endif  // !defined(BUILDING_CHROME_RENDERER)
  
  #if BUILDFLAG(IS_MAC)
@@ -269,7 +269,7 @@ index 2a95c14be1b94fc7f4b2f8fd949c8aa215c4c6c9..f84c4c3e2d1b3fd45ee723e0d95dc46f
    // Must run after InitializeUserDataDir() because InitializeCrashpad()
    // resolves chrome::DIR_USER_DATA via GetCrashMetricsLocation() and
    // GetCollectStatsConsent(), and SetUpInstallerPreferences() may also update
-@@ -1989,6 +2194,12 @@ std::optional<int> ChromeMainDelegate::PreBrowserMain() {
+@@ -2027,6 +2232,12 @@ std::optional<int> ChromeMainDelegate::PreBrowserMain() {
    // MessageLoop API, which works out ok for us because it's a wrapper around
    // CFRunLoop.
  

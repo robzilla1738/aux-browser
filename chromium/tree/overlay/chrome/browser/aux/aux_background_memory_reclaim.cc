@@ -9,6 +9,7 @@
 
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/memory_coordinator/memory_pressure_source.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -139,16 +140,20 @@ void AuxBackgroundMemoryReclaimPolicy::OnPassedToGraph(
   graph->AddPageNodeObserver(this);
   graph->AddFrameNodeObserver(this);
 
-  pressure_registration_.emplace(
-      base::MemoryPressureListenerTag::kMemoryPressureListenerPolicy, this);
+  if (auto* source = base::MemoryPressureSource::MaybeGet()) {
+    pressure_registration_ = source->AddCallback(base::BindRepeating(
+        &AuxBackgroundMemoryReclaimPolicy::OnMemoryPressure,
+        weak_factory_.GetWeakPtr()));
+  }
 
   for (const performance_manager::PageNode* page_node :
        graph->GetAllPageNodes()) {
     performance_manager::PageLiveStateDecorator::Data::GetOrCreateForPageNode(
         page_node)
         ->AddObserver(this);
-    if (!page_node->IsVisible()) {
-      hidden_since_[page_node] = page_node->GetLastVisibilityChangeTime();
+    const auto visibility = page_node->GetVisibilityState();
+    if (!visibility.is_visible) {
+      hidden_since_[page_node] = visibility.last_change_time;
     }
   }
   for (const performance_manager::ProcessNode* process_node :
@@ -168,7 +173,7 @@ void AuxBackgroundMemoryReclaimPolicy::OnTakenFromGraph(
   gpu_pressure_policy_.reset();
   gpu_limit_ = base::MemoryLimit::Default();
 
-  pressure_registration_.reset();
+  pressure_registration_ = {};
   // Detach directly from per-page PageLiveStateDecorator::Data rather than
   // calling PageLiveStateDecorator::RemoveAllPageObserver(), because
   // GraphImpl::TearDown() destroys GraphOwned objects in unordered hash-set
@@ -209,8 +214,9 @@ void AuxBackgroundMemoryReclaimPolicy::OnPageNodeAdded(
   performance_manager::PageLiveStateDecorator::Data::GetOrCreateForPageNode(
       page_node)
       ->AddObserver(this);
-  if (!page_node->IsVisible()) {
-    hidden_since_[page_node] = page_node->GetLastVisibilityChangeTime();
+  const auto visibility = page_node->GetVisibilityState();
+  if (!visibility.is_visible) {
+    hidden_since_[page_node] = visibility.last_change_time;
   }
   ReevaluatePageProcesses(page_node);
 }
@@ -231,12 +237,11 @@ void AuxBackgroundMemoryReclaimPolicy::OnTypeChanged(
 
 void AuxBackgroundMemoryReclaimPolicy::OnIsVisibleChanged(
     const performance_manager::PageNode* page_node) {
-  // Note: during OnIsVisibleChanged(), GetLastVisibilityChangeTime() still
-  // holds the timestamp of the *previous* transition, so stamp Now() directly.
-  if (page_node->IsVisible()) {
+  const auto visibility = page_node->GetVisibilityState();
+  if (visibility.is_visible) {
     hidden_since_.erase(page_node);
   } else {
-    hidden_since_[page_node] = base::TimeTicks::Now();
+    hidden_since_[page_node] = visibility.last_change_time;
   }
   ReevaluatePageProcesses(page_node);
 }
@@ -341,7 +346,7 @@ void AuxBackgroundMemoryReclaimPolicy::OnMemoryPressure(
   system_pressure_level_ = level;
 
   // Post a coalesced task so MemoryCoordinatorPolicyManager updates never run
-  // re-entrantly inside MemoryPressureListenerRegistry dispatch.
+  // re-entrantly inside the pressure callback.
   if (!pressure_update_scheduled_) {
     pressure_update_scheduled_ = true;
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -393,7 +398,8 @@ AuxBackgroundMemoryReclaimPolicy::EvaluateProcess(
     if (IsProtectedInternalUrl(page_node->GetMainFrameUrl())) {
       return result;
     }
-    if (page_node->IsVisible() || page_node->IsAudible() ||
+    const auto visibility = page_node->GetVisibilityState();
+    if (visibility.is_visible || page_node->IsAudible() ||
         page_node->HasPictureInPicture() || page_node->UsesWebRTC() ||
         HasActiveLiveState(page_node)) {
       return result;
@@ -401,9 +407,8 @@ AuxBackgroundMemoryReclaimPolicy::EvaluateProcess(
 
     auto hidden_it = hidden_since_.find(page_node);
     const base::TimeTicks page_hidden_since =
-        hidden_it != hidden_since_.end()
-            ? hidden_it->second
-            : page_node->GetLastVisibilityChangeTime();
+        hidden_it != hidden_since_.end() ? hidden_it->second
+                                        : visibility.last_change_time;
     if (!has_page || page_hidden_since > latest_hidden_since) {
       latest_hidden_since = page_hidden_since;
     }

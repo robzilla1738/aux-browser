@@ -36,7 +36,6 @@
 #include "chrome/browser/aux/organization/organization_service.h"
 #include "chrome/browser/ui/tabs/aux_organization_pin_adapter.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
-#include "ui/gfx/vector_icon_types.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tab_ui_helper.h"
@@ -1569,8 +1568,7 @@ void VerticalPinnedTabEntriesView::OnTabChangedAt(tabs::TabInterface* tab,
   // Tiles show only pinned tabs, and no load state.
   if (tab->IsPinned() && change != TabChangeType::kLoadingOnly) ScheduleRefresh();
 }
-void VerticalPinnedTabEntriesView::OnTabPinnedStateChanged(tabs::TabInterface*,
-                                                           int) {
+void VerticalPinnedTabEntriesView::OnTabPinnedStateChanged(tabs::TabHandle) {
   ScheduleRefresh();
 }
 void VerticalPinnedTabEntriesView::OnTabStripModelDestroyed(TabStripModel*) {

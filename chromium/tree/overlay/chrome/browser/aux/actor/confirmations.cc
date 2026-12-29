@@ -5,7 +5,9 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/unguessable_token.h"
+#include "chrome/common/actor/action_result.h"
 #include "chrome/common/actor_webui.mojom.h"
 #include "url/gurl.h"
 
@@ -173,9 +175,19 @@ void ConfirmationDelegate::RequestToShowGmailOtpOptInDialog(
 void ConfirmationDelegate::RequestToShowGmailOtpConfirmationDialog(
     ::actor::TaskId task_id,
     const std::string& verification_code,
+    const std::string& sender_address,
     GmailOtpConfirmationCallback callback) {
   std::move(callback).Run(webui::GmailOtpConfirmationResult::NewErrorReason(
       webui::GmailOtpErrorReason::kRequestPromiseNoSubscriber));
+}
+
+void ConfirmationDelegate::DidToolValidation(
+    ::actor::TaskId task_id,
+    const ::actor::ToolRequest& request,
+    ToolValidationCallback callback) {
+  // Origin checks and user confirmations already run before this hook.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(std::move(callback), ::actor::MakeOkResult()));
 }
 
 }  // namespace aux::actor

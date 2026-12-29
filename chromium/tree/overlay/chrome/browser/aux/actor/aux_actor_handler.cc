@@ -14,6 +14,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/string_escape.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
@@ -41,6 +42,7 @@
 #include "chrome/browser/actor/tools/scroll_tool_request.h"
 #include "chrome/browser/actor/tools/select_tool_request.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/tools/type_tool_request.h"
 #include "chrome/browser/actor/tools/wait_tool_request.h"
 #include "chrome/browser/aux/actor/apc_redaction.h"
@@ -2884,19 +2886,18 @@ class Handler::Batch {
   }
 
   void OnPerformed(PlannedAction* action,
-                   std::vector<::actor::ActionResultWithLatencyInfo> results,
+                   std::vector<::actor::ToolResultWithLatencyInfo> results,
                    ::actor::TabObservationStrategy) {
     ClearApproval();
     last_action_end_ = base::TimeTicks::Now();
-    const bool has_result = !results.empty() && results.front().result;
-    const bool ok = has_result && ::actor::IsOk(*results.front().result);
+    const bool ok = !results.empty() && results.front().tool_result.Ok();
     const bool targeted_upload = action->type == ActionType::kUpload;
     AgentSurface* upload_surface =
         targeted_upload ? AgentSurface::From(surface_->contents()) : nullptr;
     if (!ok && upload_surface) {
       upload_surface->TakeChosenFiles();
     }
-    if (!has_result) {
+    if (results.empty()) {
       Fail(*action, base::TimeDelta(), "internal", true);
       Next();
       return;
@@ -2923,11 +2924,11 @@ class Handler::Batch {
       Expect(*action);
       return;
     }
+    const auto& error = result.tool_result.error().value();
     // Automatic OptionMatchMode::kText fallback when <select> value lookup
     // misses (lets callers select options by visible label seamlessly).
     if (action->type == ActionType::kSelect &&
-        result.result->code ==
-            ::actor::mojom::ActionResultCode::kSelectNoSuchOption &&
+        error.code == ::actor::mojom::ActionResultCode::kSelectNoSuchOption &&
         !action->retried_select_by_text && !action->select_value.empty() &&
         action->target && !surface_->stopping() && surface_->service() &&
         surface_->task_id()) {
@@ -2948,17 +2949,18 @@ class Handler::Batch {
       return;
     }
     const ActionOutcome outcome =
-        MapActionResultCode(result.result->code, surface_->stopping());
+        MapActionResultCode(error.code, surface_->stopping());
     if (outcome.code == "cancelled") {
       Add(*action, "cancelled", outcome.dispatched, elapsed, "cancelled",
-          static_cast<int>(result.result->code));
+          static_cast<int>(error.code));
     } else {
       Fail(*action, elapsed, outcome.code, outcome.dispatched,
-           static_cast<int>(result.result->code));
+           static_cast<int>(error.code));
       if (outcome.code == "covered" && !results_->empty()) {
         int hit_node_id = 0;
         std::string hit_tag;
-        if (ParseCoveredHit(result.result->message, &hit_node_id, &hit_tag)) {
+        if (error.message &&
+            ParseCoveredHit(*error.message, &hit_node_id, &hit_tag)) {
           std::string doc_id;
           if (action->target && action->target->ref) {
             doc_id = action->target->ref->document_identifier;
@@ -3312,7 +3314,7 @@ class Handler::Batch {
   const raw_ptr<Handler> handler_;
   const raw_ptr<Surface> surface_;
   std::vector<PlannedAction> actions_;
-  std::vector<const PlannedAction*> planned_;
+  std::vector<raw_ptr<const PlannedAction>> planned_;
   const Options options_;
   int observation_id_;
   // The observation the daemon planned from, for `since`.

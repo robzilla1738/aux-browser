@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
-index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f92464f1b5da2 100644
+index 9a3cbaabc1fc2dc165101dd58b86b833459377e5..d1e2faf4c9e697dc3515c1faf5352d1bde5bf34f 100644
 --- a/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 +++ b/chrome/browser/ui/views/frame/layout/browser_view_tabbed_layout_impl.cc
 @@ -15,6 +15,8 @@
@@ -1074,18 +1074,10 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f9246
      views().multi_contents_view->SetBackgroundRadii(content_corners);
    }
  
-@@ -1633,27 +2174,71 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1633,25 +2174,68 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      CHECK(vertical_tabs_background)
          << "Expected vertical tab strip to have a CustomCornersBackground.";
  
--    if (in_glass_mode()) {
--      if (!is_fullscreen(layout_data_->window_state)) {
--        frame_color.opacity = 0.0f;
--      }
--      // Use a curve that goes very close to 1 very quickly, but still has a
--      // visible fade. This isn't perfect, but hopefully with glass
--      // expand-on-hover it will improve.
--      auto vertical_tabs_background_color = frame_color;
 +    // Aux's sidebar shares the frame's one surface: on glass it takes the
 +    // sidebar opacity from Appearance, and is opaque otherwise.
 +    bool glass_window = false;
@@ -1113,41 +1105,44 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f9246
 +    // visible fade. This isn't perfect, but hopefully with glass
 +    // expand-on-hover it will improve.
 +    const auto flyover_color = [&](CustomCorners::ColorChoiceWithAlpha base) {
-       const double flyover_background_base_opacity =
-           layout_data_->vertical_tabs_background_base_opacity();
--      vertical_tabs_background_color.opacity = static_cast<float>(
--          (1.0 - flyover_background_base_opacity) * frame_color.opacity +
++      const double flyover_background_base_opacity =
++          layout_data_->vertical_tabs_background_base_opacity();
 +      base.opacity = static_cast<float>(
 +          (1.0 - flyover_background_base_opacity) * base.opacity +
-           flyover_background_base_opacity * flyover_panel_opacity);
--      vertical_tabs_background->SetPrimaryColor(vertical_tabs_background_color);
++          flyover_background_base_opacity * flyover_panel_opacity);
 +      return base;
 +    };
+     auto vertical_tabs_background_color = frame_color;
+-    if (in_glass_mode()) {
 +    if (is_card) {
 +      // The flying card is the sidebar's surface, or in a Frosted window the
 +      // lighter shade an expanded sidebar takes.
-+      auto card_color = frame_color;
 +      if (glass_window &&
 +          aux_theme::FrostedWindow(views().browser_view->GetWidget())) {
-+        card_color.opacity = aux_theme::GlassPopupOpacity();
++        vertical_tabs_background_color.opacity = aux_theme::GlassPopupOpacity();
 +      }
-+      vertical_tabs_background->SetPrimaryColor(card_color);
 +    } else if (aux_sidebar) {
 +      // Clear glass keeps the sidebar's own opacity as it flies over the page;
 +      // opaque and Frosted sidebars fade toward the flyover panel's.
-+      vertical_tabs_background->SetPrimaryColor(
-+          !glass_window ||
-+                  aux_theme::FrostedWindow(views().browser_view->GetWidget())
-+              ? flyover_color(frame_color)
-+              : frame_color);
-+    } else if (in_glass_mode()) {
-+      if (!is_fullscreen(layout_data_->window_state)) {
-+        frame_color.opacity = 0.0f;
++      if (!glass_window ||
++          aux_theme::FrostedWindow(views().browser_view->GetWidget())) {
++        vertical_tabs_background_color = flyover_color(frame_color);
 +      }
-+      vertical_tabs_background->SetPrimaryColor(flyover_color(frame_color));
-     } else {
-       vertical_tabs_background->SetPrimaryColor(frame_color);
++    } else if (in_glass_mode()) {
+       if (!is_fullscreen(layout_data_->window_state)) {
+         frame_color.opacity = 0.0f;
+       }
+-      // Use a curve that goes very close to 1 very quickly, but still has a
+-      // visible fade. This isn't perfect, but hopefully with glass
+-      // expand-on-hover it will improve.
+-      const double flyover_background_base_opacity =
+-          layout_data_->vertical_tabs_background_base_opacity();
+-      vertical_tabs_background_color.opacity = static_cast<float>(
+-          (1.0 - flyover_background_base_opacity) * frame_color.opacity +
+-          flyover_background_base_opacity * flyover_panel_opacity);
++      vertical_tabs_background_color = flyover_color(frame_color);
      }
+     vertical_tabs_background->SetPrimaryColor(vertical_tabs_background_color);
  
 -    // Ensure that corners of the window remain rounded.
 +    // Ensure that corners of the window remain rounded. Aux's sidebar keeps
@@ -1159,7 +1154,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f9246
        if (animation.top_offset == 0) {
          vertical_tabs_corners[CornerOrientation::kTopLeading] =
              vertical_tabs_background->GetWindowCorner(/*upper=*/true);
-@@ -1691,6 +2276,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1689,6 +2273,20 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
            vertical_tabs_bottom_corner_size;
      }
  
@@ -1180,8 +1175,8 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f9246
      vertical_tabs_background->SetCorners(vertical_tabs_corners);
  
      // Apply shadow for expand-on-hover.
-@@ -1726,6 +2325,32 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
-     if (animation.expand_on_hover_width > 0.0) {
+@@ -1721,6 +2319,32 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+         vertical_tabs_bottom_corner_amount > 0.0) {
        vertical_tabs_outline.bottom = true;
      }
 +    if (is_card) {
@@ -1213,7 +1208,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f9246
      vertical_tabs_background->SetOutline(vertical_tabs_outline);
  
      // Cut the vertical tab strip out of the top container.
-@@ -1782,7 +2407,6 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1783,7 +2407,6 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
              views()
                  .organizer_tray->background()
                  ->AsA<CustomCornersBackground>()) {
@@ -1221,7 +1216,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f9246
        const CustomCorners::ColorChoice base_color =
            anim.blend_with_vertical_tabs
                ? CustomCorners::ColorChoice(CustomCorners::FrameTheme())
-@@ -1857,6 +2481,18 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1858,6 +2481,18 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
    CHECK(toolbar_background)
        << "Expected toolbar to have a CustomCornersBackground.";
  
@@ -1240,7 +1235,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f9246
    // Set toolbar corners.
    CustomCornersBackground::Corners toolbar_corners;
    switch (layout_data_->tab_strip_type) {
-@@ -1897,7 +2533,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1898,7 +2533,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
        // happen.
        break;
    }
@@ -1252,7 +1247,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f9246
  
    auto* const top_container_background =
        views().top_container->background()->AsA<CustomCornersBackground>();
-@@ -1908,9 +2548,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -1909,9 +2548,11 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
    // is active for the current window.
    if (features::IsGlassFrameEnabled()) {
      if (!is_fullscreen(layout_data_->window_state)) {
@@ -1266,7 +1261,7 @@ index 87b2cca2a37cf11275148f49e8cde0125aaeb566..056ee337ed73dbb34bba9052901f9246
          top_container_cutout_views.push_back(
              CustomCornersBackground::InverseOf(*toolbar_background));
        }
-@@ -2016,9 +2658,12 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
+@@ -2017,9 +2658,12 @@ void BrowserViewTabbedLayoutImpl::DoPostLayoutVisualAdjustments(
      }
  
      // Need to ensure the bottom of the window is properly rounded for normal

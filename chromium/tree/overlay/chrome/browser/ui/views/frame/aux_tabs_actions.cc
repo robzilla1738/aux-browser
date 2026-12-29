@@ -34,6 +34,7 @@
 #include "chrome/browser/ui/views/frame/aux_organization_ui_commands.h"
 #include "chrome/browser/ui/views/frame/aux_organization_window_controller.h"
 #include "chrome/grit/generated_resources.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/browser/api/messaging/channel_endpoint.h"
 #include "extensions/browser/api/messaging/message_port.h"
 #include "extensions/browser/api/messaging/message_service.h"
@@ -108,7 +109,8 @@ class BrowserGeneratedExtensionMessagePort final : public extensions::MessagePor
     // Closing can destroy this port. Move completion before the call and do
     // not read any member afterward.
     if (weak_channel_delegate_)
-      weak_channel_delegate_->ClosePort(port_id_, -1,
+      weak_channel_delegate_->ClosePort(
+          port_id_, content::ChildProcessId(),
           extensions::PortContext::ForNativeHost(), true, std::string());
     if (finished) std::move(finished).Run(std::move(error), std::move(folders));
   }

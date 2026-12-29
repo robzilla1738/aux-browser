@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc
-index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db80029d13 100644
+index 19709322627a62413833438454e2ce3e15a236af..47ef0ac3a825d2062b735d71039bcc8ca4a5194c 100644
 --- a/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc
 +++ b/chrome/browser/ui/views/bookmarks/bookmark_bubble_view.cc
-@@ -15,6 +15,7 @@
+@@ -16,6 +16,7 @@
  #include "base/types/pass_key.h"
  #include "build/build_config.h"
  #include "chrome/browser/bookmarks/bookmark_model_factory.h"
@@ -10,7 +10,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
  #include "chrome/browser/commerce/shopping_service_factory.h"
  #include "chrome/browser/favicon/favicon_utils.h"
  #include "chrome/browser/feature_engagement/non_iph_promo.h"
-@@ -77,6 +78,12 @@
+@@ -78,6 +79,12 @@
  #include "ui/views/bubble/bubble_dialog_model_host.h"
  #include "ui/views/controls/styled_label.h"
  
@@ -23,7 +23,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
  #if !BUILDFLAG(IS_CHROMEOS)
  #include "chrome/browser/ui/signin/promos/bubble_signin_promo_view.h"
  #include "chrome/browser/ui/views/bookmarks/bookmark_sign_in_promo_bubble_view.h"
-@@ -113,6 +120,7 @@ void FetchImageForUrl(const GURL& url, Profile* profile) {
+@@ -118,6 +125,7 @@ void FetchImageForUrl(const GURL& url, Profile* profile) {
        base::BindOnce(&BookmarkBubbleView::HandleImageUrlResponse, profile));
  }
  
@@ -31,7 +31,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
  gfx::ImageSkia GetFaviconForWebContents(content::WebContents* web_contents) {
    const auto& color_provider = web_contents->GetColorProvider();
    const gfx::Image url_favicon =
-@@ -138,6 +146,7 @@ gfx::ImageSkia GetFaviconForWebContents(content::WebContents* web_contents) {
+@@ -143,6 +151,7 @@ gfx::ImageSkia GetFaviconForWebContents(content::WebContents* web_contents) {
            background_color, favicon);
    return centered_favicon;
  }
@@ -39,7 +39,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
  
  bool ShouldShowShoppingCollectionFootnote(Profile* profile,
                                            bookmarks::BookmarkModel* model,
-@@ -157,6 +166,7 @@ bool ShouldShowShoppingCollectionFootnote(Profile* profile,
+@@ -162,6 +171,7 @@ bool ShouldShowShoppingCollectionFootnote(Profile* profile,
        profile, feature_engagement::kIPHShoppingCollectionFeature);
  }
  
@@ -47,15 +47,17 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
  actions::ActionItem& GetBookmarkActionItem(BrowserWindowInterface* bwi) {
    CHECK(bwi);
    actions::ActionItem* action_item = actions::ActionManager::Get().FindAction(
-@@ -164,6 +174,7 @@ actions::ActionItem& GetBookmarkActionItem(BrowserWindowInterface* bwi) {
-   CHECK(action_item);
-   return *action_item;
+@@ -185,7 +195,8 @@ bool MaybeShowCrossDeviceSigninPromo(bool already_bookmarked,
+   return MaybeShowCrossDeviceSigninQrPromo(
+       browser, CrossDeviceSigninPromoEntryPoint::kBookmarkSave);
  }
-+#endif
+-#endif
++#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
++#endif  // !(BUILDFLAG(ENABLE_AUX_BROWSER) && BUILDFLAG(IS_MAC))
  
  #if !BUILDFLAG(IS_CHROMEOS)
  void MaybeShowSignInPromo(bool already_bookmarked,
-@@ -284,6 +295,7 @@ class BookmarkBubbleViewPromoHelper {
+@@ -306,6 +317,7 @@ class BookmarkBubbleViewPromoHelper {
    }
  };
  
@@ -63,7 +65,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
  class BookmarkBubbleView::BookmarkBubbleDelegate
      : public ui::DialogModelDelegate {
   public:
-@@ -443,6 +455,7 @@ class BookmarkBubbleView::BookmarkBubbleDelegate
+@@ -500,6 +512,7 @@ class BookmarkBubbleView::BookmarkBubbleDelegate
    // `this`, which is why the callbacks may use Unretained.
    std::vector<base::CallbackListSubscription> tab_subscriptions_;
  };
@@ -71,7 +73,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
  
  // static
  void BookmarkBubbleView::ShowBubble(
-@@ -474,12 +487,14 @@ void BookmarkBubbleView::ShowBubble(
+@@ -535,12 +548,14 @@ void BookmarkBubbleView::ShowBubble(
    tabs::TabInterface& tab =
        CHECK_DEREF(tabs::TabInterface::GetFromContents(web_contents));
  
@@ -86,7 +88,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
  
    std::optional<commerce::ProductInfo> product_info;
    if (shopping_service->IsShoppingListEligible()) {
-@@ -493,6 +508,7 @@ void BookmarkBubbleView::ShowBubble(
+@@ -554,6 +569,7 @@ void BookmarkBubbleView::ShowBubble(
      FetchImageForUrl(url, profile);
    }
  
@@ -94,7 +96,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
    // Display favicon while awaiting one of the above options to load.
    const auto centered_favicon = GetFaviconForWebContents(web_contents);
    gfx::ImageSkia main_image = centered_favicon;
-@@ -545,17 +561,29 @@ void BookmarkBubbleView::ShowBubble(
+@@ -602,17 +618,29 @@ void BookmarkBubbleView::ShowBubble(
                base::BindRepeating(&BookmarkBubbleDelegate::OnComboboxAction,
                                    base::Unretained(bubble_delegate))))
        .SetInitiallyFocusedField(initially_focused_field);
@@ -124,7 +126,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
  
      // When a user clicks to open bookmark bubble for a product page that is
      // neither price tracked nor bookmarked, user will track the price of the
-@@ -568,11 +596,25 @@ void BookmarkBubbleView::ShowBubble(
+@@ -625,11 +653,25 @@ void BookmarkBubbleView::ShowBubble(
      }
    }
  
@@ -150,7 +152,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
    bookmark_bubble_ = bubble.get();
    bubble->SetHighlightedElement(kBookmarkStarViewElementId);
  
-@@ -595,12 +637,17 @@ void BookmarkBubbleView::ShowBubble(
+@@ -652,12 +694,17 @@ void BookmarkBubbleView::ShowBubble(
  #endif
    }
  
@@ -168,7 +170,7 @@ index 4b14471b0773fafd27fb3e3633364bcd6bde60c8..111254c4a33d7d6215160a7c248879db
    widget->Show();
  
    bookmark_bubble_->GetBubbleFrameView()->SetProperty(
-@@ -677,7 +724,11 @@ void BookmarkBubbleView::HandleImageBytesResponse(
+@@ -734,7 +781,11 @@ void BookmarkBubbleView::HandleImageBytesResponse(
      const gfx::Image& image,
      const image_fetcher::RequestMetadata& metadata) {
    if (!image.IsEmpty() && BookmarkBubbleView::bookmark_bubble()) {

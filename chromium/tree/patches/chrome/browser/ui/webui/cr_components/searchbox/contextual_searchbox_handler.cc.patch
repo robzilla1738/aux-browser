@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
-index 9ccb5174726609c8befcb0b5816e2f1544145fba..05aaed79b199b3ab436b84493ec8529fb4252ed9 100644
+index 6c305e28e49059bd207c53e901e48239de13d7ac..d377dbf77dd7ad148943c97a8c8c8ed6e219cb94 100644
 --- a/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
 +++ b/chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.cc
 @@ -24,6 +24,7 @@
@@ -10,9 +10,9 @@ index 9ccb5174726609c8befcb0b5816e2f1544145fba..05aaed79b199b3ab436b84493ec8529f
  #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
  #include "chrome/browser/contextual_search/contextual_search_service_factory.h"
  #include "chrome/browser/contextual_search/contextual_search_web_contents_helper.h"
-@@ -83,6 +84,9 @@
+@@ -82,6 +83,9 @@
+ #include "components/omnibox/composebox/contextual_search_mojom_traits.h"
  #include "components/prefs/pref_service.h"
- #include "components/search_engines/util.h"
  #include "components/sessions/content/session_tab_helper.h"
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
 +#include "content/public/browser/aux_ghost_partition.h"
@@ -20,8 +20,8 @@ index 9ccb5174726609c8befcb0b5816e2f1544145fba..05aaed79b199b3ab436b84493ec8529f
  #include "components/sessions/core/session_id.h"
  #include "components/tabs/public/tab_interface.h"
  #include "components/tabs/public/tab_network_state.h"
-@@ -325,6 +329,11 @@ ContextualSearchboxHandler::GetRecentTabInfos(
-     if (!tab) {
+@@ -335,6 +339,11 @@ ContextualSearchboxHandler::GetRecentTabInfos(
+                     exclude_page_context_ineligible_tabs)) {
        continue;
      }
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
@@ -29,10 +29,10 @@ index 9ccb5174726609c8befcb0b5816e2f1544145fba..05aaed79b199b3ab436b84493ec8529f
 +      continue;
 +    }
 +#endif
-     const GURL& url = tab->GetURL();
-     if (!url.is_valid() || url.IsAboutBlank() || IsAimURL(url) ||
-         IsAimZeroStateURL(url)) {
-@@ -780,6 +789,48 @@ ContextualSearchboxHandler::GetContextualSessionHandle() {
+     tab_times.push_back({
+         .tab = tab,
+         .time = GetTabLastActiveTimeTicks(tab),
+@@ -797,6 +806,48 @@ ContextualSearchboxHandler::GetContextualSessionHandle() {
    return session_handle;
  }
  
@@ -81,7 +81,7 @@ index 9ccb5174726609c8befcb0b5816e2f1544145fba..05aaed79b199b3ab436b84493ec8529f
  ContextualSearchboxHandler::~ContextualSearchboxHandler() {
    CancelAllTabContextFetches();
    query_contextualizer_.reset();
-@@ -2357,13 +2408,14 @@ void ContextualSearchboxHandler::ComputeAndOpenQueryUrl(
+@@ -2460,13 +2511,14 @@ void ContextualSearchboxHandler::ComputeAndOpenQueryUrl(
      contextual_session_handle->CreateSearchUrl(
          std::move(search_url_request_info),
          base::BindOnce(
@@ -98,7 +98,7 @@ index 9ccb5174726609c8befcb0b5816e2f1544145fba..05aaed79b199b3ab436b84493ec8529f
      if (!weak_this) {
        return;
      }
-@@ -2644,7 +2696,8 @@ void ContextualSearchboxHandler::ProcessContextAndOpenUrl(
+@@ -2787,7 +2839,8 @@ void ContextualSearchboxHandler::ProcessContextAndOpenUrl(
  #endif  // !BUILDFLAG(IS_ANDROID)
  
    auto navigation_handle_callback = base::BindOnce(
@@ -108,7 +108,7 @@ index 9ccb5174726609c8befcb0b5816e2f1544145fba..05aaed79b199b3ab436b84493ec8529f
               handle,
           std::unique_ptr<contextual_search::InputStateModel> input_state_model,
           std::vector<int32_t> selected_tab_ids,
-@@ -2660,7 +2713,7 @@ void ContextualSearchboxHandler::ProcessContextAndOpenUrl(
+@@ -2803,7 +2856,7 @@ void ContextualSearchboxHandler::ProcessContextAndOpenUrl(
                               std::move(input_state_model),
                               std::move(selected_tab_ids));
        },

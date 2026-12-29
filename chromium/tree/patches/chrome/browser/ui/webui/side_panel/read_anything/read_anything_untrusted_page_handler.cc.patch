@@ -1,11 +1,11 @@
 diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
-index fae7478dfce82298cce44d81d38e7a0c8beb94e4..da90262e525f0b456a051bccbdbe873092993f48 100644
+index 074d4785b000d40a9153a8164200544d56dd6043..ae037950e3d0698520e56703eb7bafe5387692de 100644
 --- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
 +++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
-@@ -17,10 +17,12 @@
- #include "base/functional/bind.h"
+@@ -20,10 +20,12 @@
  #include "base/json/json_writer.h"
  #include "base/metrics/histogram_functions.h"
+ #include "base/strings/string_util.h"
 +#include "base/strings/utf_string_conversions.h"
  #include "base/types/pass_key.h"
  #include "base/values.h"
@@ -15,16 +15,16 @@ index fae7478dfce82298cce44d81d38e7a0c8beb94e4..da90262e525f0b456a051bccbdbe8730
  #include "chrome/browser/feedback/public/feedback_source.h"
  #include "chrome/browser/feedback/show_feedback_page.h"
  #include "chrome/browser/language/language_model_manager_factory.h"
-@@ -29,6 +31,8 @@
- #include "chrome/browser/screen_ai/screen_ai_service_router.h"
- #include "chrome/browser/screen_ai/screen_ai_service_router_factory.h"
+@@ -34,6 +36,8 @@
+ #include "chrome/browser/screen_ai/main_content_extraction_service_handler.h"
+ #include "chrome/browser/screen_ai/main_content_extraction_service_handler_factory.h"
  #include "chrome/browser/speech/extension_api/tts_engine_extension_api.h"
 +#include "chrome/browser/themes/aux_theme_editor.h"
 +#include "chrome/browser/themes/theme_service_factory.h"
  #include "chrome/browser/translate/chrome_translate_client.h"
  #include "chrome/browser/ui/read_anything/read_anything_controller.h"
  #include "chrome/browser/ui/read_anything/read_anything_enums.h"
-@@ -36,6 +40,7 @@
+@@ -41,6 +45,7 @@
  #include "chrome/browser/ui/tabs/public/tab_features.h"
  #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
  #include "chrome/browser/ui/webui/side_panel/read_anything/read_anything_iph_controller.h"
@@ -32,7 +32,7 @@ index fae7478dfce82298cce44d81d38e7a0c8beb94e4..da90262e525f0b456a051bccbdbe8730
  #include "chrome/common/chrome_isolated_world_ids.h"
  #include "chrome/common/extensions/extension_constants.h"
  #include "chrome/common/read_anything/read_anything.mojom-shared.h"
-@@ -53,6 +58,7 @@
+@@ -58,6 +63,7 @@
  #include "components/prefs/scoped_user_pref_update.h"
  #include "components/translate/core/browser/translate_manager.h"
  #include "components/translate/core/common/translate_features.h"
@@ -40,7 +40,7 @@ index fae7478dfce82298cce44d81d38e7a0c8beb94e4..da90262e525f0b456a051bccbdbe8730
  #include "components/web_distiller/content/browser/distiller_javascript_utils.h"
  #include "components/web_distiller/content/browser/distiller_page_web_contents.h"
  #include "components/web_distiller/core/distiller_page.h"
-@@ -473,6 +479,32 @@ void ReadAnythingUntrustedPageHandler::OnActionsChanged() {
+@@ -499,6 +505,32 @@ void ReadAnythingUntrustedPageHandler::OnActionsChanged() {
    MaybeUpdateImmersivePinStatus();
  }
  
@@ -73,7 +73,7 @@ index fae7478dfce82298cce44d81d38e7a0c8beb94e4..da90262e525f0b456a051bccbdbe8730
  ReadAnythingUntrustedPageHandler::ReadAnythingUntrustedPageHandler(
      mojo::PendingRemote<UntrustedPage> page,
      mojo::PendingReceiver<UntrustedPageHandler> receiver,
-@@ -524,6 +556,20 @@ ReadAnythingUntrustedPageHandler::ReadAnythingUntrustedPageHandler(
+@@ -550,6 +582,20 @@ ReadAnythingUntrustedPageHandler::ReadAnythingUntrustedPageHandler(
    pinned_toolbar_actions_observation_.Observe(pinned_toolbar_);
    MaybeUpdateImmersivePinStatus();
  
@@ -94,7 +94,7 @@ index fae7478dfce82298cce44d81d38e7a0c8beb94e4..da90262e525f0b456a051bccbdbe8730
    tab_discard_subscription_ = tab_->RegisterWillDiscardContents(
        base::BindRepeating(&ReadAnythingUntrustedPageHandler::OnTabDiscarded,
                            weak_factory_.GetWeakPtr()));
-@@ -1094,6 +1140,13 @@ void ReadAnythingUntrustedPageHandler::OnLetterSpaceChange(
+@@ -1129,6 +1175,13 @@ void ReadAnythingUntrustedPageHandler::OnLetterSpaceChange(
        prefs::kAccessibilityReadAnythingLetterSpacing,
        std::to_underlying(letter_spacing));
  }
@@ -108,7 +108,7 @@ index fae7478dfce82298cce44d81d38e7a0c8beb94e4..da90262e525f0b456a051bccbdbe8730
  void ReadAnythingUntrustedPageHandler::OnFontChange(const std::string& font) {
    profile_->GetPrefs()->SetString(prefs::kAccessibilityReadAnythingFontName,
                                    font);
-@@ -1877,6 +1930,7 @@ void ReadAnythingUntrustedPageHandler::OnActiveAXTreeIDChanged() {
+@@ -2031,6 +2084,7 @@ void ReadAnythingUntrustedPageHandler::OnActiveAXTreeIDChanged() {
    is_pdf_with_frame_ = false;
  
    content::WebContents* contents = GetWebContents();
@@ -116,7 +116,7 @@ index fae7478dfce82298cce44d81d38e7a0c8beb94e4..da90262e525f0b456a051bccbdbe8730
    if (!contents) {
      VLOG(1) << "Sending unknown tree because no contents. Used pdf: "
              << !!pdf_observer_;
-@@ -2369,7 +2423,9 @@ void ReadAnythingUntrustedPageHandler::RestoreSettingsFromPrefs() {
+@@ -2523,7 +2577,9 @@ void ReadAnythingUntrustedPageHandler::RestoreSettingsFromPrefs() {
        prefs->GetList(prefs::kAccessibilityReadAnythingLanguagesEnabled).Clone(),
        static_cast<read_anything::mojom::HighlightGranularity>(prefs->GetDouble(
            prefs::kAccessibilityReadAnythingHighlightGranularity)),

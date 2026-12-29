@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc b/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
-index 6d00e9634bec9ffe86f543055979b1cd83715ded..5135966177067792e8afdf39d2b65ba08e8a65b9 100644
+index 76731eb48ac0c2e6a19bc7b66f218a3e2e4ee38f..c37ce7362a6798a6b8e4a428a378526ca5168da1 100644
 --- a/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
 +++ b/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
 @@ -8,6 +8,7 @@
@@ -10,9 +10,11 @@ index 6d00e9634bec9ffe86f543055979b1cd83715ded..5135966177067792e8afdf39d2b65ba0
  #include "chrome/browser/ui/color/chrome_color_id.h"
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/omnibox/omnibox_controller.h"
-@@ -34,7 +35,9 @@
+@@ -35,8 +36,11 @@
  #include "ui/base/ui_base_features.h"
  #include "ui/base/window_open_disposition_utils.h"
+ #include "ui/color/color_id.h"
++#include "ui/color/color_provider.h"
  #include "ui/gfx/geometry/size.h"
 +#include "ui/gfx/geometry/size_f.h"
  #include "ui/gfx/geometry/skia_conversions.h"
@@ -20,7 +22,7 @@ index 6d00e9634bec9ffe86f543055979b1cd83715ded..5135966177067792e8afdf39d2b65ba0
  #include "ui/gfx/paint_vector_icon.h"
  #include "ui/views/accessibility/view_accessibility.h"
  #include "ui/views/animation/ink_drop.h"
-@@ -272,6 +275,19 @@ class OmniboxSuggestionButtonRowLayout : public views::LayoutManager {
+@@ -247,6 +251,19 @@ class OmniboxSuggestionButtonRowLayout : public views::LayoutManager {
                              views::DISTANCE_RELATED_BUTTON_HORIZONTAL));
  };
  
@@ -40,7 +42,7 @@ index 6d00e9634bec9ffe86f543055979b1cd83715ded..5135966177067792e8afdf39d2b65ba0
  // A button, like the switch-to-tab or keyword buttons. Contains icon & text.
  // Can be focused and selected.
  class OmniboxSuggestionRowButton : public views::MdTextButton {
-@@ -291,6 +307,9 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+@@ -266,6 +283,9 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
          icon_(&icon),
          image_(image),
          popup_view_(popup_view),
@@ -50,7 +52,7 @@ index 6d00e9634bec9ffe86f543055979b1cd83715ded..5135966177067792e8afdf39d2b65ba0
          selection_(selection) {
      SetTriggerableEventFlags(GetTriggerableEventFlags() |
                               ui::EF_MIDDLE_MOUSE_BUTTON);
-@@ -300,6 +319,16 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+@@ -275,6 +295,16 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
      SetCustomPadding(ChromeLayoutProvider::Get()->GetInsetsMetric(
          INSETS_OMNIBOX_PILL_BUTTON));
      SetCornerRadius(GetLayoutConstant(LayoutConstant::kToolbarCornerRadius));
@@ -67,12 +69,58 @@ index 6d00e9634bec9ffe86f543055979b1cd83715ded..5135966177067792e8afdf39d2b65ba0
  
      auto* const ink_drop = views::InkDrop::Get(this);
      SetAnimationDuration(base::TimeDelta());
-@@ -370,11 +399,43 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+@@ -291,7 +321,15 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+     GetViewAccessibility().SetRole(ax::mojom::Role::kListBoxOption);
+     GetViewAccessibility().SetIsSelected(false);
+ 
+-    SetStrokeColorOverride(kColorOmniboxResultsButtonBorder);
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (aux_command_bar_style_) {
++      SetBgColorOverride(SK_ColorTRANSPARENT);
++      SetStrokeColorOverride(SK_ColorTRANSPARENT);
++    } else
++#endif
++    {
++      SetStrokeColorOverride(kColorOmniboxResultsButtonBorder);
++    }
+     UpdateThemeColors();
+   }
+ 
+@@ -310,6 +348,15 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+     return size;
+   }
+ 
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++  void OnThemeChanged() override {
++    views::MdTextButton::OnThemeChanged();
++    if (aux_command_bar_style_) {
++      UpdateThemeColors();
++    }
++  }
++#endif
++
+   void SetThemeState(OmniboxPartState theme_state) {
+     if (theme_state_ == theme_state) {
+       return;
+@@ -322,7 +369,10 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+ 
+   void UpdateThemeColors() {
+     const bool selected = theme_state_ == OmniboxPartState::SELECTED;
+-    SetBgColorOverride(GetOmniboxBackgroundColorId(theme_state_));
++#if BUILDFLAG(ENABLE_AUX_BROWSER)
++    if (!aux_command_bar_style_)
++#endif
++      SetBgColorOverride(GetOmniboxBackgroundColorId(theme_state_));
+     if (!image_.IsEmpty()) {
+       SetImageModel(views::Button::STATE_NORMAL,
+                     ui::ImageModel::FromImage(image_));
+@@ -345,6 +395,32 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
          /*ripple_color_id=*/
          selected ? kColorOmniboxResultsButtonInkDropSelectedRowSelected
                   : kColorOmniboxResultsButtonInkDropSelectedRowHovered);
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
-+    if (aux_command_bar_style_) {
++    if (const auto* color_provider = GetColorProvider();
++        aux_command_bar_style_ && color_provider) {
 +      // Muted label and glyph that brighten on the selected row. The tile fill
 +      // is translucent, so it also lifts over the row's selection highlight.
 +      const SkColor glyph_color = color_provider->GetColor(
@@ -99,19 +147,7 @@ index 6d00e9634bec9ffe86f543055979b1cd83715ded..5135966177067792e8afdf39d2b65ba0
  
      views::FocusRing::Get(this)->SchedulePaint();
    }
- 
-   void UpdateBackgroundColor() override {
-+#if BUILDFLAG(ENABLE_AUX_BROWSER)
-+    if (aux_command_bar_style_) {
-+      // No pill fill or outline; the row highlight carries the state.
-+      SetBackground(nullptr);
-+      return;
-+    }
-+#endif
-     const auto* const color_provider = GetColorProvider();
-     const SkColor stroke_color =
-         color_provider->GetColor(kColorOmniboxResultsButtonBorder);
-@@ -405,6 +466,9 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
+@@ -367,6 +443,9 @@ class OmniboxSuggestionRowButton : public views::MdTextButton {
    raw_ptr<const gfx::VectorIcon> icon_;
    gfx::Image image_;
    raw_ptr<OmniboxPopupViewViews> popup_view_;

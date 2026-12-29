@@ -565,8 +565,7 @@ void AgentSessionTabsView::Refresh() {
   // tab whose node isn't in the strip yet waits for the next refresh.
   std::vector<std::pair<std::string, std::vector<TabCollectionNode*>>> sections;
   for (const AgentSessionTabsSource::Entry& entry : source_->order()) {
-    TabCollectionNode* node =
-        strip->collection_node()->GetNodeForHandle(entry.handle);
+    TabCollectionNode* node = strip->GetNodeForTab(entry.handle);
     if (!node) continue;
     auto section = std::ranges::find(sections, entry.controller,
                                      &decltype(sections)::value_type::first);

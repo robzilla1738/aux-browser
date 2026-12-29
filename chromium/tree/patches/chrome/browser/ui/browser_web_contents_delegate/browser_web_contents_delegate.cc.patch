@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942ecf4907c2 100644
+index c1b315e96e247a30d4c9aaf3db31debf555c3425..0071444942847c3c7d45cb2ec4097eb6fa83fb65 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 @@ -3,6 +3,18 @@
@@ -21,15 +21,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
  
  #include "base/check_deref.h"
  #include "base/feature_list.h"
-@@ -15,6 +27,7 @@
- #include "chrome/browser/background/background_contents.h"
- #include "chrome/browser/background/background_contents_service.h"
- #include "chrome/browser/background/background_contents_service_factory.h"
-+#include "chrome/browser/buildflags.h"
- #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
- #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
- #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
-@@ -37,6 +50,7 @@
+@@ -38,6 +50,7 @@
  #include "chrome/browser/ui/browser_window.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -37,7 +29,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
  #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
  #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
  #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
-@@ -50,6 +64,7 @@
+@@ -51,6 +64,7 @@
  #include "chrome/browser/ui/tab_modal_confirm_dialog.h"
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -45,7 +37,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
  #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
  #include "chrome/browser/ui/unload_controller.h"
  #include "chrome/browser/ui/views/frame/browser_view.h"
-@@ -104,6 +119,7 @@
+@@ -105,6 +119,7 @@
  #include "third_party/blink/public/common/security/protocol_handler_security_level.h"
  #include "third_party/blink/public/mojom/content_extraction/ai_page_content.mojom.h"
  #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
@@ -53,7 +45,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
  #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
  #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
  #include "ui/base/base_window.h"
-@@ -409,6 +425,13 @@ void BrowserWebContentsDelegate::RequestPointerLock(
+@@ -410,6 +425,13 @@ void BrowserWebContentsDelegate::RequestPointerLock(
      content::WebContents* web_contents,
      bool user_gesture,
      bool last_unlocked_by_target) {
@@ -67,7 +59,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    exclusive_access_manager_->pointer_lock_controller()->RequestToLockPointer(
        web_contents, user_gesture, last_unlocked_by_target);
  }
-@@ -492,6 +515,11 @@ void BrowserWebContentsDelegate::SetFocusToLocationBar() {
+@@ -493,6 +515,11 @@ void BrowserWebContentsDelegate::SetFocusToLocationBar() {
    // (2) This is called with |is_user_initiated| == false, because this is a
    //     renderer initiated focus (this method is a WebContentsDelegate
    //     override).
@@ -79,7 +71,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    window_->SetFocusToLocationBar(false);
  }
  
-@@ -603,6 +631,45 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+@@ -604,6 +631,45 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
      const content::OpenURLParams& params,
      base::OnceCallback<void(content::NavigationHandle&)>
          navigation_handle_callback) {
@@ -125,15 +117,15 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    TRACE_EVENT1("navigation", "BrowserWebContentsDelegate::OpenURLFromTab",
                 "source", source);
  #if DCHECK_IS_ON()
-@@ -658,6 +725,21 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
-     return source;
+@@ -662,6 +728,21 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+     return weak_source.get();
    }
  
 +#if BUILDFLAG(ENABLE_AUX_BROWSER)
 +  // A link Command-clicked or middle-clicked on a page opened behind it: say
 +  // so in the window it opened in, since the page in front doesn't change.
-+  if (source && navigated_or_inserted_contents &&
-+      navigated_or_inserted_contents != source &&
++  if (weak_source && navigated_or_inserted_contents &&
++      navigated_or_inserted_contents != weak_source.get() &&
 +      popup_delegate->nav_params()->disposition ==
 +          ui::mojom::WindowOpenDisposition::kNewBackgroundTab) {
 +    if (auto* tab = tabs::TabInterface::MaybeGetFromContents(
@@ -144,10 +136,10 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
 +    }
 +  }
 +#endif
-   if (is_popup && navigated_or_inserted_contents) {
+   if (is_popup && weak_source && navigated_or_inserted_contents) {
      auto* tracker = blocked_content::PopupTracker::CreateForWebContents(
-         navigated_or_inserted_contents, source,
-@@ -740,6 +822,18 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+         navigated_or_inserted_contents, weak_source.get(),
+@@ -744,6 +825,18 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
      }
    }
  
@@ -166,7 +158,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    FullscreenController* fullscreen_controller =
        exclusive_access_manager_->fullscreen_controller();
  #if BUILDFLAG(IS_MAC)
-@@ -761,6 +855,13 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -765,6 +858,13 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
      disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
    }
  #endif
@@ -180,7 +172,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
  
    if (disposition == ui::mojom::WindowOpenDisposition::kNewSplitView &&
        !user_gesture) {
-@@ -817,6 +918,11 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -821,6 +921,11 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
  
  void BrowserWebContentsDelegate::ActivateContents(
      content::WebContents* contents) {
@@ -192,7 +184,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    // A WebContents can ask to activate after it's been removed from the
    // TabStripModel. See https://crbug.com/40679349
    int index = browser_->GetTabStripModel()->GetIndexOfWebContents(contents);
-@@ -841,7 +947,15 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
+@@ -845,7 +950,15 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
        source, should_show_loading_ui);
  }
  
@@ -208,7 +200,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    unload_controller_->CloseContents(source);
  }
  
-@@ -946,6 +1060,13 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
+@@ -950,6 +1063,13 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
                                          proceed_to_fire_unload);
  }
  
@@ -222,7 +214,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
  bool BrowserWebContentsDelegate::ShouldFocusLocationBarByDefault(
      content::WebContents* source) {
    // Navigations in background tabs shouldn't change the focus state of the
-@@ -970,6 +1091,11 @@ bool BrowserWebContentsDelegate::ShouldFocusLocationBarByDefault(
+@@ -974,6 +1094,11 @@ bool BrowserWebContentsDelegate::ShouldFocusLocationBarByDefault(
        return false;
      }
  
@@ -234,7 +226,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
      if (search::IsNewTabOrigin(url) || search::IsNewTabOrigin(virtual_url)) {
        return true;
      }
-@@ -1007,9 +1133,37 @@ bool BrowserWebContentsDelegate::ShouldUseInstancedSystemMediaControls() const {
+@@ -1012,9 +1137,37 @@ bool BrowserWebContentsDelegate::ShouldUseInstancedSystemMediaControls() const {
           (browser_->GetType() == BrowserWindowInterface::Type::TYPE_APP_POPUP);
  }
  
@@ -272,7 +264,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    if (app_browser_controller_) {
      app_browser_controller_->DraggableRegionsChanged(regions, contents);
    }
-@@ -1068,6 +1222,16 @@ bool BrowserWebContentsDelegate::IsWebContentsCreationOverridden(
+@@ -1073,6 +1226,16 @@ bool BrowserWebContentsDelegate::IsWebContentsCreationOverridden(
      const GURL& opener_url,
      const std::string& frame_name,
      const GURL& target_url) {
@@ -289,7 +281,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    if (actor::HasActorTaskPreventingNewWebContents(opener)) {
      // If an ExecutionEngine is acting on the opener, prevent it from creating a
      // new WebContents. We'll instead force the navigation to happen in the same
-@@ -1104,6 +1268,13 @@ content::WebContents* BrowserWebContentsDelegate::CreateCustomWebContents(
+@@ -1109,6 +1272,13 @@ content::WebContents* BrowserWebContentsDelegate::CreateCustomWebContents(
      const blink::mojom::WindowFeatures& window_features,
      const content::StoragePartitionConfig& partition_config,
      content::SessionStorageNamespaceHandle* session_storage_namespace) {
@@ -303,7 +295,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    if (auto* opener_contents = content::WebContents::FromRenderFrameHost(opener);
        actor::HasActorTaskPreventingNewWebContents(opener)) {
      // If an ExecutionEngine is acting on the opener, we force the navigation
-@@ -1154,6 +1325,10 @@ void BrowserWebContentsDelegate::WebContentsCreated(
+@@ -1159,6 +1329,10 @@ void BrowserWebContentsDelegate::WebContentsCreated(
    // to track `new_contents` after it is added to its TabModel this override can
    // be removed.
    CreateSessionServiceTabHelper(new_contents);
@@ -314,7 +306,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
  }
  
  void BrowserWebContentsDelegate::RendererUnresponsive(
-@@ -1182,6 +1357,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
+@@ -1187,6 +1361,13 @@ void BrowserWebContentsDelegate::RendererResponsive(
  content::JavaScriptDialogManager*
  BrowserWebContentsDelegate::GetJavaScriptDialogManager(
      content::WebContents* source) {
@@ -328,7 +320,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    if (content::JavaScriptDialogManager* interceptor =
            actor::JavaScriptDialogInterceptor::MaybeGetForWebContents(source)) {
      return interceptor;
-@@ -1200,6 +1382,13 @@ void BrowserWebContentsDelegate::RunFileChooser(
+@@ -1205,6 +1386,13 @@ void BrowserWebContentsDelegate::RunFileChooser(
      content::RenderFrameHost* render_frame_host,
      scoped_refptr<content::FileSelectListener> listener,
      const blink::mojom::FileChooserParams& params) {
@@ -342,7 +334,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    FileSelectHelper::RunFileChooser(render_frame_host, std::move(listener),
                                     params);
  }
-@@ -1258,6 +1447,13 @@ ui::mojom::WindowShowState BrowserWebContentsDelegate::GetWindowShowState()
+@@ -1263,6 +1451,13 @@ ui::mojom::WindowShowState BrowserWebContentsDelegate::GetWindowShowState()
  
  bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
      content::RenderFrameHost* requesting_frame) {
@@ -356,7 +348,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    // If the tab strip isn't editable then a drag session is in progress, and it
    // is not safe to enter fullscreen. https://crbug.com/40059349
    if (!browser_->GetTabStripModel()->delegate()->IsTabStripEditable()) {
-@@ -1271,12 +1467,23 @@ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
+@@ -1276,12 +1471,23 @@ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
  void BrowserWebContentsDelegate::EnterFullscreenModeForTab(
      content::RenderFrameHost* requesting_frame,
      const blink::mojom::FullscreenOptions& options) {
@@ -380,7 +372,7 @@ index f36f7bd32829c68f1f10b84377b22f1412c0367e..4a953b97cf83cfc7e4dc99698c71942e
    exclusive_access_manager_->fullscreen_controller()->ExitFullscreenModeForTab(
        web_contents);
  }
-@@ -1290,6 +1497,14 @@ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
+@@ -1295,6 +1501,14 @@ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
  
  content::FullscreenState BrowserWebContentsDelegate::GetFullscreenState(
      const content::WebContents* web_contents) const {

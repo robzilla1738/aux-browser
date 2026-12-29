@@ -202,6 +202,12 @@ TEST_F(ConfirmationDelegateTest, OtherDialogsAreRefusedAsWithNoDelegate) {
           },
           &otp_refused));
   EXPECT_TRUE(otp_refused);
+  base::test::TestFuture<webui::GmailOtpConfirmationResultPtr> otp;
+  delegate->RequestToShowGmailOtpConfirmationDialog(
+      ::actor::TaskId(1), "123456", "sender@example.com", otp.GetCallback());
+  ASSERT_TRUE(otp.Get()->is_error_reason());
+  EXPECT_EQ(otp.Get()->get_error_reason(),
+            webui::GmailOtpErrorReason::kRequestPromiseNoSubscriber);
   EXPECT_TRUE(requested_.empty()) << "only sensitive-origin requests are asked";
 }
 
