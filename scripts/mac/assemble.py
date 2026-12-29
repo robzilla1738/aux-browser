@@ -212,8 +212,23 @@ def gn_options(text):
 
 
 def dsym_uuids(path):
-    return set(re.findall(r"UUID: ([0-9A-F-]{36})", run("dwarfdump", "--uuid", path, capture_output=True,
-                                                         text=True).stdout))
+    output = run("dwarfdump", "--uuid", path, capture_output=True, text=True).stdout
+    uuids = set(re.findall(r"UUID: ([0-9A-F-]{36})", output))
+    require(uuids, f"No debug UUID in {path}")
+    return uuids
+
+
+def generator_symbol_stub(path):
+    """Chromium 160's no_dsym linker config emits three empty files for these two build tools."""
+    name = path.stem
+    if name not in {"code_cache_generator", "v8_context_snapshot_generator"}:
+        return False
+    contents = path / "Contents"
+    resources = contents / "Resources"
+    expected = {contents / "Info.plist", resources / "DWARF" / name,
+                resources / "Relocations/aarch64" / f"{name}.yml"}
+    files = {entry for entry in path.rglob("*") if entry.is_symlink() or not entry.is_dir()}
+    return files == expected and all(not f.is_symlink() and f.is_file() and f.stat().st_size == 0 for f in files)
 
 
 def release_symbols(native, app):
@@ -221,7 +236,7 @@ def release_symbols(native, app):
     flags = (ROOT / "chromium/flags.release.gn").read_text()
     require(gn_options((native / "args.gn").read_text()) == gn_options(flags),
             f"{native} is not the official build of chromium/flags.release.gn")
-    dsyms = sorted(native.glob("*.dSYM"))
+    dsyms = sorted(path for path in native.glob("*.dSYM") if not generator_symbol_stub(path))
     framework = native / "Aux Framework.dSYM"
     require(framework in dsyms, f"{native} has no Aux Framework.dSYM; build with flags.release.gn")
     require(dsym_uuids(app / VERSIONED / "Aux Framework") <= dsym_uuids(framework),

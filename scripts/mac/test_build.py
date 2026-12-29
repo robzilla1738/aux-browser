@@ -314,6 +314,31 @@ class ReleaseConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no Aux Framework.dSYM"):
                 assemble.release_symbols(native, native / "Aux.app")
 
+    def test_release_only_excludes_complete_no_dsym_generator_stubs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            native = Path(temporary)
+            (native / "args.gn").write_text((ROOT / "chromium/flags.release.gn").read_text())
+            for name in ("code_cache_generator", "v8_context_snapshot_generator", "Aux Framework"):
+                contents = native / f"{name}.dSYM/Contents"
+                for file in ("Info.plist", f"Resources/DWARF/{name}", f"Resources/Relocations/aarch64/{name}.yml"):
+                    (contents / file).parent.mkdir(parents=True, exist_ok=True)
+                    (contents / file).touch()
+            with patch.object(assemble, "dsym_uuids", return_value={"uuid"}):
+                self.assertEqual(assemble.release_symbols(native, native / "Aux.app"),
+                                 [{"name": "Aux Framework.dSYM", "uuids": ["uuid"]}])
+            generator = native / "code_cache_generator.dSYM"
+            dwarf = generator / "Contents/Resources/DWARF/code_cache_generator"
+            dwarf.write_bytes(b"real symbols")
+            self.assertFalse(assemble.generator_symbol_stub(generator))
+            dwarf.unlink()
+            self.assertFalse(assemble.generator_symbol_stub(generator))
+
+    def test_release_rejects_missing_debug_uuid(self):
+        with patch.object(assemble, "run", return_value=subprocess.CompletedProcess([], 0, stdout="")):
+            with self.assertRaisesRegex(ValueError, "No debug UUID"):
+                assemble.dsym_uuids(Path("Aux Framework.dSYM"))
+
+
 
 class ExtensionCheckTests(unittest.TestCase):
     def test_the_worker_check_expects_the_daemon_port_of_the_build_it_checks(self):
