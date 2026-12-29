@@ -6,9 +6,8 @@ const memory = () => {
   const items = new Map<string, string>();
   return {items, getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value), removeItem: (key: string) => void items.delete(key)};
 };
-function store() {
+function store(local = memory()) {
   const session = memory();
-  const local = memory();
   const timers: {run(): void; cancelled: boolean}[] = [];
   const drafts = createDraftStore({session, local}, {later: run => (timers.push({run, cancelled: false}), timers.length - 1), cancel: handle => void (timers[handle as number]!.cancelled = true)});
   const tick = () => timers.filter(timer => !timer.cancelled).forEach(timer => ((timer.cancelled = true), timer.run()));
@@ -65,4 +64,21 @@ test('the first message is claimed by the page that opens its chat, once, unless
   assert.ok(claimFirstMessage(session, 'chat-3', 16_001, 'c'));
   claim.release();
   assert.equal(session.items.has(PENDING_KEY), false);
+});
+
+test('a sent draft stays cleared in the other view, and an older send never clears a newer draft', () => {
+  const local = memory(), panel = store(local).drafts, page = store(local).drafts;
+  for (const [a, b] of [[panel, page], [page, panel]] as const) {
+    a.write('chat1', 'Draft A', [], true);
+    assert.equal(b.read('chat1')?.text, 'Draft A');
+    b.write('chat1', 'Draft B', [], true);
+    assert.equal(a.read('chat1')?.text, 'Draft B');
+    b.write('chat1', '');
+    assert.equal(a.read('chat1'), undefined);
+    a.write('chat1', 'Sending', [], true);
+    assert.equal(b.read('chat1')?.text, 'Sending');
+    b.write('chat1', 'Newer', [], true);
+    a.write('chat1', '');
+    assert.equal(a.read('chat1')?.text, 'Newer');
+  }
 });

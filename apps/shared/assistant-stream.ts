@@ -27,6 +27,7 @@ export type AssistantMessage = {
   model?: string;
   usage?: {totalTokens?: number; cost?: {total?: number}};
   auxProviderSettings?: ProviderSettings;
+  auxFallback?: {from: string; reason: 'rate_limit' | 'quota' | 'server' | 'cooldown'};
   auxContext?: {used: number; size: number};
   auxCostKind?: 'cli-estimate' | 'api-reported';
   [field: string]: unknown;

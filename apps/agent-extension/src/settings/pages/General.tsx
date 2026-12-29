@@ -1,6 +1,6 @@
 import {ChevronRight, GripVertical, Plus, X} from 'lucide-react';
 import {lazy, Suspense, useEffect, useLayoutEffect, useRef, useState} from 'react';
-import {call, has, usePolled, useSetting, useStored, type Env} from '../env.ts';
+import {call, has, useLoaded, usePolled, useSetting, useStored, type Env} from '../env.ts';
 import {Dialog, Group, Page, PressableRow, Row, Section, Select, Skeleton, Spinner, Switch, useMovedHandleFocus} from '../kit/Kit.tsx';
 import {messageOf, type Toast} from '../toasts.ts';
 import type {ImportKind} from './ImportDialog.tsx';
@@ -60,6 +60,44 @@ function DefaultBrowserBanner({env}: {env: Env}) {
       </div>
     </Group>
   );
+}
+
+type DownloadSettings = {folder: string; ask: boolean; canChangeFolder: boolean; canChangeAsk: boolean};
+
+export function DownloadRows({env}: {env: Env}) {
+  const prefs = env.prefs!;
+  const failure = (error: unknown) => env.toaster.show({kind: 'error', title: messageOf(error) || t('Could not update downloads.')});
+  const read = useLoaded(() => call<DownloadSettings>(prefs, 'getDownloadSettings'), [prefs], failure);
+  const [busy, setBusy] = useState(false);
+  const change = async (ask?: boolean) => {
+    setBusy(true);
+    try {
+      if (ask === undefined) {
+        const picked = await env.bridge?.('Aux.pickDirectory', {prompt: t('Choose a download folder')}) as {path?: string} | undefined;
+        if (!picked?.path) return;
+        await call(prefs, 'setDownloadSettings', {folder: picked.path});
+      } else {
+        await call(prefs, 'setDownloadSettings', {ask});
+      }
+      read.reread();
+    } catch (error) {
+      failure(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const settings = read.value;
+  if (read.failure && !settings) return <Row title={ROWS.downloadFolder.title}>
+    <button type="button" className="kit-button kit-button--secondary" onClick={read.retry}>{t('Retry')}</button>
+  </Row>;
+  return <>
+    <Row title={ROWS.downloadFolder.title} description={settings?.folder}>
+      <button type="button" className="kit-button kit-button--secondary" disabled={busy || !settings?.canChangeFolder || !env.bridge} onClick={() => void change()}>{t('Change')}</button>
+    </Row>
+    <Row title={ROWS.askDownload.title}>
+      <Switch label={ROWS.askDownload.title} isOn={settings?.ask ?? false} isDisabled={busy || !settings?.canChangeAsk} onChange={ask => void change(ask)} />
+    </Row>
+  </>;
 }
 
 /** A switch row over one pair of browser calls; left out when the pair is missing. */
@@ -495,6 +533,7 @@ export function General({env}: {env: Env}) {
         <Group>
           <PrefSwitch env={env} row={ROWS.confirmQuit} get="getConfirmToQuitEnabled" set="setConfirmToQuitEnabled" failure={t('Could not update this setting.')} movesAtOnce />
           <PrefSwitch env={env} row={ROWS.menuBarItem} get="getMenuBarItemShown" set="setMenuBarItemShown" failure={t('Could not update this setting.')} movesAtOnce />
+          {has(env.prefs, 'getDownloadSettings', 'setDownloadSettings') ? <DownloadRows env={env} /> : null}
           <ProfileSwitch env={env} row={ROWS.downloadNames} storageKey={DOWNLOAD_NAMES_KEY} failure={t('Could not update this setting.')} />
         </Group>
         {hasPip ? <Group>

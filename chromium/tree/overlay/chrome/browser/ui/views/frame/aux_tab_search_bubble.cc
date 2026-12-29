@@ -807,13 +807,17 @@ class AuxTabSearchContentsView : public views::View, public views::TextfieldCont
     if (auto* page = webview_->GetWebContents()) aux::RefreshAuxPageTints(*page);
     RefreshToggleAccelerator();
     if (auto* binding = SearchBrowserBinding::FromWebContents(webview_->GetWebContents())) {
-      const bool cold = !binding->renderer_mounted() || initial_input_->GetVisible() ||
+      // A warm document still has the previous invocation's focus and value
+      // until it processes the show event. Capture immediate Cmd+T input in
+      // the same revision-checked editor used by the first invocation.
+      const bool needs_editor = mode == AuxCommandBarMode::kNewTab ||
+          !binding->renderer_mounted() || initial_input_->GetVisible() ||
           webview_->GetWebContents()->IsCrashed() ||
           (webview_->GetWebContents()->GetPrimaryMainFrame() &&
            webview_->GetWebContents()->GetPrimaryMainFrame()->IsErrorDocument());
       binding->Begin(mode);
       last_switcher_available_.reset();
-      if (cold) {
+      if (needs_editor) {
         if (initial_input_->paste_pending()) {
           // A paste from a dismissed invocation belongs only to that editor.
           RemoveChildViewT(initial_input_.ExtractAsDangling());
@@ -1058,6 +1062,24 @@ class AuxProfileSearchOwner : public gfx::AnimationDelegate,
     ReloadIfRequested();
     visible_ = true;
     const int serial = ++show_serial_;
+    // Receive keys synchronously, even if New Tab needs a renderer round
+    // trip to locate its field. Only the reveal waits for that rectangle.
+    animation_.Stop();
+    phase_ = Phase::kNone;
+    SetBounds(target);
+    opacity_ = 0.01f;
+    widget_->SetOpacity(opacity_);
+    widget_->Show();
+    if (!visible_) return true;
+    widget_->Activate();
+    if (!visible_) return true;
+    contents->SetContentsVisible(true);
+    contents->FocusWebContents();
+    monitor_ = views::EventMonitor::CreateApplicationMonitor(
+        this, parent_->GetNativeWindow(), {ui::EventType::kKeyPressed});
+    observed_model_ = browser->GetTabStripModel();
+    if (observed_model_)
+      observed_model_->AddObserver(this);
     auto present = base::BindRepeating(&AuxProfileSearchOwner::Present, weak_factory_.GetWeakPtr(), serial);
     if (auto* page = CoverableNewTab(browser->GetActiveTabInterface())) {
       TRACE_EVENT_INSTANT("browser", "AuxPerf.CommandNtp",
@@ -1116,17 +1138,6 @@ class AuxProfileSearchOwner : public gfx::AnimationDelegate,
     SetScale(animate ? from_scale_ : 1);
     opacity_ = animate ? from_opacity_ : 1;
     widget_->SetOpacity(opacity_);
-    widget_->Show();
-    if (!visible_) return;
-    widget_->Activate();
-    if (!visible_) return;
-    contents->SetContentsVisible(true);
-    contents->FocusWebContents();
-    monitor_ = views::EventMonitor::CreateApplicationMonitor(
-        this, parent_->GetNativeWindow(), {ui::EventType::kKeyPressed});
-    observed_model_ = browser->GetTabStripModel();
-    if (observed_model_)
-      observed_model_->AddObserver(this);
     if (animate) {
       phase_ = Phase::kShowing;
       animation_.SetDuration(base::Milliseconds(120));

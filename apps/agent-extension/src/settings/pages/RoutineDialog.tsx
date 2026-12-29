@@ -16,12 +16,14 @@ import * as form_ from './routine-form.ts';
 import type {Form, Saved} from './routine-form.ts';
 import {DAYS, daysInWords, FIRST_INTERVAL_MINUTES, QUARTER_HOURS, timeLabel, typedTime, type DayCode, type Schedule, type Time} from './schedule.ts';
 import {t} from '../../strings/t.ts';
+import {runTime} from './routines.ts';
 import {auxAddress} from '../../platform/pages.ts';
 
 const accountOf = async (env: Pick<Env, 'daemon'>) => ({accountId: (await env.daemon.binding()).accountId});
 const NINE: Time = {hour: 9, minute: 0};
 const DAY_LABELS: Record<DayCode, string> = {MO: t('Monday'), TU: t('Tuesday'), WE: t('Wednesday'), TH: t('Thursday'), FR: t('Friday'), SA: t('Saturday'), SU: t('Sunday')};
-const timeOf = (schedule: Schedule): Time => ('time' in schedule ? schedule.time : NINE);
+const timeOf = (schedule: Schedule): Time => 'time' in schedule ? schedule.time :
+  schedule.repeat === 'once' ? {hour: schedule.at.getHours(), minute: schedule.at.getMinutes()} : NINE;
 
 /** Typed text is read as a time when the field is left; what cannot be read leaves the old time. */
 function TimeField({label, time, isDisabled, onChange}: {label: string; time: Time; isDisabled: boolean; onChange(time: Time): void}) {
@@ -126,6 +128,51 @@ function ScheduleRows({schedule, isDisabled, onChange}: {schedule: Schedule; isD
   );
 }
 
+type Preview = {nextRunAt: string | null; timezone: string};
+function SchedulePreview({env, routine, form, start, disabled, tomorrow, runNow, now}: {
+  env: Env; routine?: Saved | undefined; form: Form; start: Form; disabled: boolean;
+  tomorrow(at: Date): void; runNow(): void; now: number;
+}) {
+  const schedule = form.schedule;
+  const valid = form_.ruleOrUndefined(schedule);
+  const rule = valid && routine ? form_.editedRule(routine, schedule, start.schedule) : valid;
+  const [preview, setPreview] = useState<{rule: string; result?: Preview}>();
+  useEffect(() => {
+    if (!rule) return;
+    let current = true;
+    const read = async () => {
+      try {
+        const input = await accountOf(env);
+        const result = await env.daemon.query('routines.previewSchedule', {...input, rrule: rule}) as Preview;
+        if (current) setPreview({rule, result});
+      } catch {
+        if (current) setPreview({rule});
+      }
+    };
+    const timer = setTimeout(read, 120);
+    const tick = setInterval(read, 30000);
+    return () => { current = false; clearTimeout(timer); clearInterval(tick); };
+  }, [env.daemon, rule]);
+  if (!rule) return null;
+  if (schedule.repeat === 'once' && form_.hasPassed(schedule, now)) return (
+    <div className="settings-row__line" role="status">
+      <span>{t('This time has passed.')}</span>
+      <span className="settings-buttons">
+        <button type="button" className="kit-button kit-button--secondary kit-button--sm" disabled={disabled} onClick={() => tomorrow(form_.nextDay(schedule.at))}>{t('Tomorrow')}</button>
+        {routine?.status !== 'paused' ? <button type="button" className="kit-button kit-button--secondary kit-button--sm" disabled={disabled || !form_.isValid(form)} onClick={runNow}>{t('Save and run now')}</button> : null}
+      </span>
+    </div>
+  );
+  if (preview?.rule !== rule) return null;
+  const result = preview.result;
+  const next = result?.nextRunAt;
+  return <div className="settings-row__line" role="status"><span className="settings-row__description">
+    {!result ? t('Could not preview schedule.') : !next ? t('No upcoming runs') :
+      routine?.status === 'paused' ? t('Paused · If resumed now, {1}', runTime(next, result.timezone)) :
+      t('Next run on {1} · {2}', t('this Mac'), runTime(next, result.timezone))}
+  </span></div>;
+}
+
 type Chat = {id: string; title?: string};
 /** The most chats one read of the list returns (the daemon's own limit). */
 const CHATS_PAGE = 200;
@@ -150,6 +197,19 @@ export function RoutineDialog({env, routineId, projectId = null, widget, onClose
   const [attempt, setAttempt] = useState(0);
   const [form, setForm] = useState<Form>();
   const [eventOnly, setEventOnly] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const once = form?.schedule.repeat === 'once' ? form.schedule.at.getTime() : undefined;
+  useEffect(() => {
+    if (once === undefined) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const update = () => {
+      const time = Date.now();
+      setNow(time);
+      if (once > time) timer = setTimeout(update, Math.min(once - time, 2_147_483_647));
+    };
+    update();
+    return () => clearTimeout(timer);
+  }, [once]);
   const [isBusy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const [isAsking, setAsking] = useState(false);
@@ -160,9 +220,10 @@ export function RoutineDialog({env, routineId, projectId = null, widget, onClose
     setForm(undefined);
     void (async () => {
       const input = await accountOf(env);
-      const [settings, available, routine] = await Promise.all([daemon.query('settings.getAll', input) as Promise<Record<string, unknown>>, (daemon.query('models.listAvailable', input).catch(() => [])) as Promise<Available[]>, isCreating ? undefined : (daemon.query('routines.get', {...input, routineId}) as Promise<Saved | null>)]);
+      const [settings, available, saved] = await Promise.all([daemon.query('settings.getAll', input) as Promise<Record<string, unknown>>, (daemon.query('models.listAvailable', input).catch(() => [])) as Promise<Available[]>, isCreating ? undefined : (daemon.query('routines.get', {...input, routineId}) as Promise<Saved | null>)]);
       if (!current) return;
-      if (routine === null) return setLoaded('missing');
+      if (saved === null) return setLoaded('missing');
+      const routine = saved && {...saved, timezone: String(settings.timezone ?? saved.timezone ?? 'UTC')};
       // A default model that no longer exists is shown as its replacement, as on the Models page.
       const defaults = {model: shownChoice(settings.defaultModel as form_.Model | undefined, available) as form_.Model | undefined, permissionMode: settings.defaultPermissionMode as string | undefined};
       const start = routine ? form_.formOf(routine, defaults) : form_.newForm(defaults);
@@ -226,17 +287,28 @@ export function RoutineDialog({env, routineId, projectId = null, widget, onClose
     }
     setBusy(false);
   };
-  const save = () =>
+  const save = (runImmediately = false) =>
     run(async () => {
       const {accountId} = await accountOf(env);
+      let savedId = routine?.id;
       if (routine) await daemon.mutate('routines.update', form_.updateInput(accountId, routine, form, start));
       else {
         const browserProfile = (await daemon.binding()).browserProfile;
         // The user edits the task; the routine receives a stable widget ID and reads the current layout on each run.
         const draft = widget ? {...form, prompt: widgetRoutinePrompt(widget.id, form.prompt)} : form;
-        const created = (await daemon.mutate('routines.create', form_.createInput(accountId, draft, projectId, browserProfile?.profileId ? {profileId: browserProfile.profileId, browserMode: env.host.isIncognito ? 'incognito' : 'default'} : undefined))) as {parentSessionId?: string};
+        const created = (await daemon.mutate('routines.create', form_.createInput(accountId, draft, projectId, browserProfile?.profileId ? {profileId: browserProfile.profileId, browserMode: env.host.isIncognito ? 'incognito' : 'default'} : undefined))) as {id: string; parentSessionId?: string};
+        savedId = created.id;
         // A routine that runs in a task lands in that task.
         if (created.parentSessionId) env.open(auxAddress(`/u/${accountId}/tasks/${created.parentSessionId}`));
+      }
+      // A saved routine stays saved if the separate Run now operation fails.
+      if (runImmediately && savedId) {
+        try {
+          const started = await daemon.mutate('routines.runNow', {accountId, routineId: savedId});
+          if (started === false) throw new Error(t('Routine saved but could not start.'));
+        } catch (error) {
+          env.toaster.show({kind: 'error', title: messageOf(error) || t('Routine saved but could not start.')});
+        }
       }
       onSaved();
       onClose();
@@ -267,7 +339,7 @@ export function RoutineDialog({env, routineId, projectId = null, widget, onClose
             )}
             <button type="button" className="kit-button kit-button--default" disabled={isOff || !form_.isValid(form)} onClick={() => void save()}>
               {isBusy ? <Spinner /> : null}
-              {t('Save')}
+              {!eventOnly && form_.hasPassed(form.schedule, now) ? t('Save without running') : t('Save')}
             </button>
           </>
         }
@@ -288,6 +360,8 @@ export function RoutineDialog({env, routineId, projectId = null, widget, onClose
           <div className="settings-bordered">
             {eventOnly ? <p className="settings-row__description">{t('On GitHub events')}</p> :
               <ScheduleRows schedule={form.schedule} isDisabled={isOff} onChange={schedule => set({schedule})} />}
+            {!eventOnly && canEdit ? <SchedulePreview now={now} env={env} routine={routine} form={form} start={start} disabled={isOff}
+              tomorrow={at => set({schedule: {repeat: 'once', at}})} runNow={() => void save(true)} /> : null}
             <div className="settings-row__line settings-routine-model">
               <span>{t('Model')}</span>
               <SearchableModelSelect label={t('Model')} isDisabled={isOff || !available.length} placeholder={t('No models')} value={form.model && keyOf(form.model)} options={modelOptions(available)} onChange={key => set({model: withChoice(form.model, key, available) as NonNullable<Form['model']>})} />

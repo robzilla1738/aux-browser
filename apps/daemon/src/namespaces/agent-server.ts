@@ -51,7 +51,7 @@ import {SwarmHost, swarmHosts} from '../swarm/host.ts';
 import {swarmStartTool, swarmTools} from '../swarm/tools.ts';
 import {SWARM_PROMPT_MARKS} from '../swarm/prompts.ts';
 import {inspectWorkspace, prepareWorkspace, pruneSwarmShareWorkspaces} from '../swarm/workspaces.ts';
-import {createModelFallbackStore, getSharedFallbackRouter} from '../models/rate-limits.ts';
+import {createModelFallbackStore, getSharedFallbackRouter, pickFallbackModel} from '../models/rate-limits.ts';
 import type {RetrySettings} from '../engine/session.ts';
 import {getSupportedThinkingLevels} from '@earendil-works/pi-ai';
 
@@ -810,17 +810,10 @@ async function make(daemon: Daemon, bindings: Bindings): Promise<StreamingAgentS
           return route !== primaryRoute && !exclude?.has(route) && allowsProjectProvider(policy, sel);
         });
         if (!candidates.length) return undefined;
-        const router = getSharedFallbackRouter(accountId);
-        const decision = router.decide(primaryRoute, candidates.map(c => `${c.provider}/${c.modelId}`), {
+        return pickFallbackModel(getSharedFallbackRouter(accountId), primaryRoute, candidates, {
           ...(retryAfterMs !== undefined ? {retryAfterMs} : {}),
           minSwitchResetMs: config.minSwitchResetMs,
-        });
-        if (decision.action !== 'switch') return undefined;
-        const chosen = candidates.find(c => `${c.provider}/${c.modelId}` === decision.route);
-        if (!chosen) return undefined;
-        const resolvedFallback = await models(accountId).resolve(chosen.modelId, chosen.provider);
-        if (!resolvedFallback || resolvedFallback.model.api === 'aux-provider-cli') return undefined;
-        return {model: resolvedFallback.model, apiKey: resolvedFallback.apiKey, selection: chosen};
+        }, candidate => models(accountId).resolve(candidate.modelId, candidate.provider));
       },
       recordFailure: (accountId, route, {retryAfterMs}) => {
         getSharedFallbackRouter(accountId).recordCooldown(route, retryAfterMs);

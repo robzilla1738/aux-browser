@@ -90,11 +90,20 @@ const definitionOf = ({name, prompt, rrule, sessionConfig}: Definition): Definit
 const spelled = ({name, prompt, rrule, sessionConfig}: Definition) => JSON.stringify([name.trim(), prompt.trim(), rrule, sessionConfig], (_key, part: unknown) =>
   part && typeof part === 'object' && !Array.isArray(part) ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : part);
 const date = (value: string | null) => value === null ? null : new Date(value);
-/** A routine's metadata as it is shared: without this Mac's own memory path and GitHub trigger. */
-const shared = ({githubTrigger: _trigger, memoryPath: _memoryPath, triggers: _triggers, ...rest}: Record<string, unknown>) => rest;
+/** Fast Action IDs refer to this Mac’s computer-playbooks.json. Like triggers
+ * and run state, keep the whole link local, including its parameters. Use the
+ * latest local values on apply so an edit in flight cannot undo an unlink. */
+function routineMetadata(source: Row['metadata'], local?: Row['metadata']) {
+  const metadata = {...source};
+  for (const field of ['lastSkip', 'githubTrigger', 'memoryPath', 'triggers', 'playbook']) {
+    if (local && Object.hasOwn(local, field)) metadata[field] = local[field];
+    else delete metadata[field];
+  }
+  return metadata;
+}
 /** What this Mac seals for a routine: its local row, with `changes` over it. */
 const contentOf = (local: Row, changes: Partial<Definition> = {}): Content => ({name: changes.name ?? local.name, prompt: changes.prompt ?? local.prompt, rrule: changes.rrule ?? local.rrule,
-  parentSessionId: local.parentSessionId, channelId: local.channelId, projectId: local.projectId, metadata: shared(local.metadata), sessionConfig: changes.sessionConfig ?? local.sessionConfig} as Content);
+  parentSessionId: local.parentSessionId, channelId: local.channelId, projectId: local.projectId, metadata: routineMetadata(local.metadata), sessionConfig: changes.sessionConfig ?? local.sessionConfig} as Content);
 
 /** The account's key for one piece of work: routines opened from what the service sends, and records sealed for it. */
 type Codec = {
@@ -208,8 +217,7 @@ export function createRoutineSync(deps: RoutineSyncDeps) {
     if (!sent && local) routine = {...routine, ...mine, type: local.type, parentSessionId: local.parentSessionId, projectId: local.projectId, channelId: local.channelId, metadata: local.metadata};
     const definition = {rrule: routine.rrule, status: routine.status}, live = routine.status !== 'paused' && routine.status !== 'deleted';
     const keep = !!local && live && (local.revision !== null ? JSON.stringify(local.syncDefinition) === JSON.stringify(definition) : local.rrule === routine.rrule);
-    const memoryPath = local?.metadata?.memoryPath, githubTrigger = local?.metadata?.githubTrigger as {eventOnly?: boolean} | undefined, triggers = local?.metadata?.triggers;
-    const {githubTrigger: _remoteTrigger, memoryPath: _remoteMemoryPath, triggers: _remoteTriggers, ...sharedMetadata} = routine.metadata;
+    const githubTrigger = local?.metadata?.githubTrigger as {eventOnly?: boolean} | undefined;
     // The service has no rule engine: it only keeps the next run this Mac reports. A routine resumed or given a new rule here
     // is scheduled from now, as `updateRoutine` does with sync off; one with no time left completes.
     const next = keep ? local.nextRunAt : routine.status === 'active' && !githubTrigger?.eventOnly ? deps.getNextRunAt(routine.rrule, new Date(now()), {timezone: zone(accountId)})?.toISOString() ?? null : null;
@@ -219,7 +227,7 @@ export function createRoutineSync(deps: RoutineSyncDeps) {
       parentSessionId: routine.parentSessionId, projectId: routine.projectId, channelId: routine.channelId,
       status, nextRunAt: githubTrigger?.eventOnly ? null : next,
       pausedAt: date(routine.pausedAt), deletedAt: date(routine.deletedAt), createdAt: new Date(routine.createdAt), updatedAt: new Date(routine.updatedAt),
-      metadata: {...sharedMetadata, ...memoryPath ? {memoryPath} : {}, ...githubTrigger ? {githubTrigger} : {}, ...triggers ? {triggers} : {}}, sessionConfig: routine.sessionConfig, revision: routine.revision, syncDefinition: definition,
+      metadata: routineMetadata(routine.metadata, local?.metadata), sessionConfig: routine.sessionConfig, revision: routine.revision, syncDefinition: definition,
     });
     deps.changed(accountId, routine.id);
     if (!live) await deps.store.stopRoutineRuns(accountId, routine.id);
@@ -379,7 +387,11 @@ export function createRoutineSync(deps: RoutineSyncDeps) {
     },
     /** A change to a synced routine, through the service (`PATCH /routines/<id>`), then applied here. */
     async updateServerRoutine(accountId: number, id: string, revision: number, changes: {name?: string; prompt?: string; rrule?: string; sessionConfig?: unknown; status?: string}) {
-      const given = changes as Partial<Definition> & {status?: string}, local = deps.rows.get(accountId, id);
+      const local = deps.rows.get(accountId, id);
+      // The editor sends a patch. Use the same complete definition for the
+      // write and the echoed response check, including fields the editor hides.
+      const given = {...changes} as Partial<Definition> & {status?: string};
+      if (local && given.sessionConfig) given.sessionConfig = {...local.sessionConfig, ...given.sessionConfig};
       const reshaped = (['name', 'prompt', 'rrule', 'sessionConfig'] as const).some(field => given[field] !== undefined);
       return codecFor(accountId, codec => write(accountId, id, given, () => patch(accountId, id, revision, {status: given.status, ...reshaped && local ? {content: contentOf(local, given)} : {}}, codec), codec));
     },

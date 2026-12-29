@@ -45,6 +45,19 @@ test('a file is typed by the browser, its extension or its well-known name, else
   assert.deepEqual([PASTED_TEXT_FROM, made.name, made.mimeType, made.data, made.pastedText.characterCount, made.pastedText.preview.length, made.pastedText.preview.endsWith('…'), pastedText('short one', 'x', () => '').pastedText.preview], [32 * 1024, 'Pasted text.txt', 'text/plain', `b64:${long.length}`, long.length, 80, true, 'short one']);
 });
 
+test('UTF-8 sampling permits a partial code point only when there are more bytes', async () => {
+  const size = 64 * 1024;
+  for (const character of ['é', '日', '🌲']) {
+    for (let offset = 1; offset < Buffer.byteLength(character); offset++) {
+      const file = new Blob(['a'.repeat(size - offset), character]);
+      assert.equal(await looksLikeText(file), true);
+      assert.equal(await looksLikeText(file.slice(0, size)), false);
+    }
+  }
+  assert.equal(await looksLikeText(new Blob(['a'.repeat(size - 1), Uint8Array.of(0xff, 1)])), false);
+  assert.equal(await looksLikeText(new Blob(['a'.repeat(size - 1), Uint8Array.of(0, 1)])), false);
+});
+
 test('a chip from each kind of attachment record', () => {
   assert.deepEqual(
     [

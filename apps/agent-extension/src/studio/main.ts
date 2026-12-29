@@ -110,7 +110,10 @@ async function open() {
       const name = document.createElement('strong');
       name.textContent = rule.label;
       const detail = document.createElement('p');
-      detail.textContent = (rule.frame ? new URL(rule.frame).host + ' · ' : '') + (rule.page ?? rule.path ?? t('Entire site')) + (rule.count > 1 ? ' · ' + t('{1} matches', rule.count) : '');
+      const scope = rule.count > 1 ? t('Similar items ({1})', rule.count) : t('One element');
+      const frame = rule.frame ? new URL(rule.frame).host + (rule.path ?? '') : undefined;
+      detail.textContent = [scope, rule.page ?? rule.path ?? t('Entire site'), frame].filter(Boolean).join(' · ');
+      detail.title = detail.textContent;
       summary.append(name, detail);
       summary.title = [...(rule.hosts ?? []), rule.selector].join(' → ');
       const toggle = action(rule.paused ? t('Hide') : t('Show'), () =>

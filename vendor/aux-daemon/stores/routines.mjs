@@ -45,7 +45,17 @@ export function create({stateDb, stores: {routines: r}}) {
     if (options.projectId !== undefined) conditions.push(options.projectId === null ? isNull(routines.projectId) : eq(routines.projectId, options.projectId));
     if (options.parentSessionId) conditions.push(eq(routines.parentSessionId, options.parentSessionId));
     if (options.type) conditions.push(eq(routines.type, options.type));
-    return stateDb(accountId).select().from(routines).where(and(...conditions)).orderBy(desc(routines.createdAt)).all().map(fromRow);
+    const rows = stateDb(accountId).select().from(routines).where(and(...conditions)).orderBy(desc(routines.createdAt)).all().map(fromRow);
+    if (!options.withActivity || !rows.length) return rows;
+    // Keep run history in SQLite. Read only the most recent status in the
+    // current Space using the sessions table's routine index.
+    const zone = timezone(accountId), db = stateDb(accountId);
+    return rows.map(row => {
+      const lastRun = db.select({at: sessions.createdAt, status: sessions.status}).from(sessions)
+        .where(and(eq(sessions.routineId, row.id), options.chatSpace?.condition))
+        .orderBy(desc(sessions.createdAt), desc(sessions.id)).limit(1).get();
+      return {...row, lastRun: lastRun ?? null, timezone: zone};
+    });
   };
   const getRoutine = (accountId, routineId, scope) => {
     const row = stateDb(accountId).select().from(routines).where(eq(routines.id, routineId)).get();
@@ -194,11 +204,31 @@ export function create({stateDb, stores: {routines: r}}) {
     changed(accountId, current.id);
     // The occurrence is advanced whether or not it can run. An archived or
     // missing parent skips this run rather than making every later tick due.
+    const skipped = reason => {
+      const latest = getRoutine(accountId, current.id);
+      if (!latest || latest.status === 'deleted') return;
+      const lastSkip = {at: (reason === 'failed' || reason === 'unavailable' ? new Date() : at).toISOString(), reason};
+      stateDb(accountId).update(routines).set({metadata: {...latest.metadata, lastSkip}}).where(eq(routines.id, current.id)).run();
+      changed(accountId, current.id);
+    };
     if (current.parentSessionId) {
       const parent = r.SessionStore.get(accountId, current.parentSessionId);
-      if (!parent || parent.archivedAt) return;
+      if (!parent || parent.archivedAt) return skipped(parent ? 'archived' : 'missing');
     }
-    await r.runRoutine(accountId, current, current.nextRunAt.toISOString(), 'scheduled');
+    try {
+      const occurrence = current.nextRunAt.toISOString();
+      if (await r.runRoutine(accountId, current, occurrence, 'scheduled') === false) {
+        // A linked Fast Action can finish with an error. Its run already
+        // records that outcome. Only a missing start counts as a skip.
+        const run = stateDb(accountId).select({id: sessions.id}).from(sessions)
+          .where(and(eq(sessions.routineId, current.id), eq(sessions.triggerIdempotencyKey, 'scheduled:' + occurrence))).get();
+        if (!run) return skipped('unavailable');
+      }
+      changed(accountId, current.id);
+    } catch (error) {
+      skipped('failed');
+      throw error;
+    }
   };
 
   let started = false, checking = false;

@@ -4,6 +4,8 @@ import {runFrames} from '../testing.ts';
 import {test} from 'node:test';
 import {DaemonError, type Daemon} from '../../platform/daemon.ts';
 import type {Binding} from '../../platform/binding.ts';
+import {textFile} from '../composer/attachments.ts';
+import {panelConversations} from '../page/panel-conversations.ts';
 import {createDraftStore} from '../composer/draft-store.ts';
 import type {PromptStash, StashedPrompt} from '../composer/prompt-stash.ts';
 import type {Attachment, Frame, Message} from '../messages.ts';
@@ -20,7 +22,7 @@ const MODEL = {provider: 'p', modelId: 'm', thinkingLevel: 'off', fastMode: fals
 const FIRST_MODEL = {...MODEL, thinkingLevel: 'high'};
 
 /** A chat over a recording daemon and stream. `replies` answers daemon calls by path; a function is called with the input. */
-async function chat(given: {desk?: Pick<StoreOptions, 'initialDraft' | 'deskContext' | 'deskTabs' | 'watchDesk'>; handoffOnCreate?: boolean; pagedTranscript?: boolean; session?: Partial<Session> | null; messages?: Message[]; replies?: Record<string, unknown>; whileRunning?: 'steer' | 'queue'; profileId?: string; browserBinding?: StoreOptions['browserBinding']; followed?: StoreOptions['followed']; subscribe?: StoreOptions['subscribe']; preferences?: Record<string, string>; isAway?: boolean; onCompared?: StoreOptions['onCompared']; githubTask?: StoreOptions['githubTask']; promptStash?: PromptStash; drafts?: StoreOptions['drafts']; now?: () => number; holdsAnswers?: boolean; openStream?: StoreOptions['openStream']; seed?: StoreOptions['seed']} = {}) {
+async function chat(given: {desk?: Pick<StoreOptions, 'draftScope' | 'initialDraft' | 'deskContext' | 'deskTabs' | 'watchDesk'>; handoffOnCreate?: boolean; pagedTranscript?: boolean; session?: Partial<Session> | null; messages?: Message[]; replies?: Record<string, unknown>; whileRunning?: 'steer' | 'queue'; profileId?: string; browserBinding?: StoreOptions['browserBinding']; followed?: StoreOptions['followed']; subscribe?: StoreOptions['subscribe']; preferences?: Record<string, string>; isAway?: boolean; onCompared?: StoreOptions['onCompared']; githubTask?: StoreOptions['githubTask']; promptStash?: PromptStash; drafts?: StoreOptions['drafts']; now?: () => number; holdsAnswers?: boolean; openStream?: StoreOptions['openStream']; seed?: StoreOptions['seed']} = {}) {
   const calls: unknown[][] = [];
   let cliStatusQueries = 0;
   const sent: Command[] = [];
@@ -362,9 +364,10 @@ test('Return while a file is being read sends once the read attaches it, once, a
   const {store, calls} = await chat({session: null});
   const file = {id: 'f1', type: 'file', name: 'notes.txt', data: 'YQ==', mimeType: 'text/plain'} as const;
   let finish!: (read: {attached: Attachment[]; notice: string}) => void;
-  const reading = store.whileReading(new Promise<{attached: Attachment[]; notice: string}>(resolve => (finish = resolve)));
+  const reading = store.whileReading(new Promise<{attached: Attachment[]; notice: string}>(resolve => (finish = resolve)), [file]);
   store.typed('Read the attached file');
   assert.equal(store.composer.get().reading, 1);
+  assert.deepEqual(store.composer.get().readingFiles.map(item => item.name), ['notes.txt']);
   const sends = [store.send(false), store.send(false)];
   await settle();
   assert.deepEqual(calls.filter(([path]) => path === 'sessions.createAndPrompt'), []);
@@ -376,6 +379,7 @@ test('Return while a file is being read sends once the read attaches it, once, a
   assert.deepEqual(((made[0]![1] as {message: {attachments?: Attachment[]}[]}).message[0]!.attachments ?? []).map(each => each.id), ['f1']);
   await store.whileReading(Promise.reject(new Error('unreadable'))).catch(() => {});
   assert.equal(store.composer.get().reading, 0);
+  assert.deepEqual(store.composer.get().readingFiles, []);
 });
 
 test('while a run is going, Return follows the preference and Command-Return is the other', async () => {
@@ -1304,6 +1308,51 @@ test("a draft keeps its attachments with its text, and one of attachments only i
   assert.deepEqual(drafts.read('new'), {text: '', attachments: [folder]});
 });
 
+test('panel drafts keep files and first-message settings per tab, without persisting raw bytes', async () => {
+  const records: Record<string, unknown> = {};
+  const tabs = panelConversations({
+    get: async key => ({[key as string]: records[key as string]}),
+    set: async items => void Object.assign(records, structuredClone(items)),
+    remove: async () => {},
+  }, false);
+  const drafts = createDraftStore({sessionFor: tabs.sessionFor, session: {getItem: () => null, setItem() {}, removeItem() {}}, local: undefined}, {later() {}, cancel() {}});
+  const binding = {accountId: 4, browserProfile: {profileId: 'P1'}};
+  const first = (await tabs.get(1, binding))!.saved.scope;
+  const second = (await tabs.get(2, binding))!.saved.scope;
+  const open = (draftScope: string) => chat({session: null, drafts, desk: {draftScope}});
+  const files = [{id: 'notes', type: 'file', name: 'notes.txt', mimeType: 'text/plain', data: 'aGVsbG8='},
+    textFile('あ'.repeat(12_000), 'paste', 'paste.txt')];
+  const other = [{...files[0]!, id: 'other', name: 'other.txt'}];
+  const tuning = {webSearch: false, temperature: 0, serviceTier: 'priority', reasoningSummary: 'off'} as const;
+  const a = await open(first);
+  a.store.typed('Read both');
+  await a.store.setAgent('review');
+  await a.store.setRuntimeOptions(tuning);
+  a.store.chooseMcpOff([]);
+  for (const file of files) await a.store.attach(file);
+  a.store.close();
+  const b = await open(second);
+  await b.store.attach(other[0]!);
+  b.store.chooseMcpOff(['linear']);
+  b.store.close();
+  drafts.flushAll();
+  assert.doesNotMatch(JSON.stringify(records), /aGVsbG8|paste.txt|other.txt/);
+  for (const scope of [first, second, first, second]) {
+    const {store} = await open(scope);
+    assert.deepEqual(store.composer.get().attachments, scope === first ? files : other);
+    store.close();
+  }
+  for (const scope of [first, second]) {
+    const {store, calls} = await open(scope);
+    assert.equal(await store.send(false), true);
+    const request = calls.find(([path]) => path === 'sessions.createAndPrompt')![1] as {message: {attachments?: Attachment[]}[]; runtimeConfig: object};
+    assert.deepEqual(request.message[0]?.attachments, scope === first ? files : other);
+    assert.deepEqual(request.runtimeConfig, scope === first ? {finalConfirm: true, agent: 'review', mcpOff: [], ...tuning} : {finalConfirm: true, mcpOff: ['linear']});
+    assert.equal(drafts.read(scope), undefined);
+    store.close();
+  }
+});
+
 test('an open incognito chat keeps no draft, and one saved before its record said so is removed', async () => {
   const items = new Map<string, string>();
   const drafts = createDraftStore({session: {getItem: key => items.get(key) ?? null, setItem: (key, value) => void items.set(key, value), removeItem: key => void items.delete(key)}, local: undefined}, {later: () => 0, cancel() {}});
@@ -2064,10 +2113,98 @@ test('send waits for attachment upload triggered by whileReading instead of abor
   read.resolve({attached: [file]});
   await reading;
   assert.deepEqual(store.composer.get().uploading, ['f1']);
+  assert.equal(store.hasPendingWork(), true);
   assert.equal(sent.length, 0, 'send waits while file finishes uploading');
   upload.resolve({id: 'f1', type: 'file', name: 'notes.txt', mimeType: 'text/plain', path: '/uploads/notes.txt'});
   await sending;
   assert.equal(sent.length, 1, 'send proceeds once upload finishes instead of silently aborting');
+  assert.equal(store.hasPendingWork(), false);
+  store.close();
+});
+
+test('a failed upload interrupts a waiting send, and Retry and send submits both files exactly once', async () => {
+  const files = ['one', 'two'].map(id => ({id, type: 'file', name: id + '.txt', mimeType: 'text/plain', data: 'YQ=='}));
+  const uploads: string[] = [];
+  const {store, sent} = await chat({replies: {'sessions.files.uploadAttachment': ({attachment}: {attachment: Attachment}) => {
+    uploads.push(attachment.id);
+    if (uploads.length === 2) throw new Error('Offline');
+    return {type: 'file', name: attachment.name, path: 'attachments/' + attachment.name};
+  }}});
+  store.typed('Read both');
+  const reading = store.whileReading(Promise.resolve({attached: files}));
+  const sending = store.send(false);
+  await reading;
+  assert.equal(await sending, false);
+  assert.equal(sent.length, 0);
+  assert.equal(store.composer.get().input.text, 'Read both');
+  assert.equal(store.composer.get().uploadFailures.get('two'), 'Offline');
+  assert.deepEqual(store.composer.get().attachments[1], files[1]);
+  assert.equal(store.retryWillSend(), true);
+  assert.equal(await store.send(false), false);
+  await Promise.all([store.retryUpload('two'), store.retryUpload('two')]);
+  assert.deepEqual(uploads, ['one', 'two', 'two']);
+  assert.equal(sent.length, 1);
+  const command = sent[0] as {message: {attachments?: Attachment[]; content?: string}[]};
+  assert.deepEqual(command.message[0]?.attachments?.map(each => each.path), ['attachments/one.txt', 'attachments/two.txt']);
+  assert.equal(command.message[1]?.content, 'Read both');
+  assert.equal(store.composer.get().uploadFailures.size, 0);
+  store.close();
+});
+
+test('failed uploads stay retryable after switching away, without writing raw data into either browser store', async () => {
+  const memory = () => {
+    const items = new Map<string, string>();
+    return {items, getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => void items.set(key, value), removeItem: (key: string) => void items.delete(key)};
+  };
+  const session = memory(), local = memory();
+  const drafts = createDraftStore({session, local}, {later() {}, cancel() {}});
+  const first = await chat({drafts, replies: {'sessions.files.uploadAttachment': new Error('Offline')}});
+  const file = {type: 'file', name: 'notes.txt', mimeType: 'text/plain', id: 'f', data: 'aGVsbG8='};
+  first.store.typed('Review');
+  await first.store.attach(file);
+  drafts.flushAll();
+  first.store.close();
+  assert.doesNotMatch([...session.items.values(), ...local.items.values()].join(''), /aGVsbG8/);
+  const {store, sent} = await chat({drafts, replies: {'sessions.files.uploadAttachment': {type: 'file', name: file.name, path: 'attachments/notes.txt'}}});
+  assert.equal(store.composer.get().uploadFailures.get('f'), 'Offline');
+  assert.equal(store.canSend(), false);
+  await store.retryUpload('f');
+  assert.equal(sent.length, 0);
+  assert.equal(await store.send(false), true);
+  assert.equal(drafts.read('chat1'), undefined);
+  store.close();
+});
+
+test('editing the prompt or removing a failed file requires a fresh Send', async () => {
+  for (const remove of [true, false]) {
+    const {store, sent, replies} = await chat({replies: {'sessions.files.uploadAttachment': new Error('Offline')}});
+    const file = {type: 'file', name: 'notes.txt', mimeType: 'text/plain', id: 'f', data: 'YQ=='};
+    store.typed('Review');
+    const reading = store.whileReading(Promise.resolve({attached: [file]}));
+    assert.equal(await store.send(false), false);
+    await reading;
+    if (remove) store.detach('f');
+    else {
+      store.typed('Review again');
+      assert.equal(store.retryWillSend(), false);
+      replies['sessions.files.uploadAttachment'] = {type: 'file', name: file.name, path: 'attachments/notes.txt'};
+      await store.retryUpload('f');
+    }
+    assert.equal(sent.length, 0);
+    assert.equal(await store.send(false), true);
+    assert.equal(sent.length, 1);
+    store.close();
+  }
+});
+
+test('a read error leaves the draft editable and never sends the text alone', async () => {
+  const {store, sent} = await chat();
+  store.typed('Read this');
+  const reading = store.whileReading(Promise.resolve({attached: [], notice: 'File unavailable'}));
+  assert.equal(await store.send(false), false);
+  await reading;
+  assert.equal(sent.length, 0);
+  assert.equal(store.composer.get().input.text, 'Read this');
   store.close();
 });
 

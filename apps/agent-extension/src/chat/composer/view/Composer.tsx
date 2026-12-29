@@ -1,3 +1,4 @@
+import './attachment-actions.css';
 import {ArrowUp, FolderInput, Ghost, GripVertical, Paperclip, PencilLine, Quote, Square, X} from 'lucide-react';
 import {lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode} from 'react';
 import {flushSync} from 'react-dom';
@@ -31,7 +32,7 @@ import {activatesSkill, chipAttachments, textWithoutSkill} from '../pills.ts';
 import {hasNoModel, noModelPointer} from '../no-model.ts';
 import {returnIntent, runningSendWords} from '../send.ts';
 import {dismissSuggestion, suggestionOf} from '../suggestion.ts';
-import {AttachmentChip} from '../../view/AttachmentChip.tsx';
+import {AttachmentChip, ReadingFileChip} from '../../view/AttachmentChip.tsx';
 import {RichEditorContext, type RichModule} from '../rich/context.ts';
 import {tokenParts, type Token} from '../rich/query.ts';
 import type {RichField as RichFieldComponent, RichHandle} from '../rich/RichField.tsx';
@@ -591,7 +592,7 @@ export function Composer({chat, placeholder, mentionable = [], mentions, footerE
   /** Files from the chooser, a paste or a drop: each is attached with its bytes, or refused. `notice`: what the drop itself
    * could not give (a folder's path). */
   async function attachFiles(files: readonly File[], notice = '') {
-    const read = await chat.whileReading(attachedFiles(files));
+    const read = await chat.whileReading(attachedFiles(files), files);
     setFileNotice(read.notice || notice);
   }
   const attachFilesRef = useRef(attachFiles);
@@ -1139,7 +1140,7 @@ export function Composer({chat, placeholder, mentionable = [], mentions, footerE
             {canWorkIn ? t('Drop files to attach, or a folder to work in it') : t('Drop files or folders anywhere in this chat to attach')}
           </div>
         ) : null}
-        {chips.length ? (
+        {chips.length || composer.readingFiles.length ? (
           <ul className="composer-attachments">
             {chips.map(attachment => (
               <li key={attachment.id}>
@@ -1154,14 +1155,23 @@ export function Composer({chat, placeholder, mentionable = [], mentions, footerE
                     onRemove={() => chat.detach(attachment.id)}
                   />
                 ) : (
-                  <AttachmentChip attachment={attachment} isUploading={composer.uploading.includes(attachment.id)} onRemove={() => {
-                    const context = evidence.find(item => item.id === screenEvidenceId(attachment.id));
-                    if (context) chat.detach(context.id);
-                    chat.detach(attachment.id);
-                  }} onReplace={next => void chat.attach(next)} />
+                  <AttachmentChip
+                    attachment={attachment}
+                    isUploading={composer.uploading.includes(attachment.id)}
+                    failure={composer.uploadFailures.get(attachment.id)}
+                    onRetry={() => void chat.retryUpload(attachment.id)}
+                    retryWillSend={chat.retryWillSend()}
+                    onRemove={() => {
+                      const context = evidence.find(item => item.id === screenEvidenceId(attachment.id));
+                      if (context) chat.detach(context.id);
+                      chat.detach(attachment.id);
+                    }}
+                    onReplace={next => void chat.attach(next)}
+                  />
                 )}
               </li>
             ))}
+            {composer.readingFiles.map(({id, name}) => <li key={id}><ReadingFileChip name={name} /></li>)}
           </ul>
         ) : null}
 

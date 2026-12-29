@@ -284,3 +284,27 @@ test('oneShot raises tight token caps to ONE_SHOT_CALL.maxTokens for reasoning m
     {id: 'plain-model', maxTokens: 96, reasoning: undefined},
   ]);
 });
+
+test('small model review requests include the one-line diff and leave room for the response', async () => {
+  const {inputTokens, oneShot} = await import('../src/models/one-shot.ts');
+  const {REVIEW_GUIDE: system} = await import('../src/prompts/background.ts');
+  const {reviewGuideRequest} = await import('../../../vendor/aux-daemon/namespaces/code-review-guide.mjs');
+  const files = [{path: 'index.ts', status: 'modified', hunks: [{lines: [{right: 1, text: '+const answer = 42;'}]}]}];
+  for (const contextWindow of [4096, 8192, 10000, 11000, 12000, 128000]) {
+    const model = {id: 'test', api: 'openai-completions', provider: 'local', contextWindow, maxTokens: 4096, reasoning: false};
+    let sent = false;
+    await oneShot({
+      resolve: async () => ({model}),
+      streamSimple: (_model, context, options) => {
+        sent = true;
+        assert.match(JSON.stringify(context), /const answer = 42/);
+        assert.ok(options.maxTokens > 0 && options.maxTokens <= model.maxTokens);
+        assert.ok(options.maxTokens + Math.ceil(Buffer.byteLength(JSON.stringify(context)) / 3) <= contextWindow);
+        return {result: async () => ({stopReason: 'stop', content: []})};
+      },
+    }, {provider: model.provider, modelId: model.id}, {
+      system, text: resolved => reviewGuideRequest(files, 'The fix', inputTokens(resolved, system) * 3).json, maxTokens: 'fit',
+    });
+    assert.ok(sent);
+  }
+});

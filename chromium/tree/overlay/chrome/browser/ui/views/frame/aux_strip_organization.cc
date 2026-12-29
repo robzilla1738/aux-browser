@@ -788,18 +788,16 @@ void AuxStripOrganization::Refresh() {
   for (int i = 0; i < model->count(); ++i) {
     tabs::TabInterface* tab = model->GetTabAtIndex(i);
     std::optional<std::pair<size_t, int>> place;
-    if (!tab->IsPinned() && !tab->IsSplit() && !IsBookmarkTabExcluded(tab, model) &&
-        tab->GetContents()) {
-      if (const auto shown = GetBookmarkTabRepresentation(tab->GetContents());
-          shown && shown->node_id) {
-        if (const auto found = places.find(shown->node_id); found != places.end()) {
-          place = found->second;
-        } else if (BookmarkModel* store = Model();
-                   store && !bookmarks::GetBookmarkNodeByID(store, shown->node_id)) {
-          // Its bookmark is gone: the tab is an ordinary tab again, as the
-          // sidebar lets go of it (BookmarkTabAssociations::Reconcile).
-          ForgetBookmarkTab(*browser_, *tab);
-        }
+    auto bookmark = window->OpenBookmarkNodeId(*tab);
+    if (bookmark) {
+      if (const auto found = places.find(*bookmark); found != places.end()) {
+        place = found->second;
+      } else if (BookmarkModel* store = Model();
+                 store && !bookmarks::GetBookmarkNodeByID(store, *bookmark)) {
+        // Its bookmark is gone: the tab is an ordinary tab again, as the
+        // sidebar lets go of it (BookmarkTabAssociations::Reconcile).
+        ForgetBookmarkTab(*browser_, *tab);
+        bookmark.reset();
       }
     }
     if (place) {
@@ -813,8 +811,9 @@ void AuxStripOrganization::Refresh() {
       // What the sidebar's Tabs list leaves out (a chat, the agent's tabs) the
       // strip leaves out too; Ghost tabs stay in their own Space's strip via
       // ShowsInStrip even when inactive, and the tab in front always shows.
+      // A root bookmark has no folder header. Keep its tab in the strip.
       hidden[i] = !window->ShowsInStrip(*tab) ||
-                  (tab != active && !tab->IsPinned() &&
+                  (tab != active && !tab->IsPinned() && !bookmark &&
                    !aux::ghost::IsGhost(tab->GetContents()) &&
                    window->HasOrdinaryEligibility() &&
                    !window->OrdinaryEligible(*tab));

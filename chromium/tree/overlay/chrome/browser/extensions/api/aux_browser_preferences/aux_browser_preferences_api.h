@@ -294,6 +294,22 @@ class AuxBrowserPreferencesOpenAppPreviewCalendarPrivacyFunction final
  protected:
   ~AuxBrowserPreferencesOpenAppPreviewCalendarPrivacyFunction() override = default;
 };
+class AuxBrowserPreferencesGetDownloadSettingsFunction final
+    : public AuxBrowserPreferencesFunction {
+ public:
+  DECLARE_EXTENSION_FUNCTION("auxBrowserPreferences.getDownloadSettings",
+                             AUXBROWSERPREFERENCES_GETDOWNLOADSETTINGS)
+ protected:
+  ~AuxBrowserPreferencesGetDownloadSettingsFunction() override = default;
+};
+class AuxBrowserPreferencesSetDownloadSettingsFunction final
+    : public AuxBrowserPreferencesFunction {
+ public:
+  DECLARE_EXTENSION_FUNCTION("auxBrowserPreferences.setDownloadSettings",
+                             AUXBROWSERPREFERENCES_SETDOWNLOADSETTINGS)
+ protected:
+  ~AuxBrowserPreferencesSetDownloadSettingsFunction() override = default;
+};
 class AuxBrowserPreferencesGetAutoPipEnabledFunction final
     : public AuxBrowserPreferencesFunction {
  public:

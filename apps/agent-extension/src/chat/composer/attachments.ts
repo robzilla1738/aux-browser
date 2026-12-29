@@ -12,6 +12,7 @@ export type Chip =
   | {kind: 'folder'; name: string; path: string}
   | {kind: 'model'; name: string; provider: string}
   | {kind: 'chat'; name: string}
+  | {kind: 'reading'; name: string}
   | {kind: 'uploading'; name: string};
 
 const LONGEST_SELECTION_NAME = 72;
@@ -106,13 +107,15 @@ export function chipDetail(chip: Chip): string {
       return providerName(chip.provider);
     case 'chat':
       return t('Chat');
+    case 'reading':
+      return t('Reading…');
     case 'uploading':
       return t('Uploading...');
   }
 }
 
 /** An upload in progress has no remove button; a tab chip is a link. */
-export const canRemove = (chip: Chip): boolean => chip.kind !== 'uploading';
+export const canRemove = (chip: Chip): boolean => chip.kind !== 'reading' && chip.kind !== 'uploading';
 
 /** Backspace or Delete on an empty input removes the last badge, but not while an input method composes (4). */
 export const removesLastBadge = (press: {key: string; isComposing: boolean}, text: string, badgeCount: number): boolean =>
@@ -163,7 +166,8 @@ export async function looksLikeText(file: Blob): Promise<boolean> {
   const head = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer());
   if (head.includes(0)) return false;
   try {
-    new TextDecoder('utf-8', {fatal: true}).decode(head.length === 64 * 1024 ? head.subarray(0, head.length - 4) : head);
+    // Only a partial sample can end in the middle of a valid code point.
+    new TextDecoder('utf-8', {fatal: true}).decode(head, {stream: head.length < file.size});
     return true;
   } catch {
     return false;

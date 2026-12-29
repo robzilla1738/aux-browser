@@ -132,6 +132,31 @@ test('an answer to this Mac\'s own write that says something else is refused, an
   assert.deepEqual([table.get('mine').prompt, table.get('mine').revision, patches(calls).length], ['Read the news.', 2, 1], 'the change is kept and not set back');
 });
 
+test('Fast Action links stay on their Mac when uploading a routine and editing it after sync', async () => {
+  const shared = {origin: {type: 'user'}, spaceId: 'office'};
+  const playbook = {playbookId: 'morning', params: {query: 'Today', limit: 3}, selfHeal: false};
+  const {sync, calls, table} = service({
+    rows: [row('linked', {metadata: {...shared, playbook}})],
+    answer: (method, route, body) => {
+      if (method === 'PATCH' && route === '/routines/linked') {
+        return remoteRoutine('linked', {...body, revision: body.revision + 1, metadata: {...shared, playbook: {playbookId: 'elsewhere'}}});
+      }
+    },
+  });
+  await sync.syncRoutines(0);
+  assert.deepEqual(calls.find(([method, route]) => method === 'POST' && route === '/routines')[2].metadata, shared);
+  assert.deepEqual(table.get('linked').metadata, {...shared, playbook});
+
+  await sync.updateServerRoutine(0, 'linked', 1, {prompt: 'Updated'});
+  assert.deepEqual(patches(calls)[0][1].metadata, shared);
+  assert.equal(table.get('linked').prompt, 'Updated');
+  assert.deepEqual(table.get('linked').metadata, {...shared, playbook});
+
+  table.get('linked').metadata = shared;
+  await sync.updateServerRoutine(0, 'linked', 2, {name: 'Unlinked'});
+  assert.deepEqual(table.get('linked').metadata, shared, 'the response cannot restore an unlinked Fast Action');
+});
+
 test('routine sync strips device-local memoryPath when pushing and receiving metadata', async () => {
   const localRow = row('mem1', {metadata: {memoryPath: '/Users/alice/task/u/0/memory/routines/mem1/MEMORY.md', origin: {type: 'user'}, spaceId: 'office'}});
   const {sync, calls, table} = service({rows: [localRow], answer: (method, route, body) => {
@@ -279,4 +304,20 @@ test('a late first upload cannot undo local deletion, and the next pass retires 
   await restored.sync.syncRoutines(0);
   assert.deepEqual(patches(restored.calls), [['/routines/widget', {revision: 1, status: 'deleted'}]]);
   assert.equal(restored.table.get('widget').status, 'deleted');
+});
+
+test('editing one setting on a synced routine keeps the complete configuration after reload', async () => {
+  const model = {provider: 'test', modelId: 'small', thinkingLevel: 'medium'};
+  const config = {model, harnessId: 'coder', permissionMode: 'read-only', notificationsEnabled: true};
+  for (const patch of [{notificationsEnabled: false}, {model: {...model, modelId: 'large'}}, {permissionMode: 'guard'}]) {
+    let held = remoteRoutine('mine', {sessionConfig: config, revision: 1});
+    const {sync, table} = service({rows: [row('mine', {...SYNCED, sessionConfig: config})], answer: (method, _route, body) => {
+      if (method === 'PATCH') held = {...held, sessionConfig: body.sessionConfig, revision: 2};
+      return held;
+    }});
+    await sync.updateServerRoutine(0, 'mine', 1, {sessionConfig: patch});
+    await sync.refreshRoutine(0, 'mine');
+    assert.deepEqual(held.sessionConfig, {...config, ...patch});
+    assert.deepEqual(table.get('mine').sessionConfig, {...config, ...patch});
+  }
 });

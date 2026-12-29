@@ -50,7 +50,7 @@ export function focusMainComposer() {
 
 /** Adds files to the chat's draft, as the composer does with a chosen file. */
 export async function attachToChat(chat: Chat, files: File[]): Promise<void> {
-  const {notice} = await chat.whileReading(attachedFiles(files));
+  const {notice} = await chat.whileReading(attachedFiles(files), files);
   if (notice) chat.notify(notice);
 }
 

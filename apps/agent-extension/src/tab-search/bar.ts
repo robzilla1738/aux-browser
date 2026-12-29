@@ -63,7 +63,8 @@ export type Env = {
   loadDaemon(): Promise<Daemon>;
   isHidden(): boolean;
   nextFrame(run: () => void): void;
-  focusField(selection: FieldSelection): void;
+  /** True once the editor can receive the next keystroke. */
+  focusField(selection: FieldSelection): boolean;
   applyScheme(incognito?: boolean): void;
   close(): void;
   copy(text: string): Promise<void>;
@@ -800,7 +801,14 @@ export function createBar(env: Env) {
       scheduleSearch();
       if (!input.composing) {
         const [start, end] = [Math.min(input.selectionStart, input.selectionEnd), Math.max(input.selectionStart, input.selectionEnd)];
-        env.focusField({text: input.text, start, end, direction: input.selectionStart > input.selectionEnd ? 'backward' : 'forward'});
+        const selection: FieldSelection = {text: input.text, start, end, direction: input.selectionStart > input.selectionEnd ? 'backward' : 'forward'};
+        // A reused document is hidden while Aux verifies its Space. Until
+        // Blink can actually focus the field, the native editor owns typing.
+        // Its revision catches edits that arrive while we wait for the reveal.
+        while (!env.focusField(selection)) {
+          await new Promise<void>(resolve => env.nextFrame(resolve));
+          if (mine !== opening) return;
+        }
       }
       let acknowledged;
       try {
@@ -1314,6 +1322,7 @@ export function createBar(env: Env) {
       void fetchContext();
       refresh();
       return () => {
+        opening++;
         host.onCommandInvocation.removeListener(invoked);
         chrome.storage.local.onChanged.removeListener(storageChanged);
         clearTimeout(searchTimer);

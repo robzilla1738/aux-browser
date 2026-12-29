@@ -1,5 +1,5 @@
 // Opt-in Verify-on-Stop evidence ledger: before ending a coding turn, runs configured or auto-detected
-// verification commands (typecheck, test, build) and records a structured `verify-evidence` row folded
+// verification commands (typecheck, test, build, lint) and records a structured `verify-evidence` row folded
 // inside the existing "Worked for…" drawer (zero UI and zero overhead when disabled).
 import {existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
@@ -211,7 +211,7 @@ export interface VerifyPlace {
   run(command: string, options: {timeoutMs?: number; signal?: AbortSignal}): Promise<VerifyCheckEvidence>;
 }
 
-/** Auto-detects clean, non-interactive verification commands (typecheck, test, build) from standard project manifests. */
+/** Auto-detects clean, non-interactive verification commands (typecheck, test, build, lint) from standard project manifests. */
 export function detectVerificationCommands(cwd: string): string[] {
   if (!cwd || !existsSync(cwd)) return [];
   try {
@@ -228,6 +228,8 @@ export function detectVerificationCommands(cwd: string): string[] {
 /** The checks a folder's manifests name (`detectVerificationCommands`), wherever the folder is. */
 export function commandsFromMarkers({isDirectory, files, packageJson}: VerifyMarkers): string[] {
   if (!isDirectory) return [];
+  const detected: string[] = [];
+  let lint: string | undefined;
   if (files.has('package.json') && packageJson !== undefined) {
     try {
       const pkg = JSON.parse(packageJson) as {scripts?: Record<string, string>};
@@ -237,11 +239,10 @@ export function commandsFromMarkers({isDirectory, files, packageJson}: VerifyMar
           : files.has('yarn.lock') ? 'yarn'
             : 'npm';
       const runScript = (name: string) => (runner === 'npm' ? `npm run ${name}` : `${runner} run ${name}`);
-      const isUsable = (body: string | undefined) => !!body
+      const isUsable = (body: string | undefined) => typeof body === 'string' && !!body.trim()
         && !/no test specified/i.test(body)
-        && !/(?:^|\s)--watch(?:\s|$)|\bvitest\s*$/i.test(body.trim());
+        && !/(?:^|\s)--watch(?:All)?(?:=(?:true|1))?(?:\s|$)|\bvitest\s*$/i.test(body.trim());
 
-      const detected: string[] = [];
       for (const name of ['typecheck', 'type-check', 'check']) {
         if (isUsable(scripts[name])) {
           detected.push(runScript(name));
@@ -254,17 +255,21 @@ export function commandsFromMarkers({isDirectory, files, packageJson}: VerifyMar
       if (detected.length === 0 && isUsable(scripts.build)) {
         detected.push(runScript('build'));
       }
-      if (detected.length) return detected;
+      if (isUsable(scripts.lint)) lint = runScript('lint');
     } catch {
       // Malformed package.json: fall through to other project markers.
     }
   }
 
-  if (files.has('Cargo.toml')) return ['cargo check --quiet', 'cargo test --quiet'];
-  if (files.has('go.mod')) return ['go test ./...'];
-  if (files.has('Package.swift')) return ['swift test'];
-  if (files.has('pyproject.toml') || files.has('pytest.ini')) return ['pytest -q'];
-  return [];
+  // A package.json may provide only linting for a project built and tested by another toolchain.
+  if (!detected.length) {
+    if (files.has('Cargo.toml')) detected.push('cargo check --quiet', 'cargo test --quiet');
+    else if (files.has('go.mod')) detected.push('go test ./...');
+    else if (files.has('Package.swift')) detected.push('swift test');
+    else if (files.has('pyproject.toml') || files.has('pytest.ini')) detected.push('pytest -q');
+  }
+  if (lint) detected.push(lint);
+  return detected;
 }
 
 /** Extracts a single compact human-readable summary line from stdout/stderr. */
@@ -349,6 +354,7 @@ export async function runVerifyCommand(
 
     let killTimer: NodeJS.Timeout | undefined;
     const stopChild = () => {
+      if (killTimer) return;
       try { launched.kill('SIGTERM'); } catch {}
       killTimer = setTimeout(() => { try { launched.kill('SIGKILL'); } catch {} }, 2_000);
       killTimer.unref?.();
@@ -361,15 +367,15 @@ export async function runVerifyCommand(
     timer.unref?.();
 
     const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // Release the turn now. Only the command's actual exit cancels escalation.
       stopChild();
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        if (killTimer) clearTimeout(killTimer);
-        reject(signal?.reason ?? new DOMException('Verification aborted.', 'AbortError'));
-      }
+      reject(signal?.reason ?? new DOMException('Verification aborted.', 'AbortError'));
     };
-    signal?.addEventListener('abort', onAbort, {once: true});
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, {once: true});
 
     const cleanup = () => {
       clearTimeout(timer);
@@ -378,9 +384,9 @@ export async function runVerifyCommand(
     };
 
     launched.done.then(({exitCode}) => {
+      cleanup();
       if (settled) return;
       settled = true;
-      cleanup();
       const durationMs = Math.max(0, Date.now() - startedAt);
       const passed = !timedOut && exitCode === 0;
       resolve({
@@ -392,9 +398,9 @@ export async function runVerifyCommand(
         ...(timedOut ? {timedOut: true} : {}),
       });
     }, (err: unknown) => {
+      cleanup();
       if (settled) return;
       settled = true;
-      cleanup();
       resolve({
         command,
         exitCode: null,

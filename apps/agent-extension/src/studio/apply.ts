@@ -1,6 +1,6 @@
 // Registered only on hosts the owner has edited. The stylesheet belongs to
 // this document. Keep embedded rules separate from top-level customization.
-import {initial, keyFor, previewChannel, stylesheet, type Adjustment, type Style} from './model.ts';
+import {keyFor, previewChannel, stylesheet, type Adjustment, type Style} from './model.ts';
 
 type Preview = {
   name: string;
@@ -19,7 +19,7 @@ const world = globalThis as typeof globalThis & {auxStudioReady?: boolean};
 function start() {
   const key = keyFor(location.origin);
   const sheet = new CSSStyleSheet();
-  let style: Style | undefined;
+  let style: Partial<Style> | undefined;
   let revision = 0;
   let current = '';
   let rootSize = 0;
@@ -46,10 +46,25 @@ function start() {
     }, 100);
   }
   // A page can replace the document's sheet list at any time. Put ours back.
-  const observer = new MutationObserver(render);
+  const stylesChanged = (record: MutationRecord) =>
+    record.type === 'attributes' || record.target instanceof HTMLStyleElement ||
+    [...record.addedNodes, ...record.removedNodes].some(node => node instanceof HTMLStyleElement || node instanceof HTMLLinkElement);
+  const observer = new MutationObserver(records => {
+    if (rootSize && records.some(stylesChanged)) remeasure();
+    attach();
+  });
+  function attach() {
+    const sheets = document.adoptedStyleSheets;
+    const index = sheets.indexOf(sheet);
+    if (current && index < 0) sheets.push(sheet);
+    if (!current && index >= 0) sheets.splice(index, 1);
+  }
+  document.addEventListener('load', event => {
+    if (rootSize && event.target instanceof HTMLLinkElement) remeasure();
+  }, true);
   function render() {
-    const active = preview ? {...(style ?? initial), ...preview.adjustment} : style;
-    if (!active || active.size === initial.size) rootSize = 0;
+    const active = preview ? {...style, ...preview.adjustment} : style;
+    if ((active?.size ?? 100) === 100) rootSize = 0;
     else if (!rootSize) measure();
     const css = active ? stylesheet(active, rootSize) : '';
     if (!!css !== !!current) {
@@ -59,19 +74,13 @@ function start() {
         observer.observe(document.documentElement, {attributes: true});
       } else observer.disconnect();
     }
-    if (current !== css) {
-      sheet.replaceSync(css);
-      current = css;
-    }
-    if (css && !document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets.push(sheet);
-    if (!css && document.adoptedStyleSheets.includes(sheet)) {
-      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(item => item !== sheet);
-    }
+    if (current !== css) sheet.replaceSync(current = css);
+    attach();
   }
   // A direct zap can create a record with only hidden rules. The editor
   // fills out the rest when the owner first adjusts the site's appearance.
   function load(record?: Partial<Style>) {
-    style = record && {...initial, ...record};
+    style = record;
     render();
   }
   async function read() {
@@ -104,7 +113,7 @@ function start() {
     if (event.persisted) void read();
     else render();
   });
-  document.addEventListener('visibilitychange', render);
+  document.addEventListener('visibilitychange', attach);
   for (const moment of ['DOMContentLoaded', 'load', 'resize']) window.addEventListener(moment, remeasure);
   void read();
 }

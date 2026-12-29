@@ -278,6 +278,7 @@ export const PROCEDURES: Readonly<Record<string, Procedure>> = {
   "routines.delete": ["m"],
   "routines.get": ["q"],
   "routines.list": ["q"],
+  "routines.previewSchedule": ["q"],
   "routines.runNow": ["m"],
   "routines.summary": ["q"],
   "routines.update": ["m"],

@@ -58,6 +58,7 @@ export function boundSchema(name: string): z.ZodType {
       });
       schema = schema.extend({metadata: schema.shape.metadata.extend({
         spaceId: z.string().min(1).optional(),
+        lastSkip: z.object({at: z.string(), reason: z.enum(['archived', 'missing', 'unavailable', 'failed'])}).optional(),
         githubTrigger: githubRoutineRule.optional(),
         playbook: routinePlaybookLink.optional(),
         triggers: routineTriggers.optional(),

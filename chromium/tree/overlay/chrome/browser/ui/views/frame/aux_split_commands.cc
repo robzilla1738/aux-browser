@@ -307,7 +307,19 @@ bool CycleNativeSplitPane(BrowserWindowInterface& browser, int direction) {
   auto* model = browser.GetTabStripModel();
   auto* active = model ? model->GetActiveTab() : nullptr;
   if (!active || !active->GetSplit() || !direction) return false;
-  const auto members = model->GetSplitData(*active->GetSplit())->ListTabs();
+  const auto* data = model->GetSplitData(*active->GetSplit());
+  auto members = data->ListTabs();
+  // Dragging a pane changes the tree, not the order of tabs in the model.
+  // Translate visual slots back to their tabs before cycling in either direction.
+  if (const auto& tree = data->visual_data()->pane_tree();
+      tree && tree->IsValid() && tree->pane_slots().size() == members.size()) {
+    const auto collection = members;
+    size_t position = 0;
+    for (const auto slot : tree->VisualPaneSlots()) {
+      const auto at = std::ranges::find(tree->pane_slots(), slot);
+      members[position++] = collection[at - tree->pane_slots().begin()];
+    }
+  }
   const auto current = std::ranges::find(members, active);
   if (current == members.end()) return false;
   const int count = static_cast<int>(members.size());

@@ -10,9 +10,12 @@ export function hideRules(rules: Hidden[]) {
   if (!rules.length) return;
   const entries = rules.map(rule => {
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync('@layer{' + rule.selector + '{display:none!important}}');
-    return {rule, sheet, root: null as Scope | null};
+    // Only Hide Similar may match elements that arrive later. A single
+    // selection follows the original node even if a sibling is inserted.
+    if (rule.count > 1) sheet.replaceSync('@layer{' + rule.selector + '{display:none!important}}');
+    return {rule, sheet, root: null as Scope | null, target: null as Element | null};
   });
+  const singles = new Set<Element>();
   const overrides = new Map<Target, [string, string]>();
   const forced = (style: CSSStyleDeclaration) =>
     style.display === 'none' && style.getPropertyPriority('display') === 'important';
@@ -28,7 +31,7 @@ export function hideRules(rules: Hidden[]) {
   }
 
   let frame = 0;
-  // Let CSS handle ordinary additions. Only visit the changed subtree when
+  // CSS handles group additions. Only visit the changed subtree when
   // a fallback is needed, and re-resolve open shadow hosts once per frame.
   const changed = new Set<ParentNode>();
   const styled = new Set<Element>();
@@ -47,25 +50,38 @@ export function hideRules(rules: Hidden[]) {
   function update() {
     frame = 0;
     observer.disconnect();
+    singles.clear();
     for (const entry of entries) {
       let scope: Scope | null = document;
       for (const host of entry.rule.hosts ?? []) {
         watch(scope);
-        scope = scope.querySelector(host)?.shadowRoot ?? null;
+        const hosts: NodeListOf<Element> = scope.querySelectorAll(host);
+        scope = hosts.length === 1 ? hosts[0]!.shadowRoot : null;
         if (!scope) break;
       }
       if (scope && entry.root !== scope) changed.add(scope);
       bind(entry, scope);
+      if (entry.rule.count > 1) continue;
+      // A positional selector identifies the initial element. Reordering a
+      // feed must never transfer the hide to its new first child.
+      if (!scope || entry.target?.getRootNode() !== scope) {
+        const matches = scope?.querySelectorAll(entry.rule.selector);
+        entry.target = matches?.length === 1 ? matches[0]! : null;
+      }
+      if (entry.target) {
+        singles.add(entry.target);
+        styled.add(entry.target);
+      }
     }
-    const applies = (node: Target) => entries.some(({rule, root}) =>
-      root === node.getRootNode() && node.matches(rule.selector));
+    const applies = (node: Target) => singles.has(node) || entries.some(({rule, root}) =>
+      rule.count > 1 && root === node.getRootNode() && node.matches(rule.selector));
     for (const node of overrides.keys()) {
       if (!node.isConnected || !forced(node.style) || !applies(node)) release(node);
     }
     const visible = new Set<Target>();
     function consider(node: Element) {
       if (node.isConnected && (node instanceof HTMLElement || node instanceof SVGElement) && applies(node)
-        && !overrides.has(node) && getComputedStyle(node).display !== 'none') visible.add(node);
+        && !overrides.has(node) && (singles.has(node) || getComputedStyle(node).display !== 'none')) visible.add(node);
     }
     for (const scope of changed) {
       if (scope instanceof Element) {
@@ -78,7 +94,7 @@ export function hideRules(rules: Hidden[]) {
       }
       const tree = scope.getRootNode();
       for (const {root, rule} of entries) {
-        if (root === tree) for (const child of scope.querySelectorAll(rule.selector)) consider(child);
+        if (rule.count > 1 && root === tree) for (const child of scope.querySelectorAll(rule.selector)) consider(child);
       }
     }
     changed.clear();

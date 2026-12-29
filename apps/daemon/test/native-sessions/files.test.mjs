@@ -26,10 +26,13 @@ test('two readers whose work together outlasts the budget give the loop a turn, 
   }), true);
 });
 
-test('work inside the budget goes on in the same turn', async () => {
-  await new Promise(resolve => setImmediate(resolve));
-  await pause();
-  assert.equal(await turnTaken(async () => { busy(1); await pause(); }), false);
+test('work inside the budget goes on in the same turn', async t => {
+  // Use a fresh module clock so neither a previous reader nor a scheduler pause spends this test's budget.
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const {pause: tick} = await import('../../src/native-sessions/files.mjs?fresh-turn');
+  assert.equal(await turnTaken(async () => { now += 1; await tick(); }), false);
+  assert.equal(await turnTaken(async () => { now += 8; await tick(); }), true);
 });
 
 test('a query\'s rows are stepped with turns between them, and a database\'s files are read before SQLite opens it', async () => {

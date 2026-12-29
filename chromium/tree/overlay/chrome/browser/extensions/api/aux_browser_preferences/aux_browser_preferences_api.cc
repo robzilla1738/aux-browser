@@ -84,6 +84,7 @@
 #include "components/omnibox/browser/omnibox_pref_names.h"
 #include "chrome/browser/ui/tabs/tab_strip_prefs.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
+#include "base/files/file_path.h"
 #include "chrome/common/pref_names.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/language/core/browser/language_prefs.h"
@@ -1547,6 +1548,35 @@ ExtensionFunction::ResponseAction AuxBrowserPreferencesFunction::RunAux() {
       return RespondNow(Error("Browser local state unavailable"));
     }
     local_state->SetBoolean("aux.menu_bar.shown", args()[0].GetBool());
+    return RespondNow(NoArguments());
+  }
+  if (method == "getDownloadSettings") {
+    return RespondNow(WithArguments(base::DictValue()
+        .Set("folder", prefs->GetFilePath(prefs::kDownloadDefaultDirectory).AsUTF8Unsafe())
+        .Set("ask", prefs->GetBoolean(prefs::kPromptForDownload))
+        .Set("canChangeFolder", prefs->IsUserModifiablePreference(prefs::kDownloadDefaultDirectory))
+        .Set("canChangeAsk", prefs->IsUserModifiablePreference(prefs::kPromptForDownload))));
+  }
+  if (method == "setDownloadSettings") {
+    const auto* change = args()[0].GetIfDict();
+    if (!change || change->size() != 1)
+      return RespondNow(Error("Choose one download setting"));
+    if (const auto* folder = change->FindString("folder")) {
+      const auto path = base::FilePath::FromUTF8Unsafe(*folder);
+      if (!path.IsAbsolute() || path.ReferencesParent())
+        return RespondNow(Error("Choose an absolute folder"));
+      if (!prefs->IsUserModifiablePreference(prefs::kDownloadDefaultDirectory))
+        return RespondNow(Error("Download folder is managed"));
+      prefs->SetFilePath(prefs::kDownloadDefaultDirectory, path);
+      if (prefs->IsUserModifiablePreference(prefs::kSaveFileDefaultDirectory))
+        prefs->SetFilePath(prefs::kSaveFileDefaultDirectory, path);
+    } else if (const auto ask = change->FindBool("ask")) {
+      if (!prefs->IsUserModifiablePreference(prefs::kPromptForDownload))
+        return RespondNow(Error("Download prompts are managed"));
+      prefs->SetBoolean(prefs::kPromptForDownload, *ask);
+    } else {
+      return RespondNow(Error("Unknown download setting"));
+    }
     return RespondNow(NoArguments());
   }
   if (method == "getAutoPipEnabled") {

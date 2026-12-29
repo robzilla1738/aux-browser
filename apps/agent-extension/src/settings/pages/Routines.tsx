@@ -6,7 +6,7 @@ import {PageFailed} from '../shell/Shell.tsx';
 import {messageOf} from '../toasts.ts';
 import {HeartbeatSection} from './HeartbeatSection.tsx';
 import {RoutineDialog, RunHistory} from './RoutineDialog.tsx';
-import {description, disabled, otherDescription, split, switchLabel, toggled, type Routine} from './routines.ts';
+import {activity, description, disabled, otherDescription, split, switchLabel, toggled, type Routine} from './routines.ts';
 import {t} from '../../strings/t.ts';
 import {createRoutineChat} from './routine-chat.ts';
 import {auxAddress} from '../../platform/pages.ts';
@@ -27,7 +27,7 @@ export function routineActions(routine: Routine, isBusy: boolean, on: RoutineHan
 
 export function Routines({env}: {env: Env}) {
   const {daemon, toaster} = env;
-  const read = useLoaded(async () => (await daemon.query('routines.list', {accountId: (await daemon.binding()).accountId})) as Routine[], [daemon], error => toaster.show({kind: 'error', title: messageOf(error) || t('Could not load routines.')}));
+  const read = useLoaded(async () => (await daemon.query('routines.list', {withActivity: true, accountId: (await daemon.binding()).accountId})) as Routine[], [daemon], error => toaster.show({kind: 'error', title: messageOf(error) || t('Could not load routines.')}));
   const routines = read.value;
   // A routine a chat made or changed (the agent's aux_settings, routine_update) shows at once.
   const reread = useRef(read.reread);
@@ -35,6 +35,11 @@ export function Routines({env}: {env: Env}) {
   useEffect(() => {
     return env.subscribe?.(['routine:changed'], () => reread.current());
   }, [env.subscribe]);
+  useEffect(() => {
+    if (!routines?.some(row => row.lastRun?.status === 'running' || row.lastRun?.status === 'suspended')) return;
+    const timer = setInterval(() => { if (!document.hidden) reread.current(); }, 5000);
+    return () => clearInterval(timer);
+  }, [routines]);
   const [busy, setBusy] = useState<string>();
   const [removing, setRemoving] = useState<Routine>();
   // The dialog follows the address, also on a fresh load.
@@ -45,8 +50,9 @@ export function Routines({env}: {env: Env}) {
   const change = async (routine: Routine, procedure: string, more: object, failure: string) => {
     setBusy(routine.id);
     try {
-      await daemon.mutate(procedure, {accountId: (await daemon.binding()).accountId, routineId: routine.id, ...more});
+      const result = await daemon.mutate(procedure, {accountId: (await daemon.binding()).accountId, routineId: routine.id, ...more});
       read.reread();
+      if (procedure === 'routines.runNow' && result === false) toaster.show({kind: 'error', title: failure});
     } catch (error) {
       toaster.show({kind: 'error', title: messageOf(error) || failure});
     }
@@ -78,6 +84,7 @@ export function Routines({env}: {env: Env}) {
                     <span key={part}>{part}</span>
                   ))}
                 </span>
+                {activity(routine).map(line => <span key={line} className="settings-row__description">{line}</span>)}
               </>
             );
             return (

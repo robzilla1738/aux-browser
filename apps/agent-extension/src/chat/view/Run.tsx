@@ -493,11 +493,27 @@ function LiveTelemetryLine({chat, visible}: {chat: Chat; visible: ReadonlySet<Me
   return shown ? <div className="chat-run__telemetry" title={shown.title}>{shown.text}</div> : null;
 }
 
+function fallbackText(message: AssistantMessage | undefined): string | undefined {
+  if (!message?.auxFallback || !message.model) return undefined;
+  const {from, reason} = message.auxFallback;
+  const model = message.provider ? message.provider + '/' + message.model : message.model;
+  switch (reason) {
+    case 'rate_limit': return t('{1} answered because {2} reached its rate limit.', model, from);
+    case 'quota': return t('{1} answered because {2} ran out of quota.', model, from);
+    case 'server': return t('{1} answered because {2} was unavailable.', model, from);
+    case 'cooldown': return t('{1} answered while {2} was cooling down.', model, from);
+  }
+}
+
 /** A finished run's telemetry beside its time, read from its assistant message. */
 function FinishedTelemetry({chat, timestamp, visible}: {chat: Chat; timestamp: number; visible: ReadonlySet<MessageDetail> | undefined}) {
   const message = useSyncExternalStore(chat.transcript.subscribe, () => assistantAt(chat.transcript.get().stream.messages, timestamp));
   const shown = useMemo(() => telemetryText(telemetryOf(message), visible), [message, visible]);
-  return shown ? <span className="chat-run__telemetry chat-run__telemetry--done" title={shown.title}>{shown.text}</span> : null;
+  const backup = (!visible || visible.has('tokens')) && fallbackText(message);
+  return <>
+    {shown && <span className="chat-run__telemetry chat-run__telemetry--done" title={shown.title}>{shown.text}</span>}
+    {backup && <span className="chat-run__telemetry chat-run__telemetry--done">{backup}</span>}
+  </>;
 }
 
 /** Under a finished run (6.6): Copy (citations as links), Read aloud, the memory update, and the time. */

@@ -279,7 +279,8 @@ void AuxOrganizationWindowController::Shutdown() {
 AuxOrganizationWindowController* AuxOrganizationWindowController::FromBrowser(BrowserWindowInterface* browser) {
   return browser ? browser->GetFeatures().aux_organization_window_controller() : nullptr;
 }
-AuxOrganizationWindowController* AuxOrganizationWindowController::GetForTabStripModel(TabStripModel* model) {
+AuxOrganizationWindowController* AuxOrganizationWindowController::GetForTabStripModel(
+    const TabStripModel* model) {
   AuxOrganizationWindowController* result = nullptr;
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation([&](BrowserWindowInterface* browser) {
     if (browser->GetTabStripModel() != model) return true;
@@ -464,6 +465,16 @@ bool AuxOrganizationWindowController::OrdinaryEligible(const tabs::TabInterface&
   // and every Space command (New Folder, New Space, Edit Theme) was disabled.
   if (ordinary_eligible_) return ordinary_eligible_.Run(tab);
   return HorizontalLayout() && StripEligible(tab);
+}
+std::optional<int64_t> AuxOrganizationWindowController::OpenBookmarkNodeId(
+    tabs::TabInterface& tab) const {
+  if (tab.IsPinned() || tab.IsSplit() || !tab.GetContents() ||
+      IsBookmarkTabExcluded(&tab, model_)) {
+    return std::nullopt;
+  }
+  const auto bookmark = GetBookmarkTabRepresentation(tab.GetContents());
+  if (!bookmark || !bookmark->node_id) return std::nullopt;
+  return bookmark->node_id;
 }
 bool AuxOrganizationWindowController::StripEligible(const tabs::TabInterface& tab) const {
   // The sidebar's rule (AuxOrdinaryTabProjection::BaselineEligible) without its
