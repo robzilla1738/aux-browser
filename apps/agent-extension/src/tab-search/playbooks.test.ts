@@ -102,7 +102,7 @@ function makeCmdTBar(playbooks: CompiledPlaybook[], teach = {active: false, step
     loadDaemon: async () => daemon,
     isHidden: () => false,
     nextFrame: fn => fn(),
-    focusField() {},
+    focusField() { return true; },
     applyScheme() {},
     close: () => { closes++; },
     copy: async () => {},

@@ -122,7 +122,11 @@ function open(replies: Record<string, Reply> = {}) {
     loadDaemon: async () => daemon,
     isHidden: () => false,
     nextFrame: run => void frames.push(run),
-    focusField: selection => void focused.push(selection),
+    focusField: selection => {
+      if (answers.fieldHidden === true) return false;
+      focused.push(selection);
+      return true;
+    },
     applyScheme() {},
     close: () => void seen.closes++,
     copy: async text => void seen.copied.push(text),
@@ -670,6 +674,42 @@ test('a fresh ⌘T accepts Return while the previous opening is still finishing 
   assert.equal(seen.closes, 1);
 });
 
+test('a Space check keeps the native field until the page has focus and the latest input', async () => {
+  const replies = [
+    context('new-tab', {nativeInput: typing({text: '', selectionStart: 0, selectionEnd: 0})}),
+    context('new-tab', {nativeInput: typing({revision: 'r2', text: 'f', selectionStart: 1, selectionEnd: 1})}),
+    context('new-tab', {nativeInput: {active: false, accepted: true}}),
+  ];
+  const {answers, bar, calls, frame, invoke} = await opened({fieldHidden: true, getCommandContext: () => replies.shift()});
+  invoke({inputPending: true});
+  frame();
+  await settle();
+  assert.deepEqual(calls, [], 'never release native input to the hidden document');
+  answers.fieldHidden = false;
+  frame();
+  await settle();
+  assert.deepEqual(calls, [
+    ['getCommandContext', {generation: 'g1', inputRevision: 'r1'}],
+    ['getCommandContext', {generation: 'g1', inputRevision: 'r2'}],
+  ]);
+  assert.equal(bar.getState().field, 'f');
+});
+
+test('a dismissed native field cannot reclaim focus on the next opening', async () => {
+  const replies = [
+    context('new-tab', {nativeInput: typing({})}),
+    context('new-tab', {generation: 'g2'}),
+  ];
+  const {answers, bar, calls, frame, invoke} = await opened({fieldHidden: true, getCommandContext: () => replies.shift()});
+  invoke({shown: false});
+  answers.fieldHidden = false;
+  invoke({shown: true});
+  frame();
+  await settle();
+  assert.deepEqual(calls, []);
+  assert.equal(bar.getState().context?.generation, 'g2');
+});
+
 test('text typed in the host’s field arrives with its selection, is acknowledged, and Return there commits', async () => {
   const replies = [
     context('tabs', {nativeInput: typing({selectionStart: 3, selectionEnd: 1})}),
@@ -990,7 +1030,7 @@ test('arrow keys, hover, and IME composition reuse sections and items without re
     loadDaemon: async () => ({binding: async () => ({accountId: 1}), get: async () => []}) as unknown as Daemon,
     isHidden: () => false,
     nextFrame() {},
-    focusField() {},
+    focusField() { return true; },
     applyScheme() {},
     close() {},
     copy: async () => {},
@@ -1379,7 +1419,7 @@ test('spanning-mode incognito command bar works end-to-end with zero history, se
       },
       isHidden: () => false,
       nextFrame: run => void run(),
-      focusField() {},
+      focusField() { return true; },
       applyScheme: incognito => void schemes.push(incognito),
       close() {},
       copy: async () => {},

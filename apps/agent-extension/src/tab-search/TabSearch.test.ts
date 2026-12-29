@@ -51,7 +51,7 @@ let unmount = () => {};
       loadDaemon,
       isHidden: () => false,
       nextFrame: run => void run(),
-      focusField() {},
+      focusField() { return true; },
       applyScheme() {},
       close() {},
       copy: async () => {},
@@ -99,7 +99,11 @@ test('the first visible New blank tab accepts Return without a click or another 
 
 test('the native handoff restores a range before the first controlled input render', async () => {
   await draw(context());
-  focusField({text: 'Aux pace', start: 4, end: 7, direction: 'backward'});
+  const selection = {text: 'Aux pace', start: 4, end: 7, direction: 'backward'} as const;
+  browser.document.documentElement.hidden = true;
+  assert.equal(focusField(selection), false);
+  browser.document.documentElement.hidden = false;
+  assert.equal(focusField(selection), true);
   assert.equal(focused(), field());
   assert.deepEqual([field().value, field().selectionStart, field().selectionEnd, field().selectionDirection], ['Aux pace', 4, 7, 'backward']);
 });
