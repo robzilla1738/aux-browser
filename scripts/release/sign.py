@@ -92,10 +92,6 @@ TARGETS = [
     (f"{VERSIONED}/Helpers/Aux Helper (Renderer).app", "dev.aux.browser.helper.renderer", "helper"),
     (f"{VERSIONED}/Helpers/Aux Helper (GPU).app", "dev.aux.browser.helper", "helper"),
     (f"{VERSIONED}/Helpers/Aux Helper (CDM).app", "dev.aux.browser.helper.cdm", "cdm-helper"),
-    (f"{VERSIONED}/Helpers/Aux Helper (Aperitif).app", "dev.aux.browser.helper", "helper"),
-    (f"{VERSIONED}/Helpers/Aux Helper (Aperitif Renderer).app", "dev.aux.browser.helper.renderer", "helper"),
-    (f"{VERSIONED}/Helpers/Aux Helper (Aperitif GPU).app", "dev.aux.browser.helper", "helper"),
-    (f"{VERSIONED}/Helpers/Aux Helper (Aperitif Alerts).app", "dev.aux.browser.framework.AlertNotificationService", "helper"),
     (f"{VERSIONED}/Helpers/Aux Helper (Alerts).app", "dev.aux.browser.framework.AlertNotificationService", "helper"),
     (FRAMEWORK, "dev.aux.browser.framework", None),
     (f"{NODE_PTY}/pty.node", "dev.aux.browser.node-pty.pty", None),
@@ -338,6 +334,10 @@ def targets(app, release):
     chosen = [*SPARKLE_TARGETS, *TARGETS] if release else TARGETS
     missing = [target for target, _, _ in chosen if target != "." and not (app / target).exists()]
     require(not missing, f"The assembly lacks code it should carry: {missing[:5]}")
+    helpers = app / VERSIONED / "Helpers"
+    expected = {app / target for target, _, _ in chosen}
+    unexpected = sorted(path.name for path in helpers.glob("*.app") if path not in expected)
+    require(not unexpected, f"Unexpected Chromium helper apps: {unexpected}")
     if not release:
         return chosen
     broker = app / PQ_FLOOR_BROKER
