@@ -668,12 +668,16 @@ public actor RemoteControl {
 
     /// Foreground alert presentation can wait briefly for an existing connection. Cancelling this read leaves the shared channel open.
     public func connectedTarget(of notice: RemotePreviewNotice, account: String, host: String) async -> RemotePreviewNotice.Target? {
+        await connectedTarget(of: notice, account: account, host: host, timeout: .milliseconds(350))
+    }
+
+    func connectedTarget(of notice: RemotePreviewNotice, account: String, host: String, timeout: Duration) async -> RemotePreviewNotice.Target? {
         guard user?.id == account, let channel = rpcChannels[host] else { return nil }
         let epoch = channelEpoch(for: host)
         let result = await withTaskGroup(of: JSONValue?.self) { group in
             group.addTask { try? await channel.call("remoteControl.previewAlerts", input: notice.targetRequest) }
-            group.addTask { [sleep] in
-                try? await sleep(.milliseconds(350))
+            group.addTask {
+                try? await Task.sleep(for: timeout)
                 return nil
             }
             defer { group.cancelAll() }

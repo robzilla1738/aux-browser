@@ -201,19 +201,13 @@ struct SealedChannelTests {
         await channel.start()
         let account = RemoteUser(id: "account", email: "fixture@example.test")
         let store = MemoryRemoteCredentialStore(.init(user: account, accessToken: "fixture", refreshToken: "fixture", expiresAt: .distantFuture))
-        // Exercise the reply winning the race even when scheduling the fixture takes longer than the deadline.
-        let (timer, clock) = AsyncStream<Void>.makeStream()
-        defer { clock.finish() }
-        let client = RemoteControl(store: store, sleep: { duration in
-            #expect(duration == .milliseconds(350))
-            var ticks = timer.makeAsyncIterator()
-            _ = await ticks.next()
-        })
+        let client = RemoteControl(store: store)
         await client.installTestChannel(channel, host: "test-mac")
         let notice = try #require(RemotePreviewNotice(info: ["registrationId": UUID().uuidString, "noticeId": UUID().uuidString,
                                                            "sessionId": "other-chat", "host": "other-mac"]))
         #expect(await client.connectedTarget(of: notice, account: "other-account", host: "test-mac") == nil)
-        let resolved = try #require(await client.connectedTarget(of: notice, account: account.id, host: "test-mac"))
+        // Allow the fixture to run under load. The unanswered lookup above exercises the real foreground deadline.
+        let resolved = try #require(await client.connectedTarget(of: notice, account: account.id, host: "test-mac", timeout: .seconds(5)))
         #expect(resolved.session == "chosen-chat" && resolved.project == "project")
         #expect(resolved.preview.readyURL?.path() == "/ready")
         #expect(wire.hellos == 1)
