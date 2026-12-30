@@ -131,21 +131,14 @@ struct RemoteStreamingTests {
 
         let transport = ScriptedTransport()
         let socket = RemoteChatSocket(transport: transport)
-        let collected = Task { () -> [RemoteChatFrame] in
-            var frames: [RemoteChatFrame] = []
-            do {
-                for try await frame in socket.frames { frames.append(frame) }
-            } catch {}
-            return frames
-        }
-        transport.push(#"{"op":"ready","protocolVersion":1,"running":true}"#)
+        defer { socket.close() }
+        var frames = socket.frames.makeAsyncIterator()
         await socket.subscribeOutput("bash-old")
-        try? await Task.sleep(for: .milliseconds(30))
+        // The transport enqueues the error during send. Reading the next frame proves the socket processed it.
+        transport.push(#"{"op":"ready","protocolVersion":1,"running":true}"#)
+        let ready = try await frames.next()
+        #expect(ready == .ready(running: true))
         await socket.subscribeOutput("bash-old-2")
-        try? await Task.sleep(for: .milliseconds(20))
-        transport.finish()
-        let frames = await collected.value
-        #expect(frames == [.ready(running: true)])
         #expect(transport.sentCount == 1)
     }
 
