@@ -1,6 +1,6 @@
 cask "aux" do
-  version "1.0.0,847"
-  sha256 "861b59f192db87b66b8d699387a47eb22e2e00f7cee7b4a07cef2226c7ca0c6c"
+  version "1.0.0,850"
+  sha256 "1db5244548f6e5f26d445e25c0588012056d4e96e75e3475b62eff2abc861c17"
 
   url "https://withaux.com/downloads/Aux-#{version.csv.first}-#{version.csv.second}.dmg"
   name "Aux"
