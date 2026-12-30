@@ -672,8 +672,8 @@ public actor RemoteControl {
         let epoch = channelEpoch(for: host)
         let result = await withTaskGroup(of: JSONValue?.self) { group in
             group.addTask { try? await channel.call("remoteControl.previewAlerts", input: notice.targetRequest) }
-            group.addTask {
-                try? await Task.sleep(for: .milliseconds(350))
+            group.addTask { [sleep] in
+                try? await sleep(.milliseconds(350))
                 return nil
             }
             defer { group.cancelAll() }
