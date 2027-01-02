@@ -39,6 +39,7 @@
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_window.h"
@@ -857,7 +858,7 @@ class SpaceSignInMover final : public bookmarks::BaseBookmarkModelObserver {
 
     if (fresh_) {
       ProfileManager::CreateMultiProfileAsync(
-          base::UTF8ToUTF16(name_), 0, false,
+          base::UTF8ToUTF16(name_), profiles::GetPlaceholderAvatarIndex(), false,
           base::BindOnce(&SpaceSignInMover::OnDestinationProfileCreated, weak_.GetWeakPtr()));
       return;
     }

@@ -26,6 +26,7 @@
 #include "chrome/browser/aux/organization/organization_profile_service.h"
 #include "chrome/browser/extensions/api/aux_browser_import/extension_import.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/frame/aux_capsule.h"
@@ -1182,7 +1183,8 @@ void AuxSpaceCreateView::Create() {
                 .Set("updateUrl", installable_extensions_[i].second.spec()));
       }
     }
-    ProfileManager::CreateMultiProfileAsync(name, 0, false, base::BindOnce(
+    ProfileManager::CreateMultiProfileAsync(
+        name, profiles::GetPlaceholderAvatarIndex(), false, base::BindOnce(
         [](base::WeakPtr<BrowserWindowInterface> browser, organization::Command command,
            std::optional<base::DictValue> tokens, base::ListValue extensions_to_install,
            Profile* profile) {
