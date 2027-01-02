@@ -34,6 +34,7 @@
 #include "chrome/browser/extensions/api/aux_browser_import/firefox_import.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/profile_metrics.h"
@@ -1191,7 +1192,8 @@ void ImportService::Invoke(std::string method,
   std::move(reply).Run(base::Value(std::move(result)), "");
   if (new_group) {
     ProfileManager::CreateMultiProfileAsync(
-        name, 0, false, base::BindOnce(&ImportService::DidCreateGroup, weak_.GetWeakPtr(), id));
+        name, profiles::GetPlaceholderAvatarIndex(), false,
+        base::BindOnce(&ImportService::DidCreateGroup, weak_.GetWeakPtr(), id));
     return;
   }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(

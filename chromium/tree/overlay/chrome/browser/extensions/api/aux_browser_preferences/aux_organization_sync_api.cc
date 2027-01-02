@@ -45,6 +45,7 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/themes/aux_theme_editor.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -735,7 +736,8 @@ class RemoteApply final : public base::RefCounted<RemoteApply> {
       }
       Provisioning()[*key];
       provisioning_key_ = *key;
-      ProfileManager::CreateMultiProfileAsync(u"Aux", 0, false,
+      ProfileManager::CreateMultiProfileAsync(
+          u"Aux", profiles::GetPlaceholderAvatarIndex(), false,
           base::BindOnce(&RemoteApply::Provisioned, base::RetainedRef(this), *key));
       return;
     }
